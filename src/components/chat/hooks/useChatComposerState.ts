@@ -83,6 +83,7 @@ import {
 import { isArabicCodexSideAlias, normalizeArabicSlashCommand } from '../utils/commandLocalization';
 import { clearPendingCodexPermissionStamp, writePendingCodexPermissionStamp } from '../utils/codexPermissionMode';
 import { isReservedSteerCommand, parseSteerText } from '../utils/steerCommand';
+import { MAX_IMAGE_BYTES } from '../context/ComposerAttachContext';
 
 import { resolveStickyEffortMode } from './stickyEffortMode';
 import { readSessionEngineProvider, writePendingEngineStamp } from './useChatProviderState';
@@ -931,7 +932,7 @@ export function useChatComposerState({
           return false;
         }
 
-        if (!file.size || file.size > 5 * 1024 * 1024) {
+        if (!file.size || file.size > MAX_IMAGE_BYTES) {
           const fileName = file.name || 'Unknown file';
           setImageErrors((previous) => {
             const next = new Map(previous);
@@ -3126,6 +3127,7 @@ export function useChatComposerState({
     setAttachedFiles,
     uploadingFiles,
     fileErrors,
+    handleImageFiles,
     handleNonImageFiles,
     getRootProps,
     getInputProps,

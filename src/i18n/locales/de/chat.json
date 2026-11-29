@@ -718,6 +718,36 @@
     "cropArea": "Zuschneidebereich",
     "cropHint": "Pfeiltasten verwenden, um den Zuschneidebereich zu verschieben oder anzupassen"
   },
+  "imageEdit": {
+    "crop": "Zuschneiden",
+    "draw": "Zeichnen",
+    "drawTitle": "Auf dem Bild zeichnen",
+    "resultTitle": "Bearbeitetes Bild",
+    "loading": "Bild wird vorbereitet…",
+    "loadError": "Dieses Bild konnte nicht zum Bearbeiten geladen werden.",
+    "exportError": "Die Zeichnung konnte nicht gespeichert werden. Bitte erneut versuchen.",
+    "tooLarge": "Das bearbeitete Bild ist größer als {{maxMb}} MB und kann nicht angehängt werden. Lade es stattdessen herunter.",
+    "penColor": "Stiftfarbe",
+    "penWidth": "Stiftstärke",
+    "undo": "Rückgängig",
+    "clear": "Zeichnung löschen",
+    "cancel": "Abbrechen",
+    "done": "Fertig",
+    "attach": "An Nachricht anhängen",
+    "download": "PNG herunterladen",
+    "color": {
+      "red": "Rot",
+      "yellow": "Gelb",
+      "blue": "Blau",
+      "white": "Weiß",
+      "black": "Schwarz"
+    },
+    "width": {
+      "thin": "Dünn",
+      "medium": "Mittel",
+      "thick": "Dick"
+    }
+  },
   "inlineCode": {
     "copyLink": "Link kopieren",
     "copyHint": "Kopieren"

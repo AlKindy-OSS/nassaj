@@ -45,6 +45,11 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - name: Install dependencies
+        # @vscode/ripgrep's postinstall resolves its binary through the GitHub
+        # REST API; unauthenticated calls from shared runners hit 403 rate
+        # limits. The job's own read-only token lifts that limit (B-1821).
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm ci --include=dev
       - name: Typecheck
         run: npm run typecheck

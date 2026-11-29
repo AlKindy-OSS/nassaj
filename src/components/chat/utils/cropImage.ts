@@ -120,6 +120,7 @@ export function computeCropGeometry(
  * @param objectUrl   objectURL للصورة (يُنشئه المُستدعي ويُلغيه عند الإغلاق)
  * @param areaPixels  منطقة القص من react-easy-crop (بإحداثيات bbox)
  * @param rotation    الدوران بالدرجات
+ * @param outputType  نوع ناتج يُفرض (مثل 'image/png')؛ بدونه يتبع نوع الملف الأصلي
  * @returns           File مقصوصة باسم `<base>-cropped.<ext>`
  */
 export async function getCroppedFile(
@@ -127,6 +128,7 @@ export async function getCroppedFile(
   objectUrl: string,
   areaPixels: AreaPixels,
   rotation: number,
+  outputType?: 'image/png' | 'image/webp' | 'image/jpeg',
 ): Promise<File> {
   // تحميل الصورة — HTMLImageElement يطبّق EXIF تلقائياً كما يفعل Cropper
   const img = new Image();
@@ -168,10 +170,11 @@ export async function getCroppedFile(
   outputCtx.drawImage(bboxCanvas, sx, sy, sw, sh, 0, 0, dw, dh);
 
   // تحديد نوع الناتج: png بلا جودة، webp وjpeg بجودة 0.9
+  const sourceType = outputType ?? file.type;
   let mime: string;
-  if (file.type === 'image/png') {
+  if (sourceType === 'image/png') {
     mime = 'image/png';
-  } else if (file.type === 'image/webp') {
+  } else if (sourceType === 'image/webp') {
     mime = 'image/webp';
   } else {
     mime = 'image/jpeg';

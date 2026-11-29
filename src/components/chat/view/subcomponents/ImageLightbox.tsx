@@ -1,13 +1,20 @@
-import { useEffect, useRef } from 'react';
-import type { CSSProperties } from 'react';
+import { lazy, Suspense, useEffect, useRef } from 'react';
+import type { CSSProperties, RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
-import { Download, ExternalLink, Maximize2, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { Crop, Download, ExternalLink, Maximize2, Pencil, X, ZoomIn, ZoomOut } from 'lucide-react';
 
 import { isSameWidth } from './lightboxZoomMath';
 import { originalLinkFor } from './lightboxOriginalLink';
 import { ZOOM_STEP, useLightboxZoom } from './useLightboxZoom';
 import type { ZoomView } from './useLightboxZoom';
+import ImageDrawEditor from './ImageDrawEditor';
+import ImageEditResult from './ImageEditResult';
+import { useImageEditSession } from './useImageEditSession';
+import type { EditMode, EditPhase } from './useImageEditSession';
+
+/** react-easy-crop stays out of the main bundle until Crop is pressed. */
+const ImageCropModal = lazy(() => import('./ImageCropModal'));
 
 interface ImageLightboxProps {
   /** Anything an <img> accepts: a blob:, data: or already-resolved http URL. */
@@ -41,10 +48,34 @@ interface KeyboardActions {
   close: () => void;
   zoomBy: (factor: number) => void;
   reset: () => void;
+  editKind: () => EditPhase['kind'];
+  closeEditor: () => void;
+  editorRoot: () => HTMLElement | null;
+}
+
+/**
+ * While an editing step is open it owns the keys: Escape leaves the editor
+ * (not the lightbox) and Tab cycles inside it. The crop dialog traps its own
+ * keys, so they are left alone. Returns true when the key was taken.
+ */
+function handleEditorKey(event: KeyboardEvent, actions: KeyboardActions): boolean {
+  const kind = actions.editKind();
+  if (kind === 'idle' || kind === 'error') return false;
+  if (kind === 'crop') return true;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    actions.closeEditor();
+  } else if (event.key === 'Tab') {
+    event.preventDefault();
+    const root = actions.editorRoot();
+    if (root) cycleFocus(root, event.shiftKey);
+  }
+  return true;
 }
 
 /** Escape, Tab cycle and the +/-/0 shortcuts. ctrl/meta/alt combos stay the browser's. */
 function handleLightboxKey(event: KeyboardEvent, dialog: HTMLElement | null, actions: KeyboardActions) {
+  if (handleEditorKey(event, actions)) return;
   if (event.key === 'Escape') {
     event.preventDefault();
     actions.close();
@@ -77,9 +108,29 @@ interface ToolbarProps {
   view: ZoomView;
   zoomBy: (factor: number) => void;
   reset: () => void;
+  /** Starts an editing step; the pressed button gets focus back when it ends. */
+  onEdit: (mode: EditMode, trigger: HTMLElement) => void;
+  editBusy: boolean;
 }
 
-const LightboxToolbar = ({ src, view, zoomBy, reset }: ToolbarProps) => {
+const EditButtons = ({ onEdit, editBusy }: Pick<ToolbarProps, 'onEdit' | 'editBusy'>) => {
+  const { t } = useTranslation('chat');
+  return (
+    <>
+      <span aria-hidden="true" className="mx-0.5 h-6 w-px bg-white/25" />
+      <button type="button" className={CONTROL_CLASS} aria-label={t('imageEdit.crop')}
+        disabled={editBusy} onClick={(event) => onEdit('crop', event.currentTarget)}>
+        <Crop className="h-5 w-5" aria-hidden="true" />
+      </button>
+      <button type="button" className={CONTROL_CLASS} aria-label={t('imageEdit.draw')}
+        disabled={editBusy} onClick={(event) => onEdit('draw', event.currentTarget)}>
+        <Pencil className="h-5 w-5" aria-hidden="true" />
+      </button>
+    </>
+  );
+};
+
+const LightboxToolbar = ({ src, view, zoomBy, reset, onEdit, editBusy }: ToolbarProps) => {
   const { t } = useTranslation('chat');
   const original = originalLinkFor(src, window.location.href);
   return (
@@ -115,9 +166,67 @@ const LightboxToolbar = ({ src, view, zoomBy, reset }: ToolbarProps) => {
           <Download className="h-5 w-5" aria-hidden="true" />
         </a>
       )}
+      <EditButtons onEdit={onEdit} editBusy={editBusy} />
     </div>
   );
 };
+
+/** Loading line or visible load failure for an editing step, above the toolbar. */
+const EditStatus = ({ phase }: { phase: EditPhase }) => {
+  const { t } = useTranslation('chat');
+  if (phase.kind === 'loading') {
+    return (
+      <p role="status" className="absolute inset-x-4 bottom-20 z-10 mx-auto w-fit rounded-full bg-black/70 px-4 py-2 text-sm text-white">
+        {t('imageEdit.loading')}
+      </p>
+    );
+  }
+  if (phase.kind !== 'error') return null;
+  return (
+    <p role="alert" className="absolute inset-x-4 bottom-20 z-10 mx-auto w-fit rounded-lg bg-red-700 px-4 py-2 text-sm text-white">
+      {t('imageEdit.loadError')}
+    </p>
+  );
+};
+
+interface EditLayersProps {
+  edit: ReturnType<typeof useImageEditSession>;
+  layerRef: RefObject<HTMLDivElement>;
+  onAttached: () => void;
+}
+
+/** The current editing step, layered above the lightbox (outside its gesture overlay). */
+const EditLayers = ({ edit, layerRef, onAttached }: EditLayersProps) => {
+  const { phase, finish, cancel } = edit;
+  if (phase.kind === 'draw') {
+    return <ImageDrawEditor source={phase.source} layerRef={layerRef} onDone={finish} onCancel={cancel} />;
+  }
+  if (phase.kind === 'crop') {
+    return (
+      <Suspense fallback={null}>
+        <ImageCropModal file={phase.source.file} objectUrl={phase.source.url} onConfirm={finish}
+          onClose={cancel} layerClassName="z-[110]" outputType="image/png" />
+      </Suspense>
+    );
+  }
+  if (phase.kind === 'result') {
+    return <ImageEditResult result={phase.result} layerRef={layerRef} onAttached={onAttached} onCancel={cancel} />;
+  }
+  return null;
+};
+
+/** Give focus back to the Crop / Draw button once an editing step closes. */
+function useEditFocusReturn(kind: EditPhase['kind']) {
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const previousKind = useRef(kind);
+  useEffect(() => {
+    if (kind === 'idle' && previousKind.current !== 'idle' && triggerRef.current?.isConnected) {
+      triggerRef.current.focus();
+    }
+    previousKind.current = kind;
+  }, [kind]);
+  return triggerRef;
+}
 
 /**
  * T-1235 — full-screen preview for a chat image (composer attachment or a
@@ -138,12 +247,29 @@ const ImageLightbox = ({ src, alt, onClose }: ImageLightboxProps) => {
   }, [onClose]);
   const zoom = useLightboxZoom();
   const { overlayRef, scrollerRef, imgRef, didDragRef, view, zoomBy, resetZoom } = zoom;
+  const edit = useImageEditSession(src, alt);
+  const editorRef = useRef<HTMLDivElement>(null);
+  const editKindRef = useRef(edit.phase.kind);
+  const cancelEditRef = useRef(edit.cancel);
+  useEffect(() => {
+    editKindRef.current = edit.phase.kind;
+    cancelEditRef.current = edit.cancel;
+  }, [edit.phase.kind, edit.cancel]);
+  const editTriggerRef = useEditFocusReturn(edit.phase.kind);
+  const editing = edit.phase.kind !== 'idle' && edit.phase.kind !== 'error';
 
   useEffect(() => {
     const previouslyFocused = document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null;
-    const actions = { close: () => onCloseRef.current(), zoomBy, reset: resetZoom };
+    const actions: KeyboardActions = {
+      close: () => onCloseRef.current(),
+      zoomBy,
+      reset: resetZoom,
+      editKind: () => editKindRef.current,
+      closeEditor: () => cancelEditRef.current(),
+      editorRoot: () => editorRef.current,
+    };
     const onKeyDown = (event: KeyboardEvent) => handleLightboxKey(event, overlayRef.current, actions);
     document.addEventListener('keydown', onKeyDown);
     closeButtonRef.current?.focus();
@@ -159,8 +285,10 @@ const ImageLightbox = ({ src, alt, onClose }: ImageLightboxProps) => {
   }, [overlayRef, zoomBy, resetZoom]);
 
   return createPortal(
+    <>
     <div
       ref={overlayRef}
+      aria-hidden={editing || undefined}
       style={OVERLAY_TOUCH}
       className="fixed inset-0 z-[100] select-none bg-black/80 backdrop-blur-sm"
       // Only a click on the backdrop itself closes, and never the click that
@@ -204,8 +332,16 @@ const ImageLightbox = ({ src, alt, onClose }: ImageLightboxProps) => {
             : 'm-auto block max-h-[90vh] max-w-[95vw] flex-none object-contain shadow-2xl'}
         />
       </div>
-      <LightboxToolbar src={src} view={view} zoomBy={zoomBy} reset={resetZoom} />
-    </div>,
+      <EditStatus phase={edit.phase} />
+      <LightboxToolbar src={src} view={view} zoomBy={zoomBy} reset={resetZoom}
+        editBusy={edit.phase.kind === 'loading'}
+        onEdit={(mode, trigger) => {
+          editTriggerRef.current = trigger;
+          edit.start(mode);
+        }} />
+    </div>
+    <EditLayers edit={edit} layerRef={editorRef} onAttached={onClose} />
+    </>,
     document.body,
   );
 };

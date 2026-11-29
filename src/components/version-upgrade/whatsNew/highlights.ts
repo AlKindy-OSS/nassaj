@@ -12,6 +12,18 @@ export interface WhatsNewEntry {
 }
 
 export const WHATS_NEW: Readonly<Record<string, WhatsNewEntry>> = {
+  '2.3.3.4': {
+    ar: [
+      'قصّ الصورة والرسم عليها من عارض الصور.',
+      'تُرفَق الصورة المعدّلة في خانة الكتابة أو تُنزَّل PNG، وتبقى الأصلية كما هي.',
+      'مؤشّر السياق ظاهر من جديد في خانة الكتابة على الأجهزة اللوحية والشاشات الضيّقة.',
+    ],
+    en: [
+      'Crop and draw on an image from the image viewer.',
+      'Attach the edited image to the composer or download it as PNG; the original is untouched.',
+      'The context ring shows again in the composer on tablets and narrow widths.',
+    ],
+  },
   '2.3.3.3': {
     ar: [
       'يحفظ نسّاج لقطة لملفاتك قبل كل دور للوكيل وبعده.',

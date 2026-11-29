@@ -2391,17 +2391,6 @@ export default function ChatComposer({
               </>
             )}
 
-            {/* Context measurement validates its native snapshot and carrier identity. */}
-            <span className="inline-flex min-w-0">
-              <TokenUsageSummary
-                usage={tokenBudget}
-                provider={displayProvider}
-                modelId={sessionCurrentModel || null}
-                sessionStartedAt={sessionStartedAt}
-                sessionId={sessionId ?? null}
-              />
-            </span>
-
             {/* KM-3/GL-8 (ADR-062): زرّ مبدّل الوضع chat⇄agent.
                 يظهر فقط حين agentModeAvailable (kimi أو glm مع علم الحامل).
                 — RTL: gap-1.5 + ms-0 (logical) لا left/right فيزيائية.
@@ -2447,6 +2436,20 @@ export default function ChatComposer({
           </PromptInputTools>
 
           <div className="flex shrink-0 items-center gap-2">
+            {/* Context measurement validates its native snapshot and carrier identity.
+                Lives here, not in the tools row: that row is flex-nowrap overflow-x-auto
+                with a hidden scrollbar, so on a tight composer (tablet with sidebar open)
+                the ring, its last item, was scrolled out of view. shrink-0 keeps the
+                slot from collapsing under the fixed 32px ring. */}
+            <span className="inline-flex shrink-0">
+              <TokenUsageSummary
+                usage={tokenBudget}
+                provider={displayProvider}
+                modelId={sessionCurrentModel || null}
+                sessionStartedAt={sessionStartedAt}
+                sessionId={sessionId ?? null}
+              />
+            </span>
             <ScheduleMessageButton
               disabled={shellMode.active || teamMode.active || !sessionId || !input.trim() || attachedImages.length > 0 || attachedFiles.length > 0 || isSubmitSealed || Boolean(executingCommand)}
               onClick={openNewSchedule}

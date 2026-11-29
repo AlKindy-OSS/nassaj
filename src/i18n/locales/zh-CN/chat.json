@@ -715,6 +715,36 @@
     "cropArea": "裁剪区域",
     "cropHint": "使用方向键移动或调整裁剪区域"
   },
+  "imageEdit": {
+    "crop": "裁剪",
+    "draw": "绘制",
+    "drawTitle": "在图片上绘制",
+    "resultTitle": "编辑后的图片",
+    "loading": "正在准备图片…",
+    "loadError": "无法加载此图片进行编辑。",
+    "exportError": "无法保存绘制内容，请重试。",
+    "tooLarge": "编辑后的图片超过 {{maxMb}} MB，无法附加。请改为下载。",
+    "penColor": "画笔颜色",
+    "penWidth": "画笔粗细",
+    "undo": "撤销",
+    "clear": "清除绘制",
+    "cancel": "取消",
+    "done": "完成",
+    "attach": "附加到消息",
+    "download": "下载 PNG",
+    "color": {
+      "red": "红色",
+      "yellow": "黄色",
+      "blue": "蓝色",
+      "white": "白色",
+      "black": "黑色"
+    },
+    "width": {
+      "thin": "细",
+      "medium": "中",
+      "thick": "粗"
+    }
+  },
   "inlineCode": {
     "copyLink": "复制链接",
     "copyHint": "复制"

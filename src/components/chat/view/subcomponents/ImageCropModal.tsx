@@ -28,6 +28,10 @@ interface ImageCropModalProps {
   objectUrl: string;
   onConfirm: (croppedFile: File) => void;
   onClose: () => void;
+  /** طبقة أعلى عند فتح المودال فوق عارض الصور (z-[100]) */
+  layerClassName?: string;
+  /** نوع ناتج يُفرض؛ بدونه يتبع نوع الملف الأصلي (سلوك المرفقات) */
+  outputType?: 'image/png';
 }
 
 const ASPECT_OPTIONS: AspectOption[] = [
@@ -37,7 +41,9 @@ const ASPECT_OPTIONS: AspectOption[] = [
   { label: 'imageCrop.aspect16to9', value: 16 / 9 },
 ];
 
-const ImageCropModal = ({ file, objectUrl, onConfirm, onClose }: ImageCropModalProps) => {
+const ImageCropModal = ({
+  file, objectUrl, onConfirm, onClose, layerClassName, outputType,
+}: ImageCropModalProps) => {
   const { t } = useTranslation('chat');
 
   const [crop, setCrop] = useState({ x: 0, y: 0 });
@@ -63,7 +69,7 @@ const ImageCropModal = ({ file, objectUrl, onConfirm, onClose }: ImageCropModalP
     setIsBusy(true);
     setCropError(null);
     try {
-      const cropped = await getCroppedFile(file, objectUrl, croppedAreaPixels, rotation);
+      const cropped = await getCroppedFile(file, objectUrl, croppedAreaPixels, rotation, outputType);
       onConfirm(cropped);
     } catch (err) {
       console.error('[ImageCropModal] getCroppedFile failed:', err);
@@ -71,7 +77,7 @@ const ImageCropModal = ({ file, objectUrl, onConfirm, onClose }: ImageCropModalP
     } finally {
       setIsBusy(false);
     }
-  }, [croppedAreaPixels, file, objectUrl, rotation, onConfirm, t]);
+  }, [croppedAreaPixels, file, objectUrl, rotation, outputType, onConfirm, t]);
 
   const zoomPercent = Math.round(((zoom - 1) / 2) * 100);
 
@@ -79,6 +85,7 @@ const ImageCropModal = ({ file, objectUrl, onConfirm, onClose }: ImageCropModalP
     <Dialog open onOpenChange={(open) => { if (!open && !isBusy) onClose(); }}>
       <DialogContent
         aria-labelledby="crop-title"
+        layerClassName={layerClassName}
         className="flex w-full max-w-xl flex-col gap-0 p-0"
         onEscapeKeyDown={() => { if (!isBusy) onClose(); }}
         onPointerDownOutside={() => { if (!isBusy) onClose(); }}

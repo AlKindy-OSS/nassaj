@@ -715,6 +715,36 @@
     "cropArea": "切り抜き領域",
     "cropHint": "矢印キーで切り抜き領域を移動またはリサイズしてください"
   },
+  "imageEdit": {
+    "crop": "切り抜き",
+    "draw": "描画",
+    "drawTitle": "画像に描画",
+    "resultTitle": "編集した画像",
+    "loading": "画像を準備中…",
+    "loadError": "この画像を編集用に読み込めませんでした。",
+    "exportError": "描画を保存できませんでした。もう一度お試しください。",
+    "tooLarge": "編集した画像が {{maxMb}} MB を超えているため添付できません。代わりにダウンロードしてください。",
+    "penColor": "ペンの色",
+    "penWidth": "ペンの太さ",
+    "undo": "元に戻す",
+    "clear": "描画を消去",
+    "cancel": "キャンセル",
+    "done": "完了",
+    "attach": "メッセージに添付",
+    "download": "PNG をダウンロード",
+    "color": {
+      "red": "赤",
+      "yellow": "黄",
+      "blue": "青",
+      "white": "白",
+      "black": "黒"
+    },
+    "width": {
+      "thin": "細い",
+      "medium": "中",
+      "thick": "太い"
+    }
+  },
   "inlineCode": {
     "copyLink": "リンクをコピー",
     "copyHint": "コピー"

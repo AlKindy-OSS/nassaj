@@ -7,6 +7,8 @@ import { LOCAL_ENGINE, isLocalModelId } from '../../../../shared/localEngine';
 import { useConversationCost } from '../hooks/useConversationCost';
 import { ConversationCostContext } from '../context/ConversationCostContext';
 import { TurnCostContext } from '../context/TurnCostContext';
+import { ComposerAttachContext, MAX_IMAGE_BYTES } from '../context/ComposerAttachContext';
+import type { ComposerAttach } from '../context/ComposerAttachContext';
 import PermissionContext from '../../../contexts/PermissionContext';
 import { usePublishQuickSettingsSessionProvider } from '../../quick-settings-panel';
 import { useWebSocket } from '../../../contexts/WebSocketContext';
@@ -847,6 +849,7 @@ function ChatInterface({
     setAttachedFiles,
     uploadingFiles,
     fileErrors,
+    handleImageFiles,
     getRootProps,
     getInputProps,
     isDragActive,
@@ -1430,6 +1433,16 @@ function ChatInterface({
     if (prev && !isLoading) notifyClaudeUsageTurnEnd();
   }, [isLoading]);
 
+  // An edited picture from the image viewer enters the composer through the
+  // same validation as a pasted or dropped one.
+  const composerAttach = useMemo<ComposerAttach>(() => ({
+    attachImage: (file) => {
+      if (file.size > MAX_IMAGE_BYTES) return 'too-large';
+      handleImageFiles([file]);
+      return 'attached';
+    },
+  }), [handleImageFiles]);
+
   if (!selectedProject) {
     // T-224 (م0): getProviderDisplayName من الواصف — hermes/kimi/deepseek/glm تظهر
     // بأسمائها الصحيحة بدل «Claude» (المزوّدات المعروفة غير متأثرة بصرياً).
@@ -1450,6 +1463,7 @@ function ChatInterface({
   }
 
   return (
+    <ComposerAttachContext.Provider value={composerAttach}>
     <ConversationCostContext.Provider value={conversationCostContextValue}>
     <TurnCostContext.Provider value={turnsMap}>
     <PermissionContext.Provider value={permissionContextValue}>
@@ -1763,6 +1777,7 @@ function ChatInterface({
     </PermissionContext.Provider>
     </TurnCostContext.Provider>
     </ConversationCostContext.Provider>
+    </ComposerAttachContext.Provider>
   );
 }
 

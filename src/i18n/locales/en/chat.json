@@ -1343,6 +1343,36 @@
     "cropArea": "Crop area",
     "cropHint": "Use arrow keys to move or resize the crop area"
   },
+  "imageEdit": {
+    "crop": "Crop",
+    "draw": "Draw",
+    "drawTitle": "Draw on the image",
+    "resultTitle": "Edited image",
+    "loading": "Preparing the image…",
+    "loadError": "Couldn't load this image for editing.",
+    "exportError": "Couldn't save the drawing. Try again.",
+    "tooLarge": "The edited image is over {{maxMb}} MB, so it can't be attached. Download it instead.",
+    "penColor": "Pen colour",
+    "penWidth": "Pen width",
+    "undo": "Undo",
+    "clear": "Clear drawing",
+    "cancel": "Cancel",
+    "done": "Done",
+    "attach": "Attach to message",
+    "download": "Download PNG",
+    "color": {
+      "red": "Red",
+      "yellow": "Yellow",
+      "blue": "Blue",
+      "white": "White",
+      "black": "Black"
+    },
+    "width": {
+      "thin": "Thin",
+      "medium": "Medium",
+      "thick": "Thick"
+    }
+  },
   "internalChat": {
     "button": "Team chat",
     "title": "Team chat",

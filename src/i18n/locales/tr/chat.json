@@ -718,6 +718,36 @@
     "cropArea": "Kırpma alanı",
     "cropHint": "Ok tuşlarını kullanarak kırpma alanını taşıyın veya yeniden boyutlandırın"
   },
+  "imageEdit": {
+    "crop": "Kırp",
+    "draw": "Çiz",
+    "drawTitle": "Görselin üzerine çiz",
+    "resultTitle": "Düzenlenmiş görsel",
+    "loading": "Görsel hazırlanıyor…",
+    "loadError": "Bu görsel düzenleme için yüklenemedi.",
+    "exportError": "Çizim kaydedilemedi. Tekrar deneyin.",
+    "tooLarge": "Düzenlenmiş görsel {{maxMb}} MB'tan büyük olduğu için eklenemiyor. Bunun yerine indirin.",
+    "penColor": "Kalem rengi",
+    "penWidth": "Kalem kalınlığı",
+    "undo": "Geri al",
+    "clear": "Çizimi temizle",
+    "cancel": "İptal",
+    "done": "Bitti",
+    "attach": "Mesaja ekle",
+    "download": "PNG indir",
+    "color": {
+      "red": "Kırmızı",
+      "yellow": "Sarı",
+      "blue": "Mavi",
+      "white": "Beyaz",
+      "black": "Siyah"
+    },
+    "width": {
+      "thin": "İnce",
+      "medium": "Orta",
+      "thick": "Kalın"
+    }
+  },
   "inlineCode": {
     "copyLink": "Bağlantıyı kopyala",
     "copyHint": "Kopyala"

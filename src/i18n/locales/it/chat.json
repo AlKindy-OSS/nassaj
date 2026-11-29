@@ -718,6 +718,36 @@
     "cropArea": "Area di ritaglio",
     "cropHint": "Usa i tasti freccia per spostare o ridimensionare l'area di ritaglio"
   },
+  "imageEdit": {
+    "crop": "Ritaglia",
+    "draw": "Disegna",
+    "drawTitle": "Disegna sull'immagine",
+    "resultTitle": "Immagine modificata",
+    "loading": "Preparazione dell'immagine…",
+    "loadError": "Impossibile caricare questa immagine per la modifica.",
+    "exportError": "Impossibile salvare il disegno. Riprova.",
+    "tooLarge": "L'immagine modificata supera {{maxMb}} MB e non può essere allegata. Scaricala invece.",
+    "penColor": "Colore penna",
+    "penWidth": "Spessore penna",
+    "undo": "Annulla ultima",
+    "clear": "Cancella disegno",
+    "cancel": "Annulla",
+    "done": "Fatto",
+    "attach": "Allega al messaggio",
+    "download": "Scarica PNG",
+    "color": {
+      "red": "Rosso",
+      "yellow": "Giallo",
+      "blue": "Blu",
+      "white": "Bianco",
+      "black": "Nero"
+    },
+    "width": {
+      "thin": "Sottile",
+      "medium": "Medio",
+      "thick": "Spesso"
+    }
+  },
   "inlineCode": {
     "copyLink": "Copia link",
     "copyHint": "Copia"

@@ -126,4 +126,30 @@ describe('ChatComposer clear-input button (T-2060)', () => {
     fireEvent.click(button);
     expect(onClearInput).toHaveBeenCalledTimes(1);
   });
+
+  // B-overlap: the tools row is `flex-nowrap overflow-x-auto`, so a shrinkable
+  // flex item collapses under its fixed 32px ring and the clear button is
+  // painted on top of the ring. The ring's slot must keep its full width.
+  // Ring-clip: inside that row the ring is the last item, so on a ~540px
+  // composer (tablet, sidebar open) the row overflows and the ring is scrolled
+  // past the hidden scrollbar. It must live in the non-scrolling trailing group.
+  it('keeps the context ring outside the scrolling tools row, unshrinkable', () => {
+    const { container } = render(
+      <ChatComposer {...props({ hasInput: true, input: 'hello' })} />,
+    );
+    const tools = container.querySelector('[data-slot="prompt-input-tools"]');
+    const ring = container.querySelector('[aria-haspopup="dialog"]');
+    const submit = container.querySelector('button[type="submit"]');
+    expect(tools).not.toBeNull();
+    expect(ring).not.toBeNull();
+    expect(submit).not.toBeNull();
+    expect(tools?.contains(ring)).toBe(false);
+    const group = submit?.parentElement as HTMLElement;
+    let slot = ring as HTMLElement;
+    while (slot.parentElement && slot.parentElement !== group) slot = slot.parentElement;
+    expect(slot.parentElement).toBe(group);
+    const classes = slot.className.split(/\s+/);
+    expect(classes).toContain('shrink-0');
+    expect(classes).not.toContain('min-w-0');
+  });
 });
