@@ -3,9 +3,25 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
-import { PERMISSION_EXECUTION_SCHEMA_SQL, migratePermissionExecution } from '../server/modules/database/permission-execution.migration.ts';
+import { compileModuleClosure } from './lib/compile-module-closure.mjs';
 import { discoverScopedFences, findOrphanCandidates, liftFence, listFences, parseArguments } from './permission-fence.mjs';
+
+// The migration imports its siblings as `./x.js` (NodeNext build convention, ADR-242 S1 added
+// schema-statements.js); plain node cannot map that to x.ts, so load a compiled closure.
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const MIGRATION_ENTRY = 'server/modules/database/permission-execution.migration.ts';
+const compiledRoot = fs.mkdtempSync(path.join(process.env.NASSAJ_TEST_TMP || os.tmpdir(), 'fence-closure-'));
+let PERMISSION_EXECUTION_SCHEMA_SQL;
+let migratePermissionExecution;
+try {
+    compileModuleClosure({ sourceRoot: PROJECT_ROOT, destinationRoot: compiledRoot, entries: [MIGRATION_ENTRY] });
+    ({ PERMISSION_EXECUTION_SCHEMA_SQL, migratePermissionExecution } = await import(
+        pathToFileURL(path.join(compiledRoot, MIGRATION_ENTRY.replace(/\.ts$/u, '.js'))).href));
+} finally {
+    fs.rmSync(compiledRoot, { recursive: true, force: true });
+}
 
 function setup(t) {
     const directory = fs.mkdtempSync(path.join(process.env.NASSAJ_TEST_TMP || os.tmpdir(), 'fence-'));

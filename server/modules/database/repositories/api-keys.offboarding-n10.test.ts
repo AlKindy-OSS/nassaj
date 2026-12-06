@@ -16,6 +16,7 @@ import test, { before } from 'node:test';
 import { getConnection } from '@/modules/database/connection.js';
 import { initializeDatabase } from '@/modules/database/init-db.js';
 import { stopReconcileScheduler } from '@/modules/database/project-reconcile.service.js';
+import { currentApiKeyFence } from '@/modules/database/repositories/api-key-fence.fixture.js';
 import { writeDisabledRecordOn } from '@/modules/database/repositories/sso-oidc-config.js';
 import { API_KEY_SSO_WINDOW_DEFAULT_DAYS, apiKeySsoWindowDb } from '@/modules/database/repositories/api-key-sso-window.js';
 import { apiKeysDb } from '@/modules/database/repositories/api-keys.js';
@@ -43,7 +44,7 @@ function memberLastSignedIn(ageMs: number) {
   const user = userDb.createUser(`n10_member_${++sequence}`, 'hash', 'admin');
   const linkId = userIdentitiesDb.link(user.id, 'https://idp.example', `sub-n10-${sequence}`);
   userIdentitiesDb.markAttested(linkId, user.id, NOW - ageMs);
-  return apiKeysDb.createApiKey(user.id, 'automation').apiKey;
+  return apiKeysDb.createApiKey(user.id, 'automation', currentApiKeyFence(user.id)).apiKey;
 }
 
 const resolves = (apiKey: string) => apiKeysDb.resolveApiKey(apiKey, NOW);

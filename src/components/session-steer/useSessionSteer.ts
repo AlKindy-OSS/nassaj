@@ -66,6 +66,12 @@ export interface UseSessionSteerArgs {
    */
   controlFrames?: ControlFrameMapLike;
   sendMessage: (message: unknown) => { ok: boolean; reason?: string } | void;
+  /**
+   * Re-dials the socket and resolves true once the new one is open. A phone can
+   * keep a dead socket that looks open, so an unanswered steer is resent once
+   * over a fresh socket. Absent: an unanswered steer fails as before.
+   */
+  reconnect?: () => Promise<boolean>;
 }
 
 const STEER_CONTROL_EVENT_TYPES = new Set([
@@ -150,6 +156,51 @@ export function classifySteerLogEntry(
 
 const SEND_TIMEOUT_MS = 15_000;
 
+type PendingSteer = {
+  resolve: (outcome: SteerSendOutcome) => void;
+  timer: ReturnType<typeof setTimeout>;
+  resent: boolean;
+};
+
+/**
+ * Sends one steer and waits for its result. With no result in time it
+ * re-establishes the socket and resends ONCE with the same clientMsgId: the
+ * server records a steer once per clientMsgId (`insertSteer` INSERT OR IGNORE),
+ * so a resend can never inject twice. A second silence fails with `timeout`.
+ */
+function dispatchSteer(
+  request: SessionSteerRequest,
+  pending: Map<string, PendingSteer>,
+  send: UseSessionSteerArgs['sendMessage'],
+  reconnect: UseSessionSteerArgs['reconnect'],
+  resolve: (outcome: SteerSendOutcome) => void,
+): void {
+  const { clientMsgId } = request;
+  const fail = (code: 'timeout' | 'disconnected') => { pending.delete(clientMsgId); resolve({ ok: false, code }); };
+  const attempt = (resent: boolean) => {
+    const timer = setTimeout(() => onSilence(resent), SEND_TIMEOUT_MS);
+    pending.set(clientMsgId, { resolve, timer, resent });
+    const result = send(request);
+    if (result && result.ok === false) { clearTimeout(timer); fail('disconnected'); }
+  };
+  const onSilence = (resent: boolean) => {
+    if (resent || !reconnect) { fail('timeout'); return; }
+    void reconnect().then((ready) => {
+      // A late result (or an unmount) already settled this steer: never resend it.
+      if (!pending.has(clientMsgId)) return;
+      if (ready) attempt(true); else fail('timeout');
+    });
+  };
+  attempt(false);
+}
+
+/** A resend answered `duplicate` means the first send was already recorded. */
+function steerOutcome(result: SessionSteerResult, resent: boolean): SteerSendOutcome {
+  if (result.ok) return { ok: true, deliveryStatus: result.deliveryStatus ?? 'queued' };
+  if (resent && result.code === 'duplicate') return { ok: true, deliveryStatus: 'queued' };
+  return { ok: false, code: result.code ?? 'internal_error', status: result.status };
+}
+
 /**
  * T-1904 e2e (bug 3) — رموز رفضٍ تعني «الميزة أُطفئت أثناء الدور نفسه»، لا
  * فشلاً عابراً (سرعة مثلاً). عند وصول أيٍّ منها من `session-steer-result`
@@ -181,6 +232,7 @@ export function useSessionSteer({
   controlEvents,
   controlFrames,
   sendMessage,
+  reconnect,
 }: UseSessionSteerArgs) {
   const [turnState, setTurnState] = useState<SteerTurnState | null>(null);
   // T-1904 e2e (bug 3): turnId الذي أُطفئ التوجيه له محلياً بعد رفضٍ يدلّ على
@@ -194,7 +246,7 @@ export function useSessionSteer({
   // (WebSocketContext `controlSeqRef`), so a session-status whose `seq` is not
   // above this one was stored before the current turn started.
   const turnStateSeqRef = useRef<number | null>(null);
-  const pendingRef = useRef<Map<string, { resolve: (outcome: SteerSendOutcome) => void; timer: ReturnType<typeof setTimeout> }>>(new Map());
+  const pendingRef = useRef<Map<string, PendingSteer>>(new Map());
 
   // جلسة جديدة/مغادَرة تصفّر حالة الدور — لا معنى لحمل turnId جلسة سابقة، ولا
   // ينبغي إعادة تشغيل أحداث جلسةٍ أخرى من السجلّ المُلحَق (المشترك بين كل
@@ -291,11 +343,7 @@ export function useSessionSteer({
     if (!pending) return;
     clearTimeout(pending.timer);
     pendingRef.current.delete(result.clientMsgId);
-    pending.resolve(
-      result.ok
-        ? { ok: true, deliveryStatus: result.deliveryStatus ?? 'queued' }
-        : { ok: false, code: result.code ?? 'internal_error', status: result.status },
-    );
+    pending.resolve(steerOutcome(result, pending.resent));
   }, [latestMessage, turnState]);
 
   useEffect(() => () => {
@@ -345,21 +393,10 @@ export function useSessionSteer({
       };
 
       return new Promise<SteerSendOutcome>((resolve) => {
-        const timer = setTimeout(() => {
-          pendingRef.current.delete(clientMsgId);
-          resolve({ ok: false, code: 'timeout' });
-        }, SEND_TIMEOUT_MS);
-        pendingRef.current.set(clientMsgId, { resolve, timer });
-
-        const result = sendMessage(request);
-        if (result && result.ok === false) {
-          clearTimeout(timer);
-          pendingRef.current.delete(clientMsgId);
-          resolve({ ok: false, code: 'disconnected' });
-        }
+        dispatchSteer(request, pendingRef.current, sendMessage, reconnect, resolve);
       });
     },
-    [sessionId, turnState, sendMessage],
+    [sessionId, turnState, sendMessage, reconnect],
   );
 
   return { turnState, events, canSteer, isStarter, sendSteer };

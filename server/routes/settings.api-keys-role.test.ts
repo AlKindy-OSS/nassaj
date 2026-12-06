@@ -20,8 +20,15 @@ import { initializeDatabase } from '@/modules/database/init-db.js';
 import { writeDisabledRecordOn } from '@/modules/database/repositories/sso-oidc-config.js';
 import { apiKeysDb } from '@/modules/database/repositories/api-keys.js';
 import { userDb } from '@/modules/database/repositories/users.js';
+import { currentApiKeyFence } from '@/modules/database/repositories/api-key-fence.fixture.js';
+
+import { hashPassword } from '../services/password.service.js';
 
 import settingsRouter from './settings.js';
+
+const PASSWORD = 'keys role password 42';
+/** ADR-240 D6: create and re-enable carry step-up evidence (the current password). */
+const STEP_UP = { method: 'password', password: PASSWORD };
 
 const PATH = '/api/settings/api-keys';
 
@@ -39,14 +46,18 @@ before(async () => {
   process.env.DATABASE_PATH = path.join(dbDir, 'db.sqlite');
   await initializeDatabase();
   writeDisabledRecordOn(getConnection(), 'owner', Date.now());
-  ownerId = userDb.createUser('keys-owner', 'hash', 'owner').id;
-  adminId = userDb.createUser('keys-admin', 'hash', 'admin').id;
+  const passwordHash = await hashPassword(PASSWORD);
+  ownerId = userDb.createUser('keys-owner', passwordHash, 'owner').id;
+  adminId = userDb.createUser('keys-admin', passwordHash, 'admin').id;
   memberId = userDb.createUser('keys-member', 'hash', 'user').id;
 
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
-    (req as { user?: unknown }).user = currentUser;
+    // ADR-240 D3: an authenticated principal carries its login fence fields.
+    const row = getConnection().prepare(`SELECT authorization_generation, password_changed_at
+      FROM users WHERE id = ?`).get(currentUser.id) as Record<string, unknown> | undefined;
+    (req as { user?: unknown }).user = { ...row, ...currentUser };
     next();
   });
   app.use('/api/settings', settingsRouter);
@@ -101,7 +112,7 @@ test('a missing or unknown role is refused (fail closed)', async () => {
 test('owner and admin can create API keys', async () => {
   for (const [id, role] of [[ownerId, 'owner'], [adminId, 'admin']] as const) {
     currentUser = { id, role };
-    const res = await call('POST', '', { keyName: `${role}-key` });
+    const res = await call('POST', '', { keyName: `${role}-key`, stepUp: STEP_UP });
     assert.equal(res.status, 200, role);
     assert.equal(res.body.success, true);
     assert.equal(apiKeysDb.getApiKeys(id).length, 1);
@@ -115,7 +126,7 @@ test('creation still validates the key name for privileged roles', async () => {
 
 test('a member can still list, toggle and revoke only their own keys', async () => {
   // Seed a legacy member key directly (as minted before B-464).
-  const legacy = apiKeysDb.createApiKey(memberId, 'legacy') as { id: number };
+  const legacy = apiKeysDb.createApiKey(memberId, 'legacy', currentApiKeyFence(memberId)) as { id: number };
   currentUser = { id: memberId, role: 'user' };
   const list = await call('GET');
   assert.equal(list.status, 200);
@@ -132,7 +143,7 @@ test('a member can still list, toggle and revoke only their own keys', async () 
 });
 
 test('a member cannot re-enable a key, but owner/admin can', async () => {
-  const legacy = apiKeysDb.createApiKey(memberId, 'legacy-2') as { id: number };
+  const legacy = apiKeysDb.createApiKey(memberId, 'legacy-2', currentApiKeyFence(memberId)) as { id: number };
   currentUser = { id: memberId, role: 'user' };
   assert.equal((await call('PATCH', `/${legacy.id}/toggle`, { isActive: false })).status, 200);
   const enable = await call('PATCH', `/${legacy.id}/toggle`, { isActive: true });
@@ -142,19 +153,19 @@ test('a member cannot re-enable a key, but owner/admin can', async () => {
   currentUser = { id: adminId, role: 'admin' };
   const adminKeyId = (apiKeysDb.getApiKeys(adminId)[0] as { id: number }).id;
   assert.equal((await call('PATCH', `/${adminKeyId}/toggle`, { isActive: false })).status, 200);
-  assert.equal((await call('PATCH', `/${adminKeyId}/toggle`, { isActive: true })).status, 200);
+  assert.equal((await call('PATCH', `/${adminKeyId}/toggle`, { isActive: true, stepUp: STEP_UP })).status, 200);
   apiKeysDb.deleteApiKey(memberId, legacy.id);
 });
 
 test('authentication checks the key owner\'s CURRENT role on every use', () => {
   // A member key minted before B-464 never authenticates.
-  const memberKey = apiKeysDb.createApiKey(memberId, 'pre-fix') as { id: number; apiKey: string };
+  const memberKey = apiKeysDb.createApiKey(memberId, 'pre-fix', currentApiKeyFence(memberId)) as { id: number; apiKey: string };
   assert.deepEqual(apiKeysDb.resolveApiKey(memberKey.apiKey), { ok: false, reason: 'invalid' });
   apiKeysDb.deleteApiKey(memberId, memberKey.id);
 
   // An admin key works until the admin is demoted, then stops at once.
   const demotable = userDb.createUser('keys-demoted', 'hash', 'admin');
-  const adminKey = apiKeysDb.createApiKey(demotable.id, 'admin-key') as { id: number; apiKey: string };
+  const adminKey = apiKeysDb.createApiKey(demotable.id, 'admin-key', currentApiKeyFence(demotable.id)) as { id: number; apiKey: string };
   const before = apiKeysDb.resolveApiKey(adminKey.apiKey);
   assert.equal(before.ok, true);
   const generation = (before as { user: { authorization_generation: number } }).user.authorization_generation;
@@ -168,6 +179,6 @@ test('authentication checks the key owner\'s CURRENT role on every use', () => {
   assert.equal(apiKeysDb.authenticationPrincipalState(adminKey.id, demotable.id, afterGeneration), 'invalid');
 
   // The owner's key keeps working.
-  const ownerKey = apiKeysDb.createApiKey(ownerId, 'owner-key-2') as { apiKey: string };
+  const ownerKey = apiKeysDb.createApiKey(ownerId, 'owner-key-2', currentApiKeyFence(ownerId)) as { apiKey: string };
   assert.equal(apiKeysDb.resolveApiKey(ownerKey.apiKey).ok, true);
 });

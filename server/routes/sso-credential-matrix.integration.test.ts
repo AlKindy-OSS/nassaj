@@ -56,6 +56,7 @@ const { initializeDatabase } = await import('../modules/database/init-db.js');
 const { stopReconcileScheduler } = await import('../modules/database/project-reconcile.service.js');
 const { getConnection } = await import('../modules/database/connection.js');
 const { apiKeysDb, deviceAccountSessionsDb, userDb, userIdentitiesDb } = await import('../modules/database/index.js');
+const { currentApiKeyFence } = await import('../modules/database/repositories/api-key-fence.fixture.js');
 const { writeDisabledRecordOn } = await import('../modules/database/repositories/sso-oidc-config.js');
 const { encryptSsoClientSecret } = await import('../modules/database/sso-secret-envelope.js');
 const { hashPassword } = await import('../services/password.service.js');
@@ -109,8 +110,8 @@ before(async () => {
   member = userDb.createUser('matrix_member@example.test', hash, 'admin') as User;
   ownerPasskey = await enroll(owner);
   memberPasskey = await enroll(member);
-  memberApiKey = String(apiKeysDb.createApiKey(member.id, 'matrix-key').apiKey);
-  ownerApiKey = String(apiKeysDb.createApiKey(owner.id, 'matrix-owner-key').apiKey);
+  memberApiKey = String(apiKeysDb.createApiKey(member.id, 'matrix-key', currentApiKeyFence(member.id)).apiKey);
+  ownerApiKey = String(apiKeysDb.createApiKey(owner.id, 'matrix-owner-key', currentApiKeyFence(owner.id)).apiKey);
 });
 
 const post = (route: string, body: unknown, headers: Record<string, string> = {}) => fetch(`${origin}${route}`, {

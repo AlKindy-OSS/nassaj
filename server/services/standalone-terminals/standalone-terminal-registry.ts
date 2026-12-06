@@ -48,6 +48,7 @@ import * as databaseModule from '@/modules/database/index.js';
 import {
   isProjectMembershipEnforced,
   resolveWorkspaceProjectAdmission,
+  userCanSeeAllProjects,
 } from '@/modules/database/repositories/project-access.js';
 import { prioritizeUserNpmGlobalBin } from '@/modules/websocket/services/shell-websocket.service.js';
 import { resolveCagedLaunch } from '@/services/isolation/provider-cage-wiring.js';
@@ -238,6 +239,25 @@ function findOwned(
     return null;
   }
   return entry;
+}
+
+/**
+ * ADR-233 (T-2123): under 'members' a terminal is usable only while its owner
+ * still passes the cwd launch gate; owner/admin always pass. Fail closed.
+ */
+function ownerStillAdmitted(entry: StandaloneTerminalEntry): boolean {
+  if (!isProjectMembershipEnforced()) return true;
+  try {
+    return userCanSeeAllProjects(entry.userId) || isCwdWritableByUser(entry.cwd, entry.userId);
+  } catch {
+    return false;
+  }
+}
+
+/** findOwned plus the ADR-233 access re-check, for attach/write/resize. */
+function findOwnedAndAdmitted(userId: string | number, terminalId: string): StandaloneTerminalEntry | null {
+  const entry = findOwned(userId, terminalId);
+  return entry && ownerStillAdmitted(entry) ? entry : null;
 }
 
 function entriesForUser(userId: string | number): StandaloneTerminalEntry[] {
@@ -613,20 +633,29 @@ export function deleteStandaloneTerminal(userId: string | number, terminalId: st
   if (!entry) {
     return false;
   }
+  endTerminalEntry(entry, 1001, 'Terminal deleted');
+  return true;
+}
+
+/**
+ * Ends one terminal: kills a live PTY and releases its writer lease, revokes a
+ * managed Claude terminal, closes the attached socket with `code`/`reason` and
+ * drops the record (buffer included). Shared by every removal path (B-1827b).
+ */
+function endTerminalEntry(entry: StandaloneTerminalEntry, code: number, reason: string): void {
   if (entry.pty) {
     try {
       entry.pty.kill();
     } catch {
-      // already dead — deletion proceeds regardless
+      // already dead — removal proceeds regardless
     }
     entry.pty = null;
     entry.writerLease.release();
   }
   revokeManagedClaudeTerminal(entry.managedClaudeSelector);
-  closeSocket(entry.ws, 1001, 'Terminal deleted');
+  closeSocket(entry.ws, code, reason);
   entry.ws = null;
   terminals.delete(entry.id);
-  return true;
 }
 
 /**
@@ -638,19 +667,7 @@ export function deleteStandaloneTerminal(userId: string | number, terminalId: st
 export function terminateStandaloneTerminalsForUser(userId: string | number): number {
   let removed = 0;
   for (const entry of entriesForUser(userId)) {
-    if (entry.pty) {
-      try {
-        entry.pty.kill();
-      } catch {
-        // already dead — removal proceeds regardless
-      }
-      entry.pty = null;
-      entry.writerLease.release();
-    }
-    revokeManagedClaudeTerminal(entry.managedClaudeSelector);
-    closeSocket(entry.ws, 4401, 'identity_revoked');
-    entry.ws = null;
-    terminals.delete(entry.id);
+    endTerminalEntry(entry, 4401, 'identity_revoked');
     removed += 1;
   }
   return removed;
@@ -698,6 +715,33 @@ export function terminateAllStandaloneTerminalsForUpdate(): number {
   return closed;
 }
 
+/** ADR-233: close code/reason of a terminal whose owner lost its project. */
+export const ACCESS_REVOKED_TERMINAL_CLOSE_CODE = 4404;
+export const ACCESS_REVOKED_TERMINAL_CLOSE_REASON = 'Project access revoked';
+
+/**
+ * ADR-233 (T-2123): ends every terminal `shouldEnd` answers true for (kills the
+ * PTY, closes the socket 4404, drops the record). A throwing predicate ends
+ * the terminal (fail closed). Returns the owners and cwds of the ended ones.
+ */
+export function terminateStandaloneTerminalsWhere(
+  shouldEnd: (terminal: { userId: number; cwd: string }) => boolean,
+): Array<{ userId: number; cwd: string }> {
+  const ended: Array<{ userId: number; cwd: string }> = [];
+  for (const entry of [...terminals.values()]) {
+    let end: boolean;
+    try {
+      end = shouldEnd({ userId: entry.userId, cwd: entry.cwd });
+    } catch {
+      end = true;
+    }
+    if (!end) continue;
+    endTerminalEntry(entry, ACCESS_REVOKED_TERMINAL_CLOSE_CODE, ACCESS_REVOKED_TERMINAL_CLOSE_REASON);
+    ended.push({ userId: entry.userId, cwd: entry.cwd });
+  }
+  return ended;
+}
+
 // ── WS-facing API (injected into terminal-websocket.service.ts) ─────────────
 
 /**
@@ -713,7 +757,7 @@ export function attachStandaloneTerminalSocket(
   terminalId: string,
   ws: WebSocket
 ): StandaloneTerminalAttachResult | null {
-  const entry = findOwned(userId, terminalId);
+  const entry = findOwnedAndAdmitted(userId, terminalId);
   if (!entry) {
     return null;
   }
@@ -737,7 +781,7 @@ export function writeStandaloneTerminalInput(
   terminalId: string,
   data: string
 ): StandaloneTerminalInputResult {
-  const entry = findOwned(userId, terminalId);
+  const entry = findOwnedAndAdmitted(userId, terminalId);
   if (!entry) {
     return { outcome: 'gone' };
   }
@@ -756,7 +800,7 @@ export function resizeStandaloneTerminal(
   cols: unknown,
   rows: unknown
 ): void {
-  const entry = findOwned(userId, terminalId);
+  const entry = findOwnedAndAdmitted(userId, terminalId);
   if (!entry || !entry.pty || entry.status !== 'running') {
     return;
   }
@@ -781,6 +825,24 @@ export function detachStandaloneTerminalSocket(
 }
 
 // ── Test seam ────────────────────────────────────────────────────────────────
+
+/** TEST-ONLY: registers a terminal without spawning a PTY. Returns its id. */
+export function __registerStandaloneTerminalForTests(input: {
+  userId: number;
+  cwd: string;
+  pty: Pick<IPty, 'kill' | 'write' | 'resize'>;
+  writerLease: { release(): void };
+}): string {
+  const nowIso = new Date().toISOString();
+  const id = `term_${randomUUID()}`;
+  terminals.set(id, {
+    id, userId: input.userId, title: 'test', cwd: input.cwd, initialCommand: null,
+    pty: input.pty as IPty, status: 'running', exitCode: null, signal: null, ws: null,
+    buffer: [], bufferBytes: 0, truncated: false, createdAt: nowIso, lastActivityAt: nowIso,
+    seq: nextSeq++, writerLease: input.writerLease,
+  });
+  return id;
+}
 
 /** Kills and clears every terminal. TEST-ONLY (suite isolation). */
 export function resetStandaloneTerminalsForTest(): void {

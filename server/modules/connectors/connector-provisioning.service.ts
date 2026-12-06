@@ -7,6 +7,8 @@ import type { Database } from 'better-sqlite3';
 import { PROVIDER_AUTH_SPECS } from '../../../shared/connector-auth-registry.js';
 
 import type { ConnectorInstallationOriginResolver } from './connector-installation-origin-resolver.js';
+// eslint-disable-next-line boundaries/dependencies -- ADR-242 C-1: builtins-only schema-group registry.
+import { isSchemaGroupAvailable } from '../database/schema-catchup-registry.js';
 
 export const CONNECTOR_PROVISIONING_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS connector_provisioning_attempts (
@@ -116,7 +118,11 @@ export class ConnectorProvisioningService {
   }
 
   /** Returns an attempt without exposing its nonce, request key, or any credential material. */
-  read(provisioningId: string): ConnectorProvisioningAttempt|null { return this.#find(provisioningId); }
+  read(provisioningId: string): ConnectorProvisioningAttempt|null {
+    // ADR-242 group 11: without the tables no attempt can exist (404, never a SQLite 500).
+    if (!isSchemaGroupAvailable('connector_provisioning')) return null;
+    return this.#find(provisioningId);
+  }
 
   async #drive(initial: ConnectorProvisioningAttempt): Promise<ConnectorProvisioningAttempt> {
     if (['ready', 'manual_recovery', 'cancelled'].includes(initial.state)) return initial;
@@ -244,6 +250,8 @@ export class ConnectorProvisioningService {
     WHERE installation_id=? AND provider_id=? AND provisioning_id=? AND owner_token_hash=?`).run(this.installationId, attempt.providerId, attempt.provisioningId, token); }); }
   #find(id: string): ConnectorProvisioningAttempt|null { const row = this.database.prepare(`SELECT provisioning_id AS provisioningId,installation_id AS installationId,provider_id AS providerId,nonce_hash AS nonceHash,state,origin,origin_revision AS originRevision,trust_generation AS trustGeneration,trust_digest AS trustDigest,evidence_json AS evidenceJson,external_receipt_digest AS externalReceiptDigest,reason_code AS reasonCode,created_at_ms AS createdAtMs,updated_at_ms AS updatedAtMs FROM connector_provisioning_attempts WHERE provisioning_id=? AND installation_id=?`).get(id, this.installationId) as AttemptRow|undefined; return row ? normalize(row) : null; }
   #findByRequest(requestKeyHash: string): ConnectorProvisioningAttempt|null { const row = this.database.prepare(`SELECT provisioning_id AS provisioningId,installation_id AS installationId,provider_id AS providerId,nonce_hash AS nonceHash,state,origin,origin_revision AS originRevision,trust_generation AS trustGeneration,trust_digest AS trustDigest,evidence_json AS evidenceJson,external_receipt_digest AS externalReceiptDigest,reason_code AS reasonCode,created_at_ms AS createdAtMs,updated_at_ms AS updatedAtMs FROM connector_provisioning_attempts WHERE installation_id=? AND request_key_hash=?`).get(this.installationId, requestKeyHash) as AttemptRow|undefined; return row ? normalize(row) : null; }
-  #eligible(): boolean { return this.database.prepare(`SELECT 1 FROM connector_provisioning_installation_eligibility
+  // ADR-242 group 11: a failed schema group answers "not eligible", as an admitted node always is.
+  #eligible(): boolean { if (!isSchemaGroupAvailable('connector_provisioning')) return false;
+    return this.database.prepare(`SELECT 1 FROM connector_provisioning_installation_eligibility
     WHERE installation_id=? AND eligible=1`).get(this.installationId) !== undefined; }
 }

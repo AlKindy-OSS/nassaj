@@ -116,8 +116,12 @@ export function isHighEntropySecret(run) {
 }
 
 const NAME = '[A-Za-z_][A-Za-z0-9_.-]{0,63}';
-/** Horizontal blanks around `=`/`:`: tab, space, NBSP, Unicode spaces, zero-width space and BOM. */
-const BLANK = '[ \\t\\u00a0\\u1680\\u2000-\\u200b\\u202f\\u205f\\u3000\\ufeff]';
+/**
+ * Horizontal blanks around `=`/`:`: tab, space, NBSP, Unicode spaces, zero-width space and BOM.
+ * Exported as a regex source so the display stream hold (B-1659) sees the same openers.
+ */
+export const ASSIGNMENT_BLANK = '[ \\t\\u00a0\\u1680\\u2000-\\u200b\\u202f\\u205f\\u3000\\ufeff]';
+const BLANK = ASSIGNMENT_BLANK;
 
 /** `NAME=` / `NAME:` heads; the value is parsed only after the name qualifies. */
 const ASSIGNMENT_HEAD = new RegExp(`(?<![A-Za-z0-9_.$-])(${NAME})${BLANK}{0,8}(=|:)${BLANK}{0,8}`, 'g');

@@ -16,6 +16,7 @@ import {
   reconcileExpiredPermissionExecutions,
   settlePermissionEffect,
 } from './repositories/permission-execution.js';
+import { catchUpPermissionDevice, runCatchupGroup } from './admitted-schema-catchup.js';
 
 // Independent contract oracle, transcribed from reviewed candidate 10caa51f / B952 ADR.
 // Do not import migration SQL or change the immutable predecessor fixture.
@@ -233,12 +234,12 @@ test('B-1536 evidence: real admission on a forward/v1-only node fails; the ordin
   } finally { db.close(); }
 });
 
-test('B-1536 release gate: real admission succeeds on a forward/v1-only node', {
-  todo: 'B-1536: admitted boot must add the device_* decision columns (signed forward step)',
-}, () => {
+test('B-1536 release gate: real admission succeeds on a forward/v1-only node after the admitted catch-up', () => {
   const db = baseline();
   try {
     migrate(db);
+    // ADR-242 group 2: the admitted boot adds the device_* decision columns.
+    assert.equal(runCatchupGroup(db, 'permission_device', catchUpPermissionDevice), true);
     realAdmission(db, 'forward-only');
   } finally { db.close(); }
 });

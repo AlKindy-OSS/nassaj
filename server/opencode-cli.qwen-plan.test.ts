@@ -278,7 +278,7 @@ test('non-qwen runs never carry the key variable, even when it is inherited', as
   // resolveProviderEnv is mocked here; the real host-secret deny list is
   // asserted in opencode-qwen-plan.test.ts. The launcher adds nothing itself:
   // ADR-226: no provider block; the only inline config is nassaj's (parity plugin, lsp/formatter off).
-  assert.deepEqual(Object.keys(JSON.parse(spawned[0].env.OPENCODE_CONFIG_CONTENT ?? '{}')).sort(), ['formatter', 'lsp', 'plugin']);
+  assert.deepEqual(Object.keys(JSON.parse(spawned[0].env.OPENCODE_CONFIG_CONTENT ?? '{}')).sort(), ['agent', 'formatter', 'lsp', 'plugin']);
   assert.equal(audits.length, 0);
   await finish(run);
 });

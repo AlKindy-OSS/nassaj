@@ -7,7 +7,7 @@ import type { Database } from 'better-sqlite3';
  * new names and this index makes the database refuse it as well.
  */
 export const USERS_USERNAME_LOWER_UNIQUE_INDEX_SQL =
-  'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(lower(username));';
+  'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(lower(username))';
 
 const CASE_DUPLICATE_GROUP_COUNT_SQL = `SELECT COUNT(*) AS n FROM (SELECT lower(username) FROM users
   GROUP BY lower(username) HAVING COUNT(*) > 1)`;

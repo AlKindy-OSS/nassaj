@@ -9,9 +9,12 @@
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
 
+import { buildSessionDeletePreview } from '@/modules/providers/index.js';
+
 import {
   DAY_MS, SANDBOX_HOME, advanceClock, claudeRows, startRealStack, type RealStack, type StackUser,
 } from '../../tests/helpers/session-share-real-stack.js';
+// ADR-241 D10: the typed phrase the delete dialog shows.
 
 let stack: RealStack;
 let admin: StackUser;
@@ -423,10 +426,12 @@ test('real lifecycle hooks: archive and delete through the sessions service revo
   assert.equal(rowOf(archived.share.id!).revoke_reason, 'session_archived');
 
   const deleted = await freshShare();
-  await stack.sessionsService.deleteOrArchiveSessionById(deleted.sessionId, member.id, { force: true });
+  await stack.sessionsService.deleteOrArchiveSessionById(deleted.sessionId, member.id, {
+    force: true, confirmation: { kind: 'phrase', value: buildSessionDeletePreview(stack.database.sessionsDb.getSessionById(deleted.sessionId)!).confirmPhrase },
+  });
   assert.equal((await stack.read(deleted.share.id!, deleted.share.token!)).status, 404);
-  assert.equal(rowOf(deleted.share.id!).revoke_reason, 'session_deleted');
-  assert.equal(rowOf(deleted.share.id!).snapshot, null);
+  // ADR-241 D6 (B-1880): session_shares is transactional_delete, so the revoked row goes with the session.
+  assert.equal(rowOf(deleted.share.id!), undefined, 'the share row and its snapshot are gone');
 
   const victim = stack.createUser('victim', 'user');
   const owned = stack.seedSession(victim, hello());
@@ -738,7 +743,9 @@ test('live link: meta, sanitized public messages only, appends arrive by cursor,
   const second = await stack.createLive(member, deleted.sessionId);
   assert.equal((await stack.view(second.id!, second.token!, 'messages')).status, 200);
   assert.ok(liveProjection.inspect(deleted.sessionId));
-  await stack.sessionsService.deleteOrArchiveSessionById(deleted.sessionId, member.id, { force: true });
+  await stack.sessionsService.deleteOrArchiveSessionById(deleted.sessionId, member.id, {
+    force: true, confirmation: { kind: 'phrase', value: buildSessionDeletePreview(stack.database.sessionsDb.getSessionById(deleted.sessionId)!).confirmPhrase },
+  });
   assert.equal(liveProjection.inspect(deleted.sessionId), undefined, 'session delete drops the projection');
   assert.equal((await stack.view(second.id!, second.token!, 'meta')).status, 404);
 });

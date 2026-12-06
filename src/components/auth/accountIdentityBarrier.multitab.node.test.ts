@@ -20,8 +20,13 @@ function tabs(useBroadcast: boolean, count = 2, initialBarrier?: string) {
   const channels: BroadcastChannel[] = [];
   const stored = new Map<string, string>();
   if (initialBarrier !== undefined) stored.set('nassaj_identity_barrier_v1', initialBarrier);
+  // The module unrefs its channel so a Node process never stays alive for it.
+  // Browsers have no unref: a tab's channel lives until the tab closes. On Node 22
+  // an unref'd channel lets the loop drain while a test awaits a cross-tab message,
+  // so the fixture keeps channels ref'd and close() releases them.
   class TrackedChannel extends BroadcastChannel {
     constructor(name: string) { super(name); channels.push(this); }
+    unref(): this { return this; }
   }
   const barriers = windows.map((dom, index) => {
     const exports = {};

@@ -60,6 +60,8 @@ export function useCloseTerminals(jobId: string | null, current: OpenTerminals |
   const [error, setError] = useState<CloseTerminalsError | null>(null);
   const [closedCount, setClosedCount] = useState(0);
   const [remainingCount, setRemainingCount] = useState(0);
+  // B-1843: false when the close succeeded but the server's activator is not running.
+  const [activationStarted, setActivationStarted] = useState(true);
   // The snapshot the successful close was confirmed against; once the poll
   // shows any other set, the button comes back (the last result stays shown).
   const doneSnapshot = useRef<string | null>(null);
@@ -82,6 +84,7 @@ export function useCloseTerminals(jobId: string | null, current: OpenTerminals |
   const open = useCallback(() => {
     setClosedCount(0);
     setRemainingCount(0);
+    setActivationStarted(true);
     setConfirmSet(current);
     setChanged(false);
     setError(null);
@@ -112,6 +115,7 @@ export function useCloseTerminals(jobId: string | null, current: OpenTerminals |
       doneSnapshot.current = confirmSet.snapshot;
       setClosedCount(result.closed);
       setRemainingCount(result.remaining);
+      setActivationStarted(result.activation === 'triggered');
       setPhase('done');
       return;
     }
@@ -134,5 +138,7 @@ export function useCloseTerminals(jobId: string | null, current: OpenTerminals |
     setPhase('idle');
   }, [confirmSet, jobId]);
 
-  return { phase, confirmSet, changed, error, closedCount, remainingCount, open, cancel, confirm };
+  return {
+    phase, confirmSet, changed, error, closedCount, remainingCount, activationStarted, open, cancel, confirm,
+  };
 }

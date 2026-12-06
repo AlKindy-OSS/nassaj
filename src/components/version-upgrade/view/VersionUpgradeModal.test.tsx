@@ -262,6 +262,31 @@ describe('VersionUpgradeModal async updater', () => {
     await waitFor(() => expect(localStorage.getItem(UPDATE_ATTEMPT_STORAGE_KEY)).toBeNull());
   });
 
+  it('B-1843: a refused update writer verdict names the cause in plain words', async () => {
+    routeFetch({ post: () => response(409, { success: false, code: 'update_writers_disabled', reason: 'not_main_worktree' }) });
+    renderModal();
+    await screen.findByText(/Readiness check passed/);
+    fireEvent.click(screen.getByRole('button', { name: 'Update Now' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Agree to update/ }));
+    expect(await screen.findByText(/cannot run updates from this copy of the server/)).not.toBeNull();
+    expect(screen.queryByText(/update_writers_disabled/)).toBeNull();
+  });
+
+  it('B-1843: a writer refusal for another reason does not send the owner to the main install', async () => {
+    for (const reason of ['gate_unavailable', 'git_dir_unavailable', undefined, 'unknown_new_code']) {
+      localStorage.clear();
+      authenticatedFetch.mockReset();
+      routeFetch({ post: () => response(409, { success: false, code: 'update_writers_disabled', reason }) });
+      renderModal();
+      await screen.findByText(/Readiness check passed/);
+      fireEvent.click(screen.getByRole('button', { name: 'Update Now' }));
+      fireEvent.click(await screen.findByRole('button', { name: /Agree to update/ }));
+      expect(await screen.findByText(/could not verify its repository when it started/), String(reason)).not.toBeNull();
+      expect(screen.queryByText(/main installation/)).toBeNull();
+      cleanup();
+    }
+  });
+
   it('creates a UUID idempotency key and never calls the legacy endpoint', async () => {
     routeFetch({
       post: () => response(202, {
@@ -542,7 +567,7 @@ describe('VersionUpgradeModal async updater', () => {
     expect(localStorage.getItem(UPDATE_ATTEMPT_STORAGE_KEY)).not.toBeNull();
   });
 
-  it('shows stepper and determinate progress bar for restart_queued (git-checkout-v2 → 63%)', async () => {
+  it('shows stepper and determinate progress bar for restart_queued (git-checkout-v2 → 56%: 5 of 9 stages done)', async () => {
     localStorage.setItem(UPDATE_ATTEMPT_STORAGE_KEY, JSON.stringify({
       idempotencyKey: '8f844646-ff69-4db1-9fbc-bccb7688cccb',
       jobId: 'job-4',
@@ -555,15 +580,15 @@ describe('VersionUpgradeModal async updater', () => {
     }));
     renderModal();
     await screen.findByText('Awaiting your safe restart');
-    // Determinate progress bar must be present with valuenow=63 and an accessible label
+    // Determinate progress bar must be present with valuenow=56 and an accessible label
     const progressbar = screen.getByRole('progressbar');
     expect(progressbar).not.toBeNull();
-    expect(progressbar.getAttribute('aria-valuenow')).toBe('63');
+    expect(progressbar.getAttribute('aria-valuenow')).toBe('56');
     expect(progressbar.getAttribute('aria-valuemin')).toBe('0');
     expect(progressbar.getAttribute('aria-valuemax')).toBe('100');
     expect(progressbar.getAttribute('aria-label')).toBeTruthy();
     // Percentage text is visible in the UI
-    expect(screen.getAllByText('63%').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('56%').length).toBeGreaterThan(0);
     // Owner action required status is shown
     expect(screen.getByRole('status')).toBeDefined();
     // No spinning Loader2 for restart_queued (Clock is used instead)
@@ -646,9 +671,9 @@ describe('VersionUpgradeModal async updater', () => {
     await screen.findByText('Building candidate');
     // Phase description for current phase is shown
     expect(screen.getByText(/Fetching the release, checking tree/)).not.toBeNull();
-    // Progress bar has aria-valuenow=38 (index 3 of 8 in git-checkout-v2)
+    // Progress bar has aria-valuenow=33 (3 of 9 stages done in git-checkout-v2)
     const progressbar = screen.getByRole('progressbar');
-    expect(progressbar.getAttribute('aria-valuenow')).toBe('38');
+    expect(progressbar.getAttribute('aria-valuenow')).toBe('33');
   });
 
   it('shows error panel with error code title and hint for failed state (flat shape)', async () => {
@@ -1007,7 +1032,7 @@ describe('VersionUpgradeModal close terminals and update (B-1448 slice 2)', () =
     renderModal();
     fireEvent.click(await screen.findByRole('button', { name: BUTTON }));
     fireEvent.click(within(screen.getByRole('group')).getByRole('button', { name: BUTTON }));
-    expect(await screen.findByText('Closed 2 terminals. The update is starting.')).not.toBeNull();
+    expect(await screen.findByText(/^Closed 2 terminals\. The safe restart starts as soon as/)).not.toBeNull();
     expect(closeCalls()).toHaveLength(1);
     expect(closeCalls()[0][1].method).toBe('POST');
     expect(sentSnapshot(0)).toBe(SNAP_A);
@@ -1091,7 +1116,25 @@ describe('VersionUpgradeModal close terminals and update (B-1448 slice 2)', () =
     fireEvent.click(await screen.findByRole('button', { name: BUTTON }));
     fireEvent.click(within(screen.getByRole('group')).getByRole('button', { name: BUTTON }));
     expect(await screen.findByText(/Closed 2 terminals, but 1 are still open\. The update keeps waiting/)).not.toBeNull();
+    expect(screen.queryByText(/The safe restart starts/)).toBeNull();
+  });
+
+  it('B-1843: a close whose activator is not running says the update did not start', async () => {
+    routeClose(() => response(200, { jobId: 'term-1', status: 'closed', closed: 2, remaining: 0, activation: 'not_running' }));
+    renderModal();
+    fireEvent.click(await screen.findByRole('button', { name: BUTTON }));
+    fireEvent.click(within(screen.getByRole('group')).getByRole('button', { name: BUTTON }));
+    expect(await screen.findByText(/Closed 2 terminals, but the automatic restart is not running/)).not.toBeNull();
     expect(screen.queryByText(/The update is starting/)).toBeNull();
+  });
+
+  it('B-1843: a stopped activator wins over still-open terminals (never "keeps waiting")', async () => {
+    routeClose(() => response(200, { jobId: 'term-1', status: 'closed', closed: 2, remaining: 1, activation: 'not_running' }));
+    renderModal();
+    fireEvent.click(await screen.findByRole('button', { name: BUTTON }));
+    fireEvent.click(within(screen.getByRole('group')).getByRole('button', { name: BUTTON }));
+    expect(await screen.findByText(/the automatic restart is not running/)).not.toBeNull();
+    expect(screen.queryByText(/keeps waiting/)).toBeNull();
   });
 
   it('T4a: the Arabic partial-close text names both counts', async () => {
@@ -1162,6 +1205,8 @@ describe('VersionUpgradeModal close terminals and update (B-1448 slice 2)', () =
       for (const form of ['zero', 'one', 'two', 'few', 'many', 'other']) expect(ar[`${key}_${form}`], `ar ${key}_${form}`).toBeTruthy();
       for (const form of ['one', 'other']) expect(en[`${key}_${form}`], `en ${key}_${form}`).toBeTruthy();
     }
+    expect(lookup(en, 'doneNotRunning'), 'en doneNotRunning').toBeTruthy();
+    expect(lookup(ar, 'doneNotRunning'), 'ar doneNotRunning').toBeTruthy();
     const errorKeys = ['notOverridable', 'jobNotFound', 'snapshotInvalid', 'forbidden', 'ownerIdentity', 'rateLimited', 'network', 'unknown',
       ...['sessions_active', 'scheduled_wait', 'not_waiting_terminals', 'activator_failed', 'local_main']
         .map((reason) => `notOverridableReasons.${reason}`)];
@@ -1227,6 +1272,8 @@ describe('i18n coverage — all mapped error codes have ar+en keys', () => {
     'detached_head', 'wrong_branch', 'remote_unavailable', 'ambiguous_remote', 'unsafe_remote',
     'platform_update_unsupported', 'tmpfs_candidate_root', 'tmpfs_build_tmpdir',
     'tmpfs_database_root', 'insufficient_disk', 'insufficient_disk_detail', 'storage_probe_failed',
+    // B-1843: POST /api/system/update/jobs refuses where the update writers are off.
+    'update_writers_disabled', 'update_writers_disabled_not_main_worktree',
   ];
 
   for (const code of BLOCKED_REASON_CODES) {
@@ -1487,4 +1534,155 @@ describe('VersionUpgradeModal tidy bottom area (T-2022)', () => {
     expect(document.body.textContent).not.toContain('عالق');
   });
 
+});
+
+/**
+ * B-1448 coherence (owner 2026-11-24): "at any moment I look at this screen I
+ * don't want contradictory messages". Every pair of lines that can be shown
+ * together in the restart_queued stepper must agree with each other.
+ */
+describe('VersionUpgradeModal never shows contradictory lines (B-1448)', () => {
+  const SNAP_A = 'a'.repeat(32);
+  const SNAP_B = 'b'.repeat(32);
+  const SNAP_C = 'c'.repeat(32);
+  const CLOSE_URL = '/api/system/update/jobs/term-1/close-terminals';
+  const terminals = (count: number, snapshot: string) => ({
+    count, attached: count, detached: 0, usernames: ['Nawras'], detachedClosesAt: null, snapshot,
+  });
+  const queuedJob = (autoActivation: Record<string, unknown> | null, extra: Record<string, unknown> = {}) => ({
+    state: 'restart_queued', targetVersion: '1.45.0.0', strategy: 'git-checkout-v2', autoActivate: true,
+    activationTargetDigest: 'd'.repeat(64), retryAfterMs: 500, autoActivation, ...extra,
+  });
+  const waitingTerminals = (count: number, snapshot: string) => queuedJob({
+    state: 'waiting_terminals', code: 'open_terminals', liveSessions: 0, openTerminals: terminals(count, snapshot),
+  });
+
+  /** The status poll serves `status.current`; every close POST answers `close`. */
+  function serve(status: { current: Record<string, unknown> }, close: () => Response = () => response(500, {})) {
+    authenticatedFetch.mockImplementation(async (url: string) => {
+      if (url === '/api/system/update/jobs/active') return response(200, { job: null });
+      if (url === PREFLIGHT_URL) return CLEAR_PREFLIGHT();
+      if (url === CLOSE_URL) return close();
+      return response(200, status.current);
+    });
+  }
+
+  async function closeOne(label: RegExp) {
+    fireEvent.click(await screen.findByRole('button', { name: label }));
+    fireEvent.click(within(screen.getByRole('group')).getByRole('button', { name: label }));
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+    authenticatedFetch.mockReset();
+    authRole = 'owner';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(200, {
+      systemUpdate: { updaterProtocol: 'async-v2', updaterStrategy: 'atomic-release', updateReady: true },
+    })));
+    localStorage.setItem(UPDATE_ATTEMPT_STORAGE_KEY, JSON.stringify({
+      idempotencyKey: '9a844646-ff69-4db1-9fbc-bccb7688cccb', jobId: 'term-1',
+      statusUrl: '/api/system/update/jobs/term-1', targetVersion: '1.45.0.0', createdAt: Date.now(),
+    }));
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    activeLocale = 'en';
+    authRole = 'owner';
+  });
+
+  it('the owner\'s screen: after the close, a poll still carrying the closed set never shows "waiting" beside "closed" (ar)', async () => {
+    activeLocale = 'ar';
+    // The activator's cached reading keeps the closed set until its next tick settles.
+    serve({ current: waitingTerminals(1, SNAP_A) },
+      () => response(200, { jobId: 'term-1', status: 'closed', closed: 1, remaining: 0, activation: 'triggered' }));
+    renderModal();
+    await screen.findByText(/بانتظار إغلاق 1 طرفية مفتوحة لدى Nawras/);
+    await closeOne(/أغلق 1 طرفية وحدّث/);
+    expect(await screen.findByText(/أُغلقت 1 طرفية/)).not.toBeNull();
+    // Let a few polls land with the same (now stale) set.
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    expect(screen.queryByText(/بانتظار إغلاق/)).toBeNull();
+    // The step says "activates when the node is idle"; the result must not say "starting now".
+    expect(document.body.textContent).not.toContain('يبدأ التحديث الآن');
+  }, 10_000);
+
+  it('the close result never claims the update is starting while the step still waits for an idle node (en)', async () => {
+    serve({ current: waitingTerminals(2, SNAP_A) },
+      () => response(200, { jobId: 'term-1', status: 'closed', closed: 2, remaining: 0, activation: 'triggered' }));
+    renderModal();
+    await closeOne(/Close 2 terminals and update/);
+    const line = await screen.findByText(/^Closed 2 terminals\./);
+    expect(line.textContent).toMatch(/safe restart starts as soon as the server confirms the node is idle/);
+    expect(screen.queryByText(/The update is starting/)).toBeNull();
+    expect(screen.queryByText(/Waiting for 2 open terminal/)).toBeNull();
+  });
+
+  it('a new set after the close drops the old result and shows only the server\'s new wait', async () => {
+    const status = { current: waitingTerminals(2, SNAP_A) };
+    serve(status, () => response(200, { jobId: 'term-1', status: 'closed', closed: 2, remaining: 0, activation: 'triggered' }));
+    renderModal();
+    await closeOne(/Close 2 terminals and update/);
+    await screen.findByText(/^Closed 2 terminals\./);
+    status.current = waitingTerminals(3, SNAP_B);
+    expect(await screen.findByText(/Waiting for 3 open terminal/, undefined, { timeout: 3000 })).not.toBeNull();
+    expect(screen.queryByText(/^Closed 2 terminals/)).toBeNull();
+    expect(screen.getByRole('button', { name: /Close 3 terminals and update/ })).not.toBeNull();
+  });
+
+  it('a partial close keeps only lines that agree on how many terminals are still open', async () => {
+    const status = { current: waitingTerminals(3, SNAP_A) };
+    serve(status, () => response(200, { jobId: 'term-1', status: 'closed', closed: 2, remaining: 1, activation: 'triggered' }));
+    renderModal();
+    await closeOne(/Close 3 terminals and update/);
+    expect(await screen.findByText(/Closed 2 terminals, but 1 are still open/)).not.toBeNull();
+    // The poll still shows the pre-close set of 3: its banner is stale.
+    expect(screen.queryByText(/Waiting for 3 open terminal/)).toBeNull();
+    // The poll catches up with the one left: both lines say 1.
+    status.current = waitingTerminals(1, SNAP_C);
+    expect(await screen.findByText(/Waiting for 1 open terminal/, undefined, { timeout: 3000 })).not.toBeNull();
+    expect(screen.getByText(/Closed 2 terminals, but 1 are still open/)).not.toBeNull();
+    // A different count than the close reported: the old partial result goes.
+    status.current = waitingTerminals(2, SNAP_B);
+    expect(await screen.findByText(/Waiting for 2 open terminal/, undefined, { timeout: 3000 })).not.toBeNull();
+    expect(screen.queryByText(/but 1 are still open/)).toBeNull();
+  });
+
+  it('the automatic step names every hold a banner under it can report (sessions, terminals, scheduled messages)', async () => {
+    serve({ current: waitingTerminals(1, SNAP_A) });
+    renderModal();
+    await screen.findByText(/Waiting for 1 open terminal/);
+    const step = screen.getByText('Activating when the node is idle').closest('li') as HTMLElement;
+    expect(step.textContent).toMatch(/session/);
+    expect(step.textContent).toMatch(/terminal/);
+    expect(step.textContent).toMatch(/scheduled message/);
+  });
+
+  it.each([
+    ['expired', { state: 'expired', code: 'auto_activate_deadline', liveSessions: null }],
+    ['a terminal refusal', { state: 'refused', code: 'gate_failed', liveSessions: null, terminal: true }],
+  ])('%s: the step no longer claims it activates automatically', async (_label, autoActivation) => {
+    serve({ current: queuedJob(autoActivation) });
+    renderModal();
+    await screen.findByText(/onfirm activation again in this dialog/);
+    expect(screen.queryByText('Activating when the node is idle')).toBeNull();
+    expect(screen.queryByText(/runs automatically/)).toBeNull();
+    expect(screen.getByText('Awaiting your safe restart')).not.toBeNull();
+  });
+
+  it('a manual activation step never sends the owner to the command board while the box says "in this dialog"', async () => {
+    serve({ current: queuedJob(null, { autoActivate: false }) });
+    renderModal();
+    await screen.findByText(/Confirm activation in this dialog/);
+    expect(screen.queryByText(/command board/)).toBeNull();
+  });
+
+  it('the stage label and the percent use the same basis: stage 6 of 9 has 5 of 9 stages done', async () => {
+    serve({ current: waitingTerminals(1, SNAP_A) });
+    renderModal();
+    await screen.findByText(/Step 6 of 9/);
+    expect(screen.getByText('56%')).not.toBeNull();
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('56');
+  });
 });

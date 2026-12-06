@@ -62,12 +62,17 @@ export type InteractiveSessionEnders = {
 /** A run that registered after its user's revocation (writer epoch). */
 export type LateRevokedRun = OwnedProviderRun & { writer: unknown; reason: string };
 
+/** Account revocations plus the ADR-233 late project-access loss. */
+type RunStopReason = AgentRunRevocationReason | 'project_access_revoked';
+
 /** Text the revoked user's own socket sees; `code` carries the typed reason. */
-const REVOCATION_MESSAGES: Readonly<Record<AgentRunRevocationReason, string>> = Object.freeze({
+const REVOCATION_MESSAGES: Readonly<Record<RunStopReason, string>> = Object.freeze({
+  project_access_revoked: 'This turn was stopped because you no longer have access to this project.',
   account_disabled: 'This turn was stopped because the account was disabled.',
   account_deleted: 'This turn was stopped because the account was deleted.',
   role_changed: 'This turn was stopped because your role changed. '
     + 'The conversation is intact; your next message runs under the new role.',
+  identity_unlinked: 'This turn was stopped because a sign-in link was removed from the account.',
 });
 
 /** What other members mirroring the session see: no account detail (T2). */
@@ -130,7 +135,7 @@ export function listUserOwnedRuns(
  * registration is rechecked first: a run that already ended is left alone.
  */
 export function abortLateRevokedRun(run: LateRevokedRun, dependencies: ChatWebSocketDependencies): boolean {
-  const reason = run.reason as AgentRunRevocationReason;
+  const reason = run.reason as RunStopReason;
   if (!Object.hasOwn(REVOCATION_MESSAGES, reason)) return false;
   const rawWriter = unwrapWriter(run.writer) as SendingWriter | null;
   const current = dependencies.isProviderRunRegistrationCurrent?.(run) === true
@@ -161,7 +166,7 @@ function stopUserRuns(
 /** Frame, resume hook, abort — the one sequence every stopped turn follows. */
 function stopRun(
   run: UserOwnedRun,
-  reason: AgentRunRevocationReason,
+  reason: RunStopReason,
   dependencies: ChatWebSocketDependencies,
   userId: number | null,
 ): void {
@@ -189,7 +194,7 @@ function terminalFrame(run: UserOwnedRun, code: string, error: string) {
  * the specific reason. When the primary socket is not the user's (or cannot be
  * muted), everyone gets the neutral frame.
  */
-function sendRevocationFrames(run: UserOwnedRun, reason: AgentRunRevocationReason, userId: number | null): void {
+function sendRevocationFrames(run: UserOwnedRun, reason: RunStopReason, userId: number | null): void {
   const wrapped = run.writer as SendingWriter | null;
   if (!wrapped || typeof wrapped.send !== 'function') return;
   const raw = unwrapWriter(wrapped) as SendingWriter | null;

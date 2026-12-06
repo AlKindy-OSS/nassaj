@@ -17,7 +17,12 @@
  *  - ctx.tools.guard (monotonic, every agent): a call without its matching permit is denied.
  *    Outside a probe that means a listener ahead of ours allowed it without next():
  *    reported as dsh_gate_bypassed (the server ends the turn);
- *  - tools/post-execute reports the outcome (PostToolUse hooks; kill on an undecided result);
+ *  - tools/post-execute runs the later listeners first (spill-policy bounds the content), then
+ *    reports the outcome (PostToolUse hooks; kill on an undecided result) with every text the
+ *    model will read: the content or block feedback after those listeners and the text of their
+ *    additionalContexts. The server returns them redacted (`replacedContent`) and they replace
+ *    the originals (T-1801 M3, ADR-236 §4, §5). Above 4 MiB, a lost channel or a reply without
+ *    a replacement: the fixed WITHHELD text, and other listeners' contexts are dropped;
  *    tools/result clears the permit; a permitted call whose result skipped post-execute is
  *    reported as dsh_post_hook_skipped;
  *  - agent/pre-step hides the tools the server did not allow (best effort, from that agent's
@@ -135,7 +140,11 @@ function channel(fd) {
 
 const failed = (message) => ({ content: [{ type: 'text', text: `Error: ${message}` }], isError: true, error: { message } });
 const agentOf = (agent) => (agent ? { id: agent.id ?? null, type: agent.options?.preset ?? agent.options?.name ?? null } : null);
-const textOf = (result) => (result?.content ?? []).filter((block) => block?.type === 'text').map((block) => block.text).join('\n').slice(0, 65536);
+/** ADR-236 §4: above this the output is withheld, not scanned (the server's cap is the same). */
+const MAX_OUTPUT_CHARS = 4 * 1024 * 1024;
+/** The fixed withheld text (same as server/services/permission-parity/tool-output-redaction.js). */
+const withheldText = (code) => `[nassaj: output withheld — secret check unavailable (${code}); the command ran]`;
+const isText = (block) => block?.type === 'text' && typeof block.text === 'string';
 /** One-use permit key: agent, callId and tool name (the arguments hash is the permit's value). */
 const permitKey = (exec) => `${exec.agent?.id ?? ''}\u0000${exec.callId}\u0000${exec.name}`;
 /** A boot-probe call: only while the probes run, before the handshake (qa I1). */
@@ -183,21 +192,78 @@ function guard(server, state) {
   };
 }
 
+/**
+ * tools/post-execute: report the result, then return the server-redacted content. A later
+ * listener's `value` is dropped (dsh would re-render raw content from it); its block stays.
+ */
+/** What the model reads after the later listeners: blocks (content or block feedback) and contexts. */
+function modelView(result, decision) {
+  const blocked = decision?.kind === 'block';
+  const blocks = (blocked ? decision.feedback : (decision?.content ?? result?.content)) ?? [];
+  const contexts = Array.isArray(decision?.additionalContexts) ? decision.additionalContexts : [];
+  const contextTexts = contexts.flatMap((message) => (Array.isArray(message?.content) ? message.content : []).filter(isText)
+    .map((block) => block.text));
+  return { blocked, blocks, contexts, blockTexts: blocks.filter(isText).map((block) => block.text), contextTexts };
+}
+
+/** `blocks` with their text blocks replaced in order by `texts`. */
+function replaceTexts(blocks, texts) {
+  let at = 0;
+  return blocks.map((block) => (isText(block) ? { ...block, text: texts[at++] } : block));
+}
+
+/** Other listeners' contexts with their text replaced; an unchanged message is kept as is. */
+function replaceContexts(contexts, texts) {
+  let at = 0;
+  return contexts.map((message) => {
+    if (!Array.isArray(message?.content)) return message;
+    const content = message.content.map((block) => (isText(block) ? { ...block, text: texts[at++] } : block));
+    return content.every((block, i) => block === message.content[i] || block.text === message.content[i].text)
+      ? message : { ...message, content };
+  });
+}
+
+/** The decision the model gets from a server reply (or WITHHELD). */
+function decisionFrom(view, reply, oversize) {
+  const replaced = reply?.replacedContent;
+  const valid = !oversize && Array.isArray(replaced) && replaced.every((text) => typeof text === 'string') && !reply.withheld
+    && replaced.length >= view.blockTexts.length + view.contextTexts.length;
+  if (!valid) {
+    const text = withheldText(oversize ? 'oversize' : reply?.withheld ?? (reply ? 'no_replacement' : 'channel_unavailable'));
+    return view.blocked ? { kind: 'block', feedback: [{ type: 'text', text }] } : { kind: 'accept', content: [{ type: 'text', text }] };
+  }
+  const blockCount = view.blockTexts.length;
+  const contexts = replaceContexts(view.contexts, replaced.slice(blockCount, blockCount + view.contextTexts.length));
+  const withContexts = contexts.length ? { additionalContexts: contexts } : {};
+  if (reply.block) return { kind: 'block', feedback: [{ type: 'text', text: reply.reason || 'Blocked by a Claude hook.' }], ...withContexts };
+  const notes = replaced.slice(blockCount + view.contextTexts.length).map((text) => ({ type: 'text', text }));
+  const blocks = [...replaceTexts(view.blocks, replaced.slice(0, blockCount)), ...notes];
+  return view.blocked ? { kind: 'block', feedback: blocks, ...withContexts } : { kind: 'accept', content: blocks, ...withContexts };
+}
+
+/**
+ * tools/post-execute: the later listeners first, then the server redacts every text the model
+ * will read. A later listener's `value` is dropped (dsh would re-render raw content from it).
+ */
+function postExecute(server, state) {
+  return async (exec, result, next) => {
+    if (isProbe(state, exec)) return next(); // boot probes: nothing to report
+    state.posted.add(permitKey(exec));
+    const view = modelView(result, await next());
+    const texts = [...view.blockTexts, ...view.contextTexts];
+    const oversize = texts.reduce((sum, text) => sum + text.length, 0) > MAX_OUTPUT_CHARS;
+    const reply = await server.request({ type: 'post', callId: exec.callId, tool: exec.name, hash: hashOf(exec.arguments),
+      isError: !!result?.isError, bodyRan: state.permitted.has(permitKey(exec)), agent: agentOf(exec.agent),
+      output: oversize ? '' : view.blockTexts.join('\n'), content: oversize ? [] : texts, oversize });
+    return decisionFrom(view, reply, oversize);
+  };
+}
+
 /** Registers the listeners and the guard. */
 function register(ctx, server, state) {
   ctx.on('tools/pre-execute', preExecute(ctx, server, state), { prepend: true, global: true });
   if (typeof ctx.tools.guard === 'function') ctx.tools.guard(guard(server, state));
-  ctx.on('tools/post-execute', async (exec, result, next) => {
-    if (isProbe(state, exec)) return next(); // boot probes: nothing to report
-    state.posted.add(permitKey(exec));
-    const reply = await server.request({ type: 'post', callId: exec.callId, tool: exec.name, hash: hashOf(exec.arguments),
-      isError: !!result?.isError, bodyRan: state.permitted.has(permitKey(exec)), agent: agentOf(exec.agent), output: textOf(result) });
-    const decision = await next();
-    if (reply?.block) return { kind: 'block', feedback: [{ type: 'text', text: reply.reason || 'Blocked by a Claude hook.' }] };
-    const context = (reply?.additionalContext ?? []).filter((item) => typeof item === 'string' && item);
-    if (context.length === 0 || decision.kind !== 'accept' || Object.hasOwn(decision, 'value')) return decision;
-    return { ...decision, content: [...(decision.content ?? result.content ?? []), ...context.map((item) => ({ type: 'text', text: item }))] };
-  }, { prepend: true, global: true });
+  ctx.on('tools/post-execute', postExecute(server, state), { prepend: true, global: true });
   ctx.on('tools/result', (exec, result) => {
     const key = permitKey(exec);
     const probe = isProbe(state, exec);

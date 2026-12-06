@@ -12,6 +12,9 @@ import { getConnection } from '@/modules/database/connection.js';
 
 export type UiPreferences = Record<string, unknown>;
 
+/** Effective steer consent and whether the member ever chose it (T-2125). */
+export type SteerConsentRead = { value: boolean; source: 'default' | 'explicit' };
+
 // Upper bound on the serialized stored blob. Guards against a runaway/abusive
 // payload bloating the row; 64KB is far larger than any realistic UI-prefs set.
 const MAX_PREFERENCES_BYTES = 64 * 1024;
@@ -79,10 +82,35 @@ export const uiPreferencesDb = {
     return allow;
   },
 
-  /** Missing, corrupt or non-boolean consent reads as false (fail-closed). */
+  /**
+   * T-2125 (owner 2026-12-01): steering is ON unless the member opted out.
+   * No row, or a readable object without the key → true ('default'); a stored
+   * boolean → itself ('explicit'). Corrupt JSON, a non-object blob, a non-object
+   * `collab` or a non-boolean value → false ('explicit', fail-closed). Database
+   * errors propagate; the policy layer reads them as false.
+   */
+  readSteerConsent(userId: number): SteerConsentRead {
+    const row = getConnection()
+      .prepare('SELECT preferences_json FROM user_ui_preferences WHERE user_id = ?')
+      .get(userId) as { preferences_json: string } | undefined;
+    if (!row) return { value: true, source: 'default' };
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.preferences_json);
+    } catch {
+      return { value: false, source: 'explicit' };
+    }
+    if (!isPlainObject(parsed)) return { value: false, source: 'explicit' };
+    if (parsed.collab === undefined) return { value: true, source: 'default' };
+    if (!isPlainObject(parsed.collab)) return { value: false, source: 'explicit' };
+    const stored = parsed.collab[STEER_CONSENT_KEY];
+    if (stored === undefined) return { value: true, source: 'default' };
+    return { value: stored === true, source: 'explicit' };
+  },
+
+  /** The effective consent as a boolean (see readSteerConsent). */
   getSteerConsent(userId: number): boolean {
-    const collab = uiPreferencesDb.getUiPreferences(userId).collab;
-    return isPlainObject(collab) && collab[STEER_CONSENT_KEY] === true;
+    return uiPreferencesDb.readSteerConsent(userId).value;
   },
 };
 

@@ -12,6 +12,7 @@ import {
 } from '@/modules/database/repositories/project-access.js';
 import type { CreateProjectPathResult, ProjectRepositoryRow, ProjectVisibility } from '@/shared/types.js';
 import { normalizeProjectPath } from '@/shared/utils.js';
+import { guardSchemaGroup } from '@/modules/database/schema-catchup-registry.js';
 
 function normalizeProjectDisplayName(projectPath: string, customProjectName: string | null): string {
     const trimmedCustomName = typeof customProjectName === 'string' ? customProjectName.trim() : '';
@@ -23,7 +24,7 @@ function normalizeProjectDisplayName(projectPath: string, customProjectName: str
     return directoryName || projectPath;
 }
 
-export const projectsDb = {
+const projectsDbUnguarded = {
     /** Ensures a discovered session's project exists without restoring or modifying an existing project. */
     ensureProjectPathForSession(
         projectPath: string,
@@ -647,4 +648,7 @@ export const projectsDb = {
         }
         return row.created_by === userId || row.isMember === 1;
     },
-};
+}
+/** ADR-242 C-1: methods touching catch-up group objects refuse with 503 when the group failed. */
+export const projectsDb = guardSchemaGroup('projects_link', projectsDbUnguarded, ['createProjectPath', 'getProjectPath', 'getProjectById', 'getProjectPaths', 'getArchivedProjectPaths', 'setProjectLinkUrl']);
+;

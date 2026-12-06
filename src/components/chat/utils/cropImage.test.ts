@@ -21,6 +21,7 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 
 import { computeCropGeometry, getCroppedFile, MAX_OUTPUT_SIDE, type AreaPixels } from './cropImage';
+import { MAX_CANVAS_PIXELS } from './imageStrokes';
 
 // ---------------------------------------------------------------------------
 // اختبارات computeCropGeometry (هندسة نقية — لا DOM)
@@ -292,5 +293,21 @@ describe('getCroppedFile (mock موثَّق للـ Canvas)', () => {
     const dh = drawImageArgs[8] as number;
     assert.equal(dw, 200, `dw=${dw} يجب أن يكون 200`);
     assert.equal(dh, 100, `dh=${dh} يجب أن يكون 100`);
+  });
+});
+
+describe('computeCropGeometry — سقف بكسلات قماشة bbox', () => {
+  it('صورة صغيرة: bboxScale = 1 فلا يتغيّر شيء', () => {
+    const geo = computeCropGeometry(500, 300, { x: 0, y: 0, width: 100, height: 100 }, 0);
+    assert.equal(geo.bboxScale, 1);
+  });
+
+  it('12MP مدوَّرة 45°: قماشة bbox تُصغَّر تحت سقف iOS والقصّ يُحجَّم معها', () => {
+    const geo = computeCropGeometry(4000, 3000, { x: 100, y: 200, width: 3000, height: 2000 }, 45);
+    assert.ok(geo.bboxW * geo.bboxH > MAX_CANVAS_PIXELS, 'الـbbox الكامل يتجاوز السقف أصلاً');
+    assert.ok(geo.bboxScale < 1);
+    const scaledArea = Math.round(geo.bboxW * geo.bboxScale) * Math.round(geo.bboxH * geo.bboxScale);
+    assert.ok(scaledArea <= MAX_CANVAS_PIXELS, `scaledArea=${scaledArea}`);
+    assert.equal(geo.dw, MAX_OUTPUT_SIDE, 'الناتج ما زال 2048 على الضلع الأطول');
   });
 });

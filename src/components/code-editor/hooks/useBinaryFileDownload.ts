@@ -1,7 +1,12 @@
 import { useCallback, useState } from 'react';
 
 import { api } from '../../../utils/api';
-import { SECRET_FILE_DECLINED, requestWithSecretConfirmation } from '../../../utils/secretFileConfirmation';
+import {
+  SECRET_FILE_ADMIN_ONLY,
+  SECRET_FILE_DECLINED,
+  notifySecretFileAdminOnly,
+  requestWithSecretConfirmation,
+} from '../../../utils/secretFileConfirmation';
 
 type DownloadState = {
   isDownloading: boolean;
@@ -46,6 +51,10 @@ export function useBinaryFileDownload(
         { fileName },
       );
       if (response === SECRET_FILE_DECLINED) return;
+      if (response === SECRET_FILE_ADMIN_ONLY) {
+        await notifySecretFileAdminOnly(fileName);
+        return;
+      }
       if (!response.ok) throw new Error(`Download failed (${response.status})`);
       saveBlob(await response.blob(), fileName);
     } catch (error) {

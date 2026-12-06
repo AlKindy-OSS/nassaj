@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent, type RefObject } from 'react';
 
 import type { InternalMember } from './internalSessionChatApi';
+import { OPEN_MENTION_PATTERN } from './mentionToken';
 
 type Options = {
   draft: string;
@@ -21,7 +22,7 @@ export function useInternalMentionSuggestions({ draft, setDraft, members, inputR
   const suggestions = useMemo(() => {
     if (dismissedFor === draft) return [];
     const beforeCursor = draft.slice(0, inputRef.current?.selectionStart ?? draft.length);
-    const query = beforeCursor.match(/@([^\s@]*)$/)?.[1]?.toLocaleLowerCase() ?? null;
+    const query = beforeCursor.match(OPEN_MENTION_PATTERN)?.[1]?.toLocaleLowerCase() ?? null;
     if (query === null) return [];
     return members.filter((member) => member.username.toLocaleLowerCase().includes(query)).slice(0, MAX_SUGGESTIONS);
   }, [dismissedFor, draft, members, inputRef]);
@@ -29,7 +30,7 @@ export function useInternalMentionSuggestions({ draft, setDraft, members, inputR
 
   const select = useCallback((member: InternalMember) => {
     const cursor = inputRef.current?.selectionStart ?? draft.length;
-    setDraft(`${draft.slice(0, cursor).replace(/@[^\s@]*$/, `@${member.username} `)}${draft.slice(cursor)}`);
+    setDraft(`${draft.slice(0, cursor).replace(OPEN_MENTION_PATTERN, `@${member.username} `)}${draft.slice(cursor)}`);
     requestAnimationFrame(() => inputRef.current?.focus());
   }, [draft, inputRef, setDraft]);
 

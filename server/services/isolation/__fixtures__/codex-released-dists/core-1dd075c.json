@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=@NASSAJ_CORE@/hooks/service-gate.js; n=/usr/bin/node; [ -r \"$f\" ] && [ -x \"$n\" ] || { echo \"service-gate: engine $f or $n missing; shell call blocked fail-closed\" >&2; exit 2; }; exec \"$n\" \"$f\" --harness codex # nassaj-service-gate",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=@NASSAJ_CORE@/hooks/live-root-guard.js; n=/usr/bin/node; [ -r \"$f\" ] && [ -x \"$n\" ] || { echo \"live-root-guard: engine $f or $n missing; shell call blocked fail-closed\" >&2; exit 2; }; exec \"$n\" \"$f\" --harness codex # nassaj-service-gate:live-root",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

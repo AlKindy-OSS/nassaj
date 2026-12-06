@@ -187,6 +187,8 @@ test("the drain's injected exit wrapper routes through the guard (not a dead hel
   const exited = [];
   const closed = [];
   const wrapper = new Function(
+    'notificationRealtime',
+    'cancelChatMentionRetries',
     'closeUniversalConversationShadowRuntime',
     'closeConnection',
     'console',
@@ -194,6 +196,10 @@ test("the drain's injected exit wrapper routes through the guard (not a dead hel
     'resolveDrainExitCode',
     `return (code) => ${body};`,
   )(
+    // ADR-238/239 (af0b77bbf, fd78f78af): notification and mention timers are
+    // dropped before the DB closes.
+    { cancelAll: () => closed.push('notification-timers') },
+    () => closed.push('mention-retries'),
     () => {},
     () => closed.push('db'),
     { error() {}, warn() {}, log() {} },
@@ -202,7 +208,11 @@ test("the drain's injected exit wrapper routes through the guard (not a dead hel
   );
 
   wrapper(0);
-  assert.deepStrictEqual(closed, ['db'], 'the DB must still be closed on the way out');
+  assert.deepStrictEqual(
+    closed,
+    ['notification-timers', 'mention-retries', 'db'],
+    'pending timers are dropped, then the DB must still be closed on the way out',
+  );
   assert.deepStrictEqual(
     exited,
     [75_75],

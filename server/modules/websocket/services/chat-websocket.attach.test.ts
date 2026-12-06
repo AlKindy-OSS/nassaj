@@ -11,6 +11,7 @@ import test, { after } from 'node:test';
 import { initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 
 import { handleChatConnection } from './chat-websocket.service.js';
+import { WebSocketWriter } from './websocket-writer.service.js';
 
 // 5ec5556c5: realtime session paths fail closed on unknown ids, so every session a
 // test reconnects to is persisted first (unregistered project, membership enforcement off).
@@ -119,13 +120,14 @@ function makeDeps(overrides: Record<string, unknown>) {
 }
 
 test('B-N-ATTACH: check-session-status replays seq>lastSeq to the reconnecting socket without swap/abort', () => {
-  // A live agy session with 4 buffered payloads.
+  // A live agy session with 4 buffered payloads. Each ends its line: replay never
+  // flushes the held tail of an active run on its own (B-1660).
   const reg = makeReplayDouble();
   const sid = 'agy-live-1';
   sessionsDb.createSession(sid, 'antigravity', PROJECT_PATH);
   reg.open();
   for (let i = 1; i <= 4; i += 1) {
-    reg.record({ kind: 'stream_delta', content: `m${i}`, provider: 'antigravity' });
+    reg.record({ kind: 'stream_delta', content: `m${i}\n`, provider: 'antigravity' });
   }
 
   const ws = makeFakeWs();
@@ -152,7 +154,7 @@ test('B-N-ATTACH: check-session-status replays seq>lastSeq to the reconnecting s
   assert.deepEqual(
     replayed.map((m: any) => m.content).join(''),
     // ADR-210: replay passes a display masker that may regroup deltas; the replayed TEXT is the contract.
-    ['m3', 'm4'].join(''),
+    ['m3\n', 'm4\n'].join(''),
     'only seq>lastSeq replayed — no duplicate, no gap'
   );
 
@@ -184,4 +186,53 @@ test('B-N-ATTACH: claude path is unchanged — idle claude still swaps writer', 
   );
 
   assert.equal(swapped, true, 'claude idle path still calls reconnectSessionWriter (no regression)');
+});
+
+// B-1660 (review round 1): an unterminated tail held during an active run, joined mid-stream,
+// then a live delta and `complete`. The ring is unsequenced (legacy agy ring): the joiner's replay goes
+// through its own pass masker. The tail reaches the
+// joiner exactly once, masked with the rest of the key; the run's own viewer sees it once.
+test('B-1660: an active agy run\'s unterminated tail reaches a joiner once, masked', async () => {
+  const reg = makeReplayDouble();
+  const sid = 'agy-b1660-unterminated-tail';
+  sessionsDb.createSession(sid, 'antigravity', PROJECT_PATH);
+  reg.open();
+  const runSocket = makeFakeWs();
+  const writer = new WebSocketWriter(runSocket as never, 1);
+  let counter = 0;
+  const live = (kind: string, content?: string) => {
+    const payload: Record<string, unknown> = {
+      id: `${sid}-${counter += 1}`, kind, sessionId: sid, provider: 'antigravity',
+    };
+    if (content !== undefined) payload.content = content;
+    reg.record(payload);
+    writer.send(payload);
+  };
+  // Fake token (github-token shape); its first 14 chars are held back, unterminated.
+  live('stream_delta', 'the token is ghp_' + 'Ab1Ab1');
+  live('stream_delta', 'Ab1A');
+
+  const joiner = makeFakeWs();
+  handleChatConnection(joiner as any, { user: { id: 2 } } as any, makeDeps({
+    isAntigravitySessionActive: () => reg.isActive(),
+    attachAntigravitySession: (_s: string, lastSeq: number, send: (p: unknown) => void) =>
+      reg.attach(lastSeq, send),
+  }));
+  joiner.emit('message', JSON.stringify({
+    type: 'check-session-status', provider: 'antigravity', sessionId: sid, lastSeq: 0,
+  }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(!JSON.stringify(joiner.sent).includes('ghp_'), 'replay never flushes the held prefix');
+
+  live('stream_delta', 'b1Ab1Ab1Ab1Ab1Ab1Ab1Ab1Ab1Ab1 ok');
+  live('complete');
+
+  const textOf = (ws: ReturnType<typeof makeFakeWs>) =>
+    ws.sent.filter((m: any) => m.kind === 'stream_delta').map((m: any) => m.content).join('');
+  const expected = 'the token is [masked:github-token] ok';
+  assert.equal(textOf(joiner), expected, 'joiner: tail once, masked, no gap');
+  assert.equal(textOf(runSocket), expected, 'existing viewer: tail once, not twice');
+  for (const ws of [joiner, runSocket]) {
+    assert.ok(!/ghp_Ab1|b1Ab1Ab1Ab1/.test(JSON.stringify(ws.sent)), 'no raw prefix or suffix');
+  }
 });

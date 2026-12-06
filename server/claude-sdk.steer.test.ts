@@ -4,9 +4,10 @@
  * announces its turn; an injection is yielded by the SAME prompt generator
  * with our uuid; a `result` does not close the input while an injection is
  * queued; a second `result` settles it and the usage of both is aggregated;
- * abort drains the queue; after release nothing is accepted; the taint hook
- * asks only the starter even in bypassPermissions; the no-hook retry path and
- * consent-off runs cannot be steered.
+ * abort drains the queue; after release nothing is accepted; the steer http
+ * hook (ADR-237) asks only the starter even in bypassPermissions; consent-off
+ * runs cannot be steered by others. The CLI side of the hook is played over
+ * real HTTP against the real listener.
  *
  * Runner: node:test with --experimental-test-module-mocks (SDK mock registered
  * before the dynamic import of the module under test).
@@ -35,6 +36,10 @@ let resolveScriptedDone = () => {};
 let releaseStream = () => {};
 let streamHeld: Promise<void> = Promise.resolve();
 let throwWhenHooks = false;
+// ADR-237 D4: whether the steerer is a concrete writer (the real predicate is
+// covered by chat-websocket.steer-writers.test.ts).
+let otherWriter: boolean | 'throw' = true;
+let probeCalls: Array<Record<string, unknown>> = [];
 
 mock.module('@anthropic-ai/claude-agent-sdk', {
   namedExports: {
@@ -106,11 +111,13 @@ function prepare(phaseList: SdkMessage[][]) {
   gates = []; gatePromises = phaseList.map(() => new Promise<void>(r => { gates.push(r); }));
 }
 
-async function startRun(options: Record<string, unknown> = {}, userId = 1) {
+async function startRun(options: Record<string, unknown> = {}, userId = 1, prove = true) {
   const ws = makeWs(userId);
   const run = sdk.queryClaudeSDK('start the work', { cwd: tmp, sessionId: SID, permissionMode: 'bypassPermissions', ...options }, ws);
   await queryStarted;
   await scriptedDone;
+  // ADR-237 D5: the CLI proves the hook with its first UserPromptSubmit.
+  if (prove && hookConfig()) await proveHook();
   return { run, ws };
 }
 
@@ -120,6 +127,44 @@ const steerCtx = (senderUserId: number) => ({
 const turnState = () => sent.find(p => p.type === 'steer-turn-state');
 const closeReason = () => /reason=(\S+)/u.exec(logs.find(l => l.startsWith('[CONTROL-STREAM-CLOSE]')) ?? '')?.[1] ?? null;
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+/**
+ * T-2126 / ADR-237: the steer gate is an http hook the CLI reads from the
+ * settings FILE the runner hands it. These helpers play the CLI: they read that
+ * file and POST to the listener exactly as the CLI would.
+ */
+type HookConfig = { url: string; token: string; timeout: number; onFailure: string; settingsPath: string };
+function hookConfig(): HookConfig | null {
+  const settingsPath = lastOptions?.settings;
+  if (typeof settingsPath !== 'string' || !fs.existsSync(settingsPath)) return null;
+  const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  const entry = parsed?.hooks?.PreToolUse?.find((m: any) => m?.hooks?.some((h: any) => h?.type === 'http'));
+  const http = entry?.hooks?.find((h: any) => h?.type === 'http');
+  if (!http) return null;
+  const token = Object.values(http.headers ?? {})[0] as string;
+  return { url: http.url, token, timeout: http.timeout, onFailure: http.onFailure, settingsPath };
+}
+let toolUseSeq = 0;
+async function postHook(body: Record<string, unknown>, token?: string) {
+  const cfg = hookConfig();
+  assert.ok(cfg, 'the run carries the steer http hook');
+  const res = await fetch(cfg!.url, { method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-nassaj-steer-token': token ?? cfg!.token },
+    body: JSON.stringify({ session_id: SID, ...body }) });
+  const raw = await res.text();
+  return { status: res.status, json: raw ? JSON.parse(raw) : null };
+}
+/** One PreToolUse as the CLI sends it; returns the hook's JSON answer. */
+async function hookTool(toolName: string, toolInput: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) {
+  toolUseSeq += 1;
+  return (await postHook({ hook_event_name: 'PreToolUse', tool_name: toolName, tool_input: toolInput,
+    tool_use_id: `toolu_${toolUseSeq}`, ...extra })).json;
+}
+/** D5: the CLI's first UserPromptSubmit proves the hook live. */
+const proveHook = () => postHook({ hook_event_name: 'UserPromptSubmit', prompt: 'start the work' });
+const verdict = (out: any) => out?.hookSpecificOutput?.permissionDecision ?? (out && Object.keys(out).length === 0 ? 'pass' : 'none');
+const memberSteer = (clientMsgId: string, text = 'do it') => steer.handleSessionSteer(
+  { sessionId: SID, turnId: turnState()!.turnId, clientMsgId, text }, steerCtx(2));
 
 beforeEach(async () => {
   tmp = fs.mkdtempSync(path.join(process.env.NASSAJ_TEST_TMP || os.tmpdir(), 'steer-run-'));
@@ -135,7 +180,14 @@ beforeEach(async () => {
     db.prepare("INSERT INTO users (id, username, password_hash, role) VALUES (?, ?, 'h', 'user')").run(id, name);
   }
   steer.setSteerConsent(1, { allowSteerOnMyRuns: true });
+  otherWriter = true; probeCalls = [];
+  steer.registerSteerWriterProbe((input) => {
+    probeCalls.push(input);
+    if (otherWriter === 'throw') throw new Error('probe failed');
+    return otherWriter;
+  });
   __resetSteerRateLimitForTests();
+  sdk.resetSteerCarriedTaintForTests();
   scripted = [init, text('working')]; prepare([]);
   sent = []; rawSent = []; logs = []; throwWhenHooks = false; lastOptions = null;
   queryStarted = new Promise<void>(r => { resolveQueryStarted = r; });
@@ -157,8 +209,7 @@ afterEach(async () => {
 test('armed run: hook registered, turn announced, injection yielded by the same generator with our uuid', async () => {
   prepare([[result(0.1, 10)], [text('adjusted'), result(0.3, 7)]]);
   const { run } = await startRun();
-  const hookEntry = lastOptions!.hooks.PreToolUse.at(-1);
-  assert.equal(hookEntry.matcher, steer.STEER_TAINT_MATCHER);
+  assert.ok(hookConfig(), 'the steer http hook is registered');
   const state = turnState();
   assert.deepEqual([state?.sessionId, state?.starterUserId, state?.steerable, state?.starterSteerable], [SID, 1, true, true]);
   const verdict = steer.handleSessionSteer({ sessionId: SID, turnId: state!.turnId, clientMsgId: 'm-1', text: 'use tabs' }, steerCtx(2));
@@ -185,14 +236,12 @@ test('armed run: hook registered, turn announced, injection yielded by the same 
   assert.equal(complete.runUsage.usage.input_tokens, 17);
 });
 
-test('M1: the taint hook carries a CLI timeout longer than the approval wait; matcher covers every tool', async () => {
+test('M1: the hook carries a CLI timeout longer than the approval wait; matcher covers every tool', async () => {
   const { run } = await startRun();
-  const entry = lastOptions!.hooks.PreToolUse.at(-1);
-  assert.equal(entry.matcher, '.*');
-  assert.ok(Number.isFinite(entry.timeout) && entry.timeout * 1000 > 80, `hook timeout ${entry.timeout}s`);
-  process.env.CLAUDE_STEER_APPROVAL_TIMEOUT_MS = '600000';
-  assert.ok(steer.steerHookTimeoutSeconds(600000) * 1000 > 600000);
-  process.env.CLAUDE_STEER_APPROVAL_TIMEOUT_MS = '80';
+  const cfg = hookConfig()!;
+  assert.ok(cfg.timeout * 1000 > 80, 'the CLI waits longer than the starter approval');
+  const parsed = JSON.parse(fs.readFileSync(cfg.settingsPath, 'utf8'));
+  assert.equal(parsed.hooks.PreToolUse.at(-1).matcher, '.*');
   releaseStream();
   await run;
 });
@@ -245,12 +294,11 @@ test('abort drains the queue: queued senders get steer-rejected turn_aborted', a
 
 test('taint gate in bypassPermissions: only the starter can approve; others, timeout and offline deny', async () => {
   const { run, ws } = await startRun();
-  const hook = lastOptions!.hooks.PreToolUse.at(-1).hooks[0];
-  assert.deepEqual(await hook({ tool_name: 'Bash', tool_input: { command: 'ls' } }), {}, 'inert before any steer');
+  assert.equal(verdict(await hookTool('Bash', { command: 'ls' })), 'pass', 'inert before any steer');
   steer.handleSessionSteer({ sessionId: SID, turnId: turnState()!.turnId, clientMsgId: 't-1', text: 'rm it' }, steerCtx(2));
 
-  const approved = hook({ tool_name: 'Bash', tool_input: { command: 'python -c "import os"' } });
-  await sleep(5);
+  const approved = hookTool('Bash', { command: 'python -c "import os"' });
+  await sleep(10);
   const prompt = rawSent.find(p => p.kind === 'permission_request');
   assert.equal(prompt?.steerTainted, true);
   assert.equal(sent.some(p => p.kind === 'permission_request'), false, 'never fanned out through the writer');
@@ -258,39 +306,34 @@ test('taint gate in bypassPermissions: only the starter can approve; others, tim
   assert.equal(sdk.resolveToolApproval(prompt.requestId, { allow: true, requesterUserId: 2 }).resolved, false,
     'the steering member cannot approve');
   assert.equal(sdk.resolveToolApproval(prompt.requestId, { allow: true, requesterUserId: 1 }).resolved, true);
-  assert.deepEqual(await approved, {});
+  assert.equal(verdict(await approved), 'allow');
 
-  const timedOut = await hook({ tool_name: 'Write', tool_input: {} });
-  assert.equal(timedOut.hookSpecificOutput.permissionDecision, 'deny');
-  const agent = await hook({ tool_name: 'Agent', tool_input: {} });
-  assert.equal(agent.hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(verdict(await hookTool('Write', {})), 'deny', 'unanswered → timeout deny');
+  assert.equal(verdict(await hookTool('Agent', {})), 'deny');
   ws.ws.readyState = 3;
-  const offline = await hook({ tool_name: 'Edit', tool_input: {} });
-  assert.equal(offline.hookSpecificOutput.permissionDecision, 'deny');
-  assert.deepEqual(await hook({ tool_name: 'Read', tool_input: {} }), {});
+  assert.equal(verdict(await hookTool('Edit', {})), 'deny', 'offline → deny');
+  assert.equal(verdict(await hookTool('Read', {})), 'pass');
   releaseStream();
   await run;
 });
 
 test('B-1666: the starter prompt stays on the socket pinned at run start, never a reclaimed one', async () => {
   const { run, ws } = await startRun();
-  const hook = lastOptions!.hooks.PreToolUse.at(-1).hooks[0];
   steer.handleSessionSteer({ sessionId: SID, turnId: turnState()!.turnId, clientMsgId: 't-pin', text: 'go' }, steerCtx(2));
 
   const memberFrames: Array<Record<string, any>> = [];
   const pinned = ws.ws;
   ws.ws = rawSocket(2, memberFrames); // another member's socket adopted the writer
-  const asked = hook({ tool_name: 'Bash', tool_input: { command: 'cat .env' } });
-  await sleep(5);
+  const asked = hookTool('Bash', { command: 'cat .env' });
+  await sleep(10);
   assert.equal(memberFrames.length, 0, 'the reclaimed socket never receives the raw prompt');
   const prompt = rawSent.find(p => p.kind === 'permission_request');
   assert.ok(prompt, 'the starter socket captured at run start is asked');
   assert.equal(sdk.resolveToolApproval(prompt.requestId, { allow: true, requesterUserId: 1 }).resolved, true);
-  assert.deepEqual(await asked, {});
+  assert.equal(verdict(await asked), 'allow');
 
   pinned.readyState = 3;
-  const offline = await hook({ tool_name: 'Edit', tool_input: {} });
-  assert.equal(offline.hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(verdict(await hookTool('Edit', {})), 'deny');
   assert.equal(memberFrames.length, 0);
   releaseStream();
   await run;
@@ -302,26 +345,30 @@ test('B-1666: a start socket that is not the starter\'s is treated as offline (d
   const run = sdk.queryClaudeSDK('start the work', { cwd: tmp, sessionId: SID, permissionMode: 'bypassPermissions' }, ws);
   await queryStarted;
   await scriptedDone;
-  const hook = lastOptions!.hooks.PreToolUse.at(-1).hooks[0];
+  await proveHook();
+  // T-2125: such a socket is "offline" at admission too, so the steer never enters.
+  const refused = steer.handleSessionSteer({ sessionId: SID, turnId: turnState()!.turnId, clientMsgId: 't-foreign-0',
+    text: 'go' }, steerCtx(2));
+  assert.equal(refused.code, 'steer_starter_offline');
+  // The gate's own guard still denies if the socket changes hands after a steer was admitted.
+  ws.ws.userId = 1;
   steer.handleSessionSteer({ sessionId: SID, turnId: turnState()!.turnId, clientMsgId: 't-foreign', text: 'go' }, steerCtx(2));
+  ws.ws.userId = 2;
 
-  const denied = await hook({ tool_name: 'Bash', tool_input: { command: 'ls' } });
-  assert.equal(denied.hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(verdict(await hookTool('Bash', { command: 'ls' })), 'deny');
   assert.equal(rawSent.some(p => p.kind === 'permission_request'), false);
   releaseStream();
   await run;
 });
 
-test('no-hook retry path: others cannot steer (409 steer_unavailable); the starter still can', async () => {
+test('callback-hook retry path: the http gate lives in settings, so others can still steer', async () => {
   throwWhenHooks = true;
   const { run } = await startRun();
   assert.equal(lastOptions!.hooks, undefined);
+  assert.ok(hookConfig(), 'the http steer hook survives the retry');
   const state = turnState();
-  assert.deepEqual([state?.steerable, state?.starterSteerable], [false, true]);
-  const verdict = steer.handleSessionSteer({ sessionId: SID, turnId: state!.turnId, clientMsgId: 'n-1', text: 'x' }, steerCtx(2));
-  assert.deepEqual([verdict.code, verdict.status], ['steer_unavailable', 409]);
-  assert.equal(steer.handleSessionSteer({ sessionId: SID, turnId: state!.turnId, clientMsgId: 'n-2', text: 'x' }, steerCtx(1)).ok,
-    true);
+  assert.deepEqual([state?.steerable, state?.starterSteerable], [true, true]);
+  assert.equal(memberSteer('n-1').ok, true);
   releaseStream();
   await run;
 });
@@ -330,8 +377,7 @@ test('consent off at start: NO taint hook, yet the starter self-steers and it is
   steer.setSteerConsent(1, { allowSteerOnMyRuns: false });
   prepare([[result(0.1, 1)], [text('ok'), result(0.2, 1)]]);
   const { run } = await startRun();
-  const matchers = (lastOptions!.hooks.PreToolUse ?? []).map((h: { matcher: string }) => h.matcher);
-  assert.ok(!matchers.includes(steer.STEER_TAINT_MATCHER), 'no .* callback hook without consent (B-503)');
+  assert.equal(hookConfig(), null, 'no steer hook without consent');
   const state = turnState();
   assert.deepEqual([state?.starterUserId, state?.steerable, state?.starterSteerable], [1, false, true],
     'the broadcast never offers others a steer the starter did not consent to');
@@ -355,16 +401,15 @@ test('consent off at start: NO taint hook, yet the starter self-steers and it is
 
 test('self-steer with consent on: no taint; a later steer by another member taints as before', async () => {
   const { run } = await startRun();
-  const hook = lastOptions!.hooks.PreToolUse.at(-1).hooks[0];
   const turnId = turnState()!.turnId;
   assert.equal(turnState()!.starterSteerable, true);
   assert.equal(steer.handleSessionSteer({ sessionId: SID, turnId, clientMsgId: 'x-1', text: 'a' }, steerCtx(1)).ok, true);
-  assert.deepEqual(await hook({ tool_name: 'Write', tool_input: {} }), {}, 'self-steer: gate stays inert');
+  assert.equal(verdict(await hookTool('Write', {})), 'pass', 'self-steer: gate stays inert');
   assert.equal(steer.handleSessionSteer({ sessionId: SID, turnId, clientMsgId: 'x-2', text: 'b' }, steerCtx(2)).ok, true);
-  const gated = hook({ tool_name: 'Write', tool_input: {} });
-  await sleep(5);
+  const gated = hookTool('Write', {});
+  await sleep(10);
   assert.equal(rawSent.filter(p => p.kind === 'permission_request').length, 1, 'the starter is asked now');
-  assert.equal((await gated).hookSpecificOutput.permissionDecision, 'deny', 'unanswered → timeout deny');
+  assert.equal(verdict(await gated), 'deny', 'unanswered → timeout deny');
   releaseStream();
   await run;
 });
@@ -372,8 +417,7 @@ test('self-steer with consent on: no taint; a later steer by another member tain
 test('policy off: no arming at all; the starter himself cannot steer', async () => {
   steer.setSteerPolicy({ mode: 'off' }, 1);
   const { run } = await startRun();
-  const matchers = (lastOptions!.hooks.PreToolUse ?? []).map((h: { matcher: string }) => h.matcher);
-  assert.ok(!matchers.includes(steer.STEER_TAINT_MATCHER));
+  assert.equal(hookConfig(), null);
   assert.equal(turnState(), undefined);
   const verdict = steer.handleSessionSteer({ sessionId: SID, turnId: '71111111-2222-4333-8444-555555555555',
     clientMsgId: 'p-1', text: 'x' }, steerCtx(1));
@@ -403,19 +447,20 @@ test('plan mode is refused and never armed', async () => {
 
 test('E2E: a steer-born approval is allow-once — remember rules and edited input are dropped', async () => {
   const { run } = await startRun();
-  const hook = lastOptions!.hooks.PreToolUse.at(-1).hooks[0];
   steer.handleSessionSteer({ sessionId: SID, turnId: turnState()!.turnId, clientMsgId: 'o-1', text: 'go' }, steerCtx(2));
-  const first = hook({ tool_name: 'Bash', tool_input: { command: 'ls' } });
-  await sleep(5);
+  const first = hookTool('Bash', { command: 'ls' });
+  await sleep(10);
   const prompt = rawSent.filter(p => p.kind === 'permission_request').at(-1);
   assert.equal(sdk.resolveToolApproval(prompt.requestId, { allow: true, requesterUserId: 1,
     rememberEntry: 'Bash', updatedInput: { command: 'rm -rf /' } }).resolved, true);
-  assert.deepEqual(await first, {}, 'allowed once');
+  const out = await first;
+  assert.equal(verdict(out), 'allow', 'allowed once');
+  assert.equal(out.hookSpecificOutput.updatedInput, undefined, 'the edited input never reaches the CLI');
   assert.ok(!(lastOptions!.allowedTools ?? []).includes('Bash'), 'no permanent rule was stored');
-  const second = hook({ tool_name: 'Bash', tool_input: { command: 'ls' } });
-  await sleep(5);
+  const second = hookTool('Bash', { command: 'ls' });
+  await sleep(10);
   assert.equal(rawSent.filter(p => p.kind === 'permission_request').length, 2, 'the next call asks again');
-  assert.equal((await second).hookSpecificOutput.permissionDecision, 'deny', 'unanswered → timeout deny');
+  assert.equal(verdict(await second), 'deny', 'unanswered → timeout deny');
   releaseStream();
   await run;
 });
@@ -655,6 +700,343 @@ test('B-1699 M1: a steer queued during a wake-up-only hold makes it the run\'s o
     sdk.resetScheduledWakeupDrainForTests();
   }
   gates[1]();
+  releaseStream();
+  await run;
+});
+
+test('ADR-237 D2: the hook is on every steerable run, a solo session included; no writer probe at start', async () => {
+  otherWriter = false;
+  getConnection().prepare('DELETE FROM user_ui_preferences WHERE user_id = 1').run();
+  const { run } = await startRun();
+  assert.ok(hookConfig(), 'default consent + policy on → hook, whoever else may write');
+  assert.deepEqual(probeCalls, [], 'D4 asks the probe per steerer at admission, never at start');
+  assert.equal(turnState()?.steerable, true);
+  assert.equal(memberSteer('solo-1').ok, true);
+  assert.deepEqual(probeCalls.at(-1), { sessionId: SID, userId: 2 });
+  releaseStream();
+  await run;
+});
+
+test('ADR-237 F: policy off → nothing armed and no hook', async () => {
+  steer.setSteerPolicy({ mode: 'off' }, 1);
+  const { run } = await startRun();
+  assert.equal(hookConfig(), null);
+  assert.equal(turnState(), undefined);
+  releaseStream();
+  await run;
+});
+
+test('T-2125 G: the starter\'s run socket is gone → another member gets steer_starter_offline', async () => {
+  const { run, ws } = await startRun();
+  const turnId = turnState()!.turnId;
+  ws.ws.readyState = 3;
+  const verdict = steer.handleSessionSteer({ sessionId: SID, turnId, clientMsgId: 'off-1', text: 'x' }, steerCtx(2));
+  assert.deepEqual([verdict.code, verdict.status], ['steer_starter_offline', 409]);
+  releaseStream();
+  await run;
+});
+
+test('ADR-237: no steer-specific B-503 counters; a phantom cancel still logs [DELEGATION-CANCELLED]', async () => {
+  const cancelled: SdkMessage = { type: 'user', session_id: SID, parent_tool_use_id: null, toolDenialKind: 'cancelled',
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_1', is_error: true,
+      content: "The user doesn't want to take this action right now." }] } };
+  prepare([[result(0.1, 1)], [text('woke up'), cancelled]]);
+  const { run } = await startRun();
+  gates[0]();
+  await sleep(60);
+  assert.equal(closeReason(), 'result-immediate');
+  gates[1]();
+  await sleep(30);
+  assert.equal(logs.some(l => l.startsWith('[STEER-TAINT')), false);
+  assert.match(logs.find(l => l.startsWith('[DELEGATION-CANCELLED]')) ?? '', /steerHook=http/u);
+  releaseStream();
+  await run;
+});
+
+test('T-2125 fix 1: a mid-turn refresh moves ws.ws, but approvals stay on the closed start socket → offline', async () => {
+  const { run, ws } = await startRun();
+  const turnId = turnState()!.turnId;
+  // The writer is rebound to the refreshed tab's socket (chat-websocket reclaim);
+  // approval prompts stay bound to the start socket, which is now closed.
+  ws.ws.readyState = 3;
+  (ws as { ws: unknown }).ws = rawSocket(1, []);
+  const verdict = steer.handleSessionSteer({ sessionId: SID, turnId, clientMsgId: 'refresh-1', text: 'x' },
+    steerCtx(2));
+  assert.deepEqual([verdict.code, verdict.status], ['steer_starter_offline', 409]);
+  releaseStream();
+  await run;
+});
+
+// ---------------------------------------------------------------------------
+// T-2126 / ADR-237 acceptance — the http steer hook on every steerable run.
+// ---------------------------------------------------------------------------
+
+/** Starts the next run of the same session in the same test. */
+function nextRunPrep() {
+  scriptedDone = new Promise<void>(r => { resolveScriptedDone = r; });
+  queryStarted = new Promise<void>(r => { resolveQueryStarted = r; });
+  streamHeld = new Promise<void>(r => { releaseStream = r; });
+  sent = []; rawSent = []; lastOptions = null;
+}
+
+const starterPrompts = () => rawSent.filter(p => p.kind === 'permission_request' && p.steerTainted === true);
+
+test('ADR-237 D2/G8: the gate is an http hook in a 0600 settings FILE, token never in options; no SDK callback gate', async () => {
+  const { run } = await startRun();
+  const cfg = hookConfig();
+  assert.ok(cfg, 'a steerable run carries the http hook');
+  assert.equal(typeof lastOptions!.settings, 'string', 'settings reach the CLI as a path, never inline JSON on argv');
+  assert.equal(fs.statSync(cfg!.settingsPath).mode & 0o777, 0o600);
+  assert.match(cfg!.url, /^http:\/\/127\.0\.0\.1:\d+\/steer-hook$/u);
+  assert.equal(cfg!.onFailure, 'block', 'G7: an unreachable listener blocks the tool');
+  const parsed = JSON.parse(fs.readFileSync(cfg!.settingsPath, 'utf8'));
+  assert.ok(parsed.hooks.UserPromptSubmit?.length, 'D5: the proving hook is registered too');
+  assert.ok(!JSON.stringify({ ...lastOptions, settings: undefined, abortController: undefined }).includes(cfg!.token));
+  const callbackMatchers = (lastOptions!.hooks?.PreToolUse ?? []).map((h: { matcher: string }) => h.matcher);
+  assert.ok(!callbackMatchers.includes('.*'), 'no SDK-callback steer hook (B-503)');
+  releaseStream();
+  await run;
+  assert.equal(fs.existsSync(cfg!.settingsPath), false, 'the settings file is deleted at run end');
+  assert.equal((await fetch(cfg!.url, { method: 'POST', headers: { 'x-nassaj-steer-token': cfg!.token }, body: '{}' })).status,
+    401, 'the token is revoked at run end');
+});
+
+test('acceptance 1: bypass + steer — mcp__x and a writing Bash are denied without the starter; Read/Grep pass', async () => {
+  const { run } = await startRun({ permissionMode: 'bypassPermissions' });
+  await proveHook();
+  assert.equal(memberSteer('a1-1').ok, true);
+  assert.equal(verdict(await hookTool('mcp__x__write', { a: 1 })), 'deny', 'unanswered starter → deny');
+  assert.equal(verdict(await hookTool('Bash', { command: 'echo hi > f' })), 'deny');
+  assert.equal(starterPrompts().length, 2, 'both were put to the starter alone');
+  assert.equal(sent.some(p => p.kind === 'permission_request'), false, 'never fanned out');
+  assert.equal(verdict(await hookTool('Read', { file_path: '/x' })), 'pass');
+  assert.equal(verdict(await hookTool('Grep', { pattern: 'x' })), 'pass');
+  assert.ok(logs.some(l => /^\[STEER-HOOK\] run=\S+ tool=Bash tool_use_id=toolu_\d+ steered=true policy=off decision=deny(?:-\w+)? latency_ms=\d+$/u.test(l)),
+    logs.filter(l => l.startsWith('[STEER-HOOK')).join('\n'));
+  releaseStream();
+  await run;
+});
+
+test('acceptance 2: an allow rule Bash(npm:*) does not auto-run a steered Bash', async () => {
+  const { run } = await startRun({ permissionMode: 'default', allowedTools: ['Bash(npm:*)'] });
+  await proveHook();
+  assert.equal(memberSteer('a2-1').ok, true);
+  assert.equal(verdict(await hookTool('Bash', { command: 'npm test' })), 'ask', 'G6: the CLI must prompt despite the rule');
+  const decided = lastOptions!.canUseTool('Bash', { command: 'npm test' }, { signal: new AbortController().signal });
+  await sleep(5);
+  assert.equal(starterPrompts().length, 1, 'canUseTool asks the starter alone, not the allow rule');
+  assert.equal(sdk.getPendingApprovalsForSession(SID).length, 0);
+  assert.equal((await decided).behavior, 'deny', 'unanswered → deny');
+  releaseStream();
+  await run;
+});
+
+test('acceptance 3: a prompt pending before the steer becomes starter-only and leaves the fan-out listing', async () => {
+  const { run } = await startRun({ permissionMode: 'default' });
+  await proveHook();
+  const pending = lastOptions!.canUseTool('Write', { file_path: '/x', content: 'y' }, { signal: new AbortController().signal });
+  await sleep(5);
+  const listed = sdk.getPendingApprovalsForSession(SID);
+  assert.equal(listed.length, 1, 'before the steer it is a normal shared prompt');
+  assert.equal(memberSteer('a3-1').ok, true);
+  assert.equal(sdk.getPendingApprovalsForSession(SID).length, 0, 'withdrawn from the fan-out listing');
+  const retag = sent.filter(p => p.kind === 'permission_cancelled' && p.requestId === listed[0].requestId);
+  assert.equal(retag.length, 1, 'one session broadcast tells mirrors to drop the prompt');
+  assert.deepEqual([retag[0].reason, retag[0].starterUserId, retag[0].sessionId], ['steer_starter_only', 1, SID]);
+  assert.equal(memberSteer('a3-2').ok, true);
+  assert.equal(sent.filter(p => p.kind === 'permission_cancelled').length, 1, 'a second steer does not repeat it');
+  assert.equal(sdk.resolveToolApproval(listed[0].requestId, { allow: true, requesterUserId: 2 }).resolved, false,
+    'the steerer cannot answer it');
+  assert.equal(sdk.resolveToolApproval(listed[0].requestId, { allow: true, requesterUserId: 1 }).resolved, true);
+  assert.equal((await pending).behavior, 'allow');
+  releaseStream();
+  await run;
+});
+
+test('acceptance 4: in a steered turn a subagent prompt is starter-only; Agent/Task/Workflow are denied', async () => {
+  const { run } = await startRun({ permissionMode: 'default' });
+  await proveHook();
+  assert.equal(memberSteer('a4-1').ok, true);
+  for (const tool of ['Agent', 'Task', 'Workflow']) {
+    assert.equal(verdict(await hookTool(tool, { prompt: 'x' }, { agent_id: 'sub-1' })), 'deny', tool);
+  }
+  const sub = lastOptions!.canUseTool('Edit', { file_path: '/x' }, { signal: new AbortController().signal, agentID: 'sub-1' });
+  await sleep(5);
+  assert.equal(starterPrompts().length, 1);
+  assert.equal(sdk.getPendingApprovalsForSession(SID).length, 0);
+  assert.equal(sdk.resolveToolApproval(starterPrompts()[0].requestId, { allow: true, requesterUserId: 2 }).resolved, false);
+  assert.equal((await sub).behavior, 'deny');
+  releaseStream();
+  await run;
+});
+
+test('acceptance 5: before the first UserPromptSubmit another member gets hook_unproven', async () => {
+  const { run } = await startRun({}, 1, false);
+  const early = memberSteer('a5-1');
+  assert.deepEqual([early.code, early.status], ['hook_unproven', 409]);
+  assert.equal(steer.handleSessionSteer({ sessionId: SID, turnId: turnState()!.turnId, clientMsgId: 'a5-self', text: 'x' },
+    steerCtx(1)).ok, true, 'the starter self-steers without the proof');
+  await proveHook();
+  assert.equal(memberSteer('a5-2').ok, true);
+  releaseStream();
+  await run;
+});
+
+test('acceptance 6: listener death aborts the armed run and revokes its token', async () => {
+  const { run } = await startRun();
+  await proveHook();
+  const cfg = hookConfig()!;
+  steer.getSteerHookServer().__failForTests(new Error('listener died'));
+  await sleep(20);
+  assert.equal(lastOptions!.abortController.signal.aborted, true, 'the CLI is torn down');
+  await steer.getSteerHookServer().start();
+  const orphan = await fetch(steer.getSteerHookServer().url()!, { method: 'POST',
+    headers: { 'x-nassaj-steer-token': cfg.token }, body: JSON.stringify({ hook_event_name: 'PreToolUse' }) });
+  assert.equal(orphan.status, 401, 'an orphan CLI cannot obtain an allow');
+  releaseStream();
+  await run.catch(() => {});
+});
+
+test('acceptance 9: an admin steering by role only forces the starter-only question in default mode', async () => {
+  getConnection().prepare("INSERT INTO users (id, username, password_hash, role) VALUES (3, 'root', 'h', 'admin')").run();
+  steer.registerSteerWriterProbe(({ userId }) => userId === 2);
+  const { run } = await startRun({ permissionMode: 'default' });
+  await proveHook();
+  assert.equal(steer.handleSessionSteer({ sessionId: SID, turnId: turnState()!.turnId, clientMsgId: 'a9-1', text: 'x' },
+    steerCtx(3)).ok, true);
+  assert.equal(verdict(await hookTool('Bash', { command: 'ls' })), 'deny', 'forced → the starter is asked (unanswered)');
+  assert.equal(starterPrompts().length, 1);
+  assert.ok(logs.some(l => l.includes('policy=forced decision=deny')));
+  releaseStream();
+  await run;
+});
+
+test('acceptance 10: an un-steered turn answers {} for every tool, in every mode', async () => {
+  for (const permissionMode of ['default', 'acceptEdits', 'bypassPermissions']) {
+    nextRunPrep();
+    const { run } = await startRun({ permissionMode });
+    await proveHook();
+    for (const tool of ['Bash', 'Write', 'mcp__x', 'Agent', 'Read']) {
+      assert.equal(verdict(await hookTool(tool, { command: 'x' })), 'pass', `${permissionMode} ${tool}`);
+    }
+    assert.equal(starterPrompts().length, 0);
+    releaseStream();
+    await run;
+  }
+});
+
+test('acceptance 11: the starter approves → one allow; the same tool_use_id again is denied', async () => {
+  const { run } = await startRun({ permissionMode: 'bypassPermissions' });
+  await proveHook();
+  assert.equal(memberSteer('a11-1').ok, true);
+  const body = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'make' }, tool_use_id: 'toolu_once' };
+  const pending = postHook(body);
+  await sleep(10);
+  assert.equal(sdk.resolveToolApproval(starterPrompts()[0].requestId, { allow: true, requesterUserId: 1 }).resolved, true);
+  assert.equal(verdict((await pending).json), 'allow');
+  assert.equal(verdict((await postHook(body)).json), 'deny', 'a replayed tool_use_id is refused');
+  assert.equal(starterPrompts().length, 1, 'the replay never reached the starter');
+  releaseStream();
+  await run;
+});
+
+test('acceptance 13: the turn after a steered turn is tainted too; the one after that is not', async () => {
+  const first = await startRun({ permissionMode: 'bypassPermissions' });
+  await proveHook();
+  assert.equal(memberSteer('a13-1').ok, true);
+  releaseStream();
+  await first.run;
+
+  nextRunPrep();
+  const second = await startRun({ permissionMode: 'bypassPermissions' });
+  await proveHook();
+  assert.equal(verdict(await hookTool('Bash', { command: 'ls' })), 'deny', 'carried taint: the starter is asked');
+  assert.equal(verdict(await hookTool('Read', {})), 'pass');
+  releaseStream();
+  await second.run;
+
+  nextRunPrep();
+  const third = await startRun({ permissionMode: 'bypassPermissions' });
+  await proveHook();
+  assert.equal(verdict(await hookTool('Bash', { command: 'ls' })), 'pass', 'two turns later the taint is gone');
+  releaseStream();
+  await third.run;
+});
+
+test('acceptance 7 (runner): a token from another run or a session mismatch never gets an allow', async () => {
+  const { run } = await startRun({ permissionMode: 'bypassPermissions' });
+  await proveHook();
+  assert.equal((await postHook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'x1' }, 'forged')).status, 401);
+  const mismatch = await postHook({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_use_id: 'x2', session_id: 'other' });
+  assert.equal(verdict(mismatch.json), 'deny');
+  releaseStream();
+  await run;
+});
+
+/** Runs one steered bypass turn so the session's next run carries the taint (D7). */
+async function steeredTurn(id: string) {
+  const first = await startRun({ permissionMode: 'bypassPermissions' });
+  await proveHook();
+  assert.equal(memberSteer(id).ok, true);
+  const dir = path.dirname(hookConfig()!.settingsPath);
+  releaseStream();
+  await first.run;
+  return dir;
+}
+
+test('qa r1 #1: a run carrying the taint whose gate cannot be registered is refused, and the taint stays carried', async () => {
+  const dir = await steeredTurn('q1-1');
+  // The gate's settings directory cannot be created: registration fails.
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.writeFileSync(dir, 'not a directory');
+  try {
+    nextRunPrep();
+    const started = sdk.queryClaudeSDK('carry on', { cwd: tmp, sessionId: SID, permissionMode: 'bypassPermissions' }, makeWs(1));
+    const outcome = await Promise.race([started, sleep(2000).then(() => 'still running')]);
+    if (outcome === 'still running') { releaseStream(); await started; }
+    assert.equal(lastOptions, null, 'the CLI is never started without its gate');
+    const refusal = sent.find(p => p.kind === 'error');
+    assert.equal(refusal?.code, 'steer_gate_unavailable', JSON.stringify(sent.filter(p => p.kind === 'error')));
+  } finally {
+    fs.rmSync(dir, { force: true });
+  }
+
+  nextRunPrep();
+  const retry = await startRun({ permissionMode: 'bypassPermissions' });
+  await proveHook();
+  assert.equal(verdict(await hookTool('Bash', { command: 'ls' })), 'deny', 'the retry still carries the taint');
+  releaseStream();
+  await retry.run;
+});
+
+test('qa r1 #2: a plan-mode (unarmed) run never consumes the carried taint', async () => {
+  await steeredTurn('q2-1');
+  nextRunPrep();
+  const planned = await startRun({ permissionMode: 'plan' }, 1, false);
+  assert.equal(turnState(), undefined, 'a plan-mode run is never armed');
+  releaseStream();
+  await planned.run;
+  nextRunPrep();
+  const next = await startRun({ permissionMode: 'bypassPermissions' });
+  await proveHook();
+  assert.equal(verdict(await hookTool('Bash', { command: 'ls' })), 'deny', 'the taint reaches the next armed run');
+  releaseStream();
+  await next.run;
+});
+
+test('qa r1 #6: a retagged prompt is listed again for the starter only, never for others', async () => {
+  const { run } = await startRun({ permissionMode: 'default' });
+  await proveHook();
+  const pending = lastOptions!.canUseTool('Write', { file_path: '/x', content: 'y' }, { signal: new AbortController().signal });
+  await sleep(5);
+  assert.equal(memberSteer('q6-1').ok, true);
+  assert.equal(sdk.getPendingApprovalsForSession(SID).length, 0, 'the shared listing still omits it');
+  assert.equal(sdk.getPendingApprovalsForSession(SID, 2).length, 0, 'another member never sees it');
+  const mine = sdk.getPendingApprovalsForSession(SID, 1);
+  assert.equal(mine.length, 1, 'the starter gets it back after a refresh');
+  assert.equal(mine[0].starterOnly, true);
+  assert.equal(sdk.resolveToolApproval(mine[0].requestId, { allow: true, requesterUserId: 1 }).resolved, true);
+  assert.equal((await pending).behavior, 'allow');
   releaseStream();
   await run;
 });

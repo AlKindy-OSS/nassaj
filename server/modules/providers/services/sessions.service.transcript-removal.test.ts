@@ -21,7 +21,12 @@ import test from 'node:test';
 import { getConnection, initializeDatabase, participantsDb, projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import { AppError } from '@/shared/utils.js';
 
+import { buildSessionDeletePreview, type DeleteConfirmation } from './session-hard-delete.service.js';
 import { sessionsService } from './sessions.service.js';
+
+/** ADR-241 D10: the typed session phrase, read from the preview the dialog shows. */
+const phraseOf = (id: string): DeleteConfirmation =>
+  ({ kind: 'phrase', value: buildSessionDeletePreview(sessionsDb.getSessionById(id)!).confirmPhrase });
 
 process.env.CLAUDE_CONFIG_DIR = path.join(SANDBOX_HOME, '.claude');
 const FIXTURE = path.join(import.meta.dirname, '..', '..', '..', 'services', '__fixtures__', 'session-share', 'claude.jsonl');
@@ -54,7 +59,7 @@ function recordSession(id: string, jsonlPath: string): void {
 }
 
 async function forceDelete(id: string): Promise<boolean> {
-  const result = await sessionsService.deleteOrArchiveSessionById(id, ownerId, { force: true, deletedFromDisk: true });
+  const result = await sessionsService.deleteOrArchiveSessionById(id, ownerId, { force: true, deletedFromDisk: true, confirmation: phraseOf(id) });
   assert.equal(result.action, 'deleted');
   assert.equal(sessionsDb.getSessionById(id), null, 'the row is always settled');
   return result.deletedFromDisk;
@@ -118,7 +123,7 @@ async function warningsOf(run: () => Promise<unknown>): Promise<Array<Record<str
   return seen;
 }
 
-const tryDelete = (id: string) => sessionsService.deleteOrArchiveSessionById(id, ownerId, { force: true, deletedFromDisk: true });
+const tryDelete = (id: string) => sessionsService.deleteOrArchiveSessionById(id, ownerId, { force: true, deletedFromDisk: true, confirmation: phraseOf(id) });
 
 test('M4: an unlink failure after parking puts the file back at its name and keeps the row (409)', async () => {
   const id = nextId();

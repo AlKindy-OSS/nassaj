@@ -10,3 +10,4 @@ export {
   isProjectVisible,
 } from './services/project-visibility-guard.service.js';
 export { addMember, removeMember } from './services/project-visibility-management.service.js';
+export type { ProjectAccessLostEvent } from './services/project-access-events.js';

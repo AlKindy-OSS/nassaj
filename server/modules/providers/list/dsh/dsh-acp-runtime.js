@@ -52,6 +52,7 @@ import { ClaudeTranscriptMirror, claudeTranscriptMirrorPath }
   from '../../../../services/permission-parity/claude-transcript-mirror.js';
 import { DSH_REVIEWED_TOOLS } from '../../../../services/permission-parity/dsh-claude-tools.js';
 import { createParityBroker } from '../../../../services/permission-parity/dsh-parity-broker.js';
+import { serverRedactOutput } from '../../../../services/permission-parity/server-tool-output-redactor.js';
 // Existing cross-tree runtime policy seam (vendor-runtime.js precedent).
 // eslint-disable-next-line boundaries/no-unknown
 import { getRuntimeInstructions } from '../../../../services/runtime-instructions.js';
@@ -179,6 +180,8 @@ function attachBroker(run, engine) {
   }).then((outcome) => (outcome.outcome === 'selected' && outcome.optionId === 'allow-once' ? 'approve' : 'reject'));
   run.broker = createParityBroker({
     engine, askMember,
+    // qa round 2: one scan in flight per run, round-robin across runs.
+    redactOutput: (texts, call) => serverRedactOutput(texts, { ...call, run: run.runId }),
     kill: () => {
       const code = run.broker?.state.refusal ?? run.broker?.state.killCode;
       run.policyViolation = code && MESSAGES[code] ? code : 'dsh_policy_violation';

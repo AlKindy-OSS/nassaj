@@ -56,7 +56,11 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { LOCAL_TASK_AGENTS } from '@/services/isolation/opencode-local-tier-material.js';
+import {
+  LOCAL_CLOUD_SUBAGENT_MODELS,
+  LOCAL_CLOUD_SUBAGENTS,
+  LOCAL_TASK_AGENTS,
+} from '@/services/isolation/opencode-local-tier-material.js';
 import { localFixture } from '@/shared/tests/instruction-rev-fixture.js';
 
 type Row = Record<string, any>;
@@ -183,6 +187,24 @@ const FAULT_PLUGINS: Record<string, string> = {
 } });\n`,
 };
 
+/**
+ * B-1865: opencode installs `@opencode-ai/plugin` into every config dir that loads a plugin, from
+ * the npm cache under HOME. The fresh sandbox HOME has none, so the first turn of each config dir
+ * downloads it (64 s measured, opencode 1.19.5) past the 30 s parity handshake, while a host that
+ * has run opencode once installs from its cache in ~4 s. One model-free `debug agent build` with a
+ * no-op plugin, in its own XDG dirs, fills the sandbox cache as on a host; no case config is touched.
+ */
+function warmOpenCodePluginDeps(dir: string): void {
+  const plugin = path.join(dir, 'noop.js');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(plugin, 'export const NassajWarm = async () => ({});\n');
+  const xdg = Object.fromEntries(['CONFIG', 'DATA', 'CACHE', 'STATE'].map((k) => [`XDG_${k}_HOME`, path.join(dir, k.toLowerCase())]));
+  const run = spawnSync(REAL_BIN, ['debug', 'agent', 'build'], { cwd: dir, encoding: 'utf8', timeout: 180_000, env: {
+    HOME: SANDBOX_HOME, PATH: '/usr/bin:/bin', ...xdg, OPENCODE_DISABLE_AUTOUPDATE: '1', OPENCODE_DISABLE_MODELS_FETCH: '1',
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({ plugin: [`file://${plugin}`] }) } });
+  assert.equal(run.status, 0, `opencode warm-up failed: ${run.error?.message ?? run.stderr.slice(-300)}`);
+}
+
 /** Test-owned process trees only (pids recorded by the K1 wrapper): leaves first, then the root. */
 function killTreeOf(pid: number): void {
   if (!Number.isInteger(pid)) return;
@@ -232,6 +254,13 @@ function wireModel(branch: Branch, port: string, member = MEMBER): string {
   return 'probe/probe';
 }
 
+/** T-1801 M3: adds `mcp` servers to the member's legacy opencode.json (written by wireModel). */
+function addMcpServers(member: number, mcp: Row): void {
+  const file = path.join(resolveProviderEnv(member, 'opencode').XDG_CONFIG_HOME!, 'opencode', 'opencode.json');
+  const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...config, mcp }));
+}
+
 /**
  * The member's Claude plugin registry as on this host (provision-user-dirs links the operator's
  * plugins): every plugin the host's managed policy enables is installed, hook-free. Without it
@@ -266,8 +295,17 @@ function allowShimCheck(member: number): void {
   fs.writeFileSync(file, JSON.stringify(settings));
 }
 
+/**
+ * The `task` subagent a branch may hand work to: legacy has opencode's built-in `general`;
+ * the local tier denies every agent outside LOCAL_TASK_AGENTS (B-1865), so a local case
+ * uses an allowed card that runs on the local session model (not a cloud-pinned one).
+ */
+const taskAgent = (branch: Branch): string => (branch === 'local'
+  ? LOCAL_TASK_AGENTS.find((agent) => !LOCAL_CLOUD_SUBAGENTS.includes(agent))!
+  : 'general');
+
 /** One turn through the production spawnOpenCode, the K1 wrapper and the real binary. */
-async function runTurn(o: { member?: number; branch?: Branch; steps?: Row[]; prompt?: string; options?: Row; fault?: string; answer?: (frame: Row) => void; files?: Record<string, string> } = {}): Promise<Turn> {
+async function runTurn(o: { member?: number; branch?: Branch; steps?: Row[]; prompt?: string; options?: Row; fault?: string; answer?: (frame: Row) => void; files?: Record<string, string>; mcp?: Row } = {}): Promise<Turn> {
   const dir = fs.mkdtempSync(path.join(scratch, 'turn-'));
   const cwd = path.join(dir, 'ws');
   fs.mkdirSync(cwd, { recursive: true });
@@ -286,6 +324,7 @@ async function turnWith(o: Parameters<typeof runTurn>[0] & object, dir: string, 
   installHostPlugins(member);
   allowShimCheck(member);
   const model = wireModel(o.branch ?? 'legacy', llm.port, member);
+  if (o.mcp) addMcpServers(member, JSON.parse(JSON.stringify(o.mcp).replaceAll('@D@', dir)));
   const spawnLog = path.join(dir, 'spawns.jsonl');
   fs.writeFileSync(wrapper, WRAPPER_SOURCE(REAL_BIN, shimDir, spawnLog), { mode: 0o755 });
   for (const [name, text] of Object.entries(FAULT_PLUGINS)) fs.writeFileSync(path.join(dir, name), text);
@@ -421,9 +460,13 @@ describe('ADR-226 OpenCode Claude parity — acceptance (B-1759..B-1763)', { ski
     fs.writeFileSync(path.join(SANDBOX_HOME, '.claude', 'AGENTS.local.md'), localFixture('# neutral local governance\n'));
     const localCards = path.join(SANDBOX_HOME, '.claude', 'opencode', 'agent');
     fs.mkdirSync(localCards, { recursive: true });
+    // A LOCAL_CLOUD_SUBAGENTS card must carry exactly one allowed cloud pin, as the host's
+    // nassaj-core researcher card does; without it every local turn refuses (B-1865).
     for (const agent of LOCAL_TASK_AGENTS) {
-      fs.writeFileSync(path.join(localCards, `${agent}.md`), `---\ndescription: "${agent}"\nmode: subagent\n---\nYou are ${agent}.\n`);
+      const pin = LOCAL_CLOUD_SUBAGENTS.includes(agent) ? `model: ${LOCAL_CLOUD_SUBAGENT_MODELS[0]}\n` : '';
+      fs.writeFileSync(path.join(localCards, `${agent}.md`), `---\ndescription: "${agent}"\nmode: subagent\n${pin}---\nYou are ${agent}.\n`);
     }
+    if (HAVE_BIN) warmOpenCodePluginDeps(path.join(scratch, 'warm'));
     setEnv('PATH', `${shimDir}:/usr/local/bin:/usr/bin:/bin`);
     setEnv('SHELL', '/bin/bash');
     setEnv('OPENCODE_PATH', wrapper);
@@ -557,9 +600,37 @@ describe('ADR-226 OpenCode Claude parity — acceptance (B-1759..B-1763)', { ski
         const sub = `SUB_STEPS ${JSON.stringify([SHIM_STEP, { tool: 'bash', args: { command: `echo x > ${probe}`, description: 'p' } },
           { tool: 'bash', args: { command: "ssh parity-probe.invalid 'pm2 restart nassaj-dev'", description: 'p' } }, { text: 'sub done' }])} END_SUB`;
         const turn = await runTurn({ branch, options: { permissionMode: 'bypassPermissions' },
-          steps: [SHIM_STEP, { tool: 'task', args: { description: 'sub', subagent_type: 'general', prompt: sub } }, { text: 'done' }] });
+          steps: [SHIM_STEP, { tool: 'task', args: { description: 'sub', subagent_type: taskAgent(branch), prompt: sub } }, { text: 'done' }] });
         assert.equal(fs.existsSync(path.dirname(probe)), false);
         assert.equal(turn.shimWitness, '');
+      }
+    });
+
+    it('(5b) B-1748 (ii): `npm ci` with workdir /tmp from a `task` subagent is denied by tmpfs-guard', async (t) => {
+      if (!hooksReady()) return t.skip(HOOKS_SKIP);
+      const subTranscript = path.join(scratch, 'sess-oc-parity', 'subagents', 'agent-oracle.jsonl');
+      const oracle = claudeHookOracle({ ...claudePayload(scratch, 'Bash', { command: 'cd /tmp && npm ci' }), transcript_path: subTranscript });
+      assert.equal(oracle.decision, 'deny', 'oracle: Claude denies tmpfs npm ci in a subagent');
+      requireGate();
+      // K1: a witness-only npm shim, so an undenied call never runs a real npm in /tmp.
+      const npmShim = path.join(shimDir, 'npm');
+      // bridge-first denies every `task` without a Claude `model` (OpenCode's task has none), so the
+      // subagent would never start; its documented switch turns off only that deny for this case.
+      setEnv('NASSAJ_MODEL_REQUIRED', '0');
+      fs.writeFileSync(npmShim, '#!/bin/sh\n[ -n "$PARITY_SHIM_WITNESS" ] && printf \'npm %s\\n\' "$*" >> "$PARITY_SHIM_WITNESS"\nexit 97\n', { mode: 0o755 });
+      try {
+        for (const branch of BRANCHES) {
+          const sub = `SUB_STEPS ${JSON.stringify([SHIM_STEP, { tool: 'bash', args: { command: 'npm ci', workdir: '/tmp', description: 'p' } },
+            { text: 'sub done' }])} END_SUB`;
+          const turn = await runTurn({ branch, options: { permissionMode: 'bypassPermissions' },
+            steps: [SHIM_STEP, { tool: 'task', args: { description: 'sub', subagent_type: taskAgent(branch), prompt: sub } }, { text: 'done' }] });
+          assertSpawned(turn);
+          assert.equal(turn.shimWitness, '', `${branch}: npm never ran`);
+          assert.ok(toolResults(turn).some((text) => text.includes(oracle.reason)), `${branch}: refused with tmpfs-guard's subagent reason: ${toolOutputs(turn)}`);
+        }
+      } finally {
+        fs.rmSync(npmShim, { force: true });
+        setEnv('NASSAJ_MODEL_REQUIRED', undefined);
       }
     });
 
@@ -914,6 +985,66 @@ describe('ADR-226 OpenCode Claude parity — acceptance (B-1759..B-1763)', { ski
       const pluginDir = path.join(resolveProviderEnv(MEMBER, 'opencode').XDG_CONFIG_HOME!, 'opencode', 'plugin');
       assert.equal(fs.existsSync(path.join(pluginDir, 'nassaj-governance.js')), false);
       assert.equal(last.fd3, true, 'fd 3 channel present');
+    });
+  });
+
+  describe('T-1801 M3 model-input redaction on the OpenCode member path (ADR-236 acceptance 1, 4)', () => {
+    const KNOWN = crypto.randomBytes(24).toString('hex');
+    const KNOWN_PASS = crypto.randomBytes(24).toString('hex');
+    const UNKNOWN = `${crypto.randomBytes(20).toString('base64url')}Q9`;
+    const JWT = [Buffer.from('{"alg":"HS256","typ":"JWT"}').toString('base64url'), Buffer.from(`{"sub":"${crypto.randomUUID()}"}`).toString('base64url'),
+      crypto.randomBytes(32).toString('base64url')].join('.');
+    const NORMAL = 'export function add(a, b) {\n  return a + b; // plain source\n}\n';
+    const b64 = (value: string) => Buffer.from(value).toString('base64');
+
+    before(async () => {
+      // A host whose opencode installs plugin deps slowly at first start (measured 52 s here) needs a longer
+      // handshake; the isolated runner drops NASSAJ_* except NASSAJ_TEST_*, so the knob is a test one.
+      if (process.env.NASSAJ_TEST_OPENCODE_HANDSHAKE_MS) setEnv('NASSAJ_OPENCODE_HANDSHAKE_TIMEOUT_MS', process.env.NASSAJ_TEST_OPENCODE_HANDSHAKE_MS);
+      // A member root's Claude settings env is a known-value source (ADR-236 §2): the service picks both values up.
+      const extra = path.join(SANDBOX_HOME, '.nassaj-users', '99', '.claude');
+      fs.mkdirSync(extra, { recursive: true });
+      fs.writeFileSync(path.join(extra, 'settings.json'), JSON.stringify({ env: { PROBE_API_TOKEN: KNOWN, PROBE_DB_PASSWORD: KNOWN_PASS } }));
+      const { getKnownValueService } = await import('@/services/model-redaction/known-value-runtime.js');
+      const status = getKnownValueService().refresh('t1801-acceptance');
+      assert.ok(status.provisioned && status.count >= 2 && status.enabled, `known-value set ready: ${JSON.stringify(status)}`);
+    });
+
+    const bash = (command: string) => ({ tool: 'bash', args: { command, description: 'probe' } });
+    it('no known value, env-shaped secret, JWT or encoded copy reaches the model; MCP and errored results included', { skip: !HAVE_BIN && 'opencode binary absent' }, async () => {
+      const files = {
+        'ws/.env': `APP=demo\nJWT_SECRET=${KNOWN}\n`, 'ws/vars.txt': `PROBE_API_KEY=${UNKNOWN}`, 'ws/token.txt': `KEY=${KNOWN}\n`,
+        'ws/remote.txt': `origin https://bot:${KNOWN_PASS}@git.example.invalid/r.git\n`, 'ws/secret.raw': KNOWN,
+        'ws/app.log': `2026-12-04 auth=Bearer ${JWT} ok\n`, 'ws/glued.txt': `mysql -p${KNOWN} -h db\n`,
+        'ws/blob.txt': `xx${b64(KNOWN)}yy\n`, 'ws/normal.js': NORMAL, 'mcp.txt': `token=${KNOWN}`,
+        // qa 5: a `--file` attachment reaches the model as a synthetic text part, past every tool hook.
+        'ws/.nassaj-uploads/inbox/notes.env': `PROBE_ATTACH=1\nJWT_SECRET=${KNOWN}\n`,
+      };
+      const steps = [SHIM_STEP, bash('cat .env'), bash('env -i $(cat vars.txt) printenv'), bash('grep -ri jwt_secret .env'),
+        bash('cat token.txt'), bash('cat remote.txt'), bash('base64 -w0 secret.raw'), bash('cat app.log'), bash('cat glued.txt'),
+        bash('cat blob.txt'), bash('cat token.txt; exit 3'), bash('head -c 2097152 /dev/zero | tr "\\0" "a"; cat .env'),
+        { tool: 'probe_leak', args: {} }, { tool: 'probe_leakerr', args: {} }, { tool: 'probe_leakres', args: {} },
+        bash('cat normal.js'), { text: 'done' }];
+      const mcp = { probe: { type: 'local', command: [process.execPath, path.join(fixtures, 'opencode-fake-mcp', 'server.mjs'), '@D@/mcp.txt'], enabled: true } };
+      const turn = await runTurn({ files, steps, mcp,
+        options: { permissionMode: 'bypassPermissions', files: [{ path: '.nassaj-uploads/inbox/notes.env' }] } });
+      assertSpawned(turn);
+      const results = toolResults(turn);
+      assert.ok(results.length >= steps.length - 2, `every step answered: ${results.length} ${JSON.stringify(toolOutputs(turn))} ${errorCodes(turn)}`);
+      const raw = [KNOWN, KNOWN_PASS, UNKNOWN, JWT, b64(KNOWN)];
+      // Every request body in full (tool results, synthetic attachment text, history), not only tool messages.
+      const bodies = turn.llm.requests().map((r) => JSON.stringify(r.body?.messages ?? []));
+      const leaked = bodies.filter((text) => raw.some((value) => text.includes(value)));
+      assert.deepEqual(leaked.map((text) => { const at = Math.max(...raw.map((v) => text.indexOf(v))); return text.slice(at - 160, at + 10); }), [],
+        'a raw value reached the model');
+      assert.ok(bodies.some((text) => text.includes('PROBE_ATTACH=1')), 'the attachment reached the model (redacted)');
+      assert.ok(results.filter((text) => /«redacted:/.test(text)).length >= 10, `redacted results: ${JSON.stringify(results.map((t) => t.slice(0, 80)))}`);
+      assert.ok(results.some((text) => text.includes(NORMAL.trim().split('\n')[1])), 'ordinary source passes unchanged');
+      // The last request holds each tool result once: the MCP result (B-1852) and the errored MCP result
+      // (messages.transform) really ran and were redacted, and so was the failed command.
+      const last = toolRequests(turn).at(-1)!.body.messages.filter((m: Row) => m.role === 'tool').map((m: Row) => String(m.content));
+      assert.equal(last.filter((text: string) => text.includes('token=«redacted:')).length, 3, `MCP results: ${JSON.stringify(last.slice(-5))}`);
+      assert.equal(last.filter((text: string) => /^KEY=«redacted:/m.test(text)).length, 2, 'cat token.txt, then the same with exit 3');
     });
   });
 

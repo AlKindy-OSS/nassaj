@@ -78,9 +78,10 @@ test('live frames carry immutable coordination and resumed turn is persisted onc
 
   assert.equal(Object.isFrozen(launcherOptions), true);
   assert.equal(sent[0].coordinationLevel, 'delegate_review');
+  // ADR-239 C1: the harness principal is a `session` login, so the turn is recorded as interactive.
   assert.deepEqual(claims, [{
     sessionId: 's1', clientMsgId: 'c1', userId: 7, provider: 'claude',
-    canonicalContent: 'hello', coordinationLevel: 'delegate_review',
+    canonicalContent: 'hello', coordinationLevel: 'delegate_review', mentionOrigin: 'interactive',
   }]);
 });
 

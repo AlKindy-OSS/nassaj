@@ -38,8 +38,11 @@
  *   (The owner passkey step-up, ADR-H20 N2, was withdrawn 2026-10-18.)
  *
  * Member step-up (authenticated SSO-linked member; T-1939 slice 6B):
- *   POST   /step-up/start         → { authorizationUrl }  (counts against the
- *                                   shared stepup:<id> quota; prompt=login,
+ *   POST   /step-up/start         { audience? } → { authorizationUrl }
+ *                                   (audience: connector_owner (default) or
+ *                                   api_key_mint, ADR-240 D6; anything else is
+ *                                   400 step_up_invalid_request; counts against
+ *                                   the shared stepup:<id> quota; prompt=login,
  *                                   max_age=0)
  *   The IdP returns to the same /callback; a 'step_up' transaction re-checks
  *   auth_time freshness, that the verified subject is linked to the SAME
@@ -47,7 +50,9 @@
  *   attestation, and redirects to /auth/oidc/return?oidc_step_up=<grant>
  *   (refusals: ?oidc_step_up_error=<code>). The grant is a one-time, 60 s
  *   token bound to the member, the audience and this browser transaction; it
- *   is redeemed as step-up evidence at POST /api/connectors/owner-session/step-up.
+ *   is redeemed as step-up evidence for that audience: connector_owner at
+ *   POST /api/connectors/owner-session/step-up, api_key_mint at the API-key
+ *   create and re-enable routes (routes/settings.js, field `stepUp`).
  *   A 'step_up' transaction never signs anyone in, and a 'login' never
  *   yields a grant.
  *
@@ -131,6 +136,7 @@ import {
 } from '../services/login-throttle.service.js';
 import { revokeUserIdentity } from '../modules/account-wallet/user-identity-revocation.js';
 import {
+  IDENTITY_UNLINK_REVOCATION,
   isRoleDowngrade,
   revocationForRoleChange,
   SSO_ROLE_WITHDRAWN_REVOCATION,
@@ -182,6 +188,7 @@ import {
 } from '../services/oidc-browser-transaction.js';
 import { stepUpAuthTimeFailure } from '../services/oidc-step-up.js';
 import { oidcStepUpGrantStore } from '../services/oidc-step-up-grant.store.js';
+import { DEFAULT_OIDC_GRANT_AUDIENCE, isOidcGrantAudience } from '../services/step-up-audiences.js';
 import { idTokenAuthTimeMs } from '../services/oidc-verifier.service.js';
 import { decideOwnerSignIn } from '../services/oidc-owner-sign-in.js';
 import { mintTokenSid } from '../modules/account-wallet/token-session.js';
@@ -398,7 +405,8 @@ async function beginAuthorization(res, client, binding, extraParams = {}) {
 /**
  * Service half of POST /api/settings/sso/draft/test-login/start (the owner
  * route is S4): a `test` PKCE entry bound to the owner, the draft hash and the
- * draft_version, against the draft's pinned endpoints. Does not require
+ * draft_version and the start instant, against the draft's pinned endpoints,
+ * with prompt=login&max_age=0 (T-2124). Does not require
  * ssoLoginAvailable(). Returns `{ authorizationUrl }` or `{ refusal }`.
  * @param {import('express').Response} res
  * @param {number} ownerUserId
@@ -406,10 +414,17 @@ async function beginAuthorization(res, client, binding, extraParams = {}) {
 export async function beginTestAuthorization(res, ownerUserId) {
   const binding = draftTestBinding();
   if (binding.refusal) return { refusal: binding.refusal };
-  const testEntry = { purpose: 'test', ownerUserId, configHash: binding.configHash, draftVersion: binding.draftVersion };
+  const testEntry = {
+    purpose: 'test', ownerUserId, configHash: binding.configHash, draftVersion: binding.draftVersion,
+    requestedAtMs: Date.now(),
+  };
   const draft = draftSsoClient(testEntry);
   if (draft.refusal) return { refusal: draft.refusal };
-  const authorizationUrl = await beginAuthorization(res, draft.client, testEntry);
+  // T-2124: force a fresh IdP sign-in, as step-up and self-link do, so the
+  // reported auth_time proves this test rather than a days-old IdP session.
+  const authorizationUrl = await beginAuthorization(
+    res, draft.client, testEntry, { prompt: 'login', max_age: '0' },
+  );
   return authorizationUrl ? { authorizationUrl } : { refusal: 'temporarily_unavailable' };
 }
 
@@ -1297,7 +1312,16 @@ function completeSelfLink(req, res, { entry, claims, subject, transaction, clien
 // Member step-up (T-1939 slice 6B)
 // ---------------------------------------------------------------------------
 
-const STEP_UP_AUDIENCE = 'connector_owner';
+/**
+ * ADR-240 D6: the audience a step-up start requests, from `req.body.audience`.
+ * Absent → connector_owner (back-compat); anything not in OIDC_GRANT_AUDIENCES
+ * → null (refused with 400 step_up_invalid_request).
+ */
+function requestedStepUpAudience(req) {
+  const audience = req.body?.audience;
+  if (audience === undefined) return DEFAULT_OIDC_GRANT_AUDIENCE;
+  return isOidcGrantAudience(audience) ? audience : null;
+}
 
 function recordStepUpFailure(req, userId, reason) {
   auditLogDb.record('oidc_step_up_failed', {
@@ -1391,6 +1415,11 @@ router.post('/step-up/start', requireSsoLoginAvailable, authenticateToken, async
   setNoStore(res);
   const client = activeSsoClient();
   if (!client) return res.status(503).json(STEP_UP_UNAVAILABLE);
+  const audience = requestedStepUpAudience(req);
+  if (!audience) {
+    // A malformed client request: refused before any audit row, quota or IdP trip.
+    return res.status(400).json({ error: 'Invalid verification request', code: 'step_up_invalid_request' });
+  }
   try {
     const refusal = stepUpStartAdmission(req, client);
     if (refusal) {
@@ -1405,14 +1434,14 @@ router.post('/step-up/start', requireSsoLoginAvailable, authenticateToken, async
     const authorizationUrl = await beginAuthorization(
       res,
       client,
-      { purpose: 'step_up', userId: req.user.id, audience: STEP_UP_AUDIENCE, requestedAtMs: Date.now() },
+      { purpose: 'step_up', userId: req.user.id, audience, requestedAtMs: Date.now() },
       { prompt: 'login', max_age: '0' },
     );
     if (!authorizationUrl) {
       return res.status(503).json(STEP_UP_UNAVAILABLE);
     }
     auditLogDb.record('oidc_step_up_started', {
-      userId: req.user.id, metadata: { provider: 'oidc', audience: STEP_UP_AUDIENCE }, ...auditContext(req),
+      userId: req.user.id, metadata: { provider: 'oidc', audience }, ...auditContext(req),
     });
     return res.json({ authorizationUrl });
   } catch {
@@ -1716,14 +1745,6 @@ const UNLINKABLE_TARGET_ROLES = Object.freeze({
   owner: new Set(['admin', 'user']),
 });
 
-// Unlinking ends every live session of the account. Running turns are left
-// alone (they may be the account holder's own work); shells and terminals end,
-// and every socket reconnects against the bumped password stamp.
-const IDENTITY_UNLINK_REVOCATION = Object.freeze({
-  abortReason: null,
-  endInteractiveSessions: true,
-});
-
 // Guards the password check on self-unlink: per account, not per IP.
 const oidcSelfUnlinkLimiter = createRateLimiter({
   windowMs: 15 * 60_000,
@@ -1763,13 +1784,19 @@ function unlinkAndRevokeSessions(userId, { revokeApiKeys = false } = {}) {
 /**
  * B-1327 pattern: the database change already committed, so cutting the live
  * WS/SSE/turns is best effort — a failure is logged and never blocks the audit
- * record or the response.
+ * record or the response. T-1942: unlinking ends every live session of the
+ * account AND stops its running turns (typed `identity_unlinked`), since they
+ * may have been launched by whoever held the removed IdP subject.
+ * @param {number} userId
+ * @returns {{ abortedRuns: number } | { liveRevocationFailed: true }} audit metadata
  */
 function revokeLiveAccessAfterUnlink(userId) {
   try {
-    revokeUserIdentity(userId, IDENTITY_UNLINK_REVOCATION);
+    const { abortedRuns } = revokeUserIdentity(userId, IDENTITY_UNLINK_REVOCATION);
+    return { abortedRuns };
   } catch {
     logOidcFailure('unlink_live_revocation_failed');
+    return { liveRevocationFailed: true };
   }
 }
 
@@ -1833,11 +1860,11 @@ router.delete(
       });
       return res.status(500).json({ error: 'Unable to unlink identity' });
     }
-    revokeLiveAccessAfterUnlink(req.user.id);
+    const liveOutcome = revokeLiveAccessAfterUnlink(req.user.id);
 
     auditLogDb.record('oidc_identity_self_unlinked', {
       userId: req.user.id,
-      metadata: { provider: 'oidc' },
+      metadata: { provider: 'oidc', ...liveOutcome },
       ...auditContext(req),
     });
     return res.status(200).json({ message: 'Unlinked' });
@@ -1881,7 +1908,7 @@ router.delete('/link/:userId', authenticateToken, requireRole('owner'), (req, re
     logOidcFailure('identity_unlink_failed');
     return res.status(500).json({ error: 'Unable to unlink identity' });
   }
-  revokeLiveAccessAfterUnlink(userId);
+  const liveOutcome = revokeLiveAccessAfterUnlink(userId);
   if (revokedKeys > 0) {
     auditLogDb.record('api_keys_revoked_sso', {
       userId, metadata: { trigger: 'identity_unlinked', count: revokedKeys },
@@ -1893,7 +1920,7 @@ router.delete('/link/:userId', authenticateToken, requireRole('owner'), (req, re
   const ssoOnlyAccount = isSsoOnlyPasswordHash(target.password_hash);
   auditLogDb.record('oidc_identity_unlinked', {
     userId: req.user.id,
-    metadata: { targetUserId: userId, ...(ssoOnlyAccount ? { ssoOnlyAccount: true } : {}) },
+    metadata: { targetUserId: userId, ...liveOutcome, ...(ssoOnlyAccount ? { ssoOnlyAccount: true } : {}) },
     ...auditContext(req),
   });
 

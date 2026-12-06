@@ -36,6 +36,8 @@ let attestationFailure: 'throw' | 'no_row' | null = null;
 let verifyFailure: Error | null = null;
 const storedUser = { id: 12, username: 'linked', role: 'user', password_changed_at: 1 };
 const identityRevocations: Array<{ userId: number; revocation: unknown }> = [];
+// T-1942: how many running turns the (mocked) realtime layer reports stopped.
+let liveAbortedRuns = 0;
 // B-1410: per-id rows behind getRawById, and failure/limit switches.
 const rawUsers = new Map<number, { id: number; role: string; password_hash?: string }>([
   [1, { id: 1, role: 'owner', password_hash: 'hash-owner' }],
@@ -117,7 +119,7 @@ mock.module(url('../modules/account-wallet/user-identity-revocation.js'), {
     revokeUserIdentity: (userId: number, revocation: unknown) => {
       if (liveRevocationFailure) throw liveRevocationFailure;
       identityRevocations.push({ userId, revocation });
-      return { abortedRuns: 0, closedSockets: 0, endedInteractiveSessions: 0 };
+      return { abortedRuns: liveAbortedRuns, closedSockets: 0, endedInteractiveSessions: 0 };
     },
   },
 });
@@ -310,6 +312,7 @@ function resetUnlinkState() {
   epochBumps.length = 0;
   refreshInvalidations.length = 0;
   identityRevocations.length = 0;
+  liveAbortedRuns = 0;
   audits.length = 0;
   unlinkedUserId = null;
   unlinkFailure = null;
@@ -319,7 +322,8 @@ function resetUnlinkState() {
   apiKeyCount = 2;
 }
 
-const IDENTITY_UNLINK_REVOCATION = { abortReason: null, endInteractiveSessions: true };
+// T-1942: unlinking stops turns launched under the removed identity.
+const IDENTITY_UNLINK_REVOCATION = { abortReason: 'identity_unlinked', endInteractiveSessions: true };
 
 function unlinkUser(userId: number | string, caller: { id: number; role: string } = { id: 1, role: 'owner' }) {
   return fetch(`${baseUrl}/api/auth/oidc/link/${userId}`, {
@@ -353,6 +357,7 @@ test('B-1410: the admin POST /link route no longer exists', async () => {
 
 test('B-1410: owner unlinks a lower-ranked member in one transaction, then cuts live access', async () => {
   resetUnlinkState();
+  liveAbortedRuns = 2;
   const res = await unlinkUser(3);
   assert.equal(res.status, 200);
   assert.equal(unlinkedUserId, 3);
@@ -360,7 +365,7 @@ test('B-1410: owner unlinks a lower-ranked member in one transaction, then cuts 
   assert.deepEqual(refreshInvalidations, [3]);
   assert.deepEqual(identityRevocations, [{ userId: 3, revocation: IDENTITY_UNLINK_REVOCATION }]);
   const audit = audits.find((record) => record.event === 'oidc_identity_unlinked');
-  assert.deepEqual(audit?.metadata, { targetUserId: 3 });
+  assert.deepEqual(audit?.metadata, { targetUserId: 3, abortedRuns: 2 }, 'T-1942: stopped turns audited');
   assert.equal(audit?.userId, 1);
 });
 
@@ -390,7 +395,9 @@ test('B-1410: a live-revocation failure never blocks the audit or the response',
   const res = await unlinkUser(12);
   assert.equal(res.status, 200);
   assert.deepEqual(revocations, [12], 'the committed stamp stands');
-  assert.ok(audits.some((record) => record.event === 'oidc_identity_unlinked'));
+  const audit = audits.find((record) => record.event === 'oidc_identity_unlinked');
+  assert.deepEqual(audit?.metadata, { targetUserId: 12, liveRevocationFailed: true },
+    'T-1942: a failed stop is audited, never reported as zero stopped turns');
 });
 
 test('B-1410: an admin may not unlink anyone', async () => {
@@ -440,6 +447,7 @@ test('B-1410: a failed unlink never bumps the session stamp or cuts live access'
 
 test('B-1410 C1: owner self-unlink with the right password', async () => {
   resetUnlinkState();
+  liveAbortedRuns = 1;
   const res = await unlinkSelf({ currentPassword: 'correct-pw' });
   assert.equal(res.status, 200);
   assert.equal(unlinkedUserId, 1);
@@ -447,6 +455,7 @@ test('B-1410 C1: owner self-unlink with the right password', async () => {
   assert.deepEqual(identityRevocations, [{ userId: 1, revocation: IDENTITY_UNLINK_REVOCATION }]);
   const audit = audits.find((record) => record.event === 'oidc_identity_self_unlinked');
   assert.equal(audit?.userId, 1);
+  assert.deepEqual(audit?.metadata, { provider: 'oidc', abortedRuns: 1 }, 'T-1942: stopped turns audited');
   assert.ok(audits.every((record) => !JSON.stringify(record).includes('correct-pw')));
   assert.deepEqual(apiKeyRevocations, [], 'the owner keeps its API keys');
 });

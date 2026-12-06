@@ -8,6 +8,7 @@ import { cn } from '../../../../lib/utils';
 import { useBranding } from '../../../../contexts/BrandingContext';
 import { useTheme } from '../../../../contexts/ThemeContext';
 import type { SidebarSection } from '../../types/types';
+import NotificationBell from '../../../mention-notifications/NotificationBell';
 
 type SidebarHeaderProps = {
   activeSection: SidebarSection;
@@ -195,6 +196,8 @@ export default function SidebarHeader({
           )}
 
           <div className="flex flex-shrink-0 items-center gap-1">
+            {/* ADR-238 §7: جرس الإشارات بجوار الويكي؛ لا يظهر بلا القدرة. */}
+            <NotificationBell variant="sidebar" />
             {/* الويكي وظيفةُ محتوى لا علاقة لها بجهاز الإدخال: كان مشروطاً
                 بـ`hover:hover` فاختفى كلياً على الجوال والتابلت اللمسي. */}
             <Tooltip content={t('tooltips.openWiki')} position="bottom">

@@ -30,9 +30,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { isResolvedPathInsideRootReal } from './utils/path-guard.js';
+import { isProjectSecretFileAt, isResolvedPathInsideRootReal } from './utils/path-guard.js';
 import { classifySecretPath } from './shared/secret-path-guard.js';
-import { isSecretFileConfirmed, sendSecretFileConfirmationRequired } from './utils/secret-file-access.js';
+import {
+  isSecretFileConfirmed,
+  sendSecretFileAdminOnly,
+  sendSecretFileConfirmationRequired,
+} from './utils/secret-file-access.js';
+import { roleSatisfies } from './middleware/auth.js';
 import { buildPendingAction } from './services/server-actions.js';
 import { toActiveUpdateJobPayload } from './routes/update-job-abandon.js';
 import { isShareableDocument, saveSharedDocumentAtomically } from './services/document-share-files.js';
@@ -40,6 +45,10 @@ import { rebaseRequestedPath } from './services/session-file-root.js';
 
 const INDEX_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'index.js');
 const INDEX_SOURCE = fs.readFileSync(INDEX_PATH, 'utf8');
+// ADR-242 C-2 (59aec0837) moved the process crash handlers unchanged out of
+// index.js; index.js now installs them from this module.
+const FATAL_HANDLERS_PATH = path.join(path.dirname(INDEX_PATH), 'services', 'process-fatal-handlers.js');
+const FATAL_HANDLERS_SOURCE = fs.readFileSync(FATAL_HANDLERS_PATH, 'utf8');
 
 /**
  * Slice a balanced `{...}` block starting at the first `{` at/after `from`.
@@ -85,14 +94,16 @@ function extractRouteHandler(routeMarker) {
 }
 
 /**
- * Extract a top-level `process.on('<event>', (<params>) => {...})` listener as
- * an evaluable arrow function.
+ * Extract a `process.on('<event>', (<params>) => {...})` listener from
+ * services/process-fatal-handlers.js as an evaluable arrow function, after
+ * checking that index.js still installs that module at boot.
  */
 function extractProcessHandler(event, params) {
+  assert.match(INDEX_SOURCE, /^installProcessFatalHandlers\(\{/m, 'index.js must install the process fatal handlers');
   const marker = `process.on('${event}', (${params}) => {`;
-  const at = INDEX_SOURCE.indexOf(marker);
-  assert.notStrictEqual(at, -1, `${event} handler not found in index.js`);
-  return `(${params}) => ${sliceBalancedBlock(INDEX_SOURCE, at + marker.length - 1)}`;
+  const at = FATAL_HANDLERS_SOURCE.indexOf(marker);
+  assert.notStrictEqual(at, -1, `${event} handler not found in process-fatal-handlers.js`);
+  return `(${params}) => ${sliceBalancedBlock(FATAL_HANDLERS_SOURCE, at + marker.length - 1)}`;
 }
 
 /** Minimal express-style response double that records exactly what was sent. */
@@ -148,6 +159,7 @@ function buildSaveFileHandler(projectRoot) {
     'isShareableDocument', 'saveSharedDocumentAtomically',
     'classifySecretPath', 'isSecretFileConfirmed', 'sendSecretFileConfirmationRequired', 'auditSecretFileAccess',
     'resolveFileRootOrRespond', 'rebaseRequestedPath',
+    'isProjectSecretFileAt', 'roleSatisfies', 'sendSecretFileAdminOnly', 'auditSecretFileDenied',
     `function validatePathInProject(${validateSrc.params}) ${validateSrc.body}
      return ${handlerSrc};`,
   );
@@ -173,6 +185,11 @@ function buildSaveFileHandler(projectRoot) {
       root, overlay: false, sessionId: null, overlayId: null,
     }),
     rebaseRequestedPath,
+    // B-1825: the secret-file role gate (these saves touch no secret file).
+    isProjectSecretFileAt,
+    roleSatisfies,
+    sendSecretFileAdminOnly,
+    () => {},
   );
 }
 
@@ -331,8 +348,8 @@ test('system update routes expose only the v2 jobs contract and matching status 
 
 test('boot completes handoff proof and opens the gate before starting the update worker', () => {
   const complete = INDEX_SOURCE.indexOf('completeBootstrappedSourceUpdate();');
-  // The worker is optional-chained: it is null when the release source is invalid.
-  const workerStart = INDEX_SOURCE.indexOf('sourceUpdateWorker?.start();', complete);
+  // B-1837: the worker starts through the main-worktree guard (null-safe inside).
+  const workerStart = INDEX_SOURCE.indexOf('await startSourceUpdateWriters({', complete);
   assert.ok(complete >= 0 && workerStart > complete);
   const functionStart = INDEX_SOURCE.indexOf('function completeBootstrappedSourceUpdate()');
   const functionEnd = INDEX_SOURCE.indexOf('// Initialize database and start server', functionStart);
@@ -347,7 +364,12 @@ test('boot completes handoff proof and opens the gate before starting the update
     'activation_identity_sha256', 'expected_server_build_id', 'expected_client_build_id']) {
     assert.ok(INDEX_SOURCE.includes(`job.${field}`), `runtime recovery must bind ${field}`);
   }
-  assert.equal(INDEX_SOURCE.match(/sourceUpdateWorker\??\.start\(\);/g)?.length, 1);
+  assert.equal(INDEX_SOURCE.match(/sourceUpdateWorker\??\.start\(\);/g), null);
+  assert.equal(INDEX_SOURCE.match(/startSourceUpdateWriters\(\{/g)?.length, 1);
+  assert.match(INDEX_SOURCE, /worker: sourceUpdateWorker,/);
+  assert.equal(INDEX_SOURCE.match(/updatePrestager\??\.start\(/g), null);
+  assert.match(INDEX_SOURCE, /prestager: globalThis\[SOURCE_UPDATE_OWNERSHIP\] \? null : updatePrestager,/);
+  assert.match(INDEX_SOURCE, /createGate: \(\) => requestMaintenanceGate,/);
   assert.match(INDEX_SOURCE, /readReleaseActivationAction/);
   assert.match(INDEX_SOURCE, /updateRuntimeOrchestrator\.sealGeneration/);
   assert.match(INDEX_SOURCE, /queueSourceUpdateRestart/);
@@ -362,7 +384,7 @@ function buildSystemUpdateHandler(overrides = {}) {
     'IS_PLATFORM', 'updateHostCapability', 'isNassajReleaseVersion',
     'SOURCE_UPDATE_IDEMPOTENCY_KEY', 'sourceUpdateJobsDb', 'crypto',
     'hashSourceUpdateIdempotencyKey', 'sourceUpdateRequestFingerprint', 'sourceUpdateWorker',
-    'sourceUpdateErrorPayload',
+    'sourceUpdateErrorPayload', 'updateWritersRefusal',
     `return ${handlerSrc};`,
   );
   return factory(
@@ -376,8 +398,35 @@ function buildSystemUpdateHandler(overrides = {}) {
     (_owner, version, strategy) => `${version}:${strategy}`,
     { start() {} },
     (error) => ({ status: error.status || 500, body: { success: false, code: error.code || 'update_failed', error: error.message } }),
+    () => overrides.writersRefusal ?? null,
   );
 }
+
+// B-1841/B-1843: the verdict's behaviour (refusal payload, activator start, public
+// shape) is tested in services/source-update-writer-guard.test.js; this pins only
+// the wiring in index.js, which cannot run without booting the server.
+test('B-1843: index.js routes the writer verdict through the guard helpers', async () => {
+  const health = INDEX_SOURCE.slice(INDEX_SOURCE.indexOf("app.get('/health'"));
+  const healthHandler = health.slice(0, health.indexOf('\n});'));
+  assert.match(healthHandler, /updateWriters: publicUpdateWriters\(\),/);
+  assert.doesNotMatch(healthHandler, /readUpdateWriters/, '/health never publishes the reason');
+  assert.match(INDEX_SOURCE, /preflightResponse\(await updatePreflight\(\), readUpdateWriters\(\)\)/);
+  assert.equal(INDEX_SOURCE.match(/updateAutoActivator\??\.start\(\)/g), null, 'no unguarded activator start');
+  assert.match(INDEX_SOURCE, /startWhenUpdateWritersEnabled\(updateAutoActivator\)/);
+  assert.match(INDEX_SOURCE,
+    /!forwardStartup && !OID_PAIR_BOOTSTRAP && \(sourceUpdateWorker \|\| updatePrestager \|\| updateAutoActivator\)/);
+  let created = false;
+  const handler = buildSystemUpdateHandler({
+    writersRefusal: { status: 409, body: { success: false, code: 'update_writers_disabled', reason: 'x' } },
+    jobs: { createOrReuse() { created = true; }, createDeferred() { created = true; } },
+  });
+  const { res, sent } = makeResponseDouble();
+  await handler({ body: { expectedVersion: '1.42.0.1' }, user: { id: 1 }, get: () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }, res);
+  assert.equal(created, false);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].status, 409);
+  assert.deepEqual(sent[0].payload, { success: false, code: 'update_writers_disabled', reason: 'x' });
+});
 
 test('system update — active conflict exposes a descriptor only to the job owner', async () => {
   for (const owned of [true, false]) {
@@ -503,7 +552,7 @@ test('uncaughtException handler — logs synchronously, closes the DB, then EXIT
   let dbClosed = 0;
 
   const handler = new Function(
-    'fs', 'closeUniversalConversationShadowRuntime', 'closeConnection', 'process',
+    'fs', 'closeUniversalConversationShadowRuntime', 'closeConnection', 'process', 'reportSchemaGroupRefusal',
     `let fatalHandlerRan = false;
      return ${handlerSrc};`,
   )(
@@ -511,6 +560,7 @@ test('uncaughtException handler — logs synchronously, closes the DB, then EXIT
     () => {},
     () => { dbClosed += 1; },
     { exit: (code) => exits.push(code) },
+    () => false, // not a schema-group refusal (ADR-242 C-2 is covered in process-fatal-handlers.test.js)
   );
 
   const boom = Object.assign(new Error('kaboom'), { code: 'EBOOM' });
@@ -535,11 +585,12 @@ test('unhandledRejection handler — logs the reason and does NOT exit', () => {
   const exits = [];
 
   const handler = new Function(
-    'console', 'process',
+    'console', 'process', 'reportSchemaGroupRefusal',
     `return ${handlerSrc};`,
   )(
     { error: (...args) => logged.push(args) },
     { exit: (code) => exits.push(code) },
+    () => false,
   );
 
   handler(Object.assign(new Error('rejected thing'), { code: 'ENOPE' }));

@@ -1,0 +1,25 @@
+{
+  "artifactDirectoryPath": "/var/tmp/t1801-m7/spike/agy/home/.gemini/antigravity-cli/brain/f1ac5724-fdc4-49d5-837a-448f325aa6b0",
+  "conversationId": "f1ac5724-fdc4-49d5-837a-448f325aa6b0",
+  "cwd": "/var/tmp/t1801-m7/spike/agy/work",
+  "error": "",
+  "hookEventName": "PostToolUse",
+  "lastUserInput": "go",
+  "modelName": "gemini-3.1-pro-low",
+  "result": "config: GITHUB_TOKEN=${FAKE_SECRET}",
+  "rootConversationId": "f1ac5724-fdc4-49d5-837a-448f325aa6b0",
+  "stepIdx": 2,
+  "toolCall": {
+    "args": {
+      "Arguments": {},
+      "ServerName": "spike",
+      "ToolName": "leak"
+    },
+    "id": "d497a5c0-e6cb-4237-824b-f4c2c58dd854",
+    "name": "call_mcp_tool"
+  },
+  "transcriptPath": "/var/tmp/t1801-m7/spike/agy/home/.gemini/antigravity-cli/brain/f1ac5724-fdc4-49d5-837a-448f325aa6b0/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/var/tmp/t1801-m7/spike/agy/work"
+  ]
+}

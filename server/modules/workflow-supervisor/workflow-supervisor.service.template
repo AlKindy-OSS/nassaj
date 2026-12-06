@@ -18,7 +18,19 @@
 # exits immediately (master no-op), so enabling the unit without the flag is safe.
 #
 # Placeholders:
-#   @@WORKDIR@@   = /home/dev/workspace/nassaj
+#   @@WORKDIR@@   = the app root that holds .env (e.g. /home/dev/workspace/nassaj)
+#
+# ENV (B-1838): no EnvironmentFile. The supervisor loads <app root>/.env through
+# server/load-env.js, the same loader the server uses, so DATABASE_PATH and the
+# rest match the app. The app root is derived from the ExecStart script path, so
+# ExecStart MUST point inside @@WORKDIR@@. If the database still cannot be
+# resolved the supervisor logs "application database unresolvable" and exits 1;
+# RestartSec=60 below retries once a minute, so it self-heals once the database
+# exists without spinning. The flag is read from this unit's Environment= before
+# the .env is loaded: a dormant unit never reads the .env.
+#
+# ORDER: install and start the app (nassaj-dev) FIRST so it creates its database;
+# until then this unit logs the B-1838 error once a minute.
 #   @@NODE@@      = absolute path to node (e.g. /usr/bin/node or an nvm path)
 
 [Unit]
@@ -35,7 +47,7 @@ Environment=WORKFLOW_SUPERVISOR=1
 #   Environment=WORKFLOW_SUPERVISOR_CLAUDE_BIN=/absolute/path/to/claude  (default: the harness registry's claude)
 ExecStart=@@NODE@@ @@WORKDIR@@/dist-server/server/modules/workflow-supervisor/supervisor.js
 Restart=on-failure
-RestartSec=5
+RestartSec=60
 # The supervisor itself is light; scopes it launches carry their OWN MemoryMax.
 MemoryMax=256M
 

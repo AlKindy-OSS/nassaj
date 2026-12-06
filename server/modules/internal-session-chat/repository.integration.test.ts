@@ -94,12 +94,12 @@ test('sequence allocation, idempotency and read watermark remain correct across 
   await withDatabase(() => {
     seed();
     assert.deepEqual((internalSessionChatDb.roomFor('room', 1) as any).members.map((member: any) => member.username), ['owner', 'member']);
-    const first = internalSessionChatDb.send('room', 1, 'first', 'client-1', [2]);
-    const retry = internalSessionChatDb.send('room', 1, 'first', 'client-1', [2]);
-    const second = internalSessionChatDb.send('room', 1, 'second', 'client-2', []);
+    const first = internalSessionChatDb.send('room', 1, 'first', 'client-1');
+    const retry = internalSessionChatDb.send('room', 1, 'first', 'client-1');
+    const second = internalSessionChatDb.send('room', 1, 'second', 'client-2');
     assert.equal(first.kind, 'created'); assert.equal(retry.kind, 'existing'); assert.equal(second.kind, 'created');
     assert.equal((first as any).message.sequence, 1); assert.equal((retry as any).message.sequence, 1); assert.equal((second as any).message.sequence, 2);
-    assert.equal(internalSessionChatDb.send('room', 1, 'changed', 'client-1', [2]).kind, 'conflict');
+    assert.equal(internalSessionChatDb.send('room', 1, 'changed', 'client-1').kind, 'conflict');
     assert.equal((internalSessionChatDb.markRead('room', 2, 2) as any).lastReadSequence, 2);
     assert.equal((internalSessionChatDb.markRead('room', 2, 1) as any).lastReadSequence, 2, 'delayed read cannot regress the watermark');
     assert.equal(internalSessionChatDb.markRead('room', 2, 3), undefined, 'a read past the committed sequence fails closed');
@@ -158,7 +158,7 @@ test('a project transfer invalidates every prior member until explicit revalidat
     internalChatRealtime.unsubscribe(live.socket);
     assert.equal(internalSessionChatDb.roomFor('room', 1), undefined);
     assert.equal(internalSessionChatDb.roomFor('room', 2), undefined);
-    assert.equal(internalSessionChatDb.send('room', 1, 'must fail', 'transferred-1', []).kind, 'missing');
+    assert.equal(internalSessionChatDb.send('room', 1, 'must fail', 'transferred-1').kind, 'missing');
     assert.equal(internalSessionChatDb.list('room', 2, undefined, 10), undefined);
   });
 });
@@ -187,10 +187,10 @@ test('a created mention publishes only the recipient mention-state frame', async
 test('real session deletion cascades the room, memberships, messages and mentions with foreign keys enabled', async () => {
   await withDatabase(() => {
     seed();
-    assert.equal(internalSessionChatDb.send('room', 1, 'private', 'cascade-1', [2]).kind, 'created');
+    assert.equal(internalSessionChatDb.send('room', 1, '@member private', 'cascade-1').kind, 'created');
     const db = getConnection(); db.pragma('foreign_keys = ON');
-    assert.equal(sessionsDb.deleteSessionById('room'), true);
-    for (const table of ['session_internal_rooms', 'session_internal_room_members', 'session_internal_messages', 'session_internal_message_mentions']) {
+    assert.equal(sessionsDb.deleteSessionById('room', { reason: 'user_session', actorUserId: null, projectId: null }), true);
+    for (const table of ['session_internal_rooms', 'session_internal_room_members', 'session_internal_messages', 'session_internal_message_mentions', 'session_internal_notifications']) {
       assert.equal((db.prepare(`SELECT count(*) count FROM ${table}`).get() as any).count, 0, `${table} must cascade`);
     }
   });
@@ -199,7 +199,7 @@ test('real session deletion cascades the room, memberships, messages and mention
 test('internal storage remains separate from provider transcript and coordination tables', async () => {
   await withDatabase(() => {
     seed();
-    assert.equal(internalSessionChatDb.send('room', 1, 'never a prompt', 'isolation-1', [2]).kind, 'created');
+    assert.equal(internalSessionChatDb.send('room', 1, 'never a prompt', 'isolation-1').kind, 'created');
     const db = getConnection();
     for (const table of ['message_coordination_ingress', 'message_authors']) {
       assert.equal((db.prepare(`SELECT count(*) count FROM ${table} WHERE session_id='room'`).get() as any).count, 0, `${table} must not receive internal content`);
@@ -212,7 +212,7 @@ test('an unconfigured session predicate fails closed for every member', async ()
     seed();
     configureInternalChatSessionAccess(null);
     assert.equal(internalSessionChatDb.roomFor('room', 1), undefined);
-    assert.equal(internalSessionChatDb.send('room', 1, 'x', 'closed-1', []).kind, 'missing');
+    assert.equal(internalSessionChatDb.send('room', 1, 'x', 'closed-1').kind, 'missing');
   });
 });
 
@@ -231,9 +231,12 @@ test('ADR-172 enforcement: non-members cannot be granted and removed members los
       db.prepare('DELETE FROM project_members WHERE user_id=2').run();
       assert.equal(internalSessionChatDb.roomFor('room', 2), undefined);
       assert.equal(internalSessionChatDb.list('room', 2, undefined, 10), undefined);
-      assert.equal(internalSessionChatDb.send('room', 2, 'late', 'late-1', []).kind, 'missing');
-      assert.equal(internalSessionChatDb.send('room', 1, '@member', 'm-1', [2]).kind, 'missing',
-        'a member without project access cannot be mentioned');
+      assert.equal(internalSessionChatDb.send('room', 2, 'late', 'late-1').kind, 'missing');
+      const unreachable = internalSessionChatDb.send('room', 1, '@member', 'm-1');
+      assert.equal(unreachable.kind, 'created', 'naming a member without project access no longer refuses the send');
+      assert.deepEqual((unreachable as any).mentionedUserIds, [], 'a member without project access is not mentioned');
+      assert.equal((db.prepare('SELECT count(*) n FROM session_internal_message_mentions').get() as any).n, 0);
+      assert.equal((db.prepare('SELECT count(*) n FROM session_internal_notifications').get() as any).n, 0);
       internalChatRealtime.publishMessage('room', { body: 'must-not-deliver' });
       assert.deepEqual(frameTypes(member.frames), ['internal-chat.membership_revoked']);
       const api = await serverFor(2);
@@ -273,7 +276,7 @@ test('a disabled account loses room access and live delivery immediately', async
       assert.equal(internalChatRealtime.subscribe('room', 2, member.socket), true);
       userDb.setStatus(2, 'disabled');
       assert.equal(internalSessionChatDb.roomFor('room', 2), undefined);
-      assert.equal(internalSessionChatDb.send('room', 2, 'x', 'disabled-1', []).kind, 'missing');
+      assert.equal(internalSessionChatDb.send('room', 2, 'x', 'disabled-1').kind, 'missing');
       internalChatRealtime.publishMessage('room', { body: 'must-not-deliver' });
       assert.deepEqual(frameTypes(member.frames), ['internal-chat.membership_revoked']);
       assert.equal(internalChatRealtime.subscribe('room', 2, recorder().socket), false);
@@ -287,8 +290,8 @@ test('deleting an account that authored, created or granted is not blocked by th
   await withDatabase(() => {
     seed();
     const db = getConnection();
-    assert.equal(internalSessionChatDb.send('room', 2, 'from member', 'author-1', [1]).kind, 'created');
-    assert.equal(internalSessionChatDb.send('room', 1, 'from owner', 'author-2', [2]).kind, 'created');
+    assert.equal(internalSessionChatDb.send('room', 2, '@owner from member', 'author-1').kind, 'created');
+    assert.equal(internalSessionChatDb.send('room', 1, '@member from owner', 'author-2').kind, 'created');
     assert.equal(userDb.deleteUser(2), true);
     assert.equal(userDb.deleteUser(1), true, 'room creator and granter can be deleted');
     const authors = db.prepare('SELECT author_user_id a FROM session_internal_messages ORDER BY sequence').all();
@@ -315,6 +318,7 @@ test('send, list and broadcast share one camelCase DTO with the author name and 
       const created = await sent.json();
       assert.deepEqual(Object.keys(created).sort(), MESSAGE_DTO_KEYS);
       assert.equal(created.authorName, 'owner');
+      assert.match(created.createdAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/, 'ISO UTC with Z (ADR-238 H1)');
       const retried = await (await fetch(`${api.base}/api/sessions/room/internal-messages`, json({ body: 'hello', clientMessageId: 'dto-1' }))).json();
       assert.deepEqual(retried, created, 'an idempotent retry returns the same DTO');
       const listed = await (await fetch(`${api.base}/api/sessions/room/internal-messages`)).json();

@@ -123,6 +123,14 @@ export { claudeUsageService } from './services/claude-usage.service.js';
 export {
   createRemovalContext, isRetryableRefusal, probeSessionTranscript, removeSessionTranscript, type TranscriptRemoval,
 } from './shared/session-transcript-removal.js';
+// ADR-241 (B-1880): the hard-delete pre-flight, preview, OpenCode delete and busy registry.
+export {
+  assertHardDeleteReady, assertProjectDeleteConfirmed, assertSessionsIdle, assertStillDeletable, buildProjectDeletePreview,
+  buildSessionDeletePreview, mapDeleteTransactionError,
+  readDeleteConfirm,
+} from './services/session-hard-delete.service.js';
+export { removeOpenCodeSession } from './services/opencode-session-delete.js';
+export { registerActiveSessionSource } from './services/session-busy.js';
 export { descriptorNamed } from './shared/pinned-fd.js';
 // B-1608 T2: boot sweep of transcript park files a failed removal left behind.
 export { startParkedTranscriptSweep } from './shared/transcript-park-sweeper.js';

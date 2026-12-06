@@ -143,7 +143,10 @@ export default function LoginForm() {
         // T-1939: a linked team account signs in through the IdP (SSO button below).
         // T-2035: a throttle lock names the wait instead of a generic failure.
         if (result.code === LOGIN_LOCKED_CODE) setErrorMessage(loginLockedMessage(t, result.retryAfterSeconds));
-        else setErrorMessage(result.code === 'sso_required' ? t('login.errors.ssoRequired') : result.error);
+        else if (result.code === 'sso_required') setErrorMessage(t('login.errors.ssoRequired'));
+        // B-1833a: the server's origin refusal is English-only; show translated wording.
+        else if (result.code === 'origin_rejected') setErrorMessage(t('login.errors.requestRejected'));
+        else setErrorMessage(result.error);
       }
       setIsSubmitting(false);
     },

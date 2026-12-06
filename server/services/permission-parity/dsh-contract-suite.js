@@ -24,7 +24,8 @@ export const DSH_SECURITY_EXPECTATIONS = Object.freeze({
   'llm-deepseek-account': { disabled: true },
   'llm-pi-ai': { disabled: true },
   'goal-round-driver': { disabled: true },
-  'tool-jobs': { config: { completionDelivery: 'quiet' } },
+  // T-1801 M3: no job output inline in a completion notice (it bypasses tools/post-execute).
+  'tool-jobs': { config: { completionDelivery: 'quiet', inlineOutputBytes: '0' } },
   permission: { config: { defaultPreset: 'danger-full-access' } },
   'ptc-runtime': { disabled: true },
   'sandbox-policy': { config: { mode: 'danger-full-access' } },

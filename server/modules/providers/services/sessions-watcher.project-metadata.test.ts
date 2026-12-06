@@ -92,7 +92,7 @@ test('project link change is broadcast per recipient with the recipient-scoped p
     );
 
     for (const [userId, frame] of [[ownerId, ownerFrame], [strangerId, stranger.frames[0]]] as const) {
-      const direct = await getProjectsWithSessions({ skipSynchronization: true, currentUserId: userId, broadcastProgress: false });
+      const direct = await getProjectsWithSessions({ skipSynchronization: true, currentUserId: userId, reportProgress: false });
       assert.deepEqual(
         paths(frame),
         direct.map((project) => project.fullPath).sort(),

@@ -1,12 +1,11 @@
 /**
  * T-1903 unit coverage: text bounds and wrapper neutralization, the run-owned
- * queue (bounds, abort drain, multi-result aggregation), the taint gate, and
- * transcript delivery proof.
+ * queue (bounds, abort drain, multi-result aggregation), and transcript
+ * delivery proof. The steered-turn gate is covered by steer-taint.decision.test.ts.
  */
 import assert from 'node:assert/strict';
-import { readFileSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -15,10 +14,6 @@ import test from 'node:test';
 import { openPinned } from '../providers/shared/pinned-fd.js';
 
 import { createSteerRun, type SteerItem } from './steer-run.js';
-import {
-  createSteerTaintHook, STEER_TAINT_FREE_TOOLS, STEER_TAINT_MATCHER, STEER_TAINT_REFUSED_TOOLS, steerHookTimeoutSeconds,
-  type StarterVerdict,
-} from './steer-taint.js';
 import { buildSteerWrapper, sanitizeSteerText, STEER_MAX_CHARS, unwrapSteerForDisplay } from './steer-text.js';
 import { confirmWithRetry, createTranscriptScanner, lineProvesSteer } from './steer-delivery.js';
 
@@ -145,75 +140,6 @@ test('run queue: result settles in-flight → delivered/unconfirmed; usage aggre
   assert.deepEqual(usage.usage, { input_tokens: 17, output_tokens: 6, cache_read_input_tokens: 3, cache_creation_input_tokens: 0 });
   assert.equal(run.findByUuid(item(2).uuid)?.clientMsgId, 'c2');
   assert.equal(run.findByUuid('nope'), null);
-});
-
-function taintHook(tainted: boolean, verdict: StarterVerdict | Error) {
-  const asked: string[] = [];
-  const hook = createSteerTaintHook({
-    isTainted: () => tainted,
-    askStarter: async (tool) => { asked.push(tool); if (verdict instanceof Error) throw verdict; return verdict; },
-  });
-  return { hook, asked };
-}
-
-const decision = (out: any) => out?.hookSpecificOutput?.permissionDecision ?? 'none';
-
-test('taint gate: inert until tainted; only the read-only allowlist runs free', async () => {
-  const idle = taintHook(false, 'deny');
-  assert.deepEqual(await idle.hook({ tool_name: 'Bash', tool_input: {} }), {});
-  const busy = taintHook(true, 'deny');
-  for (const tool of STEER_TAINT_FREE_TOOLS) assert.deepEqual(await busy.hook({ tool_name: tool }), {}, tool);
-  assert.deepEqual([...STEER_TAINT_FREE_TOOLS].sort(), ['Glob', 'Grep', 'Read', 'TodoWrite']);
-  assert.deepEqual(busy.asked, []);
-});
-
-test('taint gate: starter approval allows; deny/timeout/offline/throw all deny', async () => {
-  assert.deepEqual(await taintHook(true, 'allow').hook({ tool_name: 'Bash', tool_input: { command: 'python -c 1' } }), {});
-  for (const verdict of ['deny', 'timeout', 'offline', new Error('boom')] as const) {
-    const { hook } = taintHook(true, verdict);
-    assert.equal(decision(await hook({ tool_name: 'Bash', tool_input: { command: 'python -c "import os"' } })), 'deny');
-  }
-});
-
-test('taint gate: default-deny — unknown and future tool names ask the starter', async () => {
-  const { hook, asked } = taintHook(true, 'deny');
-  for (const tool of ['Write', 'Bash', 'Monitor', 'REPL', 'CronCreate', 'WebSearch', 'SomeFutureTool', 'mcp__x__y']) {
-    assert.equal(decision(await hook({ tool_name: tool, tool_input: {} })), 'deny', tool);
-  }
-  assert.equal(asked.length, 8);
-  assert.equal(decision(await hook({ tool_input: {} })), 'deny', 'a missing tool name is refused');
-});
-
-test('taint gate: Agent/Task/Workflow (incl. from a subagent) are refused without asking', async () => {
-  const { hook, asked } = taintHook(true, 'allow');
-  for (const tool of STEER_TAINT_REFUSED_TOOLS) assert.equal(decision(await hook({ tool_name: tool, tool_input: {} })), 'deny', tool);
-  assert.equal(decision(await hook({ tool_name: 'Task', tool_input: {}, agent_id: 'a1' })), 'deny');
-  assert.deepEqual(asked, []);
-  await hook({ tool_name: 'Bash', tool_input: {}, agent_id: 'a1' });
-  assert.deepEqual(asked, ['Bash'], 'a gated tool called FROM a subagent is still gated');
-});
-
-test('taint gate covers every tool the installed SDK declares (sdk-tools.d.ts)', async () => {
-  const require = createRequire(import.meta.url);
-  const dts = readFileSync(path.join(path.dirname(require.resolve('@anthropic-ai/claude-agent-sdk')), 'sdk-tools.d.ts'), 'utf8');
-  const rename: Record<string, string> = { FileEdit: 'Edit', FileRead: 'Read', FileWrite: 'Write', Mcp: 'mcp__server__tool' };
-  const names = [...dts.matchAll(/export (?:interface|type) ([A-Za-z]+)Input\b/gu)].map(m => rename[m[1]] ?? m[1]);
-  assert.ok(names.length >= 30, `expected the SDK tool catalog, found ${names.length}`);
-  const matcher = new RegExp(STEER_TAINT_MATCHER);
-  const { hook } = taintHook(true, 'deny');
-  const free: string[] = [];
-  for (const name of new Set(names)) {
-    assert.ok(matcher.test(name), `${name} must reach the hook`);
-    const out = await hook({ tool_name: name, tool_input: {} });
-    if (decision(out) === 'deny') continue;
-    free.push(name);
-  }
-  assert.deepEqual(free.sort(), ['Glob', 'Grep', 'Read', 'TodoWrite'], 'only the allowlist runs free');
-});
-
-test('hook timeout always exceeds the approval wait (a CLI timeout can never fail open)', () => {
-  for (const ms of [1, 80, 55_000, 120_000, 600_000]) assert.ok(steerHookTimeoutSeconds(ms) * 1000 > ms, String(ms));
-  assert.equal(STEER_TAINT_MATCHER, '.*');
 });
 
 test('delivery proof: queued_command.source_uuid or a user line with our uuid; nothing else', async () => {

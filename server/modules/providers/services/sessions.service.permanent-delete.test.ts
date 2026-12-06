@@ -227,6 +227,8 @@ for (const [label, pick] of [
     const result = await sessionsService.deleteOrArchiveSessionById(sessionId, pick().id, {
       force: true,
       deletedFromDisk: true,
+      // ADR-241 D10: a hard delete needs the typed session name.
+      confirmation: { kind: 'phrase', value: 'Shared' },
     });
     assert.equal(result.action, 'deleted');
     assert.equal(result.deletedFromDisk, true);
@@ -249,7 +251,9 @@ test('REST DELETE ?force: co-writer 403 + survives, archive allowed, creator del
   assert.equal(archived.status, 200);
   assert.equal(archived.json.data.action, 'archived');
 
-  const deleted = await call('DELETE', `/api/providers/sessions/${sessionId}?force=true`, creator);
+  const unconfirmed = await call('DELETE', `/api/providers/sessions/${sessionId}?force=true`, creator);
+  assert.equal(unconfirmed.status, 409, 'ADR-241: no phrase, no hard delete');
+  const deleted = await call('DELETE', `/api/providers/sessions/${sessionId}?force=true`, creator, { confirm: 'Shared' });
   assert.equal(deleted.status, 200);
   assert.equal(deleted.json.data.action, 'deleted');
   assert.equal(fs.existsSync(transcript), false);
@@ -270,6 +274,7 @@ test('REST bulk delete_permanently: per-item results, refused items survive unto
   const response = await call('POST', '/api/providers/sessions/bulk', coWriter, {
     action: 'delete_permanently',
     ids: [ownId, mineId, unknownId, otherId],
+    confirm: 'delete 4 conversations',
   });
   assert.equal(response.status, 200);
   const byId = new Map<string, any>(response.json.data.results.map((row: any) => [row.id, row]));

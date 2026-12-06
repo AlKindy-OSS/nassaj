@@ -247,7 +247,10 @@ test('the creator keeps full control: rename, star, archive, restore, force-dele
   assert.equal(restored.status, 200, 'creator restores');
   assert.equal(Boolean(projectsDb.getProjectById(projectId)?.isArchived), false);
 
-  const deleted = await call('DELETE', `/api/projects/${projectId}?force=true`, ownerUser);
+  // ADR-241 D10: the creator types the project's name, read from the delete preview.
+  const preview = await call('GET', `/api/projects/${projectId}/delete-preview`, ownerUser);
+  const confirmPhrase = (preview.json.data as { confirmPhrase: string }).confirmPhrase;
+  const deleted = await call('DELETE', `/api/projects/${projectId}?force=true`, ownerUser, { confirm: confirmPhrase });
   assert.equal(deleted.status, 200, 'creator force-deletes');
   assert.equal(projectsDb.getProjectById(projectId), null, 'project row gone');
   assert.equal(fs.existsSync(transcriptPath), false, 'transcript removed — the destructive path still works');

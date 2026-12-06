@@ -38,6 +38,8 @@ export type PeerHoldView = {
   /** The body with every invisible format/bidi/control character as `⟨U+XXXX⟩`. */
   bodyVisible: string;
   bodySha256: string;
+  /** ADR-241 D3: the body was blanked because one side's session was deleted. */
+  bodyPurged: boolean;
   summary: string | null;
   /** Raw last run mode of the target session; an approve must echo it. */
   targetMode: string | null;
@@ -82,6 +84,7 @@ export function parsePeerHoldView(value: unknown): PeerHoldView | null {
     body: h.body,
     bodyVisible: h.bodyVisible,
     bodySha256: h.bodySha256,
+    bodyPurged: h.bodyPurged === true,
     summary: optionalText(h.summary),
     targetMode: optionalText(h.targetMode),
     rejectReason: optionalText(h.rejectReason),

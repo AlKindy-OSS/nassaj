@@ -252,8 +252,211 @@ function assertOverlayPrincipal(manifest, principalId, principalCheck) {
   }
 }
 
+const HOOKS_MARKER = 'hooks.json';
+const HOOK_FILE_LIMIT = 64;
+const HOOK_FILE_BYTES = 256 * 1024;
+const HOOK_STAGING_MAX_AGE_MS = 60 * 60_000;
+const HOOK_OPEN_FLAGS = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
+
+/** Relative core.hooksPath the overlay sees, or '' when unset or unsafe. */
+function configuredHooksPath(cwd) {
+  // runGit pins core.hooksPath=/dev/null for read-only calls; skip that
+  // command-scope override and keep the last configured (winning) value.
+  const probe = runGit(cwd, ['config', '--show-scope', '--get-all', 'core.hooksPath'], { allowFailure: true });
+  const configured = probe.status === 0 ? probe.stdout.split('\n')
+    .map((line) => line.match(/^(\w+)\t(.*)$/))
+    .filter((match) => match && match[1] !== 'command') : [];
+  const hooksPath = configured.at(-1)?.[2].trim() ?? '';
+  if (!hooksPath || path.isAbsolute(hooksPath) || hooksPath.split(/[\\/]/).includes('..')) return '';
+  return hooksPath;
+}
+
+/**
+ * Cheap change detector for a refused hooks source (B-1843): the directory's own
+ * mtime/ctime catch added, removed and renamed entries; per-entry size, mtime and
+ * ctime catch in-place edits (ctime also those with a restored mtime), and are
+ * read only when the count is within the limit (past it, the refusal depends on
+ * the count alone).
+ */
+function hookSourceFingerprint(source) {
+  const entries = fs.readdirSync(source);
+  const dir = fs.lstatSync(source);
+  const fingerprint = {
+    entries: entries.length, dirMtimeMs: dir.mtimeMs, dirCtimeMs: dir.ctimeMs,
+    maxMtimeMs: 0, maxCtimeMs: 0, maxSize: 0,
+  };
+  if (entries.length > HOOK_FILE_LIMIT) return fingerprint;
+  for (const name of entries) {
+    const stat = fs.lstatSync(path.join(source, name));
+    fingerprint.maxMtimeMs = Math.max(fingerprint.maxMtimeMs, stat.mtimeMs);
+    fingerprint.maxCtimeMs = Math.max(fingerprint.maxCtimeMs, stat.ctimeMs);
+    fingerprint.maxSize = Math.max(fingerprint.maxSize, stat.size);
+  }
+  return fingerprint;
+}
+
+/**
+ * True when an earlier call settled this overlay's hooks and that still holds:
+ * the copied directory is present, or the recorded refusal (B-1843) is for a
+ * source that has not changed since.
+ */
+function overlayHooksSettled(repositoryRoot, cwd) {
+  try {
+    const marker = JSON.parse(fs.readFileSync(path.join(path.dirname(cwd), HOOKS_MARKER), 'utf8'));
+    if (typeof marker.hooksPath !== 'string' || marker.hooksPath === '') return false;
+    if (marker.refused) {
+      const current = hookSourceFingerprint(path.join(repositoryRoot, marker.hooksPath));
+      return JSON.stringify(current) === JSON.stringify(marker.refused.fingerprint);
+    }
+    return Boolean(fs.lstatSync(path.join(cwd, marker.hooksPath), { throwIfNoEntry: false })?.isDirectory());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Top-level regular hook files to copy, or the reason the whole copy is refused:
+ * more than HOOK_FILE_LIMIT entries, or any file over HOOK_FILE_BYTES.
+ * @returns {{ names: string[] } | { refused: 'too_many_entries' | 'file_too_large' }}
+ */
+function listHookFiles(source) {
+  const entries = fs.readdirSync(source, { withFileTypes: true });
+  if (entries.length > HOOK_FILE_LIMIT) return { refused: 'too_many_entries' };
+  const files = entries.filter((entry) => entry.isFile());
+  if (files.some((entry) => fs.lstatSync(path.join(source, entry.name)).size > HOOK_FILE_BYTES)) {
+    return { refused: 'file_too_large' };
+  }
+  return { names: files.map((entry) => entry.name) };
+}
+
+/** Whether `pid` names a live process (EPERM: alive under another user). */
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
+/**
+ * B-1843: removes staging directories a crashed copy left beside `target`. Only
+ * `<target>.<pid>.<uuid v4>.tmp` directories match, and only when the owning
+ * process is gone or the directory is older than HOOK_STAGING_MAX_AGE_MS.
+ */
+function removeStaleHookStaging(target) {
+  const parent = path.dirname(target);
+  const prefix = `${path.basename(target)}.`;
+  const pattern = /^(\d+)\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/;
+  for (const name of fs.readdirSync(parent)) {
+    const owner = name.startsWith(prefix) ? name.slice(prefix.length).match(pattern) : null;
+    if (!owner) continue;
+    const staging = path.join(parent, name);
+    const stat = fs.lstatSync(staging, { throwIfNoEntry: false });
+    if (!stat?.isDirectory()) continue;
+    if (processAlive(Number(owner[1])) && Date.now() - stat.mtimeMs < HOOK_STAGING_MAX_AGE_MS) continue;
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+/**
+ * B-1843: copies one hook through a descriptor opened without following a
+ * symlink (and without blocking on a FIFO), re-checking on that descriptor that
+ * it is still a regular file within HOOK_FILE_BYTES. Throws otherwise.
+ */
+function copyHookFile(from, to) {
+  const fd = fs.openSync(from, HOOK_OPEN_FLAGS);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > HOOK_FILE_BYTES) throw new Error('hook file changed while copying');
+    const content = fs.readFileSync(fd);
+    if (content.length > HOOK_FILE_BYTES) throw new Error('hook file changed while copying');
+    fs.writeFileSync(to, content, { flag: 'wx', mode: 0o600 });
+    fs.chmodSync(to, stat.mode & 0o777);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Copies the listed files into a private sibling, then renames it into place (never half-copied). */
+function copyHookFiles(source, target, names) {
+  try {
+    removeStaleHookStaging(target);
+  } catch (error) {
+    // Cleanup is housekeeping: a failure here must never cost the copy itself.
+    console.warn('session overlay hooks staging cleanup failed', { code: error?.code ?? 'unknown' });
+  }
+  const staging = `${target}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  fs.mkdirSync(staging, { mode: 0o755 });
+  try {
+    for (const name of names) copyHookFile(path.join(source, name), path.join(staging, name));
+    fs.renameSync(staging, target);
+  } catch (error) {
+    fs.rmSync(staging, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/** Overlay hooks directory to create, or null when the source or target rules it out. */
+function hookCopyTarget(source, target, cwd) {
+  if (!fs.lstatSync(source, { throwIfNoEntry: false })?.isDirectory()) return null;
+  const workspace = fs.realpathSync(cwd);
+  const parent = fs.realpathSync(path.dirname(target));
+  if (parent !== workspace && !parent.startsWith(`${workspace}${path.sep}`)) return null;
+  return path.join(parent, path.basename(target));
+}
+
+/**
+ * B-1835: a relative core.hooksPath (husky's `.husky/_`) resolves against the
+ * worktree top, and that directory is generated and gitignored, so a fresh
+ * linked worktree silently runs no hooks. Copy it from the repository root into
+ * the overlay. The shared git config is never changed. Best effort: a missing
+ * or unexpected hooks directory never blocks a launch.
+ *
+ * B-1839: this runs on every resume, so once the hooks are in place a marker in
+ * the instance root lets later calls skip the git probe. A hooksPath changed
+ * after that is picked up only when the copied directory goes missing; an unset
+ * hooksPath writes no marker, so it is probed again on each resume. The copy
+ * takes top-level regular files only, and nothing at all (one warning) past
+ * HOOK_FILE_LIMIT entries or when any file exceeds HOOK_FILE_BYTES.
+ *
+ * B-1843: a refusal is recorded in the marker with a source fingerprint, so an
+ * unchanged refused source is neither re-probed nor re-warned; a changed one is
+ * evaluated again. Files are copied through O_NOFOLLOW descriptors, and stale
+ * staging directories from a crashed copy are removed first.
+ * @param {string} repositoryRoot
+ * @param {string} cwd overlay workspace
+ * @returns {boolean} true when hooks were copied into the overlay
+ */
+function ensureOverlayHooks(repositoryRoot, cwd) {
+  try {
+    if (overlayHooksSettled(repositoryRoot, cwd)) return false;
+    const hooksPath = configuredHooksPath(cwd);
+    const settle = (extra = {}) => atomicJson(path.join(path.dirname(cwd), HOOKS_MARKER), { hooksPath, ...extra });
+    if (!hooksPath) return false;
+    const source = path.join(repositoryRoot, hooksPath);
+    const target = path.join(cwd, hooksPath);
+    if (fs.lstatSync(target, { throwIfNoEntry: false })) { settle(); return false; }
+    const copyTarget = hookCopyTarget(source, target, cwd);
+    if (!copyTarget) return false;
+    const fingerprint = hookSourceFingerprint(source);
+    const listing = listHookFiles(source);
+    if (listing.refused) {
+      console.warn('session overlay hooks not copied', { reason: listing.refused, hooksPath });
+      settle({ refused: { reason: listing.refused, fingerprint } });
+      return false;
+    }
+    copyHookFiles(source, copyTarget, listing.names);
+    settle();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Public binding of a resumed overlay; a session_writer read also says whether the sender is not its creator. */
 function resumedBinding(manifest, principalId, access) {
+  ensureOverlayHooks(manifest.repositoryRoot, manifest.cwd);
   if (access !== 'session_writer') return publicBinding(manifest);
   return Object.freeze({ ...publicBinding(manifest), sharedWriter: manifest.ownerPrincipalId !== principalId });
 }
@@ -530,6 +733,7 @@ export function createSessionWorkspace({ projectPath, launchKey, baseRef = 'HEAD
     fs.mkdirSync(instanceRoot, { recursive: true });
     try {
       runGit(repository.repositoryRoot, ['worktree', 'add', '--detach', cwd, baseOid]);
+      ensureOverlayHooks(repository.repositoryRoot, cwd);
       const manifest = {
         schema: OVERLAY_SCHEMA,
         overlayId,

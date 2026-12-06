@@ -116,7 +116,9 @@ before(async () => {
     if (candidate && ts.isArrowFunction(candidate) && candidate.parameters.length === 4 && candidate.body.getText(parsed).includes('isPayloadTooLargeError')) handler = candidate;
   }
   assert.ok(handler, 'actual final error middleware must be found without executing server/index');
-  const errorMiddleware = new Function('AppError', 'isPayloadTooLargeError', `"use strict";return (${handler!.getText(parsed)});`)(AppError, isPayloadTooLargeError);
+  // ADR-242 C-1 (04b7ef87b): the middleware also maps a degraded schema group to 503.
+  const errorMiddleware = new Function('AppError', 'isPayloadTooLargeError', 'isSchemaGroupUnavailableError',
+    `"use strict";return (${handler!.getText(parsed)});`)(AppError, isPayloadTooLargeError, db.isSchemaGroupUnavailableError);
   const app = express();
   app.use('/api', auth.validateApiKey);
   app.use('/api/providers', auth.authenticateToken, router);

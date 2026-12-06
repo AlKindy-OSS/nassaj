@@ -81,14 +81,15 @@ describe('actual delivery verification callback preserves independent receipt re
   const identity = { sessionId: 's1', clientMsgId: 'cmid_pending', provider: 'codex' };
   function delivery(error: HistoryError | null, accepted: boolean) {
     const refresh = vi.fn(async () => false);
+    const mergeTail = vi.fn(async (_sessionId: string, _opts?: { limit?: number; signal?: AbortSignal }) => false);
     const fetchReceipt = vi.fn(async (_url: string, _options?: { signal?: AbortSignal }) => ({ ok: true, json: async () => accepted
       ? { ...identity, status: 'accepted', receipt: { ...identity, source: 'ingress_receipt', content: 'pending text', createdAt: '2026-09-07T00:00:00Z' } }
       : { status: 'unknown' } }));
     const deps = { canAutomaticallyReadHistory, hasOutboxDeliveryEvidence, verifyOutboxReceipt,
-      authenticatedFetch: fetchReceipt, sessionStore: { refreshFromServer: refresh,
+      authenticatedFetch: fetchReceipt, sessionStore: { refreshFromServer: refresh, mergeTailFromServer: mergeTail,
         getSessionSlot: () => ({ historyError: error, serverMessages: [] }) } };
     const verify = new Function(...Object.keys(deps), `return ${callbackSource('verifyMessageDelivered')}`)(...Object.values(deps));
-    return { verify, refresh, fetchReceipt };
+    return { verify, refresh, mergeTail, fetchReceipt };
   }
   for (const accepted of [true, false]) {
     it.each([[413, 'HISTORY_BUDGET_EXCEEDED'], [409, 'HISTORY_SOURCE_INCOMPLETE'], [503, 'HISTORY_BUSY']])(
@@ -96,11 +97,12 @@ describe('actual delivery verification callback preserves independent receipt re
         clearOutbox(); setOutboxUser('c3-delivery-test');
         recordOutboxEntry({ id: identity.clientMsgId, sessionId: identity.sessionId, projectId: 'p1', text: 'pending text' });
         const held = getOutboxSnapshot();
-        const { verify, refresh, fetchReceipt } = delivery({ ok: false, status: Number(status), code: String(code),
+        const { verify, refresh, mergeTail, fetchReceipt } = delivery({ ok: false, status: Number(status), code: String(code),
           retryAfterMs: status === 503 ? 5000 : null, retryAt: Date.now() + 5000, operation: 'initial' }, accepted);
         try {
           expect(await verify(identity.sessionId, identity.clientMsgId, identity.provider)).toBe(accepted ? 'accepted' : 'unknown');
           expect(refresh).not.toHaveBeenCalled();
+          expect(mergeTail).not.toHaveBeenCalled();
           expect(fetchReceipt).toHaveBeenCalledTimes(1);
           expect(fetchReceipt.mock.calls[0][0]).toContain('/message-delivery/');
           expect(getOutboxSnapshot()).toBe(held);
@@ -109,10 +111,20 @@ describe('actual delivery verification callback preserves independent receipt re
       });
   }
   it('allows history after Retry-After while still checking the independent receipt', async () => {
-    const { verify, refresh, fetchReceipt } = delivery({ ok: false, status: 503, code: 'HISTORY_BUSY',
+    const { verify, mergeTail, fetchReceipt } = delivery({ ok: false, status: 503, code: 'HISTORY_BUSY',
       retryAfterMs: 1000, retryAt: Date.now() - 1, operation: 'initial' }, false);
     expect(await verify(identity.sessionId, identity.clientMsgId, identity.provider)).toBe('unknown');
-    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(mergeTail).toHaveBeenCalledTimes(1);
     expect(fetchReceipt).toHaveBeenCalledTimes(1);
+  });
+  it('checks delivery from the transcript tail only and never re-reads the whole history', async () => {
+    const { verify, refresh, mergeTail } = delivery(null, false);
+    const controller = new AbortController();
+    await verify(identity.sessionId, identity.clientMsgId, identity.provider, controller.signal);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(mergeTail).toHaveBeenCalledTimes(1);
+    expect(mergeTail.mock.calls[0][0]).toBe('s1');
+    expect(mergeTail.mock.calls[0][1]).toMatchObject({ signal: controller.signal });
+    expect(mergeTail.mock.calls[0][1]?.limit).toBeGreaterThan(0);
   });
 });

@@ -25,11 +25,21 @@ const EXPECTED = [
   'index:idx_internal_members_user_session',
   'index:idx_internal_mentions_user_message',
   'index:idx_internal_messages_session_sequence',
+  // ADR-239: added by the notification rebuild (needs the ingress table, so full startup only).
+  'index:idx_internal_notifications_ingress',
+  'index:idx_internal_notifications_ingress_user',
+  'index:idx_internal_notifications_message',
+  'index:idx_internal_notifications_sender_cap',
+  'index:idx_internal_notifications_unread',
+  'index:idx_internal_notifications_user_id',
   'table:session_internal_message_mentions',
   'table:session_internal_messages',
+  'table:session_internal_notifications',
   'table:session_internal_room_members',
   'table:session_internal_rooms',
 ];
+/** A minimal database has no ingress table, so the ADR-239 rebuild (and its two indexes) does not run. */
+const EXPECTED_WITHOUT_INGRESS = EXPECTED.filter(name => !name.startsWith('index:idx_internal_notifications_ingress'));
 const ON = { NASSAJ_INTERNAL_SESSION_CHAT_ENABLED: '1' } as NodeJS.ProcessEnv;
 /** Unset = the default, which is ON since 2026-10-18. */
 const UNSET = {} as NodeJS.ProcessEnv;
@@ -97,7 +107,7 @@ test('an existing database booted with the kill switch gains the tables on the n
   });
 });
 
-test('flag on at startup: four tables and three indexes, and reruns are a no-op', async () => {
+test('flag on at startup: five tables and seven indexes, and reruns are a no-op', async () => {
   await withStartupDatabase('1', (db) => {
     const before = snapshot(db);
     assert.deepEqual(before.map((row: any) => `${row.type}:${row.name}`), EXPECTED);
@@ -125,7 +135,7 @@ test('an EMPTY legacy-shaped schema is replaced by the SET NULL shape', () => {
     const fk = db.prepare(`SELECT on_delete AS onDelete FROM pragma_foreign_key_list('session_internal_messages')
       WHERE "from" = 'author_user_id'`).get();
     assert.deepEqual(fk, { onDelete: 'SET NULL' });
-    assert.deepEqual(snapshot(db).map((row: any) => `${row.type}:${row.name}`), EXPECTED);
+    assert.deepEqual(snapshot(db).map((row: any) => `${row.type}:${row.name}`), EXPECTED_WITHOUT_INGRESS);
   } finally { db.close(); }
 });
 
@@ -157,7 +167,7 @@ test('a populated legacy-shaped schema never crashes boot: logged, untouched, fe
 test('the DDL is additive only and every user reference releases on account deletion', () => {
   // Every statement is a CREATE ... IF NOT EXISTS; no statement drops, alters or writes rows.
   const statements = INTERNAL_SESSION_CHAT_SCHEMA_SQL.split(';').map(sql => sql.trim()).filter(Boolean);
-  assert.equal(statements.length, 7);
+  assert.equal(statements.length, 12);
   for (const sql of statements) assert.match(sql, /^CREATE (TABLE|INDEX) IF NOT EXISTS /);
   assert.doesNotMatch(INTERNAL_SESSION_CHAT_SCHEMA_SQL, /REFERENCES users\(id\) ON DELETE RESTRICT/);
   const db = new Database(':memory:');
@@ -173,8 +183,12 @@ test('the DDL is additive only and every user reference releases on account dele
         VALUES ('s', 1, 'owner', 1), ('s', 2, 'member', 1);
       INSERT INTO session_internal_messages(id, session_id, sequence, author_user_id, body,
         client_message_id, request_fingerprint) VALUES ('m', 's', 1, 1, 'hi', 'c', 'f');
-      INSERT INTO session_internal_message_mentions(message_id, mentioned_user_id) VALUES ('m', 2);`);
+      INSERT INTO session_internal_message_mentions(message_id, mentioned_user_id) VALUES ('m', 2);
+      INSERT INTO session_internal_notifications(user_id, kind, room_session_id, message_id, actor_user_id)
+        VALUES (2, 'internal_mention', 's', 'm', 1);`);
     db.exec('DELETE FROM users WHERE id = 1');
+    assert.deepEqual(db.prepare('SELECT user_id, actor_user_id FROM session_internal_notifications').all(),
+      [{ user_id: 2, actor_user_id: null }]);
     assert.deepEqual(db.prepare('SELECT created_by FROM session_internal_rooms').get(), { created_by: null });
     assert.deepEqual(db.prepare('SELECT author_user_id FROM session_internal_messages').get(), { author_user_id: null });
     assert.deepEqual(db.prepare('SELECT user_id, added_by FROM session_internal_room_members').all(),
@@ -182,4 +196,50 @@ test('the DDL is additive only and every user reference releases on account dele
   } finally {
     db.close();
   }
+});
+
+/** A database that ran unreleased main: the notification column is still `session_id`. */
+function preReleaseNotificationDb(): Database.Database {
+  const db = new Database(':memory:');
+  db.pragma('foreign_keys = ON');
+  db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY);
+    CREATE TABLE sessions (session_id TEXT PRIMARY KEY);
+    ${INTERNAL_SESSION_CHAT_SCHEMA_SQL.replaceAll('room_session_id', 'session_id')}
+    INSERT INTO users(id) VALUES (1),(2);
+    INSERT INTO sessions(session_id) VALUES ('s');
+    INSERT INTO session_internal_rooms(session_id, created_by) VALUES ('s', 1);
+    INSERT INTO session_internal_messages(id, session_id, sequence, author_user_id, body, client_message_id,
+      request_fingerprint) VALUES ('m', 's', 1, 1, 'hi', 'c', 'f');
+    INSERT INTO session_internal_notifications(user_id, kind, session_id, message_id, actor_user_id)
+      VALUES (2, 'internal_mention', 's', 'm', 1);`);
+  return db;
+}
+
+function assertNotificationColumnRenamed(db: Database.Database): void {
+  const columns = (db.prepare("SELECT name FROM pragma_table_info('session_internal_notifications')").all() as Array<{ name: string }>)
+    .map(row => row.name);
+  assert.ok(columns.includes('room_session_id') && !columns.includes('session_id'));
+  assert.deepEqual(db.prepare('SELECT room_session_id FROM session_internal_notifications').all(), [{ room_session_id: 's' }]);
+}
+
+test('the pre-release notification column is renamed even with the kill switch set (ADR-238)', () => {
+  const db = preReleaseNotificationDb();
+  try {
+    migrateInternalSessionChat(db, KILLED);
+    assertNotificationColumnRenamed(db);
+    migrateInternalSessionChat(db, KILLED);
+    assertNotificationColumnRenamed(db);
+  } finally { db.close(); }
+});
+
+test('a pre-release notification table (column session_id) is renamed in place, keeping its rows', () => {
+  const db = preReleaseNotificationDb();
+  try {
+    migrateInternalSessionChat(db, ON);
+    assertNotificationColumnRenamed(db);
+    assert.deepEqual(snapshot(db).map((row: any) => `${row.type}:${row.name}`), EXPECTED_WITHOUT_INGRESS);
+    db.exec("DELETE FROM sessions WHERE session_id = 's'");
+    assert.equal((db.prepare('SELECT count(*) n FROM session_internal_notifications').get() as { n: number }).n, 0,
+      'the renamed column keeps its ON DELETE CASCADE');
+  } finally { db.close(); }
 });

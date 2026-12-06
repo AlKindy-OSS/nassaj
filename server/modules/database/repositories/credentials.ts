@@ -11,6 +11,7 @@ import {
   decryptCredentialValue,
   encryptCredentialValue,
 } from '@/modules/database/database-credential-crypto.js';
+import { signalSecretsChanged } from '@/services/isolation/secret-change-signal.js';
 import type {
   CreateCredentialResult,
   CredentialPublicRow,
@@ -50,7 +51,10 @@ export const credentialsDb = {
       ).run(id, userId, credentialName, credentialType, encrypted, description);
       return { id, credentialName, credentialType };
     });
-    return create.immediate() as CreateCredentialResult;
+    const created = create.immediate() as CreateCredentialResult;
+    // T-1801 M2-2: the model-redaction known-value set re-reads stored credentials.
+    signalSecretsChanged();
+    return created;
   },
 
   /**
@@ -112,12 +116,36 @@ export const credentialsDb = {
     }
   },
 
+  /**
+   * T-1801 (ADR-236): every member's active credential plaintext, for the host
+   * known-value set only (fingerprinted, never returned to a client or logged).
+   * A row that fails to decrypt contributes nothing.
+   */
+  listActiveValuesForRedaction(): string[] {
+    const rows = getConnection()
+      .prepare('SELECT id, user_id, credential_type, credential_value FROM user_credentials WHERE is_active = 1')
+      .all() as { id: number; user_id: number; credential_type: string; credential_value: string }[];
+    const values: string[] = [];
+    for (const row of rows) {
+      try {
+        const value = decryptCredentialValue(row.credential_value, {
+          id: row.id, userId: row.user_id, credentialType: row.credential_type,
+        });
+        if (typeof value === 'string' && value) values.push(value);
+      } catch {
+        // Undecryptable rows hold nothing usable to match against.
+      }
+    }
+    return values;
+  },
+
   /** Permanently removes a credential. Returns true if a row was deleted. */
   deleteCredential(userId: number, credentialId: number): boolean {
     const db = getConnection();
     const result = db
       .prepare('DELETE FROM user_credentials WHERE id = ? AND user_id = ?')
       .run(credentialId, userId);
+    if (result.changes > 0) signalSecretsChanged();
     return result.changes > 0;
   },
 
@@ -133,6 +161,7 @@ export const credentialsDb = {
         'UPDATE user_credentials SET is_active = ? WHERE id = ? AND user_id = ?'
       )
       .run(isActive ? 1 : 0, credentialId, userId);
+    if (result.changes > 0) signalSecretsChanged();
     return result.changes > 0;
   },
 };

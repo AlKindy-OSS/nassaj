@@ -75,9 +75,16 @@ export function createUpdatePreflight({
     };
 }
 
-/** Shape the diagnosis for the endpoint response contract of plan أ.5. */
-export function preflightResponse(result) {
+/**
+ * Shape the diagnosis for the endpoint response contract of plan أ.5.
+ * B-1843: `writers` is this process's update writer verdict; its reason code is
+ * published here (owner-only) and not on the public /health.
+ */
+export function preflightResponse(result, writers = null) {
     return {
+        updateWriters: writers
+            ? { evaluated: writers.evaluated === true, enabled: writers.enabled === true, reason: writers.reason ?? null }
+            : null,
         ok: result.ok,
         installedVersion: result.installedVersion ?? null,
         target: result.target,

@@ -57,6 +57,7 @@ describe('B-1610 transcript removal parsing', () => {
       retryableCount: 1,
       sessionsLeftOnDisk: 1,
       transcripts: { removed: 1, keptForSafety: 2, failed: 1 },
+      codedFailures: {},
     });
     expect(summarizeBulkResults(undefined).failedIds).toEqual([]);
   });
@@ -93,6 +94,24 @@ describe('B-1610 transcript removal notices', () => {
     expect(bulkOutcomeNotices(t, {
       failedIds: ['c'], retryableCount: 1, sessionsLeftOnDisk: 0, transcripts: { removed: 0, keptForSafety: 0, failed: 0 },
     })).toEqual(['messages.bulkTranscriptRetry:1']);
+  });
+
+  it('B-1880: explains hard-delete refusals per code and retries OpenCode like a file error', () => {
+    const outcome = summarizeBulkResults([
+      { id: 'a', success: false, error: { code: 'SESSION_BUSY' } },
+      { id: 'b', success: false, error: { code: 'SESSION_BUSY' } },
+      { id: 'c', success: false, error: { code: 'RETENTION_NOT_OLD_ENOUGH' } },
+      { id: 'd', success: false, error: { code: 'OPENCODE_DELETE_RETRY' } },
+      { id: 'e', success: false, error: { code: 'SESSION_NOT_FOUND' } },
+    ]);
+    expect(outcome.retryableCount).toBe(1);
+    expect(outcome.codedFailures).toEqual({ SESSION_BUSY: 2, RETENTION_NOT_OLD_ENOUGH: 1 });
+    expect(bulkOutcomeNotices(t, outcome)).toEqual([
+      'bulk.partialFailure:4',
+      'messages.bulkTranscriptRetry:1',
+      'hardDelete.errors.SESSION_BUSY',
+      'hardDelete.errors.RETENTION_NOT_OLD_ENOUGH',
+    ]);
   });
 
   it('says the conversation stays but auxiliary files may be gone (qa 3)', () => {

@@ -133,6 +133,24 @@ function migrateLegacyDatabase(targetPath: string): void {
 }
 
 
+/**
+ * B-1832: refuses to CREATE a database at the in-tree legacy fallback.
+ *
+ * The server always sets DATABASE_PATH (load-env.js / cli.js). A process that
+ * reaches here without it is a sidecar whose env had the host secret stripped
+ * (the managed terminal launcher in a PTY), and it used to create a fresh,
+ * empty `<code tree>/database/auth.db` and read authority from it. An existing
+ * legacy file is still honoured (old installs); the test runtime keeps its
+ * in-repo scratch fallback (guarded by assertTestDatabaseIsIsolated).
+ */
+function assertNotCreatingCodeTreeDatabase(dbPath: string): void {
+  if (process.env.DATABASE_PATH || isTestRuntime()) return;
+  if (fs.existsSync(dbPath)) return;
+  throw new Error(
+    'DATABASE_PATH is not configured; refusing to create a database inside the code tree'
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Test-isolation guard
 // ---------------------------------------------------------------------------
@@ -273,6 +291,7 @@ export function getConnection(): Database.Database {
   // Before anything is created on disk: a test run must never touch a real
   // database, least of all the live one DATABASE_PATH may point at.
   assertTestDatabaseIsIsolated(dbPath);
+  assertNotCreatingCodeTreeDatabase(dbPath);
 
   if (admission) {
     instance = openExistingStartupConnection(dbPath, admission.database, admission.phase, admission.databaseTarget);
@@ -305,12 +324,39 @@ export function getConnection(): Database.Database {
   // open closes that window and removes the implicit ordering assumption the
   // repositories were relying on.
   instance.pragma('foreign_keys = ON');
+  applyDeletedContentPragmas(instance);
 
   // app_config must exist immediately — the auth middleware reads
   // the JWT secret at module-load time, before initializeDatabase() runs.
   instance.exec(APP_CONFIG_TABLE_SCHEMA_SQL);
 
   return instance;
+}
+
+let secureDeleteActive = false;
+
+/** WAL size the app keeps after checkpoints (ADR-241 D12): 8 MiB. */
+export const JOURNAL_SIZE_LIMIT_BYTES = 8 * 1024 * 1024;
+
+/**
+ * ADR-241 D12 (B-1880): deleted rows must not stay readable in free pages or the WAL.
+ * `secure_delete` zeroes freed content and `journal_size_limit` truncates the WAL back
+ * after checkpoints. Both are per-connection settings (they vanish with a rollback).
+ * The read-back is checked loudly, never by refusing to open (ADR-241 D8).
+ */
+export function applyDeletedContentPragmas(database: Database.Database): void {
+  database.pragma('secure_delete = ON');
+  database.pragma(`journal_size_limit = ${JOURNAL_SIZE_LIMIT_BYTES}`);
+  secureDeleteActive = database.pragma('secure_delete', { simple: true }) === 1;
+  if (!secureDeleteActive) {
+    console.error('[ADR-241] secure_delete did not turn on: deleted content may stay in free pages');
+  }
+}
+
+
+/** The last secure_delete read-back of the app connection (exposed in /health). */
+export function isSecureDeleteActive(): boolean {
+  return secureDeleteActive;
 }
 
 type ExistingDatabaseIdentity = Readonly<{ realpath: string; device: string; inode: string }>;
@@ -350,6 +396,7 @@ function openExistingStartupConnection(dbPath: string, expected: ExistingDatabas
     assertIdentity();
     if (database.pragma('journal_mode', { simple: true }) !== 'wal') throw new Error('existing_startup_wal_required');
     database.pragma('foreign_keys = ON');
+    applyDeletedContentPragmas(database);
     recheckFiles();
     const observation = observeCompatibleForwardDatabase(database);
     if (!target || Object.entries(observation).some(([key, value]) => value !== target[key as keyof typeof target])) {

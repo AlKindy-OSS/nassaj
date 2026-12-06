@@ -8,7 +8,8 @@
  * provider layer; until it is configured every check fails closed.
  */
 import {
-  getConnection, isInternalSessionChatFlagOn, isInternalSessionChatSchemaBlocked,
+  getConnection, isChatMentionsSchemaReady, isInternalSessionChatFlagOn, isInternalSessionChatSchemaBlocked,
+  isMainChatMentionsFlagOn, isMentionNotificationsFlagOn,
 } from '@/modules/database/index.js';
 
 export type InternalChatAccessMode = 'read' | 'write';
@@ -31,9 +32,28 @@ let sessionAccess: SessionAccessPredicate = denyAll;
  */
 export function isInternalChatReady(): boolean {
   if (!isInternalSessionChatFlagOn() || isInternalSessionChatSchemaBlocked()) return false;
-  return Boolean(getConnection()
-    .prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_internal_message_mentions'`)
-    .get());
+  // ADR-238: a half-created schema (no notifications table) reads as not ready.
+  const row = getConnection().prepare(`SELECT count(*) n FROM sqlite_master WHERE type='table'
+    AND name IN ('session_internal_message_mentions','session_internal_notifications')`).get() as { n: number };
+  return row.n === 2;
+}
+
+/**
+ * ADR-238: mention notifications serve only when the chat is ready AND their own
+ * kill switch (NASSAJ_MENTION_NOTIFICATIONS_ENABLED) is not off.
+ */
+export function isMentionNotificationsReady(): boolean {
+  return isMentionNotificationsFlagOn() && isInternalChatReady();
+}
+
+/**
+ * ADR-239: main-chat mentions serve only while mention notifications are ready,
+ * their own kill switch (NASSAJ_MAIN_CHAT_MENTIONS_ENABLED) is not off, and the
+ * notification table is in the rebuilt shape (read from the schema, not from
+ * whether the migration reported success).
+ */
+export function isMainChatMentionsReady(): boolean {
+  return isMainChatMentionsFlagOn() && isMentionNotificationsReady() && isChatMentionsSchemaReady();
 }
 
 /** Installs the platform session predicate; `null` restores the fail-closed default. */

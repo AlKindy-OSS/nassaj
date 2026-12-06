@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import type { Project } from '../../../../types/app';
 import { useAuth } from '../../../auth/context/AuthContext';
 import { useRawExecQueue } from '../../../../hooks/useRawExecConfig';
+import NotificationBell from '../../../mention-notifications/NotificationBell';
 
 import { SystemStatsCollapsed } from './SystemStats';
 import { ClaudeUsageCollapsed } from './ClaudeUsageCollapsed';
@@ -97,6 +98,9 @@ export default function SidebarCollapsed({
         {/* B-374: نظيرة PanelLeftClose في الرأس — تُعكس معها للسبب نفسه. */}
         <PanelLeftOpen className="h-4 w-4 text-muted-foreground transition-colors group-hover:text-foreground rtl:-scale-x-100" />
       </button>
+
+      {/* ADR-238 §7: mention bell right after the expand button. */}
+      <NotificationBell variant="rail" />
 
       {/* Terminals quick access (T-940) */}
       <button

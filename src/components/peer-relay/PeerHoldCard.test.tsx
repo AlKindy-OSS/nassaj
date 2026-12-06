@@ -20,13 +20,13 @@ const hold = (over: Partial<PeerHoldView> = {}): PeerHoldView => ({
   fromSessionId: SENDER, fromName: 'Billing fix', toUserId: OWNER, toSessionId: TARGET, toName: 'Main repo',
   body: 'create READY.txt with OK', bodyVisible: 'create READY.txt with OK', bodySha256: 'sha-1', summary: null,
   targetMode: 'default', rejectReason: null, messageId: null,
-  expiresAt: NOW + (2 * 60 + 30) * 60_000, createdAt: NOW - 60_000, updatedAt: NOW - 60_000, ...over,
+  expiresAt: NOW + (2 * 60 + 30) * 60_000, bodyPurged: false, createdAt: NOW - 60_000, updatedAt: NOW - 60_000, ...over,
 });
 
 const message = (over: Partial<PeerMessageView> = {}): PeerMessageView => ({
   id: 'pm-9', chainId: 'pm-9', hop: 0, state: 'queued', cause: null, fromSessionId: SENDER, fromName: 'Billing fix',
   fromMode: 'default', toSessionId: TARGET, toName: 'Main repo', summary: null, body: 'x',
-  createdAt: NOW, updatedAt: NOW, deliveredAt: null, ...over,
+  bodyPurged: false, createdAt: NOW, updatedAt: NOW, deliveredAt: null, ...over,
 });
 
 const reply = (status: number, body: unknown) => ({ ok: status >= 200 && status < 300, status, json: async () => body });

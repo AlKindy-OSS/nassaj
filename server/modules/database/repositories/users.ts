@@ -8,6 +8,7 @@
  */
 
 import { getConnection } from '@/modules/database/connection.js';
+import { recordApiKeysKeptOn, revokeApiKeysForCredentialChangeOn } from '@/modules/database/repositories/api-keys.js';
 import { recordStrictAuditOnConnection } from '@/modules/database/repositories/audit-log.js';
 import { userIdentitiesDb } from '@/modules/database/repositories/user-identities.js';
 import { revokeSharesByUser } from '@/modules/database/session-shares.js';
@@ -272,7 +273,12 @@ export const userDb = {
     return [...new Set([user.username.trim().toLowerCase(), ...emails.map((row) => row.email)])];
   },
 
-  /** Replaces the stored password hash (e.g. legacy bcrypt → argon2id rehash). */
+  /**
+   * TEST/ADMIN ONLY: unconditional hash overwrite. A login rehash must use
+   * upgradePasswordHashIfUnchanged (compare-and-set), or concurrent first logins
+   * race and one token dies (B-1879). Fires trg_users_authorization_generation:
+   * re-read the row before minting any credential.
+   */
   setPasswordHash(userId: number, passwordHash: string): void {
     const db = getConnection();
     db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
@@ -282,28 +288,59 @@ export const userDb = {
   },
 
   /**
+   * Compare-and-set hash upgrade for the transparent legacy rehash on login:
+   * writes only while the stored hash is still `expectedHash`, so of two
+   * concurrent logins only one write lands and trg_users_authorization_generation
+   * fires once (B-1879). Returns true when this call wrote the row.
+   */
+  upgradePasswordHashIfUnchanged(userId: number, expectedHash: string, nextHash: string): boolean {
+    const db = getConnection();
+    return db.prepare('UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?')
+      .run(nextHash, userId, expectedHash).changes === 1;
+  },
+
+  /**
    * User-initiated password change: stores the new hash, stamps the change time
    * (invalidating older tokens via pwd_iat), and clears any forced-rotation flag.
+   * ADR-240 D4: deletes every API key of the user in the same transaction,
+   * unless the user chose to keep them (T-2146, `revokeApiKeys: false`), which
+   * is audited strictly in the same transaction instead.
    * @param changedAt unix epoch in ms (Date.now())
+   * @param options.revokeApiKeys defaults to true
+   * @returns the number of API keys deleted (0 when kept)
    */
-  changePassword(userId: number, passwordHash: string, changedAt: number): void {
+  changePassword(
+    userId: number,
+    passwordHash: string,
+    changedAt: number,
+    { revokeApiKeys = true }: { revokeApiKeys?: boolean } = {},
+  ): number {
     const db = getConnection();
-    db.prepare(
-      'UPDATE users SET password_hash = ?, password_changed_at = ?, must_change_password = 0 WHERE id = ?'
-    ).run(passwordHash, changedAt, userId);
+    return db.transaction(() => {
+      db.prepare(
+        'UPDATE users SET password_hash = ?, password_changed_at = ?, must_change_password = 0 WHERE id = ?'
+      ).run(passwordHash, changedAt, userId);
+      return revokeApiKeys
+        ? revokeApiKeysForCredentialChangeOn(db, userId, 'password_changed')
+        : recordApiKeysKeptOn(db, userId);
+    }).immediate();
   },
 
   /**
    * Admin-initiated reset: stores the temporary hash, stamps the change time
    * (invalidating the target's existing tokens), and forces the user to set a
-   * new password on next use.
+   * new password on next use. ADR-240 D4: deletes every API key of the target
+   * in the same transaction.
    * @param changedAt unix epoch in ms (Date.now())
    */
   resetPassword(userId: number, passwordHash: string, changedAt: number): void {
     const db = getConnection();
-    db.prepare(
-      'UPDATE users SET password_hash = ?, password_changed_at = ?, must_change_password = 1 WHERE id = ?'
-    ).run(passwordHash, changedAt, userId);
+    db.transaction(() => {
+      db.prepare(
+        'UPDATE users SET password_hash = ?, password_changed_at = ?, must_change_password = 1 WHERE id = ?'
+      ).run(passwordHash, changedAt, userId);
+      revokeApiKeysForCredentialChangeOn(db, userId, 'password_reset_by_admin');
+    }).immediate();
   },
 
   /** Changes a user's username. Uniqueness is enforced by the UNIQUE index. */

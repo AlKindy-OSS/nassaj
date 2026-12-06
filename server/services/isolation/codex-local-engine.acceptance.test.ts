@@ -36,6 +36,7 @@ process.env.NASSAJ_PROVIDER_SECRETS_KEY = crypto.randomBytes(32).toString('base6
 const database = await import('@/modules/database/index.js');
 const { _resetProviderSecretsServerKeyCache, setLocalModelSecret } = await import('./provider-secrets-store.js');
 const { codexLocalPathOrThrow, resolveCodexLocalRunOrThrow } = await import('./codex-local-run.js');
+const { NASSAJ_CODEX_HOOK_MATCHERS } = await import('./codex-hook-trust.js');
 const { userConfigDir } = await import('./provision-user-dirs.js');
 
 await database.initializeDatabase();
@@ -165,3 +166,45 @@ it('a Codex chat on my real local model writes a file and reads it back', { skip
   assert.match(turn.finalResponse, /مرحبا/u);
   assert.ok(fs.existsSync(marker), 'my PreToolUse hook ran in the local chat');
 });
+
+/** A throwaway nassaj-core whose dist/codex/hooks.json declares every guard the server pins (qa round 1 H2). */
+function seedCore(): string {
+  const core = fs.realpathSync(fs.mkdtempSync(path.join(sandbox, 'core-')));
+  const keep = ['NASSAJ_LIVE_ROOT_GUARD', 'NASSAJ_LIVE_ROOT', 'PM2_HOME', 'NASSAJ_TMPFS_GUARD', 'NASSAJ_TMPFS_GUARD_ENFORCE',
+    'NASSAJ_ZERO_RULE_ENFORCE', 'NASSAJ_RUNNER_SESSION'].map((name) => `\${${name}+"${name}=$${name}"}`).join(' ');
+  const wrap = (engine: string, tag: string) => `PATH=/usr/bin:/bin; f=@NASSAJ_CORE@/hooks/${engine}.js; l=@NASSAJ_CORE@/hooks/lib; `
+    + 'n=/usr/bin/node; [ -r "$f" ] && [ -r "$l/harness-hook.js" ] && [ -r "$l/harness-normalise.js" ] && [ -x "$n" ] || '
+    + `{ echo "${engine}: engine $f, its libs in $l or $n missing; shell call blocked fail-closed" >&2; exit 2; }; `
+    + `timeout 8 env -i HOME="$HOME" PATH=/usr/bin:/bin ${keep} "$n" "$f" --harness codex; r=$?; `
+    + `[ $r = 0 ] && exit 0; [ $r = 2 ] || echo "${engine}: engine failed (exit $r); blocked fail-closed" >&2; exit 2 # ${tag}`;
+  fs.mkdirSync(path.join(core, 'dist', 'codex'), { recursive: true });
+  const tags: Record<string, string> = {
+    'service-gate': '', 'live-root-guard': ':live-root', 'tmpfs-guard': ':tmpfs', 'zero-rule-guard': ':zero-rule',
+    'config-protection': ':config-protection', 'key-path-guard': ':key-path', 'harness-catalog-guard': ':catalog',
+  };
+  const PreToolUse = Object.entries(NASSAJ_CODEX_HOOK_MATCHERS).map(([engine, matcher]) => ({
+    matcher, hooks: [{ type: 'command', command: wrap(engine, `nassaj-service-gate${tags[engine]}`), timeout: 10 }],
+  }));
+  fs.writeFileSync(path.join(core, 'dist', 'codex', 'hooks.json'), JSON.stringify({ hooks: { PreToolUse } }));
+  return core;
+}
+
+it('T-2128: a member home with only the old service-gate hook is upgraded and its local launch is trusted',
+  { skip: CODEX_VERSION ? false : 'codex CLI not installed' }, async () => {
+    const memberHome = userConfigDir(owner.id, '.codex');
+    fs.mkdirSync(memberHome, { recursive: true });
+    fs.writeFileSync(path.join(memberHome, 'hooks.json'), JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [
+      { type: 'command', command: 'exec /usr/bin/node /old/service-gate.js --harness codex # nassaj-service-gate' },
+    ] }] } }));
+    process.env.NASSAJ_CORE_DIR = seedCore();
+    try {
+      const run = await launch(owner.id, modelOf(mine, 'fits'), '0.166.0', fs.realpathSync(CODEX_BIN as string));
+      const trust = fs.readFileSync(path.join(run.env.CODEX_HOME as string, 'config.toml'), 'utf8');
+      assert.equal((trust.match(/trusted_hash/gu) ?? []).length, Object.keys(NASSAJ_CODEX_HOOK_MATCHERS).length,
+        'every guard of the server\'s core is trusted');
+      assert.ok(!fs.readFileSync(path.join(memberHome, 'hooks.json'), 'utf8').includes('/old/service-gate.js'));
+    } finally {
+      delete process.env.NASSAJ_CORE_DIR;
+      fs.rmSync(path.join(memberHome, 'hooks.json'), { force: true });
+    }
+  });

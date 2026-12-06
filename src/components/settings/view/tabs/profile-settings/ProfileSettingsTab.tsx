@@ -62,6 +62,9 @@ export default function ProfileSettingsTab() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [passwordFeedback, setPasswordFeedback] = useState<Feedback>(null);
   const [isSavingPassword, setIsSavingPassword] = useState(false);
+  // T-2146: revoking every API key alongside the password is the safe default;
+  // the member unticks it only when sure the account was not compromised.
+  const [revokeApiKeys, setRevokeApiKeys] = useState(true);
 
   const handleUsernameSubmit = useCallback(
     async (event: FormEvent<HTMLFormElement>) => {
@@ -114,7 +117,7 @@ export default function ProfileSettingsTab() {
       }
 
       setIsSavingPassword(true);
-      const result = await changePassword(currentPassword, newPassword);
+      const result = await changePassword(currentPassword, newPassword, revokeApiKeys);
       setIsSavingPassword(false);
 
       if (!result.success) {
@@ -124,12 +127,19 @@ export default function ProfileSettingsTab() {
         setPasswordFeedback({ kind: 'error', message });
         return;
       }
-      setPasswordFeedback({ kind: 'success', message: t('profile.password.success') });
+      const revokedCount = result.revokedApiKeys ?? 0;
+      setPasswordFeedback({
+        kind: 'success',
+        message: t('profile.password.success'),
+        detail: revokedCount > 0
+          ? t('profile.password.revokeApiKeys.revoked', { count: revokedCount })
+          : undefined,
+      });
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
     },
-    [changePassword, confirmPassword, currentPassword, newPassword, t],
+    [changePassword, confirmPassword, currentPassword, newPassword, revokeApiKeys, t],
   );
 
   return (
@@ -322,6 +332,32 @@ export default function ProfileSettingsTab() {
                 disabled={isSavingPassword}
                 className={inputClass}
               />
+            </div>
+
+            <div className="flex items-start gap-2">
+              <input
+                id="profile-revoke-api-keys"
+                type="checkbox"
+                checked={revokeApiKeys}
+                onChange={(event) => setRevokeApiKeys(event.target.checked)}
+                disabled={isSavingPassword}
+                aria-describedby="profile-revoke-api-keys-hint"
+                className="mt-0.5 h-4 w-4 flex-shrink-0 accent-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+              />
+              <div>
+                <label
+                  htmlFor="profile-revoke-api-keys"
+                  className="block text-sm font-medium text-foreground"
+                >
+                  {t('profile.password.revokeApiKeys.label')}
+                </label>
+                <p
+                  id="profile-revoke-api-keys-hint"
+                  className="mt-1 text-[13px] leading-relaxed text-muted-foreground"
+                >
+                  {t('profile.password.revokeApiKeys.hint')}
+                </p>
+              </div>
             </div>
 
             <FeedbackBanner feedback={passwordFeedback} />

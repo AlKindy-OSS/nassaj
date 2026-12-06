@@ -102,7 +102,7 @@ test('claude: a second participant turns unattributed prompts into a blocker', a
     assert.equal(result.snapshot, null);
     assert.equal(result.blockers[0]?.code, 'UNATTRIBUTED_MULTI_PARTICIPANT');
   } finally {
-    sessionsDb.deleteSessionById(sessionId);
+    sessionsDb.deleteSessionById(sessionId, { reason: 'user_session', actorUserId: null, projectId: null });
   }
 });
 
@@ -132,7 +132,7 @@ test('codex: a recorded owner prompt is attributed; a member prompt blocks', asy
     assert.equal(result.snapshot, null);
     assert.ok(result.blockers.some((blocker) => blocker.code === 'FOREIGN_AUTHOR'));
   } finally {
-    sessionsDb.deleteSessionById(sessionId);
+    sessionsDb.deleteSessionById(sessionId, { reason: 'user_session', actorUserId: null, projectId: null });
   }
 });
 

@@ -25,7 +25,23 @@ import { assertOutsideRealCredentials } from './shared/__tests__/real-credential
 
 type SdkMessage = Record<string, unknown>;
 type HookEntry = { matcher?: string; hooks: Array<(input: unknown) => Promise<unknown>> };
-type QueryHarness = { arg: { prompt?: AsyncIterable<SdkMessage>; options?: Record<string, any> }; release: () => void };
+type QueryHarness = {
+  arg: { prompt?: AsyncIterable<SdkMessage>; options?: Record<string, any> };
+  release: () => void;
+  /** The relay settings the CLI was handed, read at spawn (see spawnSettings). */
+  settings?: Record<string, unknown>;
+};
+
+/**
+ * ADR-237: a steerable run hands the CLI a settings FILE carrying the steer http
+ * hooks next to the relay settings; the file is deleted when the run ends, so it
+ * is read at spawn. Returns the settings without the steer `hooks` key.
+ */
+function spawnSettings(settings: unknown): Record<string, unknown> | undefined {
+  if (typeof settings !== 'string') return settings as Record<string, unknown> | undefined;
+  const { hooks: _steerHooks, ...rest } = JSON.parse(fs.readFileSync(settings, 'utf8')) as Record<string, unknown>;
+  return Object.keys(rest).length > 0 ? rest : undefined;
+}
 
 let scripted: SdkMessage[] = [];
 let started: Promise<QueryHarness> = Promise.resolve(null as unknown as QueryHarness);
@@ -38,7 +54,7 @@ mock.module('@anthropic-ai/claude-agent-sdk', {
       const messages = scripted;
       let release = () => {};
       const held = new Promise<void>((resolve) => { release = resolve; });
-      const h = { arg, release };
+      const h = { arg, release, settings: spawnSettings(arg.options?.settings) };
       active = h;
       resolveStarted(h);
       return {
@@ -98,7 +114,7 @@ async function runTurn(command: string, options: Record<string | symbol, unknown
   if (inspect) await inspect(h);
   h.release();
   await run;
-  return { options: h.arg.options!, first };
+  return { options: h.arg.options!, first, settings: h.settings };
 }
 
 let savedConfigDir: string | undefined;
@@ -127,8 +143,8 @@ after(async () => {
 
 test('one member: native — no refuse setting, no relay hook; the human prompt is stamped origin human', async () => {
   relay.resetPeerRelayForTests({ activeMemberCount: () => 1 });
-  const { options, first } = await runTurn('hello', {});
-  assert.equal(options.settings, undefined);
+  const { options, first, settings } = await runTurn('hello', {});
+  assert.equal(settings, undefined);
   assert.equal((options.hooks?.PreToolUse ?? []).some((e: HookEntry) => e.matcher === relay.PEER_HOOK_MATCHER), false);
   assert.deepEqual(first.origin, { kind: 'human' });
   assert.equal(first.isSynthetic, undefined);
@@ -136,8 +152,8 @@ test('one member: native — no refuse setting, no relay hook; the human prompt 
 
 test('tests 1/2: more members: every spawn passes crossSessionInbound refuse and arms the in-process hook', async () => {
   relay.resetPeerRelayForTests({ activeMemberCount: () => 2 });
-  const { options } = await runTurn('hello', { permissionMode: 'bypassPermissions' });
-  assert.deepEqual(options.settings, { crossSessionInbound: 'refuse' });
+  const { options, settings } = await runTurn('hello', { permissionMode: 'bypassPermissions' });
+  assert.deepEqual(settings, { crossSessionInbound: 'refuse' });
   const entry = (options.hooks.PreToolUse as HookEntry[]).find((e) => e.matcher === relay.PEER_HOOK_MATCHER);
   assert.ok(entry, 'the relay matcher is registered as an SDK callback (never a shell hook)');
   assert.equal(typeof entry!.hooks[0], 'function');

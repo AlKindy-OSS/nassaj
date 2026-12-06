@@ -44,10 +44,12 @@ import {
   terminateShellSessionsForUserInProject,
 } from '@/modules/websocket/services/shell-websocket.service.js';
 import {
-  onMemberRemoved,
   recoverOrphanByTransfer,
-  type MemberRemovedEvent,
 } from '@/modules/projects/services/project-visibility-management.service.js';
+import {
+  onProjectAccessLost,
+  type MemberRemovedAccessLost,
+} from '@/modules/projects/services/project-access-events.js';
 import { findOwningProject } from '@/modules/database/repositories/project-access.js';
 import { AppError, normalizeProjectPath as serverNormalize } from '@/shared/utils.js';
 
@@ -275,8 +277,10 @@ test('member candidates are rate limited to 30/min per user', async () => {
 });
 
 test('removal emits an event; admin keeps access, a plain member loses it', async () => {
-  const events: MemberRemovedEvent[] = [];
-  const unsubscribe = onMemberRemoved((event) => events.push(event));
+  const events: MemberRemovedAccessLost[] = [];
+  const unsubscribe = onProjectAccessLost((event) => {
+    if (event.cause === 'member_removed') events.push(event);
+  });
   try {
     projectMembersDb.add(projectId, stranger.id, 'member', null);
     projectMembersDb.add(projectId, admin.id, 'member', null);
@@ -498,8 +502,10 @@ test('#10: disabled target refused, creator not a candidate, no-op removal not a
   const found = await call('GET', `/api/projects/${projectId}/member-candidates?q=m_cre`, member);
   assert.equal(found.json.data.candidates.length, 0, 'creator is never offered as a candidate');
 
-  const events: MemberRemovedEvent[] = [];
-  const unsubscribe = onMemberRemoved((event) => events.push(event));
+  const events: MemberRemovedAccessLost[] = [];
+  const unsubscribe = onProjectAccessLost((event) => {
+    if (event.cause === 'member_removed') events.push(event);
+  });
   const count = () => (getConnection()
     .prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'project.member.remove'").get() as { n: number }).n;
   try {

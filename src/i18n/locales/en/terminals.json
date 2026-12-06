@@ -76,5 +76,11 @@
   "permissionDenied": {
     "title": "Terminals are not available",
     "description": "Terminals are restricted to owners and admins. Contact your workspace owner if you need access."
+  },
+  "shellErrors": {
+    "shell_claude_binary_missing": "Claude executable not found. The managed terminal launcher could not find the claude CLI where its official installer puts it on this node. Install it, or set CLAUDE_CLI_PATH on the server to the absolute path of the claude binary, then reopen this terminal.",
+    "shell_harness_cli_missing": "This provider's CLI is not installed on this node. Install it with the vendor's official method (or set its server path override), then reopen this terminal.",
+    "shell_session_binding_missing": "This terminal was opened as a session-bound Claude terminal without a session. Reopen it from the session you want to resume.",
+    "shell_error_unclassified": "Terminal error: the request could not be completed."
   }
 }

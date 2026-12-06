@@ -27,6 +27,7 @@ import { getProviderDisplayName, getProviderCapabilities } from '../../constants
 import { ChatActionsContext } from '../../context/ChatActionsContext';
 import { useServerActionCatalog } from '../../../../hooks/useServerActionCatalog';
 import SteerBubble from '../../../session-steer/SteerBubble';
+import ChatMentionText from '../../../internal-session-chat/ChatMentionText';
 import { useTurnCostMap } from '../../context/TurnCostContext';
 
 import { Markdown } from './Markdown';
@@ -36,6 +37,7 @@ import TurnChangesChip from './TurnChangesChip';
 import AgyTextToolCalls from './AgyTextToolCalls';
 import ChatMessageImage from './ChatMessageImage';
 import MessageCopyControl from './MessageCopyControl';
+import ToolExitCodeResult from './ToolExitCodeResult';
 import QuickReplies from './QuickReplies';
 import MessageModelBadge from './MessageModelBadge';
 import CoordinationLevelBadge from './CoordinationLevelBadge';
@@ -666,7 +668,8 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
               className="whitespace-pre-wrap break-words text-sm"
               dir={contentDir}
             >
-              {message.content}
+              {/* ADR-239: person @tokens outside code as isolated LTR runs (text only). */}
+              {typeof message.content === 'string' ? <ChatMentionText text={message.content} /> : message.content}
             </div>
             {message.images && message.images.length > 0 && (
               <div className="mt-2 grid grid-cols-2 gap-2">
@@ -980,6 +983,12 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
                         </Markdown>
                       </div>
                     </div>
+                  ) : typeof message.toolResult.exitCode === 'number' ? (
+                    <ToolExitCodeResult
+                      toolId={message.toolId}
+                      exitCode={message.toolResult.exitCode}
+                      content={String(message.toolResult.content || '')}
+                    />
                   ) : (
                     // Non-error results - route through ToolRenderer (single source of truth)
                     <div id={`tool-result-${message.toolId}`} className="scroll-mt-4">

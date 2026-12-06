@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { shortSessionId } from '../../../shared/delete-confirm-phrase';
 import { cn } from '../../lib/utils';
 import { useConversationClosed } from '../chat/hooks/useConversationClosed';
 import CloseConversationButton from '../chat/view/subcomponents/CloseConversationButton';
@@ -35,13 +36,11 @@ type SessionParticipantsBarProps = {
   skills?: SessionSkillsState;
 };
 
-/** Owner-first, then by recency — same contract as the avatar stack. */
 function SessionIdChip({ sessionId, t }: { sessionId: string; t: ReturnType<typeof useTranslation>['t'] }) {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
-  // The initial UUID segment is enough to orient the header without making it
-  // compete with the participant controls. The copy action still preserves the
-  // complete identifier.
-  const displayId = sessionId.split('-', 1)[0];
+  // A short form orients the header without competing with the participant
+  // controls; the title shows and the copy action keeps the complete id.
+  const displayId = shortSessionId(sessionId);
   const copyLabel = `${t('participants.copySessionId', { defaultValue: 'Copy session ID' })} ${displayId}`;
 
   const copySessionId = async () => {
@@ -54,15 +53,15 @@ function SessionIdChip({ sessionId, t }: { sessionId: string; t: ReturnType<type
   };
 
   return (
-    <span className="inline-flex items-center gap-1" dir="ltr">
+    <span className="inline-flex shrink-0 items-center gap-1" dir="ltr">
       <button
         type="button"
         onClick={copySessionId}
         aria-label={copyLabel}
-        title={copyLabel}
-        className="inline-flex min-h-7 max-w-32 items-center gap-1 rounded-md px-1.5 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        title={`${copyLabel}\n${sessionId}`}
+        className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-md px-1.5 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <bdi dir="ltr" className="truncate">{displayId}</bdi>
+        <bdi dir="ltr" className="whitespace-nowrap">{displayId}</bdi>
         {copyState === 'copied' ? <Check className="h-3.5 w-3.5 shrink-0" aria-hidden /> : <Copy className="h-3.5 w-3.5 shrink-0" aria-hidden />}
       </button>
       <span className="sr-only" role="status" dir="auto">

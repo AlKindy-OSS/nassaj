@@ -70,6 +70,34 @@ export function traceStroke(ctx: CanvasRenderingContext2D, stroke: Stroke): void
   ctx.stroke();
 }
 
+/**
+ * Paint only the newest segment of a stroke in progress, matching what
+ * traceStroke draws for it (up to the latest midpoint), so a pointermove costs
+ * one curve instead of a full redraw. The full redraw on pen-up adds the tail.
+ */
+export function traceStrokeTail(ctx: CanvasRenderingContext2D, stroke: Stroke): void {
+  const { points } = stroke;
+  const n = points.length;
+  if (n < 2) return;
+  ctx.strokeStyle = stroke.color;
+  ctx.lineWidth = stroke.width;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  const prev = points[n - 2];
+  const last = points[n - 1];
+  const mid = { x: (prev.x + last.x) / 2, y: (prev.y + last.y) / 2 };
+  if (n === 2) {
+    ctx.moveTo(prev.x, prev.y);
+    ctx.lineTo(mid.x, mid.y);
+  } else {
+    const before = points[n - 3];
+    ctx.moveTo(n === 3 ? before.x : (before.x + prev.x) / 2, n === 3 ? before.y : (before.y + prev.y) / 2);
+    ctx.quadraticCurveTo(prev.x, prev.y, mid.x, mid.y);
+  }
+  ctx.stroke();
+}
+
 /** Clear the canvas and draw every stroke in order. */
 export function renderStrokes(canvas: HTMLCanvasElement, strokes: readonly Stroke[]): void {
   const ctx = canvas.getContext('2d');
@@ -105,10 +133,19 @@ export async function exportAnnotatedPng(
   return new File([blob], fileName, { type: 'image/png' });
 }
 
+/** Longest stem kept from an image name (the name comes from assistant-written alt text). */
+const MAX_STEM_LENGTH = 80;
+
+/**
+ * Safe file stem from an image name: control and format characters (bidi
+ * overrides such as U+202E that could disguise the extension) are removed,
+ * path and reserved characters become `_`, and the result is length-capped.
+ */
 function fileStem(original: string | undefined): string {
-  const trimmed = (original ?? '').trim();
+  const trimmed = (original ?? '').replace(/[\p{Cc}\p{Cf}]/gu, '').trim();
   const stem = /\.[a-z0-9]{2,5}$/i.test(trimmed) ? trimmed.replace(/\.[^.]+$/, '') : '';
-  return stem.replace(/[\\/:*?"<>|]+/g, '_') || 'image';
+  const safe = Array.from(stem.replace(/[\\/:*?"<>|]+/g, '_')).slice(0, MAX_STEM_LENGTH).join('').trim();
+  return safe || 'image';
 }
 
 /** Name for the fetched source: `shot.jpg` keeps its stem, anything else → `image.png`. */

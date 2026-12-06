@@ -45,12 +45,19 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - name: Install dependencies
-        # @vscode/ripgrep's postinstall resolves its binary through the GitHub
-        # REST API; unauthenticated calls from shared runners hit 403 rate
-        # limits. The job's own read-only token lifts that limit (B-1821).
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npm ci --include=dev
+        # @vscode/ripgrep's postinstall would resolve its binary through the
+        # GitHub REST API, which rate-limits shared runners (403). Prefetching
+        # the pinned asset into its cache, checked by sha256, skips that call,
+        # so no token is exposed to any dependency's lifecycle script (B-1821).
+        run: |
+          RG_CACHE=/tmp/vscode-ripgrep-cache-1.17.1
+          RG_ASSET="$RG_CACHE/ripgrep-v15.0.1-x86_64-unknown-linux-musl.tar.gz"
+          mkdir -p "$RG_CACHE"
+          curl --fail --location --proto '=https' --tlsv1.2 \
+            https://github.com/microsoft/ripgrep-prebuilt/releases/download/v15.0.1/ripgrep-v15.0.1-x86_64-unknown-linux-musl.tar.gz \
+            --output "$RG_ASSET"
+          echo "4499958bfd5252df3d9e7504127fd448e4a14fbf2805ef4f14baaa1bcf775188  $RG_ASSET" | sha256sum --check --strict
+          npm ci --include=dev
       - name: Typecheck
         run: npm run typecheck
       - name: Unit tests (src)

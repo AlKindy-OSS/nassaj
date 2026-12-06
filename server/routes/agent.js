@@ -60,6 +60,7 @@ import { isSessionId } from '../shared/session-id.js';
 import { ResponseCollector } from './agent-response-collector.js';
 import { isForbiddenProjectRoot } from '../shared/secret-path-guard.js';
 import { admitCredentialTurn, credentialNotLinkedPayload } from '../services/isolation/credential-gate.js';
+import { auditRunRedactionWarning } from '../services/model-redaction/session-warning.js';
 import { GIT_CLONE_ARGS, hardenGitArgs } from '../../shared/git-safety.js';
 
 const router = express.Router();
@@ -1261,6 +1262,8 @@ export function refuseUnlinkedAgentRun(actor, provider, model, sessionId) {
       model: gateModel,
       sessionId: typeof sessionId === 'string' ? sessionId : null,
     });
+    // T-1801 M5: a headless run audits its redaction warnings too (never throws).
+    auditRunRedactionWarning({ userId: actor, provider, sessionId: typeof sessionId === 'string' ? sessionId : null });
     return null;
   } catch (error) {
     const payload = credentialNotLinkedPayload(error);

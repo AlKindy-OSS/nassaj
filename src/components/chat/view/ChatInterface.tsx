@@ -7,7 +7,7 @@ import { LOCAL_ENGINE, isLocalModelId } from '../../../../shared/localEngine';
 import { useConversationCost } from '../hooks/useConversationCost';
 import { ConversationCostContext } from '../context/ConversationCostContext';
 import { TurnCostContext } from '../context/TurnCostContext';
-import { ComposerAttachContext, MAX_IMAGE_BYTES } from '../context/ComposerAttachContext';
+import { ComposerAttachContext, attachOutcomeFor } from '../context/ComposerAttachContext';
 import type { ComposerAttach } from '../context/ComposerAttachContext';
 import PermissionContext from '../../../contexts/PermissionContext';
 import { usePublishQuickSettingsSessionProvider } from '../../quick-settings-panel';
@@ -97,6 +97,9 @@ import CommandResultModal from './subcomponents/CommandResultModal';
 import BtwOverlay from './subcomponents/BtwOverlay';
 import SessionHeaderControls from './subcomponents/SessionHeaderControls';
 import { useInternalSessionChat } from '../../internal-session-chat/useInternalSessionChat';
+import { useMentionDeepLink } from '../../mention-notifications/useMentionDeepLink';
+import { useNotifications } from '../../mention-notifications/NotificationsProvider';
+import MentionDeepLinkStatus from '../../mention-notifications/MentionDeepLinkStatus';
 import type { CredentialNotLinkedInfo } from '../../credential-link/credentialNotLinked';
 
 
@@ -136,7 +139,9 @@ function ChatInterface({
   onSelectedSessionClosedChange,
 }: ChatInterfaceProps) {
   const { t } = useTranslation('chat');
-  const { isConnected, wsStatus, controlFrames, controlEvents, controlReceipts, streamFrames, reconnectEpoch } = useWebSocket();
+  const {
+    isConnected, wsStatus, controlFrames, controlEvents, controlReceipts, streamFrames, reconnectEpoch, reconnect,
+  } = useWebSocket();
   const internalSessionChatCapability = useInternalSessionChatCapability();
 
   // Manual refresh state — prevents double-clicks and shows a spinner.
@@ -162,13 +167,16 @@ function ChatInterface({
   const sessionStore = useSessionStore();
 
   // Only canonical user identity proves delivery; text and assistant replies do not.
+  // The check reads the transcript tail and merges it by id: a whole-history
+  // replace here once wiped the loaded conversation mid-compaction. A row past
+  // the 50-row tail still has the independent receipt check below.
   const verifyMessageDelivered = useCallback(async (sessionId: string, clientMsgId: string, provider?: string, signal?: AbortSignal) => {
     const matches = () => hasOutboxDeliveryEvidence(
       sessionStore.getSessionSlot(sessionId)?.serverMessages ?? [], sessionId, clientMsgId,
     );
     if (matches()) return true;
     if (canAutomaticallyReadHistory(sessionStore.getSessionSlot(sessionId)?.historyError)) {
-      await sessionStore.refreshFromServer(sessionId, { signal });
+      await sessionStore.mergeTailFromServer(sessionId, { limit: 50, signal });
     }
     if (signal?.aborted) return 'unknown';
     if (matches()) return true;
@@ -367,6 +375,8 @@ function ChatInterface({
     createDiff,
     scrollContainerRef,
     searchScrollActiveRef,
+    searchScrollTimeoutRef,
+    historyReveal,
     scrollToBottomAndReset,
     handleUserScrollIntent,
     handleScroll,
@@ -387,6 +397,19 @@ function ChatInterface({
   const teamChat = useInternalSessionChat({
     sessionId: selectedSession?.id ?? currentSessionId ?? null,
     enabled: internalSessionChatCapability.enabled,
+  });
+  // ADR-238 §6: /session/<id>?im=<messageId> from a mention notification.
+  const mentionNotifications = useNotifications();
+  const mentionDeepLink = useMentionDeepLink({
+    sessionId: selectedSession?.id ?? null,
+    enabled: internalSessionChatCapability.notifications,
+    ready: !isLoadingSessionMessages && Boolean(selectedSession) && currentSessionId === selectedSession?.id,
+    room: teamChat?.deepLink ?? null,
+    history: historyReveal,
+    scrollContainerRef,
+    searchScrollActiveRef,
+    searchScrollTimeoutRef,
+    onFailed: mentionNotifications?.refresh,
   });
 
   // B-1665: the single owner of "stay at the latest message" and of the arrow's state.
@@ -676,6 +699,7 @@ function ChatInterface({
     controlEvents,
     controlFrames,
     sendMessage,
+    reconnect,
   });
   // T-1904 e2e (BLOCKER) — لا نشترط `isLoading` هنا: وصول steer-turn-state
   // نفسه دليلٌ قاطع على أن دوراً جارٍ لهذه الجلسة، وقد يسبق (أو يتأخّر عن)
@@ -836,9 +860,12 @@ function ChatInterface({
     handleToggleCommandMenu,
     showFileDropdown,
     filteredFiles,
+    filteredPeople,
+    selectedMentionIndex,
     selectedFileIndex,
     renderInputWithMentions,
     selectFile,
+    selectPerson,
     attachedImages,
     setAttachedImages,
     setImageErrors,
@@ -872,6 +899,8 @@ function ChatInterface({
     closeCommandModal,
     executingCommand,
     sendError,
+    attachmentSendStatus,
+    dismissAttachmentAlerts,
     outboxEntries,
     retryOutboxEntry,
     editOutboxEntry,
@@ -1437,11 +1466,11 @@ function ChatInterface({
   // same validation as a pasted or dropped one.
   const composerAttach = useMemo<ComposerAttach>(() => ({
     attachImage: (file) => {
-      if (file.size > MAX_IMAGE_BYTES) return 'too-large';
-      handleImageFiles([file]);
-      return 'attached';
+      const outcome = attachOutcomeFor(file, attachedImages.length);
+      if (outcome === 'attached') handleImageFiles([file]);
+      return outcome;
     },
-  }), [handleImageFiles]);
+  }), [handleImageFiles, attachedImages.length]);
 
   if (!selectedProject) {
     // T-224 (م0): getProviderDisplayName من الواصف — hermes/kimi/deepseek/glm تظهر
@@ -1495,6 +1524,11 @@ function ChatInterface({
             </div>
           </div>
         )}
+        <MentionDeepLinkStatus
+          failure={mentionDeepLink.failure}
+          statusRef={mentionDeepLink.statusRef}
+          onDismiss={mentionDeepLink.dismiss}
+        />
         <ChatMessagesPane
           scrollContainerRef={scrollContainerRef}
           contentRef={messagesContentRef}
@@ -1694,6 +1728,9 @@ function ChatInterface({
           filteredFiles={filteredFiles}
           selectedFileIndex={selectedFileIndex}
           onSelectFile={selectFile}
+          filteredPeople={filteredPeople}
+          selectedMentionIndex={selectedMentionIndex}
+          onSelectPerson={selectPerson}
           filteredCommands={filteredCommands}
           selectedCommandIndex={selectedCommandIndex}
           onCommandSelect={handleCommandSelect}
@@ -1727,6 +1764,8 @@ function ChatInterface({
           isWsConnected={isConnected}
           executingCommand={executingCommand}
           sendError={sendError ?? serverError}
+          attachmentSendStatus={attachmentSendStatus}
+          onDismissAttachmentAlerts={dismissAttachmentAlerts}
           credentialNotice={credentialNotice}
           onDismissCredentialNotice={dismissCredentialNotice}
           outboxEntries={outboxEntries}

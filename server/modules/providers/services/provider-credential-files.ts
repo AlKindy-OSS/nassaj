@@ -150,8 +150,8 @@ function present(value: unknown): boolean {
   return value !== undefined && value !== null && value !== false;
 }
 
-/** Values at a dotted path; `*` fans out over an object's own values. */
-function valuesAt(root: unknown, dotted: string): unknown[] {
+/** Values at a dotted path; `*` fans out over an object's own values. Shared with T-1801 known values. */
+export function valuesAt(root: unknown, dotted: string): unknown[] {
   let current: unknown[] = [root];
   for (const segment of dotted.split('.')) {
     const next: unknown[] = [];

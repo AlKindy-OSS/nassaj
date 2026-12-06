@@ -164,6 +164,19 @@ function killMemberEntries(ctx, userId, { cwdPrefix = null, reason = 'member_rev
   return victims.length;
 }
 
+/** ADR-233: kills every entry `shouldKill` answers true for (fail closed on a throw). */
+function killEntriesWhere(ctx, shouldKill, { reason = 'access_revoked' } = {}) {
+  const victims = [...ctx.entries.values()].filter((e) => {
+    try {
+      return shouldKill({ userId: e.userId, cwd: e.cwd });
+    } catch {
+      return true;
+    }
+  });
+  victims.forEach((e) => killEntry(ctx, e, reason));
+  return victims.length;
+}
+
 /** Kills idle entries now; retires busy ones (killed at release). */
 function drainEntries(ctx, reason) {
   let killed = 0;
@@ -200,6 +213,7 @@ export function createAcpProcessPool(options) {
       return true;
     },
     killMember: (userId, opts) => killMemberEntries(ctx, userId, opts),
+    killWhere: (shouldKill, opts) => killEntriesWhere(ctx, shouldKill, opts),
     drain: (reason = 'drain') => drainEntries(ctx, reason),
     shutdown: () => [...ctx.entries.values()].forEach((e) => killEntry(ctx, e, 'shutdown')),
     get: (key) => ctx.entries.get(key) ?? null,

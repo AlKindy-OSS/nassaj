@@ -1,0 +1,19 @@
+{
+  "_comment": "T-1801 M7 (ADR-236 §4, §5): the Codex and agy PostToolUse entries nassaj-core ships (dist/codex/hooks.json, agy/nassaj/hooks.json; @NASSAJ_CORE@ rendered per host). K5 wrapper: env -i, hard kill at 4 s (engine deadline 3 s, harness timeout 10 s), exit 0 only with the allow token; on any engine failure on a provisioned node (marker or host.fp under the passwd home, D8) the wrapper prints the withheld answer itself, so no node fallback is needed. The host set is read under the passwd home because agy runs with HOME set to the member tree. Matchers: Codex = the tools measured replaceable on 0.169.0; agy = the catalog tools (1.5.24) whose string result can carry file, command or MCP output.",
+  "verifiedVersions": {
+    "codex": ["0.169.0"],
+    "agy": ["1.5.24"]
+  },
+  "codex": {
+    "event": "PostToolUse",
+    "matcher": "Bash|mcp__.*|read_mcp_resource",
+    "command": "PATH=/usr/bin:/bin; d=@NASSAJ_CORE@/hooks/model-secret-redact; h=$(getent passwd \"$(id -u)\" | cut -d: -f6); n=/usr/bin/node; e=/usr/bin/env; t=/usr/bin/timeout; k=nassaj-model-redact:ok:v1; p=$(cat); o=; r=127; if [ -r \"$d/native-hook.js\" ] && [ -x \"$n\" ] && [ -x \"$e\" ] && [ -x \"$t\" ] && [ -n \"$h\" ]; then o=$(printf \"%s\" \"$p\" | \"$t\" -s KILL 4 \"$e\" -i HOME=\"$HOME\" PATH=/usr/bin:/bin \"$n\" \"$d/native-hook.js\" --harness codex --home \"$h\"); r=$?; fi; if [ \"$r\" = 0 ]; then case \"$o\" in \"$k\"*) printf \"%s\" \"${o#\"$k\"}\"; exit 0;; esac; fi; c=engine_failed; [ \"$r\" = 137 ] && c=deadline; f=\"$h/.config/nassaj/redaction\"; if [ -z \"$h\" ] || [ -e \"$f/provisioned\" ] || [ -e \"$f/host.fp\" ] || [ -L \"$f/host.fp\" ]; then printf \"%s\" \"{\\\"decision\\\":\\\"block\\\",\\\"reason\\\":\\\"[nassaj: output withheld — secret check unavailable ($c); the command ran]\\\"}\"; fi; echo \"model-secret-redact: engine failed (exit $r)\" >&2; exit 0 # nassaj-service-gate:secret-redact",
+    "timeout": 10
+  },
+  "agy": {
+    "event": "PostToolUse",
+    "matcher": "run_command|read_file|call_mcp_tool|read_resource|manage_task|run_workflow|invoke_subagent|search_web",
+    "command": "PATH=/usr/bin:/bin; d=@NASSAJ_CORE@/hooks/model-secret-redact; h=$(getent passwd \"$(id -u)\" | cut -d: -f6); n=/usr/bin/node; e=/usr/bin/env; t=/usr/bin/timeout; k=nassaj-model-redact:ok:v1; p=$(cat); o=; r=127; if [ -r \"$d/native-hook.js\" ] && [ -x \"$n\" ] && [ -x \"$e\" ] && [ -x \"$t\" ] && [ -n \"$h\" ]; then o=$(printf \"%s\" \"$p\" | \"$t\" -s KILL 4 \"$e\" -i HOME=\"$HOME\" PATH=/usr/bin:/bin \"$n\" \"$d/native-hook.js\" --harness agy --home \"$h\"); r=$?; fi; if [ \"$r\" = 0 ]; then case \"$o\" in \"$k\"*) printf \"%s\" \"${o#\"$k\"}\"; exit 0;; esac; fi; c=engine_failed; [ \"$r\" = 137 ] && c=deadline; f=\"$h/.config/nassaj/redaction\"; if [ -z \"$h\" ] || [ -e \"$f/provisioned\" ] || [ -e \"$f/host.fp\" ] || [ -L \"$f/host.fp\" ]; then printf \"%s\" \"{\\\"overwrite_result\\\":\\\"[nassaj: output withheld — secret check unavailable ($c); the command ran]\\\"}\"; fi; echo \"model-secret-redact: engine failed (exit $r)\" >&2; exit 0 # nassaj-service-gate:secret-redact",
+    "timeout": 10
+  }
+}

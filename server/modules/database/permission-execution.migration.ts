@@ -2,6 +2,16 @@
 
 import type { Database } from 'better-sqlite3';
 
+import { addColumnSql, type ColumnSpec } from './schema-statements.js';
+
+/** ADR-134 device binding of a launch decision (ADR-242 group 2), in ordinary-path order. */
+export const PERMISSION_DEVICE_COLUMNS: readonly ColumnSpec[] = Object.freeze([
+  { table: 'permission_launch_decisions', column: 'device_session_id', definition: 'TEXT' },
+  { table: 'permission_launch_decisions', column: 'device_slot_id', definition: 'TEXT' },
+  { table: 'permission_launch_decisions', column: 'device_generation',
+    definition: 'INTEGER CHECK (device_generation IS NULL OR device_generation > 0)' },
+]);
+
 export const PERMISSION_EXECUTION_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS permission_launch_decisions (
   decision_id TEXT PRIMARY KEY,
@@ -174,30 +184,6 @@ BEGIN
 END;
 `;
 
-const API_KEY_AUTHORIZATION_GENERATION_TRIGGERS_SQL = `
-CREATE TRIGGER IF NOT EXISTS trg_api_keys_authorization_generation_insert
-AFTER INSERT ON api_keys
-FOR EACH ROW
-BEGIN
-  UPDATE users SET authorization_generation = authorization_generation + 1 WHERE id = NEW.user_id;
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_api_keys_authorization_generation_update
-AFTER UPDATE OF is_active, key_digest ON api_keys
-FOR EACH ROW
-WHEN NEW.is_active IS NOT OLD.is_active OR NEW.key_digest IS NOT OLD.key_digest
-BEGIN
-  UPDATE users SET authorization_generation = authorization_generation + 1 WHERE id = NEW.user_id;
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_api_keys_authorization_generation_delete
-AFTER DELETE ON api_keys
-FOR EACH ROW
-BEGIN
-  UPDATE users SET authorization_generation = authorization_generation + 1 WHERE id = OLD.user_id;
-END;
-`;
-
 const columnNames = (database: Database, table: string): Set<string> => new Set(
   (database.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(
     ({ name }) => name,
@@ -212,13 +198,12 @@ const tableExists = (database: Database, table: string): boolean => Boolean(
 
 /**
  * Adds backward-compatible permission state. Re-running is a no-op and no row is removed.
- * The authorization-generation triggers keep credential and principal revocation atomic
- * with the mutation even when older repository methods perform the update.
+ * The users authorization-generation trigger keeps credential and principal revocation
+ * atomic with the mutation even when older repository methods perform the update.
  */
 export const migratePermissionExecution = (database: Database): void => {
   database.transaction(() => {
     const hasUsers = tableExists(database, 'users');
-    const hasApiKeys = tableExists(database, 'api_keys');
     const users = hasUsers ? columnNames(database, 'users') : new Set<string>();
     if (hasUsers && !users.has('authorization_generation')) {
       database.exec(
@@ -227,14 +212,8 @@ export const migratePermissionExecution = (database: Database): void => {
     }
     database.exec(PERMISSION_EXECUTION_SCHEMA_SQL);
     const decisions = columnNames(database, 'permission_launch_decisions');
-    for (const column of [
-      'device_session_id TEXT',
-      'device_slot_id TEXT',
-      'device_generation INTEGER CHECK (device_generation IS NULL OR device_generation > 0)',
-    ]) {
-      if (!decisions.has(column.split(' ')[0])) {
-        database.exec(`ALTER TABLE permission_launch_decisions ADD COLUMN ${column}`);
-      }
+    for (const spec of PERMISSION_DEVICE_COLUMNS) {
+      if (!decisions.has(spec.column)) database.exec(addColumnSql(spec));
     }
     // T-1593: effect footprint and exact child identity on the lease. Forward-only,
     // guarded so a re-run is a no-op; pre-existing leases read as 'external' (safe).
@@ -248,9 +227,8 @@ export const migratePermissionExecution = (database: Database): void => {
         database.exec(`ALTER TABLE permission_admission_leases ADD COLUMN ${column}`);
       }
     }
+    // ADR-240 D1: API-key changes no longer move the generation; a `ck` principal
+    // is revalidated against its exact key row instead.
     if (hasUsers) database.exec(USER_AUTHORIZATION_GENERATION_TRIGGER_SQL);
-    if (hasUsers && hasApiKeys) {
-      database.exec(API_KEY_AUTHORIZATION_GENERATION_TRIGGERS_SQL);
-    }
   }).immediate();
 };

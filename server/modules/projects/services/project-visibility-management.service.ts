@@ -25,6 +25,7 @@ import {
   userDb,
 } from '@/modules/database/index.js';
 import type { ProjectMemberRole } from '@/modules/database/index.js';
+import { emitProjectAccessLost } from '@/modules/projects/services/project-access-events.js';
 import type { ProjectRepositoryRow } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
@@ -93,39 +94,6 @@ export type MembershipAuditContext = {
 function assertRoleChangeAllowed(projectId: string, userId: number | null, context: MembershipAuditContext): void {
   if (!canManageProject(projectId, userId, context.isPlatformOwner === true)) {
     throw forbidden();
-  }
-}
-
-/** Payload handed to removal listeners (live-subscription teardown, notice). */
-export type MemberRemovedEvent = {
-  projectId: string;
-  projectPath: string;
-  userId: number;
-  removedBy: number | null;
-  /** Whether the removed user can still reach the project (admin, flag off). */
-  stillHasAccess: boolean;
-};
-
-type MemberRemovedListener = (event: MemberRemovedEvent) => void;
-const memberRemovedListeners = new Set<MemberRemovedListener>();
-
-/** Registers a removal listener (wired in server/index.js). Returns an unsubscribe. */
-export function onMemberRemoved(listener: MemberRemovedListener): () => void {
-  memberRemovedListeners.add(listener);
-  return () => memberRemovedListeners.delete(listener);
-}
-
-function emitMemberRemoved(event: MemberRemovedEvent): void {
-  for (const listener of memberRemovedListeners) {
-    try {
-      listener(event);
-    } catch (error) {
-      // A failing listener must not undo an already-committed removal.
-      console.error('[ADR-172] member-removed listener failed', {
-        projectId: event.projectId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
   }
 }
 
@@ -219,7 +187,8 @@ export function removeMember(
     ipAddress: context.ipAddress ?? null,
     userAgent: context.userAgent ?? null,
   });
-  emitMemberRemoved({
+  emitProjectAccessLost({
+    cause: 'member_removed',
     projectId,
     projectPath: project.project_path,
     userId: targetUserId,

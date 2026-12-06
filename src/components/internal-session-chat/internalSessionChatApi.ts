@@ -52,20 +52,46 @@ export async function createInternalRoom(sessionId: string, signal?: AbortSignal
   return bodyOrNull(response);
 }
 
-export async function getInternalMessages(sessionId: string, signal?: AbortSignal): Promise<InternalMessage[]> {
-  const response = await authenticatedFetch(messagesPath(sessionId), { signal });
+/** Paging for the team list (ADR-238 §6): messages strictly below `beforeSequence`, at most `limit` (≤100). */
+export type InternalMessagesPage = { beforeSequence?: number; limit?: number };
+
+export async function getInternalMessages(
+  sessionId: string, signal?: AbortSignal, page?: InternalMessagesPage,
+): Promise<InternalMessage[]> {
+  const query = new URLSearchParams();
+  if (page?.beforeSequence !== undefined) query.set('beforeSequence', String(page.beforeSequence));
+  if (page?.limit !== undefined) query.set('limit', String(page.limit));
+  const suffix = query.toString() ? `?${query}` : '';
+  const response = await authenticatedFetch(`${messagesPath(sessionId)}${suffix}`, { signal });
   if (!response.ok) return [];
   const payload = await bodyOrNull(response);
   return Array.isArray(payload) ? payload : Array.isArray(payload?.messages) ? payload.messages : [];
 }
 
-/** An abort only stops waiting for the answer; the server may still store the message. */
+/**
+ * One message of this room by id (ADR-238 §6, `findInRoom`). Null on any miss:
+ * deleted, revoked and never-existed are one uniform 404 by design.
+ */
+export async function getInternalMessage(
+  sessionId: string, messageId: string, signal?: AbortSignal,
+): Promise<InternalMessage | null> {
+  const response = await authenticatedFetch(`${messagesPath(sessionId)}/${encodeURIComponent(messageId)}`, { signal });
+  if (!response.ok) return null;
+  const payload = await bodyOrNull(response);
+  const message = payload?.message ?? payload;
+  return message && typeof message.id === 'string' && Number.isSafeInteger(message.sequence) ? message : null;
+}
+
+/**
+ * An abort only stops waiting for the answer; the server may still store the
+ * message. Mentions are resolved by the server from the body (ADR-238 §1).
+ */
 export async function sendInternalMessage(
-  sessionId: string, body: string, mentionUserIds: Array<string | number>, signal?: AbortSignal,
+  sessionId: string, body: string, signal?: AbortSignal,
 ): Promise<InternalMessage | null> {
   const response = await authenticatedFetch(messagesPath(sessionId), {
     method: 'POST', headers: json, signal,
-    body: JSON.stringify({ body, mentionUserIds, clientMessageId: crypto.randomUUID() }),
+    body: JSON.stringify({ body, clientMessageId: crypto.randomUUID() }),
   });
   return response.ok ? bodyOrNull(response) : null;
 }

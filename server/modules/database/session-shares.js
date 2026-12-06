@@ -115,6 +115,39 @@ export function revokeSharesByUser(db, userId, reason, at = new Date().toISOStri
 }
 
 /**
+ * ADR-233 (T-2123): every share link still usable now (not revoked, not
+ * expired), any mode (ADR-205 live and legacy snapshot). Ids only.
+ * @returns {Array<{ id: string, session_id: string, project_id: string, created_by: number }>}
+ */
+export function listActiveShares(db, at = new Date().toISOString()) {
+  if (!sessionSharesTableExists(db)) return [];
+  return db.prepare(`SELECT id, session_id, project_id, created_by FROM session_shares
+    WHERE revoked_at IS NULL AND expires_at > ? ORDER BY id`).all(at);
+}
+
+/**
+ * ADR-233: revokes the given share ids (inside the caller's transaction).
+ * In-memory live projections are dropped afterwards by notifySessionSharesRevoked.
+ * @returns {number} rows changed
+ */
+export function revokeSharesByIds(db, ids, reason, at = new Date().toISOString()) {
+  if (!sessionSharesTableExists(db) || ids.length === 0) return 0;
+  const statement = db.prepare(`UPDATE session_shares SET ${REVOKE_SET} WHERE id = @id AND ${NEEDS_REVOKE}`);
+  let changes = 0;
+  for (const id of ids) changes += statement.run({ id, reason, at }).changes;
+  return changes;
+}
+
+/** Runs the session-revocation listeners for sessions whose shares were revoked after commit. */
+export function notifySessionSharesRevoked(sessionIds) {
+  for (const sessionId of new Set(sessionIds)) {
+    for (const listener of sessionRevokeListeners) {
+      try { listener(sessionId); } catch { /* best effort; TTL still bounds it */ }
+    }
+  }
+}
+
+/**
  * Dependency-injected store over one connection; never creates schema on a request.
  * @param {import('better-sqlite3').Database} db
  */

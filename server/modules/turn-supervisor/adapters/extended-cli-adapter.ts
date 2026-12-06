@@ -164,7 +164,10 @@ function opencodeSpec(input: { binary: string; cwd: string; env: NodeJS.ProcessE
   return Object.freeze({
     binary: input.binary, cwd: input.cwd,
     env: opencodeCellEnv(input.env, input.system),
-    args: Object.freeze(['run', '--pure', '--format', 'json', '--agent', 'supervisor', '--model', input.model, input.prompt]),
+    // B-1785: `--` keeps a flag-shaped prompt as message text (yargs `--`; verified on opencode 1.19.5).
+    args: Object.freeze([
+      'run', '--pure', '--format', 'json', '--agent', 'supervisor', '--model', input.model, '--', input.prompt,
+    ]),
   });
 }
 

@@ -127,8 +127,12 @@ test('bulk actions authorize every selected id and hide inaccessible records', a
 });
 
 test('bulk permanent deletion retains the stricter project-management guard', async () => {
+  // ADR-241 D10: one typed phrase per project, read from the delete preview.
+  currentUser = owner;
+  const preview = await fetch(`${baseUrl}/api/projects/${ownProjectId}/delete-preview`).then((r) => r.json()) as any;
   const response = await call('/api/projects/bulk', {
     action: 'delete_permanently', ids: [ownProjectId, otherProjectId],
+    confirms: { [ownProjectId]: preview.data.confirmPhrase },
   }, owner);
   assert.equal(response.status, 200);
   assert.deepEqual(response.json.data.results.map((result: any) => result.success), [true, false]);
@@ -192,16 +196,16 @@ test('bulk remembers transcript unlink when row settlement fails before the next
   participantsDb.recordSpawn(firstId, owner.id);
   participantsDb.recordSpawn(secondId, owner.id);
   const deleteSessionById = sessionsDb.deleteSessionById.bind(sessionsDb);
-  context.mock.method(sessionsDb, 'deleteSessionById', (sessionId: string) => {
+  context.mock.method(sessionsDb, 'deleteSessionById', (sessionId: string, deletion: Parameters<typeof deleteSessionById>[1]) => {
     if (sessionId === firstId) {
       identityChecksRemaining = 0;
       throw new Error('synthetic database settlement failure');
     }
-    return deleteSessionById(sessionId);
+    return deleteSessionById(sessionId, deletion);
   });
 
   const response = await call('/api/providers/sessions/bulk', {
-    action: 'delete_permanently', ids: [firstId, secondId],
+    action: 'delete_permanently', ids: [firstId, secondId], confirm: 'delete 2 conversations',
   }, owner);
 
   assert.equal(response.status, 409);
@@ -230,7 +234,7 @@ test('B-1596 M1: a retryable transcript failure fails only that item and keeps i
   });
 
   const response = await call('/api/providers/sessions/bulk', {
-    action: 'delete_permanently', ids: [firstId, secondId],
+    action: 'delete_permanently', ids: [firstId, secondId], confirm: 'delete 2 conversations',
   }, owner);
 
   assert.equal(response.status, 200);

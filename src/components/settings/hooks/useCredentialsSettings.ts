@@ -13,6 +13,9 @@ import type {
 } from '../view/tabs/api-settings/types';
 import { copyTextToClipboard } from '../../../utils/clipboard';
 import { confirmDialog } from '../../../shared/dialogs/dialogService';
+import { disableApiKey, type ApiKeyAction, type ApiKeyActionResult } from '../view/tabs/api-settings/apiKeyStepUp';
+
+import { useApiKeyStepUp } from './useApiKeyStepUp';
 
 type UseCredentialsSettingsArgs = {
   confirmDeleteApiKeyText: string;
@@ -47,33 +50,26 @@ export function useCredentialsSettings({
     }
   }, []);
 
-  const createApiKey = useCallback(async () => {
-    if (!newKeyName.trim()) {
-      return;
-    }
-
-    try {
-      const response = await authenticatedFetch('/api/settings/api-keys', {
-        method: 'POST',
-        body: JSON.stringify({ keyName: newKeyName.trim() }),
-      });
-
-      const payload = await response.json() as ApiKeysResponse;
-      if (!response.ok || !payload.success) {
-        console.error('Error creating API key:', getApiError(payload, 'Failed to create API key'));
-        return;
-      }
-
-      if (payload.apiKey) {
-        setNewlyCreatedKey(payload.apiKey);
-      }
+  // ADR-240 D6: create and re-enable need step-up; the hook runs the
+  // request, the dialog and the SSO resume, and reports success here.
+  const onActionSucceeded = useCallback(async (
+    action: ApiKeyAction,
+    result: Extract<ApiKeyActionResult, { ok: true }>,
+  ) => {
+    if (action.kind === 'create') {
+      if (result.apiKey) setNewlyCreatedKey(result.apiKey);
       setNewKeyName('');
       setShowNewKeyForm(false);
-      await fetchData();
-    } catch (error) {
-      console.error('Error creating API key:', error);
     }
-  }, [fetchData, newKeyName]);
+    await fetchData();
+  }, [fetchData]);
+  const stepUp = useApiKeyStepUp(onActionSucceeded);
+  const { run: runAction } = stepUp;
+
+  const createApiKey = useCallback(async () => {
+    const keyName = newKeyName.trim();
+    if (keyName) await runAction({ kind: 'create', keyName });
+  }, [newKeyName, runAction]);
 
   const deleteApiKey = useCallback(async (keyId: string) => {
     if (!(await confirmDialog({ message: confirmDeleteApiKeyText, tone: 'danger' }))) {
@@ -97,24 +93,24 @@ export function useCredentialsSettings({
     }
   }, [confirmDeleteApiKeyText, fetchData]);
 
+  /** Disabling needs no step-up; re-enabling a disabled key does. */
   const toggleApiKey = useCallback(async (keyId: string, isActive: boolean) => {
+    if (!isActive) {
+      await runAction({ kind: 'reEnable', keyId: String(keyId) });
+      return;
+    }
     try {
-      const response = await authenticatedFetch(`/api/settings/api-keys/${keyId}/toggle`, {
-        method: 'PATCH',
-        body: JSON.stringify({ isActive: !isActive }),
-      });
-
+      const response = await disableApiKey(String(keyId));
       if (!response.ok) {
         const payload = await response.json() as ApiKeysResponse;
         console.error('Error toggling API key:', getApiError(payload, 'Failed to toggle API key'));
         return;
       }
-
       await fetchData();
     } catch (error) {
       console.error('Error toggling API key:', error);
     }
-  }, [fetchData]);
+  }, [fetchData, runAction]);
 
   const copyToClipboard = useCallback(async (text: string, id: string) => {
     try {
@@ -130,10 +126,12 @@ export function useCredentialsSettings({
     setNewlyCreatedKey(null);
   }, []);
 
+  const { clearActionError } = stepUp;
   const cancelNewApiKeyForm = useCallback(() => {
     setShowNewKeyForm(false);
     setNewKeyName('');
-  }, []);
+    clearActionError();
+  }, [clearActionError]);
 
   useEffect(() => {
     void fetchData();
@@ -154,5 +152,6 @@ export function useCredentialsSettings({
     copyToClipboard,
     dismissNewlyCreatedKey,
     cancelNewApiKeyForm,
+    stepUp,
   };
 }

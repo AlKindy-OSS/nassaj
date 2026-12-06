@@ -50,7 +50,7 @@ import {
     markRunStarted,
 } from '../modules/websocket/services/session-outcome.service.js';
 import { createNormalizedMessage } from '../shared/utils.js';
-import { abortIfWriterRevoked } from '../shared/user-revocation-epoch.js';
+import { abortIfProjectAccessLost, abortIfWriterRevoked } from '../shared/user-revocation-epoch.js';
 import { unwrapWriter } from '../shared/writer-target.js';
 
 import { runLocalUpdateBackground } from './update-writer-lease.js';
@@ -272,7 +272,8 @@ function registerSessionProcess(sessionId, { provider, writer, pid = null, runTa
         if (pid) existing.pid = pid;
         if (runTag) existing.runTag = runTag;
         if (projectPath) existing.projectPath = projectPath;
-        abortIfWriterRevoked({ sessionId, provider: existing.provider, token: existing, writer });
+        const refreshed = { sessionId, provider: existing.provider, token: existing, writer };
+        if (!abortIfWriterRevoked(refreshed)) abortIfProjectAccessLost(refreshed, existing.projectPath);
         return;
     }
 
@@ -282,7 +283,10 @@ function registerSessionProcess(sessionId, { provider, writer, pid = null, runTa
     startPolling();
     // B-1327 (qa M2): a run launched before its user was revoked but registered
     // only now (session id captured late) is aborted like any revoked run.
-    abortIfWriterRevoked({ sessionId, provider, token: run, writer });
+    // ADR-233 (qa HIGH-2): a turn admitted under visibility 'all' that registers
+    // after the owner switched to 'members' is re-checked against the launch gate.
+    const registered = { sessionId, provider, token: run, writer };
+    if (!abortIfWriterRevoked(registered)) abortIfProjectAccessLost(registered, projectPath);
 }
 
 /**

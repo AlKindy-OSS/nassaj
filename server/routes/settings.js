@@ -5,9 +5,10 @@ import path from 'path';
 import express from 'express';
 import multer from 'multer';
 
-import { ApiKeyInputError } from '../modules/database/repositories/api-keys.js';
+import { ApiKeyInputError, apiKeyFenceOf } from '../modules/database/repositories/api-keys.js';
 import { apiKeysDb, auditLogDb, credentialsDb, notificationPreferencesDb, pushSubscriptionsDb, appConfigDb, uiPreferencesDb } from '../modules/database/index.js';
 import { requireRole } from '../middleware/auth.js';
+import { createRateLimiter } from '../middleware/rate-limit.js';
 import { getPublicKey } from '../services/vapid-keys.js';
 import { createNotificationEvent, notifyUserIfEnabled } from '../services/notification-orchestrator.js';
 import { sanitizeSvg } from '../services/svg-sanitizer.js';
@@ -16,6 +17,7 @@ import { BRANDING_TITLE_KEY, BRANDING_SPLASH_HIDE_TITLE_KEY } from '../services/
 import { isExternalApiEnabled, setExternalApiEnabled } from '../services/external-api-config.js';
 import { getApiKeySsoWindowSettings, updateApiKeySsoWindow } from '../services/api-key-sso-window-config.js';
 
+import { requireApiKeyMintStepUp } from './api-key-step-up.js';
 import ssoSettingsRouter from './settings-sso.js';
 
 const router = express.Router();
@@ -504,6 +506,62 @@ router.use('/sso', ssoSettingsRouter);
 // API Keys Management
 // ===============================
 
+/**
+ * ADR-240 D5: per-user limit on what grants authority (create and re-enable),
+ * 10 per minute. Delete and disable are never limited, so the owner can always
+ * reduce authority while a stolen session floods creates.
+ */
+const apiKeyGrantLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 10,
+  key: (req) => `api-key-grant:${req.user?.id ?? 'anonymous'}`,
+  code: 'api_key_rate_limited',
+});
+
+/** Refuses a create without a usable key name before any evidence is consumed. */
+const requireKeyName = (req, res, next) => {
+  const { keyName } = req.body ?? {};
+  if (typeof keyName !== 'string' || !keyName.trim()) {
+    return res.status(400).json({ error: 'Key name is required' });
+  }
+  return next();
+};
+
+/** Refuses a toggle whose isActive is not a boolean, before any limiter or step-up. */
+const requireBooleanIsActive = (req, res, next) => (typeof req.body?.isActive === 'boolean'
+  ? next()
+  : res.status(400).json({ error: 'isActive must be a boolean' }));
+
+/**
+ * B-464: disabling stays open to every key holder; re-enabling a key grants a
+ * durable credential again, so it is owner/admin only (same rule as creation).
+ * A member's legacy key can be switched off but never back on.
+ */
+const requireReEnableRole = (req, res, next) => {
+  if (['owner', 'admin'].includes(req.user?.role)) return next();
+  auditLogDb.record('insufficient_role', {
+    userId: req.user?.id ?? null,
+    metadata: { required: ['owner', 'admin'], actual: req.user?.role ?? null, action: 'api_key_enable' },
+    ipAddress: req.ip ?? null,
+    userAgent: req.headers['user-agent'] ?? null,
+  });
+  return res.status(403).json({ error: 'Insufficient permissions' });
+};
+
+const stepUpForReEnable = requireApiKeyMintStepUp('re_enable');
+
+/**
+ * ADR-240 D5/D6: a re-enable runs role → grant limiter → step-up, in that
+ * order; a disable passes straight through (never limited, never stepped up).
+ */
+const guardApiKeyReEnable = (req, res, next) => {
+  if (req.body?.isActive !== true) return next();
+  return requireReEnableRole(req, res, () => apiKeyGrantLimiter(req, res, () => stepUpForReEnable(req, res, next)));
+};
+
+/** HTTP status for a refused key write; `identity_changed` is a stale login (D3). */
+const apiKeyInputErrorStatus = (code) => (code === 'limit_reached' || code === 'identity_changed' ? 409 : 400);
+
 // Get all API keys for the authenticated user
 router.get('/api-keys', async (req, res) => {
   try {
@@ -520,23 +578,22 @@ router.get('/api-keys', async (req, res) => {
 // API calls (which may run with bypassPermissions), so minting one is limited to
 // owner/admin. Members keep list/revoke/toggle over their own keys only (every
 // handler below is scoped by req.user.id).
-router.post('/api-keys', requireRole('owner', 'admin'), async (req, res) => {
+// ADR-240 D6: order is auth → role → grant limiter → name → step-up
+// (`stepUp` in the body, audience api_key_mint) → fenced write.
+router.post('/api-keys', requireRole('owner', 'admin'), apiKeyGrantLimiter, requireKeyName,
+  requireApiKeyMintStepUp('create'), async (req, res) => {
   try {
     const { keyName } = req.body;
 
-    if (!keyName || !keyName.trim()) {
-      return res.status(400).json({ error: 'Key name is required' });
-    }
-
-    const result = apiKeysDb.createApiKey(req.user.id, keyName.trim());
+    // ADR-240 D3: fenced on the login that authenticated this request.
+    const result = apiKeysDb.createApiKey(req.user.id, keyName.trim(), apiKeyFenceOf(req.user));
     res.json({
       success: true,
       apiKey: result
     });
   } catch (error) {
     if (error instanceof ApiKeyInputError) {
-      const status = error.code === 'limit_reached' ? 409 : 400;
-      return res.status(status).json({ error: error.code });
+      return res.status(apiKeyInputErrorStatus(error.code)).json({ error: error.code });
     }
     console.error('Error creating API key:', error);
     res.status(500).json({ error: 'Failed to create API key' });
@@ -560,30 +617,14 @@ router.delete('/api-keys/:keyId', async (req, res) => {
   }
 });
 
-// Toggle API key active status
-router.patch('/api-keys/:keyId/toggle', async (req, res) => {
+// Toggle API key active status. A re-enable (isActive: true) needs the role,
+// the grant limiter and step-up (guardApiKeyReEnable); a disable needs none.
+router.patch('/api-keys/:keyId/toggle', requireBooleanIsActive, guardApiKeyReEnable, async (req, res) => {
   try {
     const { keyId } = req.params;
     const { isActive } = req.body;
 
-    if (typeof isActive !== 'boolean') {
-      return res.status(400).json({ error: 'isActive must be a boolean' });
-    }
-
-    // B-464: disabling stays open to every key holder; re-enabling a key grants
-    // a durable credential again, so it is owner/admin only (same rule as
-    // creation). A member's legacy key can be switched off but never back on.
-    if (isActive && !['owner', 'admin'].includes(req.user?.role)) {
-      auditLogDb.record('insufficient_role', {
-        userId: req.user?.id ?? null,
-        metadata: { required: ['owner', 'admin'], actual: req.user?.role ?? null, action: 'api_key_enable' },
-        ipAddress: req.ip ?? null,
-        userAgent: req.headers['user-agent'] ?? null,
-      });
-      return res.status(403).json({ error: 'Insufficient permissions' });
-    }
-
-    const success = apiKeysDb.toggleApiKey(req.user.id, parseInt(keyId), isActive);
+    const success = apiKeysDb.toggleApiKey(req.user.id, parseInt(keyId), isActive, apiKeyFenceOf(req.user));
 
     if (success) {
       res.json({ success: true });
@@ -591,6 +632,9 @@ router.patch('/api-keys/:keyId/toggle', async (req, res) => {
       res.status(404).json({ error: 'API key not found' });
     }
   } catch (error) {
+    if (error instanceof ApiKeyInputError) {
+      return res.status(apiKeyInputErrorStatus(error.code)).json({ error: error.code });
+    }
     console.error('Error toggling API key:', error);
     res.status(500).json({ error: 'Failed to toggle API key' });
   }

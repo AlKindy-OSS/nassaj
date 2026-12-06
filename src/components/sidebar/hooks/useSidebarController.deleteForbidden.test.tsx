@@ -15,6 +15,8 @@ const apiMocks = vi.hoisted(() => ({
   deleteProject: vi.fn(),
   bulkProjects: vi.fn(),
   bulkSessions: vi.fn(),
+  getSessionDeletePreview: vi.fn(),
+  getProjectDeletePreview: vi.fn(),
 }));
 
 vi.mock('../../../utils/api', () => ({ api: apiMocks }));
@@ -23,6 +25,8 @@ vi.mock('../../../utils/api', () => ({ api: apiMocks }));
 const dialogMocks = vi.hoisted(() => ({
   confirmDialog: vi.fn<(options: unknown) => Promise<boolean>>(),
   alertDialog: vi.fn<(options: unknown) => Promise<void>>(),
+  // B-1880: hard deletes are confirmed by typing the phrase from the preview.
+  typedConfirmDialog: vi.fn<(options: { phrase: string }) => Promise<string | null>>(),
 }));
 
 vi.mock('../../../shared/dialogs/dialogService', () => dialogMocks);
@@ -88,6 +92,12 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   apiMocks.archivedProjects.mockResolvedValue(response({ success: true, data: { projects: [] } }));
   apiMocks.getArchivedSessions.mockResolvedValue(response({ success: true, data: { sessions: [] } }));
+  const preview = (confirmPhrase: string) => response({ success: true, data: {
+    confirmPhrase, counts: { sessions: 1, teamMessages: 0, peerMessages: 0, scheduled: 0 }, filesKept: true,
+  } });
+  apiMocks.getSessionDeletePreview.mockResolvedValue(preview('One'));
+  apiMocks.getProjectDeletePreview.mockResolvedValue(preview('alpha'));
+  dialogMocks.typedConfirmDialog.mockImplementation(async ({ phrase }) => phrase);
 });
 
 describe('B-1647 — session_delete_forbidden', () => {

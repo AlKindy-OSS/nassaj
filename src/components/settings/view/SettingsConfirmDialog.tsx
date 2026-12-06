@@ -13,6 +13,8 @@ type SettingsConfirmDialogProps = {
   destructive?: boolean;
   confirmDisabled?: boolean;
   busy?: boolean;
+  /** An interrupting question about a risky change: announced as `alertdialog`. */
+  alert?: boolean;
 };
 
 /**
@@ -35,6 +37,7 @@ export default function SettingsConfirmDialog({
   destructive = false,
   confirmDisabled = false,
   busy = false,
+  alert = false,
 }: SettingsConfirmDialogProps) {
   const titleId = useId();
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -53,7 +56,12 @@ export default function SettingsConfirmDialog({
 
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onCancel(); }}>
-      <DialogContent layerClassName="z-[10000]" className="max-w-md p-4" aria-labelledby={titleId}>
+      <DialogContent
+        layerClassName="z-[10000]"
+        className="max-w-md p-4"
+        aria-labelledby={titleId}
+        {...(alert ? { role: 'alertdialog' } : {})}
+      >
         <DialogTitle id={titleId} className="not-sr-only text-[15px] font-medium text-foreground">
           {title}
         </DialogTitle>

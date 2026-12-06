@@ -36,6 +36,7 @@ mock.module('@/services/isolation/credential-gate.js', {
 const {
   apiKeysDb, closeConnection, getConnection, initializeDatabase, projectsDb, sessionsDb, userDb,
 } = await import('@/modules/database/index.js');
+const { currentApiKeyFence } = await import('@/modules/database/repositories/api-key-fence.fixture.js');
 const { writeDisabledRecordOn } = await import('@/modules/database/repositories/sso-oidc-config.js');
 const { setExternalApiEnabled } = await import('@/services/external-api-config.js');
 const { default: agentRouter } = await import('./agent.js');
@@ -60,7 +61,7 @@ before(async () => {
   const member = userDb.createUser('h5-member', 'hash', 'admin');
   const viewer = userDb.createUser('h5-viewer', 'hash', 'admin');
   for (const [name, user] of [['owner', owner], ['member', member], ['viewer', viewer]] as const) {
-    keys[name] = apiKeysDb.createApiKey(user.id, name).apiKey;
+    keys[name] = apiKeysDb.createApiKey(user.id, name, currentApiKeyFence(user.id)).apiKey;
   }
   projectPath = fs.mkdtempSync(path.join(root, 'proj-'));
   const projectId = projectsDb.createProjectPath(projectPath, 'H5', owner.id).project?.project_id ?? '';

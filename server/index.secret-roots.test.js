@@ -19,7 +19,13 @@ import test, { after, before } from 'node:test';
 
 import { isForbiddenProjectRoot, isSecretPath } from './shared/secret-path-guard.js';
 import { openReadableProjectFile, pathHasGitDirSegment } from './utils/path-guard.js';
-import { isSecretFileConfirmed, sendSecretFileConfirmationRequired } from './utils/secret-file-access.js';
+import { guardedFileText, sendNotARegularFile } from './utils/guarded-file-text.js';
+import {
+  isSecretFileConfirmed,
+  sendSecretFileAdminOnly,
+  sendSecretFileConfirmationRequired,
+} from './utils/secret-file-access.js';
+import { roleSatisfies } from './middleware/auth.js';
 import { rebaseRequestedPath } from './services/session-file-root.js';
 
 const INDEX_SOURCE = fs.readFileSync(
@@ -195,8 +201,12 @@ function buildReadHandler(projectRoot) {
     coerceUserId: (id) => id,
     projectsDb: { getProjectPathById: async () => projectRoot },
     openReadableProjectFile,
+    guardedFileText,
+    sendNotARegularFile,
     isSecretFileConfirmed,
     sendSecretFileConfirmationRequired,
+    sendSecretFileAdminOnly,
+    roleSatisfies,
     auditSecretFileAccess: () => {},
     // B-1689: no sessionId here, so the file root is the project root.
     resolveFileRootOrRespond: (_req, _res, root) => ({

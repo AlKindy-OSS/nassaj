@@ -167,3 +167,16 @@ test('C1: a ref carries no path, kind or locator, only the message key, index an
   assert.deepEqual(verifyAttachmentRef(share, ref), { k: 'K'.repeat(22), index: 3 });
   assert.equal(verifyAttachmentRef({ ...share, refKey: randomBytes(32) }, ref), null, 'a rotated (revoked) ref key invalidates it');
 });
+
+test('B-1825: a template holding a live credential or any file holding a private key is never shared', () => {
+  const root = fs.realpathSync(INBOX);
+  const liveToken = ['gh', 'o_', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('');
+  const privateKey = ['-----BEGIN RSA ', 'PRIVATE KEY-----\n',
+    'MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7MaNe1Kz3X8sTq9vP\n', '-----END RSA PRIVATE KEY-----\n'].join('');
+  const template = write(path.join(INBOX, '.env.example'), `GITHUB_TOKEN=${liveToken}\n`);
+  assert.deepEqual(readContainedFile(root, template), { ok: false, reason: 'secret' });
+  const key = write(path.join(INBOX, 'deploy-key.txt'), privateKey);
+  assert.deepEqual(readContainedFile(root, key), { ok: false, reason: 'secret' });
+  const placeholder = write(path.join(INBOX, 'placeholder.env.example'), 'GITHUB_TOKEN=ghp_your_token_here\n');
+  assert.ok(readContainedFile(root, placeholder).ok, 'a placeholder template is still shared');
+});

@@ -1,9 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../../utils/api';
-import { SECRET_FILE_DECLINED, requestWithSecretConfirmation } from '../../../utils/secretFileConfirmation';
+import {
+  SECRET_FILE_ADMIN_ONLY,
+  SECRET_FILE_DECLINED,
+  requestWithSecretConfirmation,
+} from '../../../utils/secretFileConfirmation';
 import type { CodeEditorFile } from '../types/types';
 import { isBinaryFile } from '../utils/binaryFile';
 import { getPreviewKind } from '../utils/previewableFile';
+
+import { useFileChangeRevision } from './useFileChangeRevision';
 
 type UseCodeEditorDocumentParams = {
   file: CodeEditorFile;
@@ -18,6 +24,24 @@ const getErrorMessage = (error: unknown) => {
   return String(error);
 };
 
+/**
+ * B-1644: why the text could not be loaded. `tooLarge` is the read route's
+ * 413 `file_too_large` refusal; anything else is a generic failure.
+ */
+export type CodeEditorLoadError = { kind: 'tooLarge'; maxBytes: number | null } | { kind: 'failed' };
+
+/** Maps a non-OK read response to the load error shown to the user. */
+const loadErrorFromResponse = async (response: Response): Promise<CodeEditorLoadError> => {
+  if (response.status !== 413) {
+    return { kind: 'failed' };
+  }
+  const body = await response.json().catch(() => null);
+  if (body?.code !== 'file_too_large') {
+    return { kind: 'failed' };
+  }
+  return { kind: 'tooLarge', maxBytes: typeof body.maxBytes === 'number' ? body.maxBytes : null };
+};
+
 export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocumentParams) => {
   const [content, setContent] = useState('');
   // Last content that matches the disk (loaded or successfully saved); the
@@ -29,8 +53,12 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isBinary, setIsBinary] = useState(false);
   // B-1593: whether this buffer came from a secrets file the user confirmed
-  // opening ('confirmed'), declined to open ('declined'), or neither.
-  const [secretAccess, setSecretAccess] = useState<'none' | 'confirmed' | 'declined'>('none');
+  // opening ('confirmed'), declined to open ('declined'), was refused because
+  // only administrators may open it ('adminOnly', B-1825), or neither.
+  const [secretAccess, setSecretAccess] = useState<'none' | 'confirmed' | 'declined' | 'adminOnly'>('none');
+  // B-1644: set when the text could not be loaded; the buffer is then empty and
+  // must never be saved, or Ctrl+S would overwrite the real file.
+  const [loadError, setLoadError] = useState<CodeEditorLoadError | null>(null);
   // Some binaries (images, PDFs, audio, video) can be rendered natively, so the
   // editor shows an inline preview instead of the generic binary placeholder.
   const previewKind = getPreviewKind(file.name);
@@ -51,6 +79,7 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
         setLoading(true);
         setIsBinary(false);
         setSecretAccess('none');
+        setLoadError(null);
 
         // Natively previewable media (image/pdf/audio/video) is rendered by
         // CodeEditorMediaPreview, so there is nothing to read as text here.
@@ -93,14 +122,17 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
           },
           { fileName },
         );
-        if (response === SECRET_FILE_DECLINED) {
-          setSecretAccess('declined');
+        if (response === SECRET_FILE_DECLINED || response === SECRET_FILE_ADMIN_ONLY) {
+          setSecretAccess(response === SECRET_FILE_ADMIN_ONLY ? 'adminOnly' : 'declined');
           setContent('');
           setSavedContent('');
           return;
         }
         if (!response.ok) {
-          throw new Error(`Failed to load file: ${response.status} ${response.statusText}`);
+          setLoadError(await loadErrorFromResponse(response));
+          setContent('');
+          setSavedContent('');
+          return;
         }
 
         const data = await response.json();
@@ -108,11 +140,10 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
         setContent(data.content);
         setSavedContent(data.content);
       } catch (error) {
-        const message = getErrorMessage(error);
         console.error('Error loading file:', error);
-        const errorText = `// Error loading file: ${message}\n// File: ${fileName}\n// Path: ${filePath}`;
-        setContent(errorText);
-        setSavedContent(errorText);
+        setLoadError({ kind: 'failed' });
+        setContent('');
+        setSavedContent('');
       } finally {
         setLoading(false);
       }
@@ -121,13 +152,50 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
     loadFileContent();
   }, [file.diffInfo, file.name, fileDiffNewString, fileDiffOldString, fileName, filePath, fileProjectId, fileSessionId]);
 
+  // Live refresh: watch a plainly loaded text file (not a diff snapshot, a
+  // secrets file, or a failed load) and reload it while it has no unsaved edits.
+  const isDiffSnapshot = Boolean(file.diffInfo) && fileDiffNewString !== undefined && fileDiffOldString !== undefined;
+  const revision = useFileChangeRevision({
+    projectId: fileProjectId,
+    filePath,
+    sessionId: fileSessionId,
+    enabled: !loading && !loadError && !isBinary && !previewKind && !isDiffSnapshot && secretAccess === 'none',
+  });
+  const latest = useRef({ content, savedContent, fileProjectId, filePath, fileSessionId });
+  latest.current = { content, savedContent, fileProjectId, filePath, fileSessionId };
+
+  useEffect(() => {
+    if (revision === 0) return undefined;
+    let cancelled = false;
+    const { content: current, savedContent: baseline, fileProjectId: projectId, ...target } = latest.current;
+    // Unsaved edits are never overwritten; the user's next save wins.
+    if (current !== baseline || !projectId) return undefined;
+    const reload = async () => {
+      const response = await api.readFile(projectId, target.filePath, { sessionId: target.fileSessionId });
+      if (!response.ok) return;
+      const data = await response.json();
+      const now = latest.current;
+      // Skip if the user started editing or saved while the reload was in flight.
+      if (cancelled || now.content !== baseline || now.savedContent !== baseline) return;
+      setContent(data.content);
+      setSavedContent(data.content);
+    };
+    // A failed reload keeps the current view; the next change tries again.
+    reload().catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [revision]);
+
   /** Resolves true only when the content reached the disk (or there was nothing to write). */
   const handleSave = useCallback(async (): Promise<boolean> => {
     // Preview-only and binary files have no editable text buffer; never write
     // them back (e.g. via Cmd/Ctrl+S) or we'd corrupt the file on disk.
-    // A secrets file the user declined to open has no real buffer either.
-    if (previewKind || isBinaryFile(fileName) || secretAccess === 'declined') {
+    // A secrets file the user declined (or may not) open has no real buffer either.
+    if (previewKind || isBinaryFile(fileName) || secretAccess === 'declined' || secretAccess === 'adminOnly') {
       return true;
+    }
+    // B-1644: nothing was loaded, so there is nothing that may be written back.
+    if (loadError) {
+      return false;
     }
 
     setSaving(true);
@@ -144,7 +212,7 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
         (confirmSecret) => api.saveFile(fileProjectId, filePath, content, { confirmSecret, sessionId: fileSessionId }),
         { fileName, alreadyConfirmed: secretAccess === 'confirmed' },
       );
-      if (response === SECRET_FILE_DECLINED) {
+      if (response === SECRET_FILE_DECLINED || response === SECRET_FILE_ADMIN_ONLY) {
         return false;
       }
 
@@ -174,7 +242,7 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
     } finally {
       setSaving(false);
     }
-  }, [content, filePath, fileProjectId, fileSessionId, previewKind, fileName, secretAccess]);
+  }, [content, filePath, fileProjectId, fileSessionId, previewKind, fileName, secretAccess, loadError]);
 
   const handleDownload = useCallback(() => {
     const blob = new Blob([content], { type: 'text/plain' });
@@ -200,7 +268,9 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
     saveError,
     isBinary,
     isDirty: !loading && content !== savedContent,
-    secretDeclined: secretAccess === 'declined',
+    secretDeclined: secretAccess === 'declined' || secretAccess === 'adminOnly',
+    secretAdminOnly: secretAccess === 'adminOnly',
+    loadError,
     previewKind,
     fileProjectId,
     handleSave,

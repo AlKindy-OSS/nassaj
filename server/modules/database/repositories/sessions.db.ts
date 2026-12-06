@@ -11,6 +11,7 @@ import {
   refreshDiscoveredSession,
 } from '@/modules/database/repositories/session-discovery.db.js';
 import { visibleHistoryPredicateSql } from '@/modules/database/repositories/hidden-history.sql.js';
+import { deleteSessionRows, type DeletionContext } from '@/modules/database/session-row-deletion.js';
 import { normalizeProjectPath } from '@/shared/utils.js';
 
 type SessionRow = {
@@ -571,10 +572,12 @@ export const sessionsDb = {
     return Number(row?.count ?? 0);
   },
 
-  deleteSessionsByProjectPath(projectPath: string): void {
-    const db = getConnection();
-    const normalizedProjectPath = normalizeProjectPath(projectPath);
-    db.prepare(`DELETE FROM sessions WHERE project_path = ?`).run(normalizedProjectPath);
+  /**
+   * Deletes every session row of a project path through the ADR-241 single delete
+   * point (content purge, tombstones and audit in the same transaction).
+   */
+  deleteSessionsByProjectPath(projectPath: string, context: DeletionContext): string[] {
+    return deleteSessionRows({ projectPath: normalizeProjectPath(projectPath) }, context).sessionIds;
   },
 
   getSessionName(sessionId: string, provider: string): string | null {
@@ -603,9 +606,17 @@ export const sessionsDb = {
     ).run(isArchived ? 1 : 0, sessionId);
   },
 
-  deleteSessionById(sessionId: string): boolean {
-    const db = getConnection();
-    return db.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId).changes > 0;
+  /** Deletes a set of session rows through the ADR-241 single delete point. */
+  deleteSessionsByIds(sessionIds: readonly string[], context: DeletionContext): string[] {
+    return deleteSessionRows({ ids: sessionIds }, context).sessionIds;
+  },
+
+  /**
+   * Deletes one session row through the ADR-241 single delete point. The context is
+   * required: it decides purge-now (user, rollback) or grace queue (absence).
+   */
+  deleteSessionById(sessionId: string, context: DeletionContext): boolean {
+    return deleteSessionRows({ ids: [sessionId] }, context).sessionIds.length > 0;
   },
 
   /**
@@ -662,6 +673,7 @@ export const sessionsDb = {
          SELECT ?, user_id, role, first_seen, last_seen, message_count, attribution
          FROM session_participants WHERE session_id = ?`
       ).run(realId, stubId);
+      // ADR-241-EXEMPT: rename, not deletion — the stub's rows moved to the real id above.
       db.prepare('DELETE FROM sessions WHERE session_id = ?').run(stubId);
     });
     run();
@@ -724,17 +736,7 @@ export const sessionsDb = {
    * Removes every row indexed from one transcript file and returns the deleted
    * session ids, so watcher `unlink` events can drop ghost sessions immediately.
    */
-  deleteSessionsByJsonlPath(jsonlPath: string): string[] {
-    const db = getConnection();
-    const rows = db
-      .prepare(`SELECT session_id FROM sessions WHERE jsonl_path = ?`)
-      .all(jsonlPath) as Array<{ session_id: string }>;
-
-    if (rows.length === 0) {
-      return [];
-    }
-
-    db.prepare(`DELETE FROM sessions WHERE jsonl_path = ?`).run(jsonlPath);
-    return rows.map((row) => row.session_id);
+  deleteSessionsByJsonlPath(jsonlPath: string, context: DeletionContext): string[] {
+    return deleteSessionRows({ jsonlPath }, context).sessionIds;
   },
 };

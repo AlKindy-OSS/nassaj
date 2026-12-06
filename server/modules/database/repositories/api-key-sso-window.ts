@@ -157,6 +157,12 @@ export type ApiKeyCredentialState = 'current' | 'invalid' | 'sso_attestation_exp
  * key active, account active, owner/admin role (B-464), and the SSO window. `authorizationGeneration`,
  * when given, must also match. Shared by every launch-time and in-flight check
  * so they cannot drift (T-1946 review M3).
+ *
+ * ADR-240 D2: a `ck` principal is current only if its exact key row is current;
+ * the user generation is never a substitute (key changes no longer move it).
+ * Invariant: `api_keys.id` is AUTOINCREMENT, so a deleted id is never reused and
+ * `api-key:<id>` cannot be revived by a new key. Any rebuild of `api_keys` must
+ * carry `sqlite_sequence` forward (tested in api-keys.write-fence.test.ts).
  */
 export function apiKeyCredentialState(db: Database, input: Readonly<{
   apiKeyId: number;

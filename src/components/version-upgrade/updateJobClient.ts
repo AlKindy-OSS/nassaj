@@ -70,6 +70,21 @@ export function blockedReasonI18nArgs(
   return { key: `versionUpdate.blockedReasons.${code}` };
 }
 
+/**
+ * The blocked-reason code for a refused `POST /api/system/update/jobs` body.
+ * B-1843: `update_writers_disabled` is split by its owner-only `reason`: only
+ * `not_main_worktree` points at the main installation; any other (or unknown)
+ * reason gets the generic text, which never assumes where the owner is.
+ */
+export function updateJobRefusalCode(body: Record<string, unknown>): string {
+  if (typeof body.blockedReasonCode === 'string') return body.blockedReasonCode;
+  if (typeof body.code !== 'string') return 'failed';
+  if (body.code === 'update_writers_disabled' && body.reason === 'not_main_worktree') {
+    return 'update_writers_disabled_not_main_worktree';
+  }
+  return body.code;
+}
+
 export type UpdateJobState =
   | 'accepted'
   | 'resolving'
@@ -287,14 +302,16 @@ export function normalizeOpenTerminals(value: unknown): OpenTerminals | null {
 
 /**
  * Outcome of the owner's "close N terminals and update" (B-1448 slice 2):
- * - `closed`: terminals closed and the activation triggered.
+ * - `closed`: terminals closed; `activation` says whether the server's automatic
+ *   activation was triggered or is not running (B-1843: then nothing starts by
+ *   itself). An unreadable value is `not_running`: never claim a start unproven.
  * - `changed`: the set differs from the one the owner confirmed; nothing was
  *   closed and `openTerminals` is the fresh set to confirm again (null when the
  *   fresh set is already empty or unreadable).
  * - `error`: every other refusal, with the server code (or HTTP-derived code).
  */
 export type CloseTerminalsResult =
-  | { kind: 'closed'; closed: number; remaining: number }
+  | { kind: 'closed'; closed: number; remaining: number; activation: 'triggered' | 'not_running' }
   | { kind: 'changed'; openTerminals: OpenTerminals | null }
   | { kind: 'error'; code: string; status: number; reason?: string | null };
 
@@ -324,7 +341,8 @@ export async function closeTerminals(
   } catch { /* an unreadable body falls through to the status-derived code */ }
   if (response.ok && body.status === 'closed') {
     const count = (n: unknown) => (Number.isSafeInteger(n) && (n as number) >= 0 ? n as number : 0);
-    return { kind: 'closed', closed: count(body.closed), remaining: count(body.remaining) };
+    const activation = body.activation === 'triggered' ? 'triggered' : 'not_running';
+    return { kind: 'closed', closed: count(body.closed), remaining: count(body.remaining), activation };
   }
   const code = typeof body.code === 'string' ? body.code : '';
   if (response.status === 409 && code === 'terminals_changed') {
@@ -440,6 +458,10 @@ export function inferStrategy(state: UpdateJobState, declared?: string): string 
  * Returns an integer 0–100 for each success-path phase, or `null` when the
  * state is a failure/rollback terminal or an unknown value.
  *
+ * Basis (B-1448): completed stages / all stages, the same basis as the
+ * stepper's "Step N of M" label, where stage N is current and N-1 are done.
+ * `activated` completes every stage.
+ *
  * When `strategy` is absent the function infers it from `state`
  * (git-checkout-v2 if the state appears in that list, else null).
  *
@@ -455,7 +477,8 @@ export function updateJobPercent(state: UpdateJobState, strategy?: string): numb
   const phases = phaseListForStrategy(effectiveStrategy);
   const index = phases.indexOf(state);
   if (index === -1) return null;
-  return Math.round((index / (phases.length - 1)) * 100);
+  const completed = state === 'activated' ? phases.length : index;
+  return Math.round((completed / phases.length) * 100);
 }
 
 export const isTerminalUpdateState = (state: UpdateJobState) =>

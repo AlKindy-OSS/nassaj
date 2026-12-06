@@ -244,7 +244,8 @@ async function openForkSource(
 async function removeFailedFork(filePath: string, sessionId: string): Promise<void> {
   await removeSessionTranscript({ session_id: sessionId, provider: 'claude', jsonl_path: filePath }, 'session-delete');
   try {
-    sessionsDb.deleteSessionById(sessionId);
+    // ADR-241 L5: audited as session_rolled_back, never as a user delete.
+    sessionsDb.deleteSessionById(sessionId, { reason: 'fork_rollback', actorUserId: null, projectId: null });
   } catch {
     // Preserve the primary registration error; later orphan pruning is a backstop.
   }

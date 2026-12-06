@@ -15,7 +15,8 @@
  */
 
 import { applyCodexLocalEngineEnvOrThrow } from './apply-codex-local-engine-env.js';
-import { readCodexHookTrust } from './codex-hook-trust.js';
+import { materializeCodexHomeHooks } from './codex-home-hooks.js';
+import { readCompleteCodexHookTrust } from './codex-hook-trust.js';
 import { prepareCodexLocalHome } from './codex-local-home.js';
 import { assertModelRunActor } from './credential-actor.js';
 import { parseLocalEnginePin } from './local-engine-pin.js';
@@ -51,8 +52,12 @@ export async function resolveCodexLocalRunOrThrow(input, deps = {}) {
     userId, requestedModel, storedPin, cliVersion, qualifyBareModel: Boolean(storedPin) && qualifyBareModel,
   }, deps);
   if (!applied) throw Object.assign(new Error('The local engine path resolved no local engine.'), { code: 'ENGINE_PROVIDER_UNAVAILABLE' });
+  // T-2128: the member's hooks.json gets every guard of the server's nassaj-core first, so the
+  // derived home links (and trusts) a complete set instead of refusing an old home. A home it
+  // cannot fix throws CODEX_HOOK_TRUST_CODE with a member message (qa round 1 M4).
+  materializeCodexHomeHooks(env.CODEX_HOME);
   env.CODEX_HOME = await prepareCodexLocalHome(env.CODEX_HOME, applied.local.serverId, {
-    hookTrust: (codexHome) => readCodexHookTrust({ codexBin, codexHome, cwd }),
+    hookTrust: (codexHome) => readCompleteCodexHookTrust({ codexBin, codexHome, cwd }),
   });
   return { env, config: applied.config, local: applied.local };
 }

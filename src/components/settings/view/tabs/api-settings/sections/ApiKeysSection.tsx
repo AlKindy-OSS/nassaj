@@ -1,4 +1,4 @@
-import { ExternalLink, KeyRound, Plus, Trash2 } from 'lucide-react';
+import { AlertCircle, ExternalLink, KeyRound, Plus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Button, Input } from '../../../../../../shared/view/ui';
@@ -17,6 +17,8 @@ type ApiKeysSectionProps = {
   onCancelCreateApiKey: () => void;
   onToggleApiKey: (keyId: string, isActive: boolean) => void;
   onDeleteApiKey: (keyId: string) => void;
+  /** A refused create / re-enable (rate limit, server unavailable, …), already translated. */
+  errorText?: string | null;
 };
 
 export default function ApiKeysSection({
@@ -29,6 +31,7 @@ export default function ApiKeysSection({
   onCancelCreateApiKey,
   onToggleApiKey,
   onDeleteApiKey,
+  errorText = null,
 }: ApiKeysSectionProps) {
   const { t } = useTranslation('settings');
 
@@ -86,6 +89,13 @@ export default function ApiKeysSection({
               {t('apiKeys.form.cancelButton')}
             </Button>
           </div>
+        </div>
+      )}
+
+      {errorText && (
+        <div role="alert" className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/5 p-3 text-sm text-danger">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1">{errorText}</span>
         </div>
       )}
 

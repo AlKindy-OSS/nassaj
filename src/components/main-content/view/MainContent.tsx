@@ -324,6 +324,7 @@ function MainContent({
         setActiveTab={setActiveTab}
         selectedProject={project}
         selectedSession={selectedSession}
+        isSessionRunning={Boolean(selectedSession && processingSessions?.has(selectedSession.id))}
         isMobile={isMobile}
         onMenuClick={onMenuClick}
       />

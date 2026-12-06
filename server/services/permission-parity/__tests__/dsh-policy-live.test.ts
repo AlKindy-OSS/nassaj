@@ -25,6 +25,9 @@ import { fileURLToPath } from 'node:url';
 
 import { createClaudeParityEngine } from '@/services/permission-parity/claude-parity-engine.js';
 import { createParityBroker } from '@/services/permission-parity/dsh-parity-broker.js';
+import { createToolOutputRedactor } from '@/services/permission-parity/tool-output-redaction.js';
+import { createKnownValueService } from '@/services/model-redaction/known-value.service.js';
+import crypto from 'node:crypto';
 
 const BIN = process.env.NASSAJ_TEST_DSH_LIVE_BIN ?? '';
 const SKIP = BIN ? false : 'set NASSAJ_TEST_DSH_LIVE_BIN to a real dsh lib/bin.js (fresh /var/tmp install)';
@@ -32,17 +35,18 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const governance = path.resolve(here, '..', '..', '..', 'governance');
 type Row = Record<string, any>;
 
-interface LiveOptions { settings: Row; steps: (sub: string) => Row[] }
+interface LiveOptions { settings: Row; steps: (sub: string) => Row[]; files?: Record<string, string>; redactOutput?: Function }
 interface LiveRun { root: string; ws: string; updates: Row[]; decisions: Row[]; incidents: Row[]; killed: number;
   promptReply: Row | null; shellFds: string; llmAfterEnd: number; llmAtEnd: number; llm: () => Row[]; hello: Row | null }
 
 /** One real dsh turn under the Nassaj layer(s), the policy plugin, broker and engine. */
-async function liveRun({ settings, steps }: LiveOptions): Promise<LiveRun> {
+async function liveRun({ settings, steps, files = {}, redactOutput }: LiveOptions): Promise<LiveRun> {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nassaj-dsh-live-')));
   const ws = path.join(root, 'ws');
   const home = path.join(root, 'home');
   for (const dir of [ws, path.join(home, '.dsh'), path.join(home, '.agents'), path.join(home, '.tmp'), path.join(root, 'layer'),
     path.join(root, 'managed'), path.join(root, 'claude-home')]) fs.mkdirSync(dir, { recursive: true });
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(ws, name), text);
   const port = 47000 + Math.floor(Math.random() * 2000);
   fs.writeFileSync(path.join(root, 'layer', 'dsh-nassaj-layer.yml'), fs.readFileSync(path.join(governance, 'dsh-nassaj-layer.yml'), 'utf8')
     .replace('https://api.deepseek.com/anthropic', `http://127.0.0.1:${port}/anthropic`));
@@ -65,7 +69,7 @@ async function liveRun({ settings, steps }: LiveOptions): Promise<LiveRun> {
     llmAfterEnd: 0, llmAtEnd: 0, llm, hello: null };
   const broker = createParityBroker({ engine, kill: () => { run.killed += 1; dsh.kill('SIGKILL'); },
     onIncident: (incident: Row) => run.incidents.push(incident), askMember: async () => 'approve',
-    log: (entry: Row) => run.decisions.push(entry) });
+    log: (entry: Row) => run.decisions.push(entry), ...(redactOutput ? { redactOutput } : {}) });
   const original = broker.receive;
   const tap = { ...broker, receive: async (frame: Row) => { if (frame?.type === 'hello') run.hello = frame; return original(frame); } };
   attachTapped(tap, dsh.stdio[3] as never);
@@ -200,5 +204,52 @@ describe('T-2091 probes, unmapped tools and PostToolUse context on real dsh', { 
   });
   it('nothing prompts the model after the turn ends', () => {
     assert.equal(run.llmAfterEnd, run.llmAtEnd);
+  });
+});
+
+describe('T-1801 M3 model-input redaction on real dsh (ADR-236; qa round 1 C1)', { skip: SKIP }, () => {
+  let run: LiveRun;
+  const KNOWN = crypto.randomBytes(24).toString('hex');
+  let stop: () => Promise<void> = async () => {};
+  before(async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nassaj-dsh-redact-set-'));
+    let recorded: number | null = null;
+    const service = createKnownValueService({ dir, collectValues: () => [KNOWN], watchTargets: () => [],
+      readSwitch: () => ({ enabled: true, macOk: true }), provisioning: { isRecorded: () => recorded !== null, record: (at) => { recorded = at; } },
+      audit: () => {}, sweepMs: 0, logger: { info: () => {}, warn: () => {} } });
+    service.refresh('dsh-live');
+    stop = async () => { await service.stop(); fs.rmSync(dir, { recursive: true, force: true }); };
+    const redactor = createToolOutputRedactor({ known: { status: () => service.getStatus(), matcher: service.getKnownMatcher(),
+      substrings: service.getKnownSubstringMatcher() } });
+    run = await liveRun({ settings: {}, files: { '.env': `APP=demo\nJWT_SECRET=${KNOWN}\n` }, redactOutput: redactor.redactTexts,
+      steps: () => [
+        { name: 'bash', raw: JSON.stringify({ command: 'cat .env', description: 'fg' }) },
+        { name: 'bash', raw: JSON.stringify({ command: 'cat .env', description: 'bg', run_in_background: true }) },
+        { name: 'bash', raw: JSON.stringify({ command: 'sleep 2', description: 'wait' }) },
+        { name: 'bash', raw: JSON.stringify({ command: 'echo after', description: 'after' }) },
+        { name: 'bash', raw: JSON.stringify({ command: 'cat .env; head -c 400000 /dev/zero | tr "\\0" x; echo; cat .env', description: 'big' }) },
+        { text: 'done' },
+      ] });
+  });
+  after(async () => { await stop(); if (run?.root) fs.rmSync(run.root, { recursive: true, force: true }); });
+
+  it('the turn completes without a kill', () => {
+    assert.equal(run.promptReply?.result?.stopReason, 'end_turn', JSON.stringify(run.promptReply));
+    assert.equal(run.killed, 0);
+  });
+  it('no request to the model holds the raw value — foreground result and background job completion alike', () => {
+    const wire = run.llm().map((request: Row) => JSON.stringify(request.body?.messages ?? []));
+    assert.ok(wire.length >= 4, `requests: ${wire.length}`);
+    const leaked = wire.filter((body: string) => body.includes(KNOWN));
+    assert.equal(leaked.length, 0, `raw value on the wire: ${leaked.map((b: string) => b.slice(b.indexOf(KNOWN) - 200, b.indexOf(KNOWN) + 20)).join(' | ')}`);
+    assert.ok(wire.some((body: string) => body.includes('JWT_SECRET=«redacted:')), 'the redacted result reached the model');
+  });
+  it('qa 3: a big result reaches the model as spill-policy bounded it (not the 400 KB body), redacted', () => {
+    const last = run.llm().at(-1)?.body?.messages ?? [];
+    const results = last.flatMap((m: Row) => (Array.isArray(m.content) ? m.content : [])).filter((b: Row) => b.type === 'tool_result')
+      .map((b: Row) => JSON.stringify(b.content));
+    const biggest = Math.max(...results.map((t: string) => t.length));
+    assert.ok(biggest < 200_000, `largest tool result on the wire: ${biggest}`);
+    assert.ok(results.some((t: string) => t.includes('xxxxxxxx') && t.includes('JWT_SECRET=«redacted:')), 'the big result head is there, redacted');
   });
 });

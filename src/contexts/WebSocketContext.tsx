@@ -68,6 +68,11 @@ export type ControlEventLog = {
 type WebSocketContextType = {
   ws: WebSocket | null;
   sendMessage: (message: any) => SendMessageResult;
+  /**
+   * Drops the current socket (which may be dead yet still look open, as on a
+   * phone) and dials a new one; resolves true once it opens, false otherwise.
+   */
+  reconnect: () => Promise<boolean>;
   latestMessage: any | null;
   /**
    * شريحة **تراكمية** لإطارات التحكّم لمرّة-واحدة (اليوم: `session-status`).
@@ -125,7 +130,16 @@ type WebSocketContextType = {
    * `open_sessions_count` WS message. `null` until the first message arrives.
    */
   openSessionsCount: number | null;
+  /**
+   * ADR-238 §4 (M6): the latest `notifications.count` frame. Own slice, never
+   * `latestMessage`. `seq` advances on every frame so a repeated value is still
+   * an arrival (the provider's stale-response guard keys on it).
+   */
+  notificationsCount: NotificationsCountFrame | null;
 };
+
+/** One `notifications.count` frame as held by the provider state. */
+export type NotificationsCountFrame = Readonly<{ unreadCount: number; seq: number }>;
 
 const WebSocketContext = createContext<WebSocketContextType | null>(null);
 
@@ -208,6 +222,9 @@ export const RECONNECT_BASE_DELAY_MS = 1000;
 export const RECONNECT_MAX_DELAY_MS = 30000;
 const RECONNECT_JITTER_MS = 500;
 
+/** How long `reconnect()` waits for the new socket to open. */
+const RECONNECT_OPEN_WAIT_MS = 10_000;
+
 /** Compute next reconnect delay with full-jitter exponential backoff. */
 export function calcReconnectDelay(attempt: number): number {
   const exp = Math.min(RECONNECT_BASE_DELAY_MS * 2 ** attempt, RECONNECT_MAX_DELAY_MS);
@@ -216,6 +233,8 @@ export function calcReconnectDelay(attempt: number): number {
 
 /** WS message type for the server-wide open-sessions counter. */
 const OPEN_SESSIONS_MESSAGE_TYPE = 'open_sessions_count';
+/** ADR-238 §4: per-user mention count frame (`{ type, unreadCount }`, nothing else). */
+const NOTIFICATIONS_COUNT_MESSAGE_TYPE = 'notifications.count';
 
 /**
  * أنواع إطارات **التحكّم**: إطارات لمرّة-واحدة، غير مُعادة، تحمل `sessionId`،
@@ -383,7 +402,11 @@ const useWebSocketProviderState = (): WebSocketContextType => {
   const [isConnected, setIsConnected] = useState(false);
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('disconnected');
   const [openSessionsCount, setOpenSessionsCount] = useState<number | null>(null);
+  const [notificationsCount, setNotificationsCount] = useState<NotificationsCountFrame | null>(null);
+  const notificationsSeqRef = useRef(0);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  // Callers of `reconnect()` waiting for the next socket to open.
+  const openWaitersRef = useRef(new Set<() => void>());
   const { token, user } = useAuth();
   const identityBarrier = useSyncExternalStore(
     subscribeIdentityBarrier,
@@ -419,6 +442,8 @@ const useWebSocketProviderState = (): WebSocketContextType => {
     resetSessionProcessStates();
     // T-2093: turn keys and pending stop/approval commands belong to one identity too.
     resetControlCommandState();
+    // ADR-238 (qa M1): a mention count belongs to one identity as well.
+    setNotificationsCount(null);
     // (Re)establishing the connection for a real token change: clear the
     // unmounted flag so the cleanup of the PREVIOUS run (which set it true)
     // does not permanently block this fresh connection. A genuine React unmount
@@ -436,6 +461,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       setIsConnected(false);
       setWsStatus('disconnected');
       resetSessionProcessStates();
+      setNotificationsCount(null);
     };
     window.addEventListener('auth:identity-changing', identityChanging);
     if (identityKey) connect();
@@ -494,6 +520,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
           resendPendingControlCommands((payload) => websocket.send(JSON.stringify(payload)));
         }
         hasConnectedRef.current = true;
+        openWaitersRef.current.forEach((notifyOpen) => notifyOpen());
       };
 
       websocket.onmessage = (event) => {
@@ -520,6 +547,15 @@ const useWebSocketProviderState = (): WebSocketContextType => {
           if (data && data.type === OPEN_SESSIONS_MESSAGE_TYPE) {
             if (typeof data.count === 'number') {
               setOpenSessionsCount(data.count);
+            }
+            return;
+          }
+          // ADR-238 §4 (M6): same pattern — its own slice, returned before
+          // `latestMessage` (whose consumers refetch participants per frame).
+          if (data && data.type === NOTIFICATIONS_COUNT_MESSAGE_TYPE) {
+            if (Number.isSafeInteger(data.unreadCount) && data.unreadCount >= 0) {
+              notificationsSeqRef.current += 1;
+              setNotificationsCount({ unreadCount: data.unreadCount, seq: notificationsSeqRef.current });
             }
             return;
           }
@@ -739,10 +775,23 @@ const useWebSocketProviderState = (): WebSocketContextType => {
     return { ok: false, reason: 'disconnected' };
   }, []);
 
+  const reconnect = useCallback((): Promise<boolean> => new Promise<boolean>((resolve) => {
+    if (unmountedRef.current) { resolve(false); return; }
+    const waiters = openWaitersRef.current;
+    const settle = (opened: boolean) => { clearTimeout(timer); waiters.delete(onOpen); resolve(opened); };
+    const onOpen = () => settle(true);
+    const timer = setTimeout(() => settle(false), RECONNECT_OPEN_WAIT_MS);
+    waiters.add(onOpen);
+    const suspect = wsRef.current;
+    connect(); // a new epoch: the suspect socket's late events are ignored
+    suspect?.close();
+  }), [connect]);
+
   const value: WebSocketContextType = useMemo(() =>
   ({
     ws: wsRef.current,
     sendMessage,
+    reconnect,
     latestMessage,
     controlFrames,
     controlEvents,
@@ -753,8 +802,10 @@ const useWebSocketProviderState = (): WebSocketContextType => {
     isConnected,
     wsStatus,
     openSessionsCount,
+    notificationsCount,
   }), [
     sendMessage,
+    reconnect,
     latestMessage,
     controlFrames,
     controlEvents,
@@ -765,6 +816,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
     isConnected,
     wsStatus,
     openSessionsCount,
+    notificationsCount,
   ]);
 
   return value;

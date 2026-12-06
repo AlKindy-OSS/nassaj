@@ -20,6 +20,8 @@
  */
 
 import type { PeerMessageRow } from '@/modules/database/index.js';
+// eslint-disable-next-line boundaries/dependencies -- ADR-241: the purge constants as a leaf (tests mock the barrel).
+import { EMPTY_BODY_SHA256, SESSION_DELETED_CAUSE } from '@/modules/database/session-peer-purge.js';
 // eslint-disable-next-line boundaries/dependencies -- ADR-219: the relay's own leaf repository (see peer-relay.service.ts).
 import type { PeerHoldRow } from '@/modules/database/repositories/peer-holds.db.js';
 
@@ -42,6 +44,8 @@ export type PeerMessageView = {
   summary: string | null;
   body: string;
   bodyBytes: number;
+  /** ADR-241 D3: the text was deleted with its session (render "content deleted with its session"). */
+  bodyPurged: boolean;
   costUsdCharged: number | null;
   /** `resume` once a delivery was claimed (P2a-min: the only path); null before. */
   deliveryPath: string | null;
@@ -57,13 +61,19 @@ export type PeerMessageFrame = {
   message: PeerMessageView;
 };
 
+/** ADR-241 D3: true when a relay row's text was deleted with one of its sessions. */
+export function isPeerBodyPurged(row: { cause: string | null; body_bytes: number; body_sha256: string }): boolean {
+  return row.cause === SESSION_DELETED_CAUSE || (row.body_bytes > 0 && row.body_sha256 === EMPTY_BODY_SHA256);
+}
+
 /** The row as the UI sees it (no ref token, no internal attempt counters). */
 export function toPeerMessageView(row: PeerMessageRow, fromName: string, toName: string): PeerMessageView {
   return {
     id: row.id, chainId: row.chain_id, parentId: row.parent_id, hop: row.hop, state: row.state, cause: row.cause,
     fromSessionId: row.from_session_id, fromUserId: row.from_user_id, fromName, fromMode: row.from_mode,
     toSessionId: row.to_session_id, toUserId: row.to_user_id, toName, summary: row.summary, body: row.body,
-    bodyBytes: row.body_bytes, costUsdCharged: row.cost_usd_charged, deliveryPath: row.delivery_path, createdAt: row.created_at,
+    bodyBytes: row.body_bytes, bodyPurged: isPeerBodyPurged(row), costUsdCharged: row.cost_usd_charged,
+    deliveryPath: row.delivery_path, createdAt: row.created_at,
     updatedAt: row.updated_at, deliveredAt: row.delivered_at,
   };
 }
@@ -97,7 +107,7 @@ export type PeerHoldView = {
   id: string; chainId: string; state: PeerHoldRow['state']; holdVersion: number; holdCauses: string;
   cause: string | null; fromUserId: number; fromMemberName: string; fromSessionId: string; fromName: string;
   fromMode: string; toUserId: number; toSessionId: string; toName: string; projectId: string | null;
-  body: string; bodyVisible: string; bodySha256: string; bodyBytes: number; summary: string | null; hop: number;
+  body: string; bodyVisible: string; bodySha256: string; bodyBytes: number; bodyPurged: boolean; summary: string | null; hop: number;
   targetMode: string | null; targetModeLabel: string | null; targetModeShown: string | null;
   decidedBy: number | null; decidedAt: number | null; rejectReason: string | null; messageId: string | null;
   expiresAt: number; createdAt: number; updatedAt: number;
@@ -122,7 +132,8 @@ export function toPeerHoldView(row: PeerHoldRow, names: PeerHoldNames): PeerHold
     cause: row.cause, fromUserId: row.from_user_id, fromMemberName: names.fromMemberName,
     fromSessionId: row.from_session_id, fromName: names.fromName, fromMode: row.from_mode, toUserId: row.to_user_id,
     toSessionId: row.to_session_id, toName: names.toName, projectId: row.project_id, body: row.body,
-    bodyVisible: visibleBody(row.body), bodySha256: row.body_sha256, bodyBytes: row.body_bytes, summary: row.summary,
+    bodyVisible: visibleBody(row.body), bodySha256: row.body_sha256, bodyBytes: row.body_bytes,
+    bodyPurged: isPeerBodyPurged(row), summary: row.summary,
     hop: row.hop, targetMode: names.targetMode,
     targetModeLabel: names.targetMode === null ? null : `${names.targetMode} (this session's last run)`,
     targetModeShown: row.target_mode_shown, decidedBy: row.decided_by, decidedAt: row.decided_at,

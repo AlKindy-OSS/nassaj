@@ -5,8 +5,15 @@ import {
   USER_IDENTITIES_USER_ID_INDEX_SQL,
   USER_IDENTITIES_USER_ISSUER_UNIQUE_INDEX_SQL,
 } from './schema.js';
+import { addColumnSql, type ColumnSpec } from './schema-statements.js';
 
-const DUPLICATE_USER_ISSUER_COUNT_SQL = `SELECT COUNT(*) AS n FROM (SELECT user_id FROM user_identities
+/** T-1939 attestation and owner opt-in columns (ADR-242 group 5), in ordinary-path order. */
+export const USER_IDENTITIES_ATTESTATION_COLUMNS: readonly ColumnSpec[] = Object.freeze([
+  { table: 'user_identities', column: 'last_attested_at', definition: 'INTEGER' },
+  { table: 'user_identities', column: 'owner_sso_opt_in_at', definition: 'INTEGER' },
+]);
+
+export const DUPLICATE_USER_ISSUER_COUNT_SQL = `SELECT COUNT(*) AS n FROM (SELECT user_id FROM user_identities
   GROUP BY user_id, issuer HAVING COUNT(*) > 1)`;
 
 /**
@@ -34,11 +41,8 @@ export function migrateUserIdentities(db: Database): number {
   const duplicateUsers = db.transaction(() => {
     db.exec(USER_IDENTITIES_TABLE_SCHEMA_SQL);
     const columns = db.prepare('PRAGMA table_info(user_identities)').all() as Array<{ name: string }>;
-    if (!columns.some((column) => column.name === 'last_attested_at')) {
-      db.exec('ALTER TABLE user_identities ADD COLUMN last_attested_at INTEGER');
-    }
-    if (!columns.some((column) => column.name === 'owner_sso_opt_in_at')) {
-      db.exec('ALTER TABLE user_identities ADD COLUMN owner_sso_opt_in_at INTEGER');
+    for (const spec of USER_IDENTITIES_ATTESTATION_COLUMNS) {
+      if (!columns.some((column) => column.name === spec.column)) db.exec(addColumnSql(spec));
     }
     db.exec(USER_IDENTITIES_USER_ID_INDEX_SQL);
     const { n } = db.prepare(DUPLICATE_USER_ISSUER_COUNT_SQL).get() as { n: number };

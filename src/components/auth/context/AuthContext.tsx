@@ -999,14 +999,16 @@ export function AuthProvider({ children }: AuthProviderProps) {
   );
 
   const changePassword = useCallback<AuthContextValue['changePassword']>(
-    async (currentPassword, newPassword) => {
+    async (currentPassword, newPassword, revokeApiKeys) => {
       const passwordChangeOnly = mustChangePassword
         && getIdentityBarrierSnapshot().phase === 'limited';
       try {
         setError(null);
         const response = await api.auth.changePassword(currentPassword, newPassword,
-          passwordChangeOnly ? { __identityBypass: true } : undefined);
+          passwordChangeOnly ? { __identityBypass: true } : undefined, revokeApiKeys);
         const payload = await parseJsonSafely<AuthSessionPayload>(response);
+        const revoked = typeof payload?.revokedApiKeys === 'number'
+          ? { revokedApiKeys: payload.revokedApiKeys } : {};
 
         if (response.ok && !payload) {
           if (passwordChangeOnly) {
@@ -1023,7 +1025,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
           // the authoritative wallet + user instead of reporting false failure.
           const transition = beginIdentityTransition('password_change');
           commitIdentityTransition(transition, 'password_change');
-          return { success: true };
+          return { success: true, ...revoked };
         }
 
         if (!response.ok || (!payload?.token && !payload?.wallet)) {
@@ -1037,7 +1039,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         if (payload.wallet) {
           const transition = beginIdentityTransition('password_change');
           commitIdentityTransition(transition, 'password_change');
-          return { success: true };
+          return { success: true, ...revoked };
         }
 
         // Persist the fresh token so this device stays signed in (server rotated
@@ -1049,7 +1051,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
           previous ? { ...previous, mustChangePassword: false } : previous,
         );
         if (passwordChangeOnly) exitPasswordChangeOnlyMode();
-        return { success: true };
+        return { success: true, ...revoked };
       } catch (caughtError) {
         if (passwordChangeOnly && getIdentityBarrierSnapshot().phase === 'limited') {
           const version = getIdentityBarrierSnapshot().version;

@@ -141,3 +141,12 @@ test('the response carries every check and never leaks an unexpected field', () 
     assert.deepEqual(Object.keys(shaped.checks[0]),
         ['code', 'ok', 'severity', 'autoFixable', 'reason_ar', 'reason_en', 'action_ar', 'action_en', 'command']);
 });
+
+test('B-1843: the owner-only preflight carries the writer verdict with its reason code', () => {
+    const result = { ok: true, target: null, repairs: [], blocker: null, checks: [] };
+    const writers = { evaluated: true, enabled: false, reason: 'not_main_worktree' };
+    assert.deepEqual(preflightResponse(result, writers).updateWriters, writers);
+    assert.equal(preflightResponse(result).updateWriters, null);
+    const leaky = { ...writers, path: '/secret/root' };
+    assert.deepEqual(Object.keys(preflightResponse(result, leaky).updateWriters), ['evaluated', 'enabled', 'reason']);
+});

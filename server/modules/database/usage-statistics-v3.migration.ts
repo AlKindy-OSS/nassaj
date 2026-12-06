@@ -4,6 +4,7 @@ import {
   assertReleaseSchemaComponentTransaction,
   assertReleaseSchemaObjectsAbsent,
 } from './release-schema-component-state.js';
+import { splitSqlScript, type ColumnSpec } from './schema-statements.js';
 
 /** ADR-169 v3: immutable, validated Codex-statistics runs. */
 export const USAGE_STATISTICS_V3_TABLES_SCHEMA_SQL = `
@@ -280,6 +281,35 @@ export const USAGE_STATISTICS_V3_OWNED_OBJECTS = Object.freeze([
   'usage_v3_preflight_receipts',
   'usage_v3_preflight_sources',
   'usage_v3_process_identities',
+]);
+
+/** The v3 DDL as single statements (tables, indexes, then triggers as written); ADR-242 group 12. */
+export const USAGE_STATISTICS_V3_STATEMENTS: readonly string[] =
+  Object.freeze(splitSqlScript(USAGE_STATISTICS_V3_TABLES_SCHEMA_SQL));
+
+const RUNS = 'usage_statistics_runs';
+const CANONICAL_RUNS = 'usage_v3_canonical_runs';
+const RECEIPTS = 'usage_v3_preflight_receipts';
+/** Column top-ups for a database that already has the v3 objects, in ordinary-path order. */
+export const USAGE_STATISTICS_V3_COLUMN_TOPUPS: readonly ColumnSpec[] = Object.freeze([
+  { table: RUNS, column: 'authority_token', definition: 'INTEGER NOT NULL DEFAULT 0 CHECK (authority_token >= 0)' },
+  { table: RUNS, column: 'fact_count', definition: 'INTEGER NOT NULL DEFAULT 0 CHECK (fact_count >= 0 AND fact_count <= 500000)' },
+  { table: RUNS, column: 'source_bytes', definition: 'INTEGER NOT NULL DEFAULT 0 CHECK (source_bytes >= 0 AND source_bytes <= 268435456)' },
+  { table: RUNS, column: 'source_count', definition: 'INTEGER NOT NULL DEFAULT 0 CHECK (source_count >= 0 AND source_count <= 256)' },
+  { table: RUNS, column: 'lineage_count', definition: 'INTEGER NOT NULL DEFAULT 0 CHECK (lineage_count >= 0 AND lineage_count <= 4096)' },
+  { table: RUNS, column: 'work_duration_ms', definition: 'INTEGER CHECK (work_duration_ms IS NULL OR (work_duration_ms >= 0 AND work_duration_ms <= 9007199254740991))' },
+  { table: CANONICAL_RUNS, column: 'failure_code', definition: 'TEXT CHECK (failure_code IS NULL OR length(failure_code) BETWEEN 1 AND 128)' },
+  { table: CANONICAL_RUNS, column: 'metrics_fingerprint', definition: "TEXT NOT NULL DEFAULT '' CHECK (length(metrics_fingerprint) <= 512)" },
+  { table: CANONICAL_RUNS, column: 'pricing_version', definition: "TEXT NOT NULL DEFAULT '' CHECK (length(pricing_version) <= 256)" },
+  { table: CANONICAL_RUNS, column: 'envelope_json', definition: "TEXT NOT NULL DEFAULT '{}' CHECK (length(CAST(envelope_json AS BLOB)) <= 4096)" },
+  { table: CANONICAL_RUNS, column: 'work_duration_ms', definition: 'INTEGER CHECK (work_duration_ms IS NULL OR (work_duration_ms >= 0 AND work_duration_ms <= 9007199254740991))' },
+  { table: CANONICAL_RUNS, column: 'fact_count', definition: 'INTEGER NOT NULL DEFAULT 0 CHECK (fact_count BETWEEN 0 AND 500000)' },
+  { table: CANONICAL_RUNS, column: 'fact_bytes', definition: 'INTEGER NOT NULL DEFAULT 0 CHECK (fact_bytes BETWEEN 0 AND 268435456)' },
+  { table: CANONICAL_RUNS, column: 'lineage_count', definition: 'INTEGER NOT NULL DEFAULT 0 CHECK (lineage_count BETWEEN 0 AND 512)' },
+  { table: RECEIPTS, column: 'created_at_ms', definition: 'INTEGER NOT NULL DEFAULT 0 CHECK (created_at_ms >= 0)' },
+  { table: RECEIPTS, column: 'failure_code', definition: 'TEXT CHECK (failure_code IS NULL OR length(failure_code) BETWEEN 1 AND 128)' },
+  { table: RECEIPTS, column: 'accounted_io_bytes', definition: 'INTEGER NOT NULL DEFAULT 0 CHECK (accounted_io_bytes BETWEEN 0 AND 268435456)' },
+  { table: RECEIPTS, column: 'io_budget_reserved', definition: 'INTEGER NOT NULL DEFAULT 0 CHECK (io_budget_reserved IN (0, 1))' },
 ]);
 
 /** Execute the canonical additive usage-v3 DDL against an explicitly supplied database. */

@@ -138,16 +138,13 @@ describe('ChatComposer clear-input button (T-2060)', () => {
       <ChatComposer {...props({ hasInput: true, input: 'hello' })} />,
     );
     const tools = container.querySelector('[data-slot="prompt-input-tools"]');
-    const ring = container.querySelector('[aria-haspopup="dialog"]');
+    const slot = screen.getByTestId('context-ring-slot');
     const submit = container.querySelector('button[type="submit"]');
     expect(tools).not.toBeNull();
-    expect(ring).not.toBeNull();
     expect(submit).not.toBeNull();
-    expect(tools?.contains(ring)).toBe(false);
-    const group = submit?.parentElement as HTMLElement;
-    let slot = ring as HTMLElement;
-    while (slot.parentElement && slot.parentElement !== group) slot = slot.parentElement;
-    expect(slot.parentElement).toBe(group);
+    expect(slot.childElementCount).toBeGreaterThan(0);
+    expect(tools?.contains(slot)).toBe(false);
+    expect(slot.parentElement).toBe(submit?.parentElement);
     const classes = slot.className.split(/\s+/);
     expect(classes).toContain('shrink-0');
     expect(classes).not.toContain('min-w-0');

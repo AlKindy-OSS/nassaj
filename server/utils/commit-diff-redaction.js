@@ -16,6 +16,8 @@
  *      changes paths or headers (diff.relative, color.ui, prefixes, drivers).
  *   2. The emitted patch is split per file and any section whose header still
  *      names a secret path is dropped (defense in depth against parsing gaps).
+ *   3. B-1825: any section whose text holds a live credential (isSecretByContent:
+ *      tokens, credential URLs, private keys …) is dropped too, whatever its name.
  * Each hidden file is listed at the end with HIDDEN_SECRET_FILE_MARKER.
  *
  * The header (author, date, message) comes from a separate `--no-patch` call,
@@ -29,7 +31,7 @@
 
 import path from 'node:path';
 
-import { isSecretRepositoryPath } from '@/shared/secret-path-guard.js';
+import { isSecretByContent, isSecretRepositoryPath } from '@/shared/secret-path-guard.js';
 
 /** Line shown in place of a hidden file's content. */
 export const HIDDEN_SECRET_FILE_MARKER = '# hidden: secret file (content not shown)';
@@ -172,14 +174,16 @@ function pathMatcher(entry) {
 /**
  * Drops every per-file section of `patch` that names a path for which
  * `isSecret` is true, or that names any of `knownSecretPaths` anywhere in its
- * header. Returns the kept text and the hidden paths it recognised.
+ * header, or (B-1825) whose text `isSecretSection` flags. Returns the kept text
+ * and the hidden paths it recognised.
  *
  * @param {string} patch `git show` output (header and/or patch).
  * @param {(repositoryRelativePath: string) => boolean} isSecret
  * @param {string[]} [knownSecretPaths]
+ * @param {{ isSecretSection?: (sectionText: string, repositoryRelativePath?: string) => boolean }} [options]
  * @returns {{ text: string, hidden: string[] }}
  */
-export function redactSecretDiffSections(patch, isSecret, knownSecretPaths = []) {
+export function redactSecretDiffSections(patch, isSecret, knownSecretPaths = [], { isSecretSection } = {}) {
   const known = new Set(knownSecretPaths);
   const matchers = knownSecretPaths.map(pathMatcher);
   const lines = patch.replace(ANSI_ESCAPE, '').split('\n');
@@ -199,7 +203,8 @@ export function redactSecretDiffSections(patch, isSecret, knownSecretPaths = [])
     const header = section.slice(0, hunk === -1 ? section.length : hunk);
     const named = sectionPaths(header);
     const secret = named.find((entry) => known.has(entry) || isSecret(entry))
-      ?? matchers.find((matcher) => header.some((line) => matcher.test(line)))?.entry;
+      ?? matchers.find((matcher) => header.some((line) => matcher.test(line)))?.entry
+      ?? (isSecretSection?.(section.join('\n'), named.at(-1)) ? named.at(-1) ?? 'unknown' : undefined);
     if (secret === undefined) kept.push(...section);
     else hidden.push(secret);
     index = end;
@@ -232,7 +237,9 @@ export async function readCommitDiffWithoutSecrets({ runGit, repositoryRootPath,
     '--no-renames', '--format=', '--end-of-options', commitRef, '--',
     ...buildSecretExcludePathspecs(secretPaths)]);
 
-  const redacted = redactSecretDiffSections(patch, isSecret, secretPaths);
+  const redacted = redactSecretDiffSections(patch, isSecret, secretPaths, {
+    isSecretSection: (text, fileName) => isSecretByContent(text, { fileName }),
+  });
   const hidden = [...new Set([...secretPaths, ...redacted.hidden])];
   const body = redacted.text.replace(/^\n+/, '');
   const markers = hidden.map(hiddenFileBlock).join('');

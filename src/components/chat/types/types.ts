@@ -27,6 +27,8 @@ export interface ChatFile {
 export interface ToolResult {
   content?: unknown;
   isError?: boolean;
+  /** B-1857: non-zero exit that printed output; rendered with a muted badge, not as an error. */
+  exitCode?: number;
   timestamp?: string | number | Date;
   toolUseResult?: unknown;
   [key: string]: unknown;

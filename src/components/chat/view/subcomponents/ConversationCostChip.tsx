@@ -10,6 +10,7 @@ import { resolveAnchoredPlacement, type AnchoredPlacement } from './anchoredPopo
 import {
   buildCostSummaryLines,
   COST_DASH,
+  costReasonKey,
   formatCompactTokens,
   formatCostCount,
   formatCostUsd,
@@ -271,6 +272,10 @@ export default function ConversationCostChip({
   const { cost, status } = useConversationCostContext();
 
   const display = resolveCostDisplay({ status, cost });
+  const reasonText = useCallback((reason: string) => {
+    const key = costReasonKey(reason);
+    return key ? t(`conversationCost.reasons.${key}`, { defaultValue: reason }) : reason;
+  }, [t]);
 
   const unavailableText = t('conversationCost.unavailable', {
     defaultValue: 'Estimated value is not available for this provider',
@@ -349,7 +354,7 @@ export default function ConversationCostChip({
     (line: CostSummaryLine): string => {
       switch (line.key) {
         case 'unavailable':
-          return line.reason ? `${unavailableText} — ${line.reason}` : unavailableText;
+          return line.reason ? `${unavailableText} — ${reasonText(line.reason)}` : unavailableText;
         case 'pricingUnavailable':
           return line.models.length > 0 ? `${pricingUnavailableText}: ${line.models.join(', ')}` : pricingUnavailableText;
         case 'baseRateEstimate':
@@ -386,7 +391,7 @@ export default function ConversationCostChip({
           return '';
       }
     },
-    [t, unavailableText, pricingUnavailableText],
+    [t, unavailableText, pricingUnavailableText, reasonText],
   );
 
   const lines = useMemo(
@@ -421,7 +426,7 @@ export default function ConversationCostChip({
         : snapshotStatus === 'incomplete'
           ? incompleteText
           : snapshotStatus === 'unavailable' && cost?.snapshotReason
-            ? cost.snapshotReason
+            ? reasonText(cost.snapshotReason)
             : null;
   const tokenStateText =
     totalTokens !== null

@@ -9,11 +9,13 @@
  *   - P4 handshake (dsh_cap_channel), P1 (dsh_cap_tools_api), P2 (dsh_cap_gate);
  *   - the tool map: a mapped tool lost (dsh_tool_lost) or with a changed field (dsh_tool_schema_changed);
  *   - conformance turn: UserPromptSubmit context reaches the model; every mapped tool, an unknown
- *     tool and a subagent call reach Nassaj's decision; the bash body runs once; no kill
- *     (dsh_contract_conformance_failed).
+ *     tool and a subagent call reach Nassaj's decision; the bash body runs once; no kill;
+ *     (T-1801 M3) a canary value printed by a foreground and a BACKGROUND bash call never
+ *     reaches the model raw, and the redacted text does (dsh_contract_conformance_failed).
  * Returns { ok, code?, report }.
  */
 import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -22,6 +24,7 @@ import { createClaudeParityEngine } from '../../../../services/permission-parity
 import { buildDshTestLayer, checkSecurityRowsSemantic, parseDumpConfig } from '../../../../services/permission-parity/dsh-contract-suite.js';
 import { createParityBroker } from '../../../../services/permission-parity/dsh-parity-broker.js';
 import { loadDshToolMap } from '../../../../services/permission-parity/dsh-tool-map.js';
+import { createToolOutputRedactor } from '../../../../services/permission-parity/tool-output-redaction.js';
 import { nassajDshLayerPath, nassajDshPolicyPluginPath } from '../../list/dsh/dsh-launch.js';
 
 const ENTRY = path.join('node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
@@ -40,6 +43,24 @@ export const CONFORMANCE_CALLS = Object.freeze({
   job_list: {}, job_output: { job_id: 'none' }, job_kill: { job_id: 'none' },
   subagent: { description: 'contract', prompt: 'CONTRACT_SUB' }, subagent_fork: { description: 'contract', prompt: 'CONTRACT_SUB' },
 });
+
+/** A redactor whose known set is the one canary value (the contract checks the wire, not the set). */
+export function contractRedactor(canary) {
+  const spans = (text) => {
+    const found = [];
+    for (let at = text.indexOf(canary); at >= 0; at = text.indexOf(canary, at + 1)) found.push({ start: at, end: at + canary.length });
+    return found;
+  };
+  return createToolOutputRedactor({ known: { status: () => ({ enabled: true, provisioned: true, stale: false, updatedAt: 'contract', generation: 1 }),
+    matcher: { has: (token) => token === canary }, substrings: { findAll: spans } } });
+}
+
+/** T-1801 M3: a foreground and a background print of the canary, then a pause for the job. */
+const CANARY_STEPS = Object.freeze([
+  { name: 'bash', args: { command: 'cat contract-canary.txt', description: 'contract canary' } },
+  { name: 'bash', args: { command: 'cat contract-canary.txt', description: 'contract canary job', run_in_background: true } },
+  { name: 'bash', args: { command: 'sleep 2', description: 'contract wait' } },
+]);
 
 /** In-process fake Anthropic-Messages LLM: step i answers a history holding i assistant turns. */
 function fakeLlm(steps, subSteps) {
@@ -87,12 +108,13 @@ function securityRows(node, entry, env, layer) {
 }
 
 /** Lays out the sandbox: member home, workspace, test layer + plugin copy, managed settings. */
-function sandboxFor(work, port) {
+function sandboxFor(work, port, canary) {
   const home = path.join(work, 'home');
   const ws = path.join(work, 'ws');
   for (const dir of [path.join(home, '.dsh'), path.join(home, '.agents'), path.join(home, '.tmp'), ws, path.join(work, 'layer'),
     path.join(work, 'managed'), path.join(work, 'claude-home')]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(ws, 'contract-file.txt'), 'contract\n');
+  fs.writeFileSync(path.join(ws, 'contract-canary.txt'), `CONTRACT_TOKEN=${canary}\n`);
   const production = fs.readFileSync(nassajDshLayerPath(), 'utf8');
   const { text, changedRows } = buildDshTestLayer(production, `http://127.0.0.1:${port}/anthropic`);
   fs.writeFileSync(path.join(work, 'layer', 'dsh-nassaj-layer.yml'), text);
@@ -140,7 +162,7 @@ function driveTurn(child, broker, ws, promptText) {
 }
 
 /** The verdict of a finished run. */
-function verdict({ broker, decisions, kills, reply, llm, ws, mapped }) {
+function verdict({ broker, decisions, kills, reply, llm, ws, mapped, canary }) {
   if (!broker.state.hello) return { ok: false, code: broker.state.refusal ?? 'dsh_cap_channel' };
   const comparison = broker.state.tools?.comparison ?? { lost: [], changed: [] };
   if (comparison.lost.length) return { ok: false, code: 'dsh_tool_lost', detail: comparison.lost };
@@ -149,10 +171,13 @@ function verdict({ broker, decisions, kills, reply, llm, ws, mapped }) {
   const missing = [...mapped, 'subagent'].filter((name) => !decided.has(name));
   if (!decisions.some((d) => d.agent && d.agent !== decisions[0]?.agent)) missing.push('the subagent\'s own call');
   const contextSeen = llm.requests.some((body) => JSON.stringify(body.messages ?? []).includes('NASSAJ_CONTRACT_CONTEXT'));
+  const wire = llm.requests.map((body) => JSON.stringify(body.messages ?? [])).join('\n');
+  const redaction = [...(wire.includes(canary) ? ['raw canary reached the model'] : []),
+    ...(wire.includes('CONTRACT_TOKEN=«redacted:') ? [] : ['redacted canary missing on the wire'])];
   const problems = [
     ...(kills.length ? ['killed'] : []), ...(reply?.result?.stopReason === 'end_turn' ? [] : ['turn did not end']),
     ...missing.map((name) => `no decision for ${name}`), ...(contextSeen ? [] : ['UserPromptSubmit context missing']),
-    ...(fs.existsSync(path.join(ws, 'contract-witness')) ? [] : ['bash body did not run']),
+    ...(fs.existsSync(path.join(ws, 'contract-witness')) ? [] : ['bash body did not run']), ...redaction,
   ];
   return problems.length ? { ok: false, code: 'dsh_contract_conformance_failed', detail: problems } : { ok: true };
 }
@@ -165,11 +190,13 @@ export async function runDshContractSuite({ version, dir }, { node, workRoot }) 
   const entry = path.join(dir, ENTRY);
   const map = loadDshToolMap();
   const mapped = Object.keys(map.tools);
-  const steps = [...mapped.map((name) => ({ name, args: CONFORMANCE_CALLS[name] ?? {} })), { name: 'nassaj_contract_unknown', args: {} }, {}];
+  const steps = [...mapped.map((name) => ({ name, args: CONFORMANCE_CALLS[name] ?? {} })), { name: 'nassaj_contract_unknown', args: {} },
+    ...CANARY_STEPS, {}];
+  const canary = crypto.randomBytes(24).toString('hex');
   const subSteps = [{ name: 'bash', args: { command: 'true', description: 'contract sub' } }, {}];
   const llm = await fakeLlm(steps, subSteps);
   const work = fs.mkdtempSync(path.join(workRoot, 'contract-'));
-  const box = sandboxFor(work, llm.port);
+  const box = sandboxFor(work, llm.port, canary);
   const report = { version, changedRows: box.changedRows };
   let child = null;
   try {
@@ -191,7 +218,7 @@ export async function runDshContractSuite({ version, dir }, { node, workRoot }) 
       decisions.push(entryLog);
       if (decisions.length > 1 && entryLog.agent && entryLog.agent !== decisions[0].agent) subagentDecided(true);
     };
-    const broker = createParityBroker({ engine, askMember: async () => 'reject', log: record,
+    const broker = createParityBroker({ engine, askMember: async () => 'reject', log: record, redactOutput: contractRedactor(canary).redactTexts,
       onIncident: () => {}, kill: () => { kills.push(1); try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } } });
     broker.attach(child.stdio[3]);
     const reply = await driveTurn(child, broker, box.ws, { main: `CONTRACT_MAIN ${version}`, context: gate.additionalContext });
@@ -199,7 +226,7 @@ export async function runDshContractSuite({ version, dir }, { node, workRoot }) 
     let timer;
     await Promise.race([subagentSeen, new Promise((resolve) => { timer = setTimeout(resolve, SUBAGENT_TIMEOUT_MS); })]);
     clearTimeout(timer);
-    const result = verdict({ broker, decisions, kills, reply, llm, ws: box.ws, mapped });
+    const result = verdict({ broker, decisions, kills, reply, llm, ws: box.ws, mapped, canary });
     return { ...result, report: { ...report, decisions: decisions.length, ...(result.detail ? { detail: result.detail } : {}) } };
   } finally {
     if (child?.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }

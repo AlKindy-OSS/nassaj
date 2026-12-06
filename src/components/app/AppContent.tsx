@@ -38,6 +38,7 @@ import { isScheduledMessagesCenterEnabled } from '../scheduled-messages/schedule
 import ScheduledMessagesCenterRoute from '../scheduled-messages/view/ScheduledMessagesCenterRoute';
 
 import BuildUpdateBanner from './BuildUpdateBanner';
+import ProjectAccessRevokedNotice from './ProjectAccessRevokedNotice';
 import RetirementNoticeBanner from '../credential-link/RetirementNoticeBanner';
 import { useUpdateCompletionNotice } from '../version-upgrade/useUpdateCompletionNotice';
 import { UpdateCompletionBanner } from '../version-upgrade/view/UpdateCompletionBanner';
@@ -151,6 +152,8 @@ function AppContentInner() {
     sidebarSharedProps,
     handleNewSession,
     selectProjectForTool,
+    revokedAccessNotice,
+    dismissRevokedAccessNotice,
   } = useProjectsState({
     sessionId,
     navigate,
@@ -645,6 +648,9 @@ function AppContentInner() {
           />
         )}
         <RetirementNoticeBanner isOwner={user?.role === 'owner'} />
+        {revokedAccessNotice && (
+          <ProjectAccessRevokedNotice names={revokedAccessNotice.names} onDismiss={dismissRevokedAccessNotice} />
+        )}
       </div>
       {whatsNew.version && whatsNew.items && (
         <WhatsNewDialog version={whatsNew.version} items={whatsNew.items} onDismiss={whatsNew.dismiss} />

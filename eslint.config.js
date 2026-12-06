@@ -22,7 +22,9 @@ const TEST_FILE_GLOBS = ["src/**/*.test.{ts,tsx,js,jsx}", "src/**/*.spec.{ts,tsx
 
 export default tseslint.config(
   {
-    ignores: ["dist/**", "node_modules/**", "public/**"],
+    // The Claude redaction hook's library is a byte-identical copy of linted server sources
+    // (T-1801 M4, ADR-236 §3c); its eslint directives only resolve at the source location.
+    ignores: ["dist/**", "node_modules/**", "public/**", "server/assets/claude-hooks/model-secret-redact/lib/**"],
   },
   {
     files: ["src/**/*.{ts,tsx,js,jsx}"],

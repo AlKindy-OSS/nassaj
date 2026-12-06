@@ -14,12 +14,27 @@ import { stripChatImageNote } from '../utils/chatImageNote';
 import { readServerErrorCode } from '../utils/serverErrorMessage';
 import { userMessageImages } from '../utils/userMessageImages';
 import { isAsyncLaunchAck, isAsyncLaunchAckResult } from '../utils/asyncLaunchAck';
+import { classifyToolResult } from '../utils/toolResultClassification';
 
 function formatToolResultContent(content: unknown): string {
   const text =
     content == null ? '' : typeof content === 'string' ? content : (JSON.stringify(content) ?? '');
   const toolUseErrorMatch = /^<tool_use_error>([\s\S]*)<\/tool_use_error>$/.exec(text.trim());
   return toolUseErrorMatch ? toolUseErrorMatch[1] : text;
+}
+
+/**
+ * The UI tool result for a raw one: content flattened to text and the error flag
+ * decided by the single classifier (B-1857), so no view styles a non-failure as an error.
+ */
+function toChatToolResult(content: unknown, isError: unknown, toolUseResult: unknown) {
+  const outcome = classifyToolResult(content, Boolean(isError));
+  return {
+    content: formatToolResultContent(outcome.content),
+    isError: outcome.isError,
+    ...(outcome.exitCode === undefined ? {} : { exitCode: outcome.exitCode }),
+    toolUseResult,
+  };
 }
 
 const MAX_RESPONSE_TURN_DURATION_MS = 30 * 24 * 60 * 60 * 1_000;
@@ -309,13 +324,7 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
       toolId: msg.toolId,
       toolName: msg.toolName || '',
       toolInput: msg.toolInput,
-      toolResult: tr
-        ? {
-            content: formatToolResultContent(tr.content),
-            isError: Boolean(tr.isError),
-            toolUseResult: (tr as any).toolUseResult,
-          }
-        : null,
+      toolResult: tr ? toChatToolResult(tr.content, tr.isError, (tr as any).toolUseResult) : null,
       timestamp: new Date(msg.timestamp || Date.now()),
     };
     const childPlan = rowPlan(msg, msg.toolId ? toolResultMap.get(msg.toolId) : null);
@@ -500,7 +509,11 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
               toolId: tool.toolId,
               toolName: tool.toolName,
               toolInput: tool.toolInput,
-              toolResult: tool.toolResult || null,
+              toolResult: tool.toolResult
+                ? { ...tool.toolResult, ...toChatToolResult(
+                  tool.toolResult.content, tool.toolResult.isError, tool.toolResult.toolUseResult,
+                ) }
+                : null,
               timestamp: new Date(tool.timestamp || Date.now()),
               ...(tool.plan ? { plan: tool.plan } : {}),
             });
@@ -519,13 +532,7 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
         }
 
         const declaredProgress = msg.toolId ? declaredProgressMap.get(msg.toolId) : undefined;
-        const toolResult = tr
-          ? {
-              content: formatToolResultContent(tr.content),
-              isError: Boolean(tr.isError),
-              toolUseResult: (tr as any).toolUseResult,
-            }
-          : null;
+        const toolResult = tr ? toChatToolResult(tr.content, tr.isError, (tr as any).toolUseResult) : null;
 
         const settlement = msg.toolId ? settlements.get(msg.toolId) : undefined;
         const settled = isTerminalSubagentState(settlement?.state);
@@ -775,11 +782,7 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
           ...(isAsyncLaunchAckResult({ content, toolUseResult: (msg as { toolUseResult?: unknown }).toolUseResult })
             ? { backgroundAgentAck: true }
             : {}),
-          toolResult: {
-            content,
-            isError: Boolean(msg.isError),
-            toolUseResult: (msg as any).toolUseResult,
-          },
+          toolResult: toChatToolResult(content, msg.isError, (msg as any).toolUseResult),
           ...(msg.plan ? { plan: msg.plan } : {}),
           ...(msg.subagent ? { subagent: msg.subagent } : {}),
           ...sharedMetadata,

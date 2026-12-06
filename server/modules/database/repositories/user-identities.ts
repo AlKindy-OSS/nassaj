@@ -11,6 +11,7 @@
  * issuer/subject.
  */
 import { getConnection } from '@/modules/database/connection.js';
+import { guardSchemaGroup } from '@/modules/database/schema-catchup-registry.js';
 
 export type UserIdentityRow = {
   id: number;
@@ -27,7 +28,7 @@ export type UserIdentityRow = {
   owner_sso_opt_in_at: number | null;
 };
 
-export const userIdentitiesDb = {
+const userIdentitiesDbUnguarded = {
   /** Find a linked identity by IdP (iss + sub). Returns undefined if not linked. */
   findByIssuerAndSubject(issuer: string, subject: string): UserIdentityRow | undefined {
     return getConnection()
@@ -151,4 +152,7 @@ export const userIdentitiesDb = {
       .prepare('DELETE FROM user_identities WHERE user_id = ?')
       .run(userId);
   },
-};
+}
+/** ADR-242 C-1: methods touching catch-up group objects refuse with 503 when the group failed. */
+export const userIdentitiesDb = guardSchemaGroup('user_identities', userIdentitiesDbUnguarded, ['markAttested', 'attestationSummary', 'listStaleLinkedNonOwners']);
+;

@@ -135,7 +135,7 @@ test('UPDATE_RUNTIME_BUNDLE client builder keeps its Vite root in the production
     assert.equal(manifest.devDependencies.vite, undefined);
     assert.equal(lock.packages[''].dependencies.vite, manifest.dependencies.vite);
     assert.equal(lock.packages[''].devDependencies.vite, undefined);
-    assert.equal(lock.packages['node_modules/vite'].version, '7.3.6');
+    assert.equal(lock.packages['node_modules/vite'].version, '7.3.8'); // B-1786 audit bump
 
     const closure = resolveRuntimeDependencyClosure(
         path.join(root, 'node_modules'), ['vite'], path.join(root, 'package-lock.json'),

@@ -4,6 +4,7 @@ import JSZip from 'jszip';
 import { createCheckpoint, throwIfAborted } from './cancellation';
 import type { SanitizedDocument } from './previewSrcdoc';
 import { sanitizeDocument } from './sanitizeDocumentHtml';
+import { mapSymbolBullets } from './symbolBullets';
 import { OfficePackage, childrenByName, descendantsByName } from './zipXml';
 
 /** Binary parts (images, fonts, …) beyond this total are left out of the preview. */
@@ -111,26 +112,6 @@ function applyRtlTables(documentXml: Document | undefined, body: Element): void 
     if (flags[index]) table.setAttribute('dir', 'rtl');
   });
 }
-
-// Word stores Symbol/Wingdings bullets as private-use code points (U+F0xx)
-// that only render with those legacy fonts, so they would show blank.
-const SYMBOL_BULLETS: Record<string, string> = {
-  '\uF0B7': '\u2022', // Symbol bullet
-  '\uF0A7': '\u25AA', // Wingdings small square
-  '\uF0D8': '\u27A2', // Wingdings arrowhead
-  '\uF076': '\u2756', // Wingdings diamond
-  '\uF0FC': '\u2714', // Wingdings check mark
-  '\uF06E': '\u25A0', // Wingdings black square
-  '\uF06C': '\u25CF', // Wingdings black circle
-  '\uF0E0': '\u2794', // Wingdings right arrow
-  '\uF0A8': '\u25FB', // Symbol/Wingdings white square
-  '\uF0D2': '\u00AE', // Symbol registered sign
-};
-const PRIVATE_USE_SYMBOL = /[\uF000-\uF0FF]/g;
-
-/** Replaces private-use Symbol/Wingdings bullets with visible Unicode (others: bullet). */
-export const mapSymbolBullets = (css: string): string =>
-  css.replace(PRIVATE_USE_SYMBOL, (char) => SYMBOL_BULLETS[char] ?? '\u2022');
 
 /** Renders a Word package into sanitized body HTML and CSS for the preview frame. */
 export async function renderDocx(pkg: OfficePackage, signal?: AbortSignal): Promise<SanitizedDocument> {

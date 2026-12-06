@@ -21,7 +21,7 @@
 
 import path from 'node:path';
 import fs from 'node:fs';
-import { open, realpath } from 'node:fs/promises';
+import { lstat, open, realpath } from 'node:fs/promises';
 
 import {
   SQLITE_HEADER,
@@ -30,6 +30,8 @@ import {
   containsServiceRoot,
   containsServiceSecretValue,
   hasAppDatabaseSchema,
+  isDotenvLikeFileName,
+  isSecretByContent,
   hasSqliteHeader,
   hasSqliteWalHeader,
   isForbiddenProjectRoot,
@@ -52,6 +54,33 @@ const SECRET_CONFIRMATION_REFUSAL = Object.freeze({
   code: 'SECRET_CONFIRMATION_REQUIRED',
   error: 'Secret file requires confirmation',
 });
+
+/**
+ * Refusal for a project secret file asked for by someone who is not a secret
+ * reader (B-1825: only a platform owner/admin may open one, confirmed or not).
+ */
+const SECRET_ADMIN_ONLY_REFUSAL = Object.freeze({
+  valid: false,
+  code: 'SECRET_ADMIN_ONLY',
+  error: 'Secret file is restricted to administrators',
+});
+
+/**
+ * Refusal for a file whose secrecy cannot be checked because it is larger than
+ * MAX_INSPECTED_FILE_BYTES and its name says it may hold secrets (fail closed).
+ */
+const SECRET_TOO_LARGE_REFUSAL = Object.freeze({
+  valid: false,
+  code: 'SECRET_TOO_LARGE',
+  error: 'File is too large to check for secrets',
+});
+
+/**
+ * Read-only, no-follow open flags: a leaf swapped for a symlink after the realpath check fails.
+ * B-1644 r1: O_NONBLOCK so opening a FIFO with no writer returns at once instead of
+ * pinning a libuv pool thread; it changes nothing for regular-file reads.
+ */
+const OPEN_READ_NOFOLLOW = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
 
 /**
  * B-1691: refusal for a path inside a git directory. Same code-free shape as an
@@ -205,6 +234,14 @@ export async function resolveReadPathInProject(projectRoot, requestedPath, optio
   return { valid: true, resolved, realResolved, secretFile: secretClass === 'project' };
 }
 
+/** Guard refusal code for a directory, FIFO, socket or device (B-1644 r1). */
+export const NOT_A_REGULAR_FILE_GUARD_CODE = 'NOT_A_REGULAR_FILE';
+const NOT_A_REGULAR_FILE_REFUSAL = Object.freeze({
+  valid: false,
+  code: NOT_A_REGULAR_FILE_GUARD_CODE,
+  error: 'Only regular files can be opened',
+});
+
 /** Files up to this size are read whole, inspected, and served from that buffer. */
 export const MAX_INSPECTED_FILE_BYTES = 4 * 1024 * 1024;
 
@@ -230,15 +267,18 @@ async function readPrefix(handle, length) {
  *   - any inspected file containing the value of a secret the running service
  *     holds (a copy of its .env under any name)  -> service secret;
  *   - other SQLite content -> project secret file;
- *   - a dotenv-named file too large to inspect -> service (fail closed).
+ *   - B-1825: any inspected file holding a live credential (isSecretByContent),
+ *     or any regular file with more than one hard link (it may alias a file
+ *     elsewhere on disk) -> project secret file;
+ *   - a dotenv-like file too large to inspect -> SECRET_TOO_LARGE (fail closed).
  * Files above MAX_INSPECTED_FILE_BYTES that are neither are not value-scanned.
  * Returns the inspected bytes so the caller serves exactly what was checked.
  */
-async function inspectOpenedFile(handle, size, guard) {
+async function inspectOpenedFile(handle, { size, nlink }, guard) {
   const inspectable = size <= MAX_INSPECTED_FILE_BYTES;
   let bytes = await readPrefix(handle, inspectable ? size : SQLITE_HEADER.length);
   if (hasSqliteWalHeader(bytes)) return { refusal: SECRET_PATH_REFUSAL };
-  let { secretFile } = guard;
+  let secretFile = guard.secretFile || nlink > 1;
   const isSqlite = hasSqliteHeader(bytes);
   if (isSqlite) {
     if (!inspectable) bytes = await readPrefix(handle, Math.min(size, MAX_SCHEMA_SCAN_BYTES));
@@ -251,27 +291,47 @@ async function inspectOpenedFile(handle, size, guard) {
   }
   // A dotenv-named file too large to inspect fails closed; a large non-application
   // SQLite database stays a confirmable project file (streamed, not buffered).
+  const dotenvLike = isDotenvLikeFileName(path.basename(guard.resolved))
+    || isDotenvLikeFileName(path.basename(guard.realResolved));
   if (!inspectable) {
-    return secretFile && !isSqlite ? { refusal: SECRET_PATH_REFUSAL } : { secretFile, content: null };
+    return (secretFile || dotenvLike) && !isSqlite ? { refusal: SECRET_TOO_LARGE_REFUSAL } : { secretFile, content: null };
   }
   if (containsServiceSecretValue(bytes)) return { refusal: SECRET_PATH_REFUSAL };
+  // B-1825: either name decides whether the `assignment` rule applies (source code is exempt).
+  if ([guard.resolved, guard.realResolved].some((name) => isSecretByContent(bytes, { fileName: name }))) {
+    secretFile = true;
+  }
   return { secretFile, content: bytes };
+}
+
+/**
+ * Refusal for a file the content check classed as a project secret (B-1825):
+ * a non-reader is refused outright, a reader must still confirm.
+ */
+function secretFileRefusal(secretFile, options) {
+  if (!secretFile) return null;
+  if (options.secretReader !== true) return SECRET_ADMIN_ONLY_REFUSAL;
+  return options.confirmSecret === true ? null : SECRET_CONFIRMATION_REFUSAL;
 }
 
 /**
  * `resolveReadPathInProject`, then OPEN the verified real path and inspect its
  * content on that descriptor (inspectOpenedFile). Service secrets are refused
- * (SECRET_PATH) whatever `options.confirmSecret` says; a project secret file
- * needs `options.confirmSecret` (SECRET_CONFIRMATION_REQUIRED otherwise).
+ * (SECRET_PATH) whatever `options.confirmSecret` says. A project secret file
+ * is refused with SECRET_ADMIN_ONLY unless `options.secretReader` is true
+ * (B-1825: the caller passes true only for a platform owner/admin; absent
+ * means false), and then still needs `options.confirmSecret`
+ * (SECRET_CONFIRMATION_REQUIRED otherwise).
  *
  * For files up to MAX_INSPECTED_FILE_BYTES the result carries `content`: the
  * exact bytes that were inspected, which the caller must serve instead of
  * re-reading. Larger files carry `content: null` and are streamed from
- * `handle`. The caller owns `handle` and must close it.
+ * `handle`. Anything but a regular file is refused (NOT_A_REGULAR_FILE).
+ * The caller owns `handle` and must close it.
  *
  * @param {string} projectRoot   Absolute project root directory.
  * @param {string} requestedPath Client-supplied path (absolute or project-relative).
- * @param {{ confirmSecret?: boolean, trustedOverlayRoot?: boolean }} [options]
+ * @param {{ confirmSecret?: boolean, secretReader?: boolean, trustedOverlayRoot?: boolean }} [options]
  * @returns {Promise<
  *   { valid: true, resolved: string, realResolved: string, secretFile: boolean,
  *     content: Buffer | null, handle: import('node:fs/promises').FileHandle } |
@@ -285,14 +345,12 @@ export async function openReadableProjectFile(projectRoot, requestedPath, option
     confirmSecret: true, trustedOverlayRoot: options.trustedOverlayRoot,
   });
   if (!guard.valid) return guard;
-  const handle = await open(guard.realResolved, 'r');
+  const handle = await open(guard.realResolved, OPEN_READ_NOFOLLOW);
   try {
     const stats = await handle.stat();
-    const verdict = stats.isFile()
-      ? await inspectOpenedFile(handle, stats.size, guard)
-      : { secretFile: guard.secretFile, content: null };
-    const refusal = verdict.refusal
-      ?? (verdict.secretFile && options.confirmSecret !== true ? SECRET_CONFIRMATION_REFUSAL : null);
+    // B-1644 r1: a directory, FIFO, socket or device is refused before any read.
+    const verdict = stats.isFile() ? await inspectOpenedFile(handle, stats, guard) : { refusal: NOT_A_REGULAR_FILE_REFUSAL };
+    const refusal = verdict.refusal ?? secretFileRefusal(verdict.secretFile, options);
     if (refusal) {
       await handle.close();
       return refusal;
@@ -301,6 +359,37 @@ export async function openReadableProjectFile(projectRoot, requestedPath, option
   } catch (error) {
     await handle.close();
     throw error;
+  }
+}
+
+/**
+ * B-1825: true when the existing entry at `absolutePath` is a PROJECT secret
+ * file a non-admin may not rename, move, overwrite or save: its name (or real
+ * path) classifies as a project secret, or it is a regular file that is secret
+ * by content (SQLite header, live credential, more than one hard link, or a
+ * dotenv-like name too large to inspect). Directories and missing paths are
+ * judged by name only. Never returns content.
+ *
+ * @param {string} absolutePath Guard-approved absolute path.
+ * @returns {Promise<boolean>}
+ */
+export async function isProjectSecretFileAt(absolutePath) {
+  if (classifySecretPath(absolutePath) !== null) return true;
+  const entry = await lstat(absolutePath).catch(() => null);
+  if (!entry || !entry.isFile()) return false;
+  let handle;
+  try {
+    handle = await open(absolutePath, OPEN_READ_NOFOLLOW);
+  } catch {
+    return true; // Unreadable here: fail closed.
+  }
+  try {
+    const stats = await handle.stat();
+    const verdict = await inspectOpenedFile(handle, stats,
+      { resolved: absolutePath, realResolved: absolutePath, secretFile: false });
+    return Boolean(verdict.refusal) || verdict.secretFile;
+  } finally {
+    await handle.close();
   }
 }
 

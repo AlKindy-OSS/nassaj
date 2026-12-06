@@ -2,6 +2,7 @@ import type { ReactNode, RefObject } from 'react';
 import { ChevronRight, Folder, FolderOpen, KeyRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '../../../lib/utils';
+import { useOptionalAuth } from '../../auth';
 import type { FileTreeNode as FileTreeNodeType, FileTreeViewMode } from '../types/types';
 import { Input } from '../../../shared/view/ui';
 import FileContextMenu from './FileContextMenu';
@@ -62,15 +63,18 @@ function TreeItemIcon({ item, isOpen, renderFileIcon }: TreeItemIconProps) {
 
 /**
  * The item name, plus a key mark on secrets files (B-1593: the server flags
- * `.env*` and SQLite files; opening one asks for confirmation).
+ * `.env*` and SQLite files; opening one asks for confirmation). B-1825: only an
+ * owner/admin may open one, so a member's badge says it is reserved for them.
  */
 function TreeItemName({ item, className }: { item: FileTreeNodeType; className: string }) {
   const { t } = useTranslation();
+  const role = useOptionalAuth()?.user?.role;
+  const badge = role === 'owner' || role === 'admin' ? t('secretFile.badge') : t('secretFile.badgeAdminOnly');
   return (
     <>
       <span className={className}>{item.name}</span>
       {item.secretFile === true && (
-        <span className="flex flex-shrink-0 items-center" role="img" aria-label={t('secretFile.badge')} title={t('secretFile.badge')}>
+        <span className="flex flex-shrink-0 items-center" role="img" aria-label={badge} title={badge}>
           <KeyRound className="h-3 w-3 text-amber-500" aria-hidden="true" />
         </span>
       )}

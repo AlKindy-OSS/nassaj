@@ -143,28 +143,35 @@ export class AccountWalletService {
     connectionRevocationRegistry.revokeDevice(principal.deviceSessionId);
   }
 
-  /** Atomically changes a password, fences slots, then closes stale transports. */
+  /**
+   * Atomically changes a password, fences slots, then closes stale transports.
+   * `revokeApiKeys` (T-2146) applies to a self-service change only; a forced
+   * change always deletes the keys. Returns how many API keys were deleted.
+   */
   rotatePassword(
     userId: number,
     passwordHash: string,
     changedAt: number,
     preserveSlotId: string | null,
     forceChange = false,
-  ): void {
-    const affected = databaseModule.deviceAccountSessionsDb.rotatePassword(
-      userId, passwordHash, changedAt, preserveSlotId, forceChange,
+    revokeApiKeys = true,
+  ): number {
+    const { affected, revokedApiKeys } = databaseModule.deviceAccountSessionsDb.rotatePassword(
+      userId, passwordHash, changedAt, preserveSlotId, forceChange, revokeApiKeys,
     );
     for (const session of affected) {
       connectionRevocationRegistry.revokeOlderGenerations(
         session.deviceSessionId, session.generation,
       );
     }
+    return revokedApiKeys;
   }
 
   /**
    * Rotates a forced credential, then issues a NEW device session (ADR-163
    * amendment 1, C1 / B-1529): the device the browser presented is revoked with
    * all of its slots and its live connections are closed. Nothing merges.
+   * Every API key is always deleted (T-2146: no keep option here).
    */
   completeForcedPasswordRotation(
     userId: number,
@@ -172,15 +179,17 @@ export class AccountWalletService {
     changedAt: number,
     existingDeviceSecret: string | null,
     ttlMs: number,
-  ): { secret: string; expiresAt: number; wallet: AccountWalletSnapshot } {
-    this.rotatePassword(userId, passwordHash, changedAt, null, false);
+  ): { secret: string; expiresAt: number; wallet: AccountWalletSnapshot; revokedApiKeys: number } {
+    const revokedApiKeys = this.rotatePassword(userId, passwordHash, changedAt, null, false, true);
     const issued = databaseModule.deviceAccountSessionsDb.rotateDevice(
       existingDeviceSecret, userId, ttlMs,
     );
     if (issued.revokedDeviceSessionId) {
       connectionRevocationRegistry.revokeDevice(issued.revokedDeviceSessionId);
     }
-    return { secret: issued.secret, expiresAt: issued.expiresAt, wallet: issued.wallet };
+    return {
+      secret: issued.secret, expiresAt: issued.expiresAt, wallet: issued.wallet, revokedApiKeys,
+    };
   }
 
   /** Closes every transport on devices changed by permanent user deletion. */

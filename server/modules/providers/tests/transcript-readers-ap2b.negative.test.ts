@@ -39,7 +39,7 @@ import { participantsService } from '@/modules/providers/services/participants.s
 import { providerModelsService } from '@/modules/providers/services/provider-models.service.js';
 import { createTranscriptScanner, steerTranscriptOpener } from '@/modules/session-steer/index.js';
 // eslint-disable-next-line boundaries/dependencies -- the supervisor's real target check (not in its barrel).
-import { verifyDeliveryTarget } from '@/modules/workflow-supervisor/supervisor.js';
+import { verifyDeliveryTarget } from '@/modules/workflow-supervisor/supervisor-cycle.js';
 // eslint-disable-next-line boundaries/no-unknown -- shared test fixture helper (same seam as sandbox-home)
 import { claudeHeaderLine, codexSessionMetaLine } from '@/shared/__tests__/provider-root-sandbox.js';
 // eslint-disable-next-line boundaries/no-unknown -- the commands route module (JS)

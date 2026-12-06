@@ -184,6 +184,28 @@ const ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({
   // T-2094 agy over ACP: agy's own home, brain path and ACP auth method ids.
   'scripts/agy-acp-live-check.mjs': `${AGY_HOME}: live check reads the agy OAuth token and brain transcript`,
   'server/agy-cli.acp.guards.test.ts': `${AGY_HOME}: member-home .gemini fixtures for the ACP guards`,
+  // T-1801 M7: agy hook payloads recorded on the wire (home paths, model names, request body).
+  'server/assets/claude-hooks/__tests__/fixtures/native-post/README.md': `${AGY_HOME}; ${AGY_MODELS}: documents the recorded agy payloads`,
+  'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/call_mcp_tool-error.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
+  'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/call_mcp_tool.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
+  'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/invoke_subagent-acp.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
+  'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/invoke_subagent.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
+  'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/manage_task-acp.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
+  'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/manage_task.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
+  'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/read_file.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
+  'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/read_resource-acp.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
+  'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/read_resource.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
+  'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/run_command-async-done.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
+  'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/run_command-exit3.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
+  'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/run_command.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
+  'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/run_workflow-acp.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
+  'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/run_workflow.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
+  'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/search_web-acp.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
+  'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/search_web.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
+  // T-1801 M5/M7: the agy redaction plugin lives under the member's ~/.gemini.
+  'server/services/model-redaction/native-redact-status.js': `${AGY_HOME}: reads the member's agy plugin hooks file`,
+  'server/services/model-redaction/native-redact-status.test.js': `${AGY_HOME}: lays out the member's agy plugin`,
+  'server/services/model-redaction/known-value-sources.test.ts': `${AGY_HOME}: an agy OAuth token fixture for known values`,
   'server/modules/providers/list/antigravity/agy-acp-runner.js':
     `${AGY_HOME}; agy ACP auth method ids (oauth-personal, gemini-api-key) and GEMINI_API_KEY`,
   'server/modules/providers/shared/acp/__tests__/fake-acp-agent.mjs':

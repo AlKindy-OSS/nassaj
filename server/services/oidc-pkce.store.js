@@ -17,11 +17,13 @@
  *
  * ADR-194 D2 (T-1962 S3): every non-test entry also binds the active config
  * `configVersion` at start, and 'test' is the owner's sign-in against the
- * unapplied draft (`ownerUserId`, `configHash`, `draftVersion`).
+ * unapplied draft (`ownerUserId`, `configHash`, `draftVersion`, and since T-2124
+ * the start instant `requestedAtMs`, the reference for its auth_time freshness).
  *
  * T-1939 6B: 'step_up' is an SSO-linked member re-proving themselves at the
  * IdP for a sensitive action. It binds `userId`, `requestedAtMs` and the
- * `audience` ('connector_owner'); the callback answers it with a one-time
+ * `audience` (one of OIDC_GRANT_AUDIENCES: 'connector_owner', or 'api_key_mint'
+ * since ADR-240 D6); the callback answers it with a one-time
  * step-up grant and never with a login.
  *
  * Single-process only (Map, no shared store) — adequate for the single PM2 fork
@@ -34,6 +36,8 @@
  */
 
 import crypto from 'node:crypto';
+
+import { isOidcGrantAudience } from './step-up-audiences.js';
 
 // Authorization-code flows complete in seconds, but the user may pause at the
 // IdP consent screen; 10 minutes is the conventional ceiling for a pending
@@ -49,7 +53,6 @@ function hashBrowserTransaction(transaction) {
 }
 
 const PURPOSES = new Set(['login', 'link', 'step_up', 'test', 'recheck']);
-const STEP_UP_AUDIENCES = new Set(['connector_owner']);
 const CONFIG_HASH = /^[0-9a-f]{64}$/;
 /** A Nassaj device-session id (token-session.ts: 22 base64url characters). */
 const REFRESH_SID = /^[A-Za-z0-9_-]{22}$/;
@@ -61,13 +64,17 @@ const DEVICE_SESSION_PURPOSES = new Set(['recheck']);
 
 const isVersion = (value) => Number.isSafeInteger(value) && value >= 0;
 
-function testBinding({ ownerUserId, configHash, draftVersion, ...rest }) {
+function testBinding({ ownerUserId, configHash, draftVersion, requestedAtMs, ...rest }) {
   const extra = Object.values(rest).some((value) => value !== undefined);
   if (extra || !Number.isInteger(ownerUserId) || ownerUserId <= 0 || typeof configHash !== 'string'
-    || !CONFIG_HASH.test(configHash) || !isVersion(draftVersion)) {
+    || !CONFIG_HASH.test(configHash) || !isVersion(draftVersion)
+    || (requestedAtMs !== undefined && !Number.isFinite(requestedAtMs))) {
     return null;
   }
-  return { purpose: 'test', ownerUserId, configHash, draftVersion };
+  return {
+    purpose: 'test', ownerUserId, configHash, draftVersion,
+    ...(requestedAtMs !== undefined ? { requestedAtMs } : {}),
+  };
 }
 
 function loginBinding({ userId, requestedAtMs, audience, refreshSid, configVersion }) {
@@ -97,7 +104,7 @@ function purposeBinding({ purpose = 'login', ...binding }) {
   if (purpose === 'link') {
     return audience === undefined ? { purpose, userId, requestedAtMs, configVersion } : null;
   }
-  return STEP_UP_AUDIENCES.has(audience) ? { purpose, userId, requestedAtMs, audience, configVersion } : null;
+  return isOidcGrantAudience(audience) ? { purpose, userId, requestedAtMs, audience, configVersion } : null;
 }
 
 function matchesTransaction(expectedHash, transaction) {
@@ -167,7 +174,7 @@ export function createOidcPkceStore({ ttlMs, maxEntries } = {}) {
      * @param {string} state base64url CSRF/state token from /login
      * @param {{ nonce: string, codeVerifier: string, browserTransaction: string,
      *   purpose?: 'login' | 'link' | 'step_up' | 'test', userId?: number, requestedAtMs?: number,
-     *   audience?: 'connector_owner', configVersion?: number, ownerUserId?: number,
+     *   audience?: 'connector_owner' | 'api_key_mint', configVersion?: number, ownerUserId?: number,
      *   configHash?: string, draftVersion?: number }} secrets
      * @returns {boolean} false when the bounded store is full or input is invalid
      */

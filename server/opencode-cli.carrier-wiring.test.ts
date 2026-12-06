@@ -116,7 +116,7 @@ describe('B-1367 carrier wiring', () => {
     // qa round 1 (local researcher on Zen): no catalog redirect and no Zen key reach the child.
     for (const key of CATALOG_AND_KEY_ENV) assert.equal(spawned.env[key], null, key);
     // ADR-226: the only inline config is nassaj's own (plugin first, lsp/formatter off), never the inherited one.
-    assert.deepEqual(Object.keys(JSON.parse(spawned.env.OPENCODE_CONFIG_CONTENT ?? '{}')).sort(), ['formatter', 'lsp', 'plugin']);
+    assert.deepEqual(Object.keys(JSON.parse(spawned.env.OPENCODE_CONFIG_CONTENT ?? '{}')).sort(), ['agent', 'formatter', 'lsp', 'plugin']);
     assert.match(JSON.parse(spawned.env.OPENCODE_CONFIG_CONTENT ?? '{}').plugin[0],
       /^file:\/\/.*\/nassaj-parity-[0-9a-f]{32}\/nassaj-claude-parity\.js$/);
   });

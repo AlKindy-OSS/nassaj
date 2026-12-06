@@ -19,6 +19,7 @@ import {
   safeStatusPath,
   storeUpdateAttempt,
   updateJobPercent,
+  updateJobRefusalCode,
 } from './updateJobClient';
 import { closeTerminalsErrorKey } from './useCloseTerminals';
 
@@ -126,15 +127,16 @@ describe('updateJobPercent', () => {
   });
 
   it('returns exact percents for each git-checkout-v2 phase (no 18→55 jump)', () => {
-    // 9 phases → indices 0–8 → percents 0, 13, 25, 38, 50, 63, 75, 88, 100
-    const expected = [0, 13, 25, 38, 50, 63, 75, 88, 100];
+    // B-1448: completed stages / all stages, the basis of "Step N of 9" (N-1 done);
+    // `activated` completes all nine.
+    const expected = [0, 11, 22, 33, 44, 56, 67, 78, 100];
     const actual = GIT_CHECKOUT_V2_PHASES.map(s => updateJobPercent(s, 'git-checkout-v2'));
     expect(actual).toEqual(expected);
   });
 
   it('returns exact percents for each release-layout-v2 phase (no 18→55 jump)', () => {
-    // 11 phases → indices 0–10 → percents 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100
-    const expected = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+    // 11 phases: completed stages / 11; `activated` completes all eleven.
+    const expected = [0, 9, 18, 27, 36, 45, 55, 64, 73, 82, 100];
     const actual = RELEASE_LAYOUT_V2_PHASES.map(s => updateJobPercent(s, 'release-layout-v2'));
     expect(actual).toEqual(expected);
   });
@@ -175,9 +177,9 @@ describe('updateJobPercent', () => {
 
   it('infers git-checkout-v2 when strategy is absent and state is in that list', () => {
     // staging is exclusive to git-checkout-v2
-    expect(updateJobPercent('staging')).toBe(38);
-    expect(updateJobPercent('candidate_sealed')).toBe(50);
-    expect(updateJobPercent('restart_queued')).toBe(63);
+    expect(updateJobPercent('staging')).toBe(33);
+    expect(updateJobPercent('candidate_sealed')).toBe(44);
+    expect(updateJobPercent('restart_queued')).toBe(56);
   });
 
   it('returns null for release-layout-v2-exclusive states when no strategy given', () => {
@@ -404,6 +406,22 @@ describe('parseBlockedStorage', () => {
   });
 });
 
+describe('updateJobRefusalCode (B-1843)', () => {
+  it('names the linked-worktree refusal apart from every other writer refusal', () => {
+    expect(updateJobRefusalCode({ code: 'update_writers_disabled', reason: 'not_main_worktree' }))
+      .toBe('update_writers_disabled_not_main_worktree');
+    for (const reason of ['gate_unavailable', 'git_dir_unavailable', undefined, 42, 'other']) {
+      expect(updateJobRefusalCode({ code: 'update_writers_disabled', reason })).toBe('update_writers_disabled');
+    }
+  });
+
+  it('keeps blockedReasonCode first, then code, then failed', () => {
+    expect(updateJobRefusalCode({ blockedReasonCode: 'wrong_branch', code: 'x' })).toBe('wrong_branch');
+    expect(updateJobRefusalCode({ code: 'dirty_worktree' })).toBe('dirty_worktree');
+    expect(updateJobRefusalCode({})).toBe('failed');
+  });
+});
+
 describe('blockedReasonI18nArgs', () => {
   it('returns the plain key for a non-storage reason', () => {
     expect(blockedReasonI18nArgs('release_layout_required', null))
@@ -522,7 +540,8 @@ describe('close terminals and update (B-1448 slice 2)', () => {
 
   it('POSTs the expected snapshot to the job route and reads a close', async () => {
     const fetcher = vi.fn().mockResolvedValue(reply(200, { jobId: 'j/1', status: 'closed', closed: 2, remaining: 0, activation: 'triggered' }));
-    await expect(closeTerminals(fetcher, 'j/1', SNAP)).resolves.toEqual({ kind: 'closed', closed: 2, remaining: 0 });
+    await expect(closeTerminals(fetcher, 'j/1', SNAP))
+      .resolves.toEqual({ kind: 'closed', closed: 2, remaining: 0, activation: 'triggered' });
     expect(fetcher).toHaveBeenCalledWith('/api/system/update/jobs/j%2F1/close-terminals', {
       method: 'POST', body: JSON.stringify({ expectedSnapshot: SNAP }),
     });
@@ -532,6 +551,14 @@ describe('close terminals and update (B-1448 slice 2)', () => {
     const fresh = { count: 2, attached: 1, detached: 1, usernames: ['a', 'b'], detachedClosesAt: 5, snapshot: 'f'.repeat(32) };
     const fetcher = vi.fn().mockResolvedValue(reply(409, { code: 'terminals_changed', openTerminals: fresh }));
     await expect(closeTerminals(fetcher, 'j', SNAP)).resolves.toEqual({ kind: 'changed', openTerminals: fresh });
+  });
+
+  it('B-1843: reads activation not_running; anything else unreadable counts as not running', async () => {
+    for (const [activation, expected] of [['not_running', 'not_running'], ['triggered', 'triggered'],
+      [undefined, 'not_running'], ['bogus', 'not_running']] as const) {
+      const fetcher = vi.fn().mockResolvedValue(reply(200, { status: 'closed', closed: 1, remaining: 0, activation }));
+      await expect(closeTerminals(fetcher, 'j', SNAP)).resolves.toMatchObject({ kind: 'closed', activation: expected });
+    }
   });
 
   it('every other refusal keeps its code and status; a thrown fetch is a network error', async () => {

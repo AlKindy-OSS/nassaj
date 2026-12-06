@@ -1,0 +1,24 @@
+{
+  "artifactDirectoryPath": "/var/tmp/t1801-m7/spike/agy/home/.gemini/antigravity-cli/brain/b83f2da8-94f7-488d-8026-4e070ad222fb",
+  "conversationId": "b83f2da8-94f7-488d-8026-4e070ad222fb",
+  "cwd": "/var/tmp/t1801-m7/spike/agy/work",
+  "error": "",
+  "hookEventName": "PostToolUse",
+  "lastUserInput": "go",
+  "modelName": "gemini-3.1-pro-low",
+  "result": "[{\"uri\":\"spike://cfg\",\"text\":{\"text\":\"GITHUB_TOKEN=${FAKE_SECRET}\",\"mimeType\":\"text/plain\"}}]",
+  "rootConversationId": "b83f2da8-94f7-488d-8026-4e070ad222fb",
+  "stepIdx": 2,
+  "toolCall": {
+    "args": {
+      "ServerName": "spike",
+      "Uri": "spike://cfg"
+    },
+    "id": "d5731c59-f4b3-4942-a33e-e401702ef387",
+    "name": "read_resource"
+  },
+  "transcriptPath": "/var/tmp/t1801-m7/spike/agy/home/.gemini/antigravity-cli/brain/b83f2da8-94f7-488d-8026-4e070ad222fb/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/var/tmp/t1801-m7/spike/agy/work"
+  ]
+}

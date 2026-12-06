@@ -206,6 +206,17 @@
       "reviewed": "2026-09-28 devops agent (ADR-174 P1 stage 3); legal confirmation pending"
     },
     {
+      "package": "fastdom@1.0.12",
+      "suppliedText": "MIT",
+      "excerpt": {
+        "file": "README.md",
+        "fromLine": 213,
+        "toLine": 221
+      },
+      "evidence": "package.json and registry metadata declare \"MIT\"; no LICENSE file in the tarball or upstream repo; README.md lines 213-221 carry the full MIT text with Copyright (c) 2016 Wilson Page",
+      "reviewed": "2026-12-05 legal-compliance-advisor agent (registry 1.0.12 + tarball verified, mermaid 11.17.2 transitive); legal confirmation pending"
+    },
+    {
       "package": "format@0.2.2",
       "license": "MIT",
       "suppliedText": "MIT",
@@ -306,6 +317,17 @@
       "suppliedText": "MIT",
       "evidence": "package.json declares \"MIT\"; the npm tarball ships no LICENSE file; canonical SPDX MIT text supplied",
       "reviewed": "2026-09-28 devops agent (ADR-174 P1 stage 3); legal confirmation pending"
+    },
+    {
+      "package": "strictdom@1.0.1",
+      "suppliedText": "MIT",
+      "excerpt": {
+        "file": "README.md",
+        "fromLine": 101,
+        "toLine": 109
+      },
+      "evidence": "package.json and registry metadata declare \"MIT\"; no LICENSE file in the tarball or upstream repo; README.md lines 101-109 carry the full MIT text with Copyright (c) 2013 Wilson Page",
+      "reviewed": "2026-12-05 legal-compliance-advisor agent (registry 1.0.1 + tarball verified, mermaid 11.17.2 transitive); legal confirmation pending"
     },
     {
       "package": "streamsearch@1.1.0",

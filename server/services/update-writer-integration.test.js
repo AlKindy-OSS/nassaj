@@ -16,7 +16,7 @@ test('source-update writer coverage matrix keeps every required surface leased',
     const standalone = read('server/services/standalone-terminals/standalone-terminal-registry.ts');
     const clientWatcher = read('scripts/client-build-watch.mjs');
     const serverWatcher = read('scripts/server-build-watch.mjs');
-    const workflowSupervisor = read('server/modules/workflow-supervisor/supervisor.ts');
+    const workflowSupervisor = read('server/modules/workflow-supervisor/supervisor-cycle.ts');
 
     const matrix = [
         ['file-save', index], ['file-create', index], ['file-rename', index],

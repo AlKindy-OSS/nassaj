@@ -15,7 +15,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { classifySecretPath, isSecretPath } from '@/shared/secret-path-guard.js';
+import {
+  classifySecretPath, containsLiveCredential, containsPrivateKeyBlock, isDotenvLikeFileName, isSecretPath,
+} from '@/shared/secret-path-guard.js';
 
 export const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 /** Bytes sniffed at projection time to classify a file as text-like (N2). */
@@ -82,6 +84,11 @@ export function readContainedFile(realRoot: string, candidate: string,
     if (!inspected.ok || !('size' in inspected)) return inspected as ContainedRead;
     const limit = Math.min(inspected.size, options.readBytes ?? inspected.size);
     const bytes = readPrefix(fd, limit);
+    // B-1825: a private key (any name) or a dotenv-like file holding a live
+    // credential is never shared. Other text files keep the share redactor,
+    // which masks the credentials it finds instead of withholding the file.
+    const dotenvCredential = isDotenvLikeFileName(path.basename(candidate)) && containsLiveCredential(bytes);
+    if (dotenvCredential || containsPrivateKeyBlock(bytes)) return { ok: false, reason: 'secret' };
     return { ok: true, bytes, size: inspected.size, complete: bytes.length === inspected.size };
   } catch {
     return gone();

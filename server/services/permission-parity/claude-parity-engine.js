@@ -31,13 +31,20 @@
  * first (a block or deny wins with the hook's own reason; its ask asks; its allow is NOT
  * taken as a bypass of rules or mode — stricter, unverified on Claude), then, for a call
  * that would ask, PermissionRequest hooks before any member card.
+ * Before all of these (Nassaj-stricter, T-1801 M6, ADR-236 §6): the model-redaction write guard
+ * denies a redaction marker in written content and any change to the deployed redaction copies,
+ * in every mode; on Claude the same rule is the tagged PreToolUse hook, skipped here (R5).
  * Claude's env comes from claudeSpawnEnvFor (grants honoured, ADR-226 H3); no env → the
  * engine refuses (PERMISSION_EFFECTIVE_POLICY_REQUIRED).
  */
+import os from 'node:os';
 import path from 'node:path';
 
 import { claudeSpawnEnvFor } from '../isolation/claude-spawn-env.js';
 import { readClaudeSpawnSettings } from '../isolation/claude-spawn-settings.js';
+// The write guard's single source, shared with the Claude hook bundle (ADR-236 §3c).
+// eslint-disable-next-line boundaries/no-unknown
+import { judgeModelWrite, writeGuardMessage } from '../model-redaction/model-write-guard.js';
 
 import { splitBashCommand } from './bash-command-split.js';
 import { collectClaudeHooks, createClaudeHookRunner } from './claude-hook-runner.js';
@@ -108,6 +115,7 @@ function engineCall(claudeCall, ctx, shellPath) {
   const cls = claudeCall.cls ?? CLAUDE_CLASS[claudeCall.tool_name] ?? 'tool';
   const call = { claude: claudeCall.tool_name, cls, input, paths: callPaths(cls, input), ambiguous: claudeCall.ambiguous === true };
   if (cls === 'bash') {
+    call.bashCwd = claudeCall.bashCwd ?? null;
     call.split = splitBashCommand(input.command);
     const cwd = claudeCall.bashCwd ?? ctx.cwd;
     // A relative path after a `cd` is taken from every dir of the chain (stricter than tracking order).
@@ -230,8 +238,13 @@ export function createClaudeParityEngine(input) {
     return [decision, reason];
   }
 
+  // The harness HOME first: `~` in a harness command is the harness's own HOME (qa T1).
+  const guardHomes = [...new Set([home, policy.claudeHome, os.homedir()].filter(Boolean))];
+
   /** PreToolUse hooks and policy for one Claude call: [decision, reason, claude, extra]. */
   async function decideOne(claudeCall, call, hookCall, ctx) {
+    const guard = judgeModelWrite({ ...claudeCall, cwd: call.bashCwd ?? ctx.cwd }, { homes: guardHomes });
+    if (guard) return ['deny', writeGuardMessage(guard), claudeCall, {}];
     const pre = await hooks.preToolUse(hookCall);
     const extra = { additionalContext: pre.additionalContext, notices: pre.notices };
     if (pre.decision === 'deny') return ['deny', pre.reason, claudeCall, extra];

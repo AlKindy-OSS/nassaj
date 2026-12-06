@@ -115,6 +115,8 @@ mock.module('@/modules/database/repositories/audit-log.js', {
         auditCalls.push({ action, options });
       },
     },
+    // T-2123: database/index.js re-exports it; these routes never call it.
+    recordStrictAuditOnConnection: () => {},
   },
 });
 

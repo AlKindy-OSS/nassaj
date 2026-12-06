@@ -51,6 +51,7 @@ const DENY_EXACT = new Set([
     'scripts/public-release-provenance.test.mjs',
     'scripts/lib/release-orchestrator-journal.mjs',
     'scripts/lib/release-orchestrator-phases.mjs',
+    'scripts/lib/public-export-identity.mjs',
     'scripts/release-orchestrator-journal.test.mjs',
     'scripts/release-orchestrator-phases.test.mjs',
     'scripts/release-orchestrator-sandbox.test.mjs',

@@ -1,0 +1,23 @@
+{
+  "artifactDirectoryPath": "/var/tmp/t1801-m7/spike/agy/home/.gemini/antigravity-cli/brain/54186b93-4227-4203-abfb-63a9f3fe36e5",
+  "conversationId": "54186b93-4227-4203-abfb-63a9f3fe36e5",
+  "cwd": "/var/tmp/t1801-m7/spike/agy/work",
+  "error": "",
+  "hookEventName": "PostToolUse",
+  "lastUserInput": "go",
+  "modelName": "gemini-3.1-pro-low",
+  "result": "The search for \"x\" returned the following summary:\nsearch says GITHUB_TOKEN=${FAKE_SECRET}\n\nNote: Source URLs are HTTP redirects; check where they resolve if you need the direct link.",
+  "rootConversationId": "54186b93-4227-4203-abfb-63a9f3fe36e5",
+  "stepIdx": 2,
+  "toolCall": {
+    "args": {
+      "query": "x"
+    },
+    "id": "f4895364-3426-4734-9d9e-8196a6126ab0",
+    "name": "search_web"
+  },
+  "transcriptPath": "/var/tmp/t1801-m7/spike/agy/home/.gemini/antigravity-cli/brain/54186b93-4227-4203-abfb-63a9f3fe36e5/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/var/tmp/t1801-m7/spike/agy/work"
+  ]
+}

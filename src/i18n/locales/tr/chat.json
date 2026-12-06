@@ -170,6 +170,7 @@
   },
   "tools": {
     "settings": "Araç Ayarları",
+    "exitCodeBadge": "Çıkış kodu {{code}}",
     "error": "Araç Hatası",
     "result": "Araç Sonucu",
     "viewParams": "Girdi parametrelerini göster",
@@ -727,6 +728,7 @@
     "loadError": "Bu görsel düzenleme için yüklenemedi.",
     "exportError": "Çizim kaydedilemedi. Tekrar deneyin.",
     "tooLarge": "Düzenlenmiş görsel {{maxMb}} MB'tan büyük olduğu için eklenemiyor. Bunun yerine indirin.",
+    "attachLimit": "Bu mesajda zaten en fazla olan {{max}} görsel var. Birini kaldırın veya görseli indirin.",
     "penColor": "Kalem rengi",
     "penWidth": "Kalem kalınlığı",
     "undo": "Geri al",

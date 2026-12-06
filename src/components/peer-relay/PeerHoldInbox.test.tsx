@@ -13,7 +13,7 @@ const hold = (over: Partial<PeerHoldView> = {}): PeerHoldView => ({
   id: 'h-1', state: 'held', holdVersion: 1, cause: null, fromUserId: 2, fromMemberName: 'Basma',
   fromSessionId: 'b1', fromName: 'Billing fix', toUserId: 1, toSessionId: 'a1', toName: 'Main repo',
   body: 'hello', bodyVisible: 'hello', bodySha256: 'sha', summary: null, targetMode: 'default',
-  rejectReason: null, messageId: null, expiresAt: Date.now() + 3_600_000, createdAt: 1_000, updatedAt: 1_000, ...over,
+  rejectReason: null, messageId: null, expiresAt: Date.now() + 3_600_000, bodyPurged: false, createdAt: 1_000, updatedAt: 1_000, ...over,
 });
 const list = (holds: PeerHoldView[]) => ({ ok: true, status: 200, json: async () => ({ holds, count: holds.length, nextCursor: null }) });
 

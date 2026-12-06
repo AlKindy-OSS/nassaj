@@ -1,0 +1,23 @@
+{
+  "artifactDirectoryPath": "/var/tmp/t1801-m7/spike/agy/home/.gemini/antigravity-cli/brain/23de3ce3-e6ee-4f35-9016-c223b7dd5c79",
+  "conversationId": "23de3ce3-e6ee-4f35-9016-c223b7dd5c79",
+  "cwd": "/var/tmp/t1801-m7/spike/agy/work",
+  "error": "",
+  "hookEventName": "PostToolUse",
+  "lastUserInput": "go",
+  "modelName": "gemini-3.1-pro-low",
+  "result": "No background tasks are currently running.",
+  "rootConversationId": "23de3ce3-e6ee-4f35-9016-c223b7dd5c79",
+  "stepIdx": 4,
+  "toolCall": {
+    "args": {
+      "Action": "list"
+    },
+    "id": "8ff0d364-d034-4eb7-822c-b5b8d725b7ed",
+    "name": "manage_task"
+  },
+  "transcriptPath": "/var/tmp/t1801-m7/spike/agy/home/.gemini/antigravity-cli/brain/23de3ce3-e6ee-4f35-9016-c223b7dd5c79/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/var/tmp/t1801-m7/spike/agy/work"
+  ]
+}

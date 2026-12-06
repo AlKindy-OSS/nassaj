@@ -2,7 +2,8 @@
  * session-steer.contract — WIRE CONTRACT for mid-turn steering (T-1903 / ADR-190).
  *
  * A session member may inject a short message into a running turn. Another
- * member needs the admin policy AND the starter's consent, and his note taints
+ * member needs the admin policy AND the starter's consent (on by default,
+ * ADR-235) AND the starter connected, and his note taints
  * the turn (gated tools need the starter's approval). The starter himself may
  * steer his own turn under the admin policy alone; that never taints and never
  * asks for any approval. Both sides compile against these declarations.
@@ -10,8 +11,8 @@
  * REST (all behind authenticateToken):
  *   GET  /api/session-steer/policy   → SteerPolicy                (any authenticated user)
  *   PUT  /api/session-steer/policy   ← SteerPolicy → SteerPolicy   (owner/admin; audited)
- *   GET  /api/session-steer/consent  → SteerConsent               (self)
- *   PUT  /api/session-steer/consent  ← SteerConsent → SteerConsent (self; audited)
+ *   GET  /api/session-steer/consent  → SteerConsentState               (self)
+ *   PUT  /api/session-steer/consent  ← SteerConsentUpdate → SteerConsentState (self; audited)
  *
  * WebSocket (chat socket):
  *   client → server  `session-steer`        SessionSteerRequest
@@ -70,15 +71,35 @@ export function readSteerImageRefs(value: unknown): SteerImageRef[] {
   return refs;
 }
 
-export type SteerPolicyMode = 'off' | 'per_user';
+/**
+ * ADR-237 D1: the system switch. A value stored by ADR-235 as `per_user` reads
+ * `on`, and PUT still accepts it (stored as `on`).
+ */
+export type SteerPolicyMode = 'off' | 'on';
 
 export interface SteerPolicy {
   mode: SteerPolicyMode;
 }
 
 export interface SteerConsent {
-  /** Starter consent: may other members steer MY running turns. Default false. Self-steer ignores it. */
+  /**
+   * Starter consent: may other members steer MY running turns. ON by default
+   * (ADR-235, owner 2026-12-01); each member may opt out. Self-steer ignores it.
+   */
   allowSteerOnMyRuns: boolean;
+}
+
+/** Where the consent value came from: never chosen (`default`) or saved by the member. */
+export type SteerConsentSource = 'default' | 'explicit';
+
+/** PUT /api/session-steer/consent body. */
+export interface SteerConsentUpdate {
+  allowSteerOnMyRuns: boolean;
+}
+
+/** GET/PUT /api/session-steer/consent response: the consent and where it came from. */
+export interface SteerConsentState extends SteerConsent {
+  source: SteerConsentSource;
 }
 
 export interface SessionSteerRequest {
@@ -107,6 +128,8 @@ export type SteerRejectCode =
   | 'steer_unavailable'
   | 'steer_disabled'
   | 'steer_not_consented'
+  | 'steer_starter_offline'
+  | 'hook_unproven'
   | 'steer_rate_limited'
   | 'steer_turn_limit'
   | 'steer_queue_full'
@@ -150,7 +173,11 @@ export interface SessionSteerResult {
  *    Prefer this frame.
  * Admission (`session-steer`) re-checks everything and is the authority.
  * `starter_unknown` (409): the run's starter could not be established, so no
- * one may steer it (fail-closed).
+ * one may steer it (fail-closed). `steer_starter_offline` (409): the socket the
+ * run's approval prompts go to is not open, so another member's steer is refused
+ * (the starter could not approve any gated tool it leads to). `hook_unproven`
+ * (409, ADR-237 D5): the run's steer hook has not yet proven itself live (the
+ * CLI's first UserPromptSubmit), so another member's steer is refused for now.
  *
  * `starterUserId` is the run's launcher (null only when unknown); a viewer whose
  * id differs from it is NOT the starter and must not be offered Stop/Esc-abort
@@ -188,10 +215,10 @@ export interface SteerEvent {
 }
 
 /**
- * Taint gate (default-deny): once a turn is steered, only these tools run
- * without the STARTER's approval; Agent/Task/Workflow are refused outright and
- * every other tool asks the starter. The approval prompt is bound to the
- * starter's socket at run start — after a reconnect it cannot be answered and
- * ends in a (safe) deny.
+ * Steered-turn gate (ADR-237 D3, default-deny): once a turn is steered, only
+ * these tools run without the STARTER's say; Agent/Task/Workflow are refused
+ * outright and every other tool is put to the starter alone (the next turn
+ * too). The approval prompt is bound to the starter's socket at run start —
+ * after a reconnect it cannot be answered and ends in a (safe) deny.
  */
 export const STEER_TAINT_FREE_TOOLS: readonly string[] = Object.freeze(['Read', 'Grep', 'Glob', 'TodoWrite']);

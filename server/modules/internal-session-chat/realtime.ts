@@ -78,6 +78,22 @@ export const internalChatRealtime = {
     }
     return dropped;
   },
+  /** ADR-233 visibility switch: drop every subscription `shouldDrop` refuses; returns the dropped pairs. */
+  revokeWhere(shouldDrop: (userId: number, sessionId: string) => boolean): Array<{ userId: number; sessionId: string }> {
+    const dropped: Array<{ userId: number; sessionId: string }> = [];
+    for (const item of [...subscriptions]) {
+      let revoke = true;
+      try {
+        revoke = shouldDrop(item.userId, item.sessionId);
+      } catch {
+        revoke = true; // fail closed
+      }
+      if (!revoke) continue;
+      drop(item);
+      dropped.push({ userId: item.userId, sessionId: item.sessionId });
+    }
+    return dropped;
+  },
   publishMentionState(sessionId: string, userId: number, unreadMentionCount: number, roomVersion: number): void {
     deliver(item => item.sessionId === sessionId && item.userId === userId,
       'internal-chat.mention-state.changed', { sessionId, unreadMentionCount, roomVersion });

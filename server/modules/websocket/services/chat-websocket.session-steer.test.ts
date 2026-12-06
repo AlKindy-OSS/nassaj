@@ -39,7 +39,9 @@ mock.module('@/modules/database/index.js', {
     userDb: { getUserById: (id: number) => ({ id, username: `user${id}` }), getFirstUser: () => null },
     sessionOutcomesDb: { getOutcomeForBroadcast: () => null },
     appConfigDb: { get: () => policyValue, set: () => {} },
-    uiPreferencesDb: { getSteerConsent: (id: number) => id === STARTER && starterConsents },
+    uiPreferencesDb: {
+      readSteerConsent: (id: number) => ({ value: id === STARTER && starterConsents, source: 'explicit' }),
+    },
     auditLogDb: { recordStrict: (_a: string, o: Record<string, unknown>) => { audits.push(o); }, record: () => {} },
     messageCoordinationDb: {
       insertSteer: (row: Record<string, unknown>) => { inserts.push(row); return true; },
@@ -191,7 +193,7 @@ beforeEach(() => {
   policyValue = null; starterConsents = true; armedRun = true;
   run = steer.createSteerRun({
     sessionId: () => SID, turnId: TURN, starterUserId: STARTER, permissionMode: () => 'bypassPermissions',
-    injectionArmed: () => true, taintHookArmed: () => true, broadcast: (e) => { events.push(e as never); }, persistStatus: () => {},
+    injectionArmed: () => true, taintHookArmed: () => true, hookProven: () => true, starterOnline: () => true, broadcast: (e) => { events.push(e as never); }, persistStatus: () => {},
     confirmDelivery: async () => true,
   });
   steer.registerMidTurnInjection('claude', {

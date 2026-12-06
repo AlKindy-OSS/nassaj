@@ -2,6 +2,8 @@ import { useTranslation } from 'react-i18next';
 
 import { useCredentialsSettings } from '../../../hooks/useCredentialsSettings';
 import { useExternalApiAccess } from '../../../hooks/useExternalApiAccess';
+import { connectorStepUpErrorKey, retryAfterText } from '../connectorStepUpClient';
+import StepUpDialog from '../StepUpDialog';
 
 import ApiKeySsoWindowSection from './sections/ApiKeySsoWindowSection';
 import ApiKeysSection from './sections/ApiKeysSection';
@@ -26,9 +28,20 @@ export default function CredentialsSettingsTab() {
     copyToClipboard,
     dismissNewlyCreatedKey,
     cancelNewApiKeyForm,
+    stepUp,
   } = useCredentialsSettings({
     confirmDeleteApiKeyText: t('apiKeys.confirmDelete'),
   });
+
+  // رفضٌ خارج حوار التأكيد (حدّ المعدّل، كلمة مرور يجب تغييرها، تعذّر الخادم…):
+  // رسالة التأكيد المشتركة إن كان للرمز رسالة، وإلا رسالة الحفظ العامة.
+  const stepUpText = (key: string, options?: Record<string, unknown>) => t(`connectorsSettings.stepUp.${key}`, options);
+  const actionError = stepUp.actionError;
+  const actionErrorKey = actionError ? connectorStepUpErrorKey(actionError.code) : '';
+  const actionErrorText = actionError ? [
+    actionErrorKey === 'errors.generic' ? t('apiKeys.errors.failed') : stepUpText(actionErrorKey),
+    actionError.retryAfterSeconds ? retryAfterText(stepUpText, actionError.retryAfterSeconds) : '',
+  ].filter(Boolean).join(' ') : null;
 
   // حالة الانتظار بنفس صيغة الفراغ في هذا النطاق كلّه: نصٌّ رمادي متمركز
   // بحشوٍ رأسي — كما يفعل الأصل تحت قوائمه الفارغة.
@@ -74,8 +87,24 @@ export default function CredentialsSettingsTab() {
             onCancelCreateApiKey={cancelNewApiKeyForm}
             onToggleApiKey={toggleApiKey}
             onDeleteApiKey={deleteApiKey}
+            errorText={actionErrorText}
           />
         </>
+      )}
+
+      {/* ADR-240 D6: إنشاء مفتاح أو إعادة تفعيله يحتاج تأكيد الهوية — كلمة المرور
+          أو مفتاح المرور، أو مزوّد الهوية لأعضاء الدخول الموحّد. */}
+      {stepUp.prompt && stepUp.adapter && (
+        <StepUpDialog
+          open
+          adapter={stepUp.adapter}
+          title={stepUpText('title')}
+          description={t('apiKeys.stepUp.description')}
+          methods={stepUp.prompt.methods}
+          initialErrorCode={stepUp.prompt.initialErrorCode}
+          onClose={stepUp.closePrompt}
+          onVerified={stepUp.closePrompt}
+        />
       )}
 
       {/* ‏T-1946: مدة صلاحية مفاتيح أعضاء الدخول الموحّد — للمالك وحده، فالخادم يردّ 403

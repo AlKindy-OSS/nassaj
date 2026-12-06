@@ -40,9 +40,13 @@
   disabled: true
 - id: ptc-runtime
   disabled: true
+# T-1801 M3 (ADR-236): inlineOutputBytes 0 — a job's completion notice never carries its output
+# (it would be injected into the session past tools/post-execute, unredacted); the model reads
+# it through job_output, which the policy plugin redacts.
 - id: tool-jobs
   config:
     completionDelivery: quiet
+    inlineOutputBytes: 0
 - id: sandbox-policy
   config:
     mode: danger-full-access

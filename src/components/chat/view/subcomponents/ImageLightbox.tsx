@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef } from 'react';
-import type { CSSProperties, RefObject } from 'react';
+import type { CSSProperties, MouseEvent, RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
 import { Crop, Download, ExternalLink, Maximize2, Pencil, X, ZoomIn, ZoomOut } from 'lucide-react';
@@ -30,7 +30,8 @@ interface ImageLightboxProps {
 const OVERLAY_TOUCH: CSSProperties = { touchAction: 'pan-x pan-y' };
 const FOCUSABLE = 'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 const CONTROL_CLASS = 'rounded-full p-2 text-white transition-colors hover:bg-white/15 '
-  + 'focus:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:cursor-not-allowed disabled:opacity-40';
+  + 'focus:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:cursor-not-allowed disabled:opacity-40 '
+  + 'aria-disabled:cursor-not-allowed aria-disabled:opacity-40';
 
 /** Move focus to the next / previous enabled control inside `container`, wrapping. */
 function cycleFocus(container: HTMLElement, backwards: boolean) {
@@ -61,6 +62,13 @@ interface KeyboardActions {
 function handleEditorKey(event: KeyboardEvent, actions: KeyboardActions): boolean {
   const kind = actions.editKind();
   if (kind === 'idle' || kind === 'error') return false;
+  if (kind === 'loading') {
+    // The lightbox stays usable while the picture loads; Escape abandons the load.
+    if (event.key !== 'Escape') return false;
+    event.preventDefault();
+    actions.closeEditor();
+    return true;
+  }
   if (kind === 'crop') return true;
   if (event.key === 'Escape') {
     event.preventDefault();
@@ -113,17 +121,24 @@ interface ToolbarProps {
   editBusy: boolean;
 }
 
+/**
+ * Busy buttons use aria-disabled, not disabled: the pressed button keeps focus
+ * while the picture loads instead of dropping it to <body>.
+ */
 const EditButtons = ({ onEdit, editBusy }: Pick<ToolbarProps, 'onEdit' | 'editBusy'>) => {
   const { t } = useTranslation('chat');
+  const press = (mode: EditMode) => (event: MouseEvent<HTMLButtonElement>) => {
+    if (!editBusy) onEdit(mode, event.currentTarget);
+  };
   return (
     <>
       <span aria-hidden="true" className="mx-0.5 h-6 w-px bg-white/25" />
       <button type="button" className={CONTROL_CLASS} aria-label={t('imageEdit.crop')}
-        disabled={editBusy} onClick={(event) => onEdit('crop', event.currentTarget)}>
+        aria-disabled={editBusy || undefined} onClick={press('crop')}>
         <Crop className="h-5 w-5" aria-hidden="true" />
       </button>
       <button type="button" className={CONTROL_CLASS} aria-label={t('imageEdit.draw')}
-        disabled={editBusy} onClick={(event) => onEdit('draw', event.currentTarget)}>
+        aria-disabled={editBusy || undefined} onClick={press('draw')}>
         <Pencil className="h-5 w-5" aria-hidden="true" />
       </button>
     </>
@@ -256,7 +271,8 @@ const ImageLightbox = ({ src, alt, onClose }: ImageLightboxProps) => {
     cancelEditRef.current = edit.cancel;
   }, [edit.phase.kind, edit.cancel]);
   const editTriggerRef = useEditFocusReturn(edit.phase.kind);
-  const editing = edit.phase.kind !== 'idle' && edit.phase.kind !== 'error';
+  // Loading is not editing yet: the lightbox (and its status line) stays exposed.
+  const editing = edit.phase.kind !== 'idle' && edit.phase.kind !== 'error' && edit.phase.kind !== 'loading';
 
   useEffect(() => {
     const previouslyFocused = document.activeElement instanceof HTMLElement

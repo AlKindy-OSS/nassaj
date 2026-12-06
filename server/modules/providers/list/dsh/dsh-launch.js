@@ -56,13 +56,13 @@ export const DSH_MIN_NODE_VERSION = '24.9.0';
 /** The governance filename dsh reads from DSH_HOME. */
 export const DSH_GOVERNANCE_FILENAME = 'AGENTS.md';
 /** sha256 of server/governance/dsh-nassaj-layer.yml; an edit there must update it. */
-export const DSH_LAYER_SHA256 = '77a541193140793189cf4a0e0d8040759ecacc8b8744c094efebfd94522fae2c';
+export const DSH_LAYER_SHA256 = 'c3930bffd7a20fcaa591a890a506e3b81432c2c35d48dfce7ca8d85df18ead44';
 /**
  * sha256 of each file of server/governance/dsh-policy-plugin/ (T-2091): index.mjs is the plugin,
  * package.json carries the engines.dsh range dsh enforces. An edit there must update the pin.
  */
 export const DSH_POLICY_PLUGIN_SHA256 = Object.freeze({
-  'index.mjs': '4ce12e3a7db3a01cb4e82e0dd9c5f811dc2225cac2f73fd5d40ee9dc09ca7955',
+  'index.mjs': '60fde29d3973d8dece6eaeb2f746af14e87eca8bbaa6b17024d6e69b261ff71b',
   'package.json': '22385336d77b6af3da14790840d213ac51f988a753cfeeb8fb4fa72b22072a88',
 });
 

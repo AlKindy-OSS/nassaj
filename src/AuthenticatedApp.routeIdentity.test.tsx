@@ -33,6 +33,9 @@ vi.mock('./components/auth', () => ({
 }));
 vi.mock('./components/wiki/view/WikiPanel', () => ({ default: () => null }));
 vi.mock('./components/quick-settings-panel', () => ({ QuickSettingsPanel: () => null }));
+vi.mock('./components/mention-notifications/NotificationsProvider', () => ({
+  NotificationsProvider: ({ children }: { children: unknown }) => children,
+}));
 function MockAppContent() {
   useEffect(() => {
     appContentMounts.count += 1;

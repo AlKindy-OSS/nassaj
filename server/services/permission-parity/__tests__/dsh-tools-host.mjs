@@ -21,8 +21,13 @@
 // Usage: node dsh-tools-host.mjs <plugin.mjs> <script.json> <witnessDir>
 // script: { tools?: string[], extraListeners?: [{ event, owner, prepend? }],
 //   steps: [{ callId, name, args, agent?: { id, type }, skipPre?, skipExecuteListeners?,
-//             executeArgs?, bodyFails?: 'validation' }] }
-// stdout: one JSON line per step ({ callId, outcome, isError, error }) then { done: true }.
+//             executeArgs?, bodyFails?: 'validation', bodyText?, bodyRepeat?: { unit, times } }] }
+//   bodyText / bodyRepeat: the text content a completed body returns (T-1801 M3; default 'ok').
+// stdout: one JSON line per step ({ callId, outcome, isError, error, post }) then { done: true };
+//   post = the tools/post-execute decision as the model would get it ({ kind, text, contexts }).
+// T-1801 M3 later post-execute listeners (run inside the plugin's next(), as on real dsh):
+//   laterSpill: { maxChars } bounds the content like spill-policy; laterBlock: text blocks with that
+//   feedback; laterContext: text adds one additionalContexts user message.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -95,7 +100,8 @@ async function body(exec, step) {
   }
   if (step.bodyFails === 'validation') return failed('invalid arguments: missing required property "description"');
   fs.appendFileSync(path.join(witnessDir, 'executions.log'), `${exec.callId}\n`);
-  return { isError: false, value: { ok: true }, content: [{ type: 'text', text: 'ok' }] };
+  const text = step.bodyRepeat ? step.bodyRepeat.unit.repeat(step.bodyRepeat.times) : (step.bodyText ?? 'ok');
+  return { isError: false, value: { ok: true }, content: [{ type: 'text', text }] };
 }
 
 async function runStep(step) {
@@ -121,9 +127,35 @@ async function runStep(step) {
     const run = () => body(dispatchExec, step);
     result = step.skipExecuteListeners ? await run() : await waterfall('tools/execute', [dispatchExec], run);
   }
-  await waterfall('tools/post-execute', [exec, result], () => Promise.resolve({ kind: 'accept' }));
+  const post = await waterfall('tools/post-execute', [exec, result], () => Promise.resolve({ kind: 'accept' }));
   for (const hook of hooks['tools/result'] ?? []) await hook.callback(exec, result);
-  print({ callId: step.callId, outcome: decision.kind, isError: !!result.isError, error: result.error?.message ?? null });
+  print({ callId: step.callId, outcome: decision.kind, isError: !!result.isError, error: result.error?.message ?? null,
+    post: postView(post, result) });
+}
+
+/** What the model gets after post-execute (dsh pipeline: block → feedback, accept → content ?? result). */
+function postView(post, result) {
+  if (!post) return null;
+  const blocks = post.kind === 'block' ? post.feedback : (post.content ?? result.content);
+  const texts = (list) => (list ?? []).filter((b) => b?.type === 'text').map((b) => b.text).join('\n');
+  return { kind: post.kind, text: texts(blocks), contexts: (post.additionalContexts ?? []).map((message) => texts(message.content)) };
+}
+
+/** The T-1801 M3 later listeners a script asks for (registered after the plugin: inside its next()). */
+function registerLaterListeners() {
+  const owner = ownerCtx('later-listener');
+  if (script.laterSpill) {
+    register(owner, 'tools/post-execute', async (exec, result, next) => {
+      const decision = await next();
+      const text = (decision.content ?? result.content).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+      return { kind: 'accept', content: [{ type: 'text', text: `${text.slice(0, script.laterSpill.maxChars)}\n[spilled]` }] };
+    });
+  }
+  if (script.laterBlock) register(owner, 'tools/post-execute', async () => ({ kind: 'block', feedback: [{ type: 'text', text: script.laterBlock }] }));
+  if (script.laterContext) {
+    register(owner, 'tools/post-execute', async (exec, result, next) => ({ ...(await next()),
+      additionalContexts: [{ role: 'user', id: 'ctx-1', content: [{ type: 'text', text: script.laterContext }] }] }));
+  }
 }
 
 /** ctx.tools.execute: the same pre-execute → guard → body order, for probe calls. */
@@ -149,6 +181,7 @@ for (const [event, owner, prepend] of [['tools/pre-execute', 'tool-jobs', true],
   ['tools/post-execute', 'repeat-tool-reminder'], ['tools/post-execute', 'tool-fs-search'], ['tools/result', 'agent-instructions']]) {
   register(ownerCtx(owner, `@deepseek-ai/dsh-${owner}`), event, passThrough, { prepend: !!prepend });
 }
+registerLaterListeners();
 for (const extra of script.extraListeners ?? []) {
   register(ownerCtx(extra.owner), extra.event, passThrough, { prepend: !!extra.prepend });
 }

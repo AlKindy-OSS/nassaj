@@ -53,6 +53,7 @@ import {
   providerSecretsKeyGeneratedAt,
   resetProviderSecretsKeyCacheForTests,
 } from './provider-secrets-key-manager.js';
+import { signalSecretsChanged } from './secret-change-signal.js';
 import { assertNotRealHomeUnderTest } from './test-home-guard.js';
 
 const ALGORITHM = 'aes-256-gcm';
@@ -342,6 +343,8 @@ function writeKeysFile(userId, keys) {
   } catch {
     // Non-fatal; the write mode above already restricts the file.
   }
+  // T-1801 M2-2: the model-redaction known-value set re-reads vendor keys.
+  signalSecretsChanged();
 }
 
 export { PROVIDER_SECRETS_STORE_REPAIR_MESSAGE, PROVIDER_SECRETS_STORE_UNREADABLE };

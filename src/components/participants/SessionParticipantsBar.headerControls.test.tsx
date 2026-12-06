@@ -155,6 +155,18 @@ describe('معرّف الجلسة في الشريط العلوي', () => {
     vi.unstubAllGlobals();
   });
 
+  it('B-1878: لا يقصّ CSS المعرّف على الجوال، والمعرّف الطويل يُختصر من الوسط، والكامل في title', () => {
+    const sessionId = 'ses_fixture789abcdefghijklmnopqrstuv';
+    render(<SessionParticipantsBar sessionId={sessionId} />);
+
+    const copyButton = screen.getByRole('button', { name: /^Copy session ID / });
+    const shown = copyButton.querySelector('bdi')!;
+    expect(shown.textContent).toBe('ses_fi…stuv');
+    expect(shown.className).not.toContain('truncate');
+    expect(copyButton.className).not.toMatch(/\bmax-w-/);
+    expect(copyButton.getAttribute('title')).toContain(sessionId);
+  });
+
   it('يعرض كامل المعرّف حين لا يحتوي على شرطة', () => {
     render(<SessionParticipantsBar sessionId="session" />);
 

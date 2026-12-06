@@ -189,6 +189,7 @@
   name: '@deepseek-ai/dsh-tool-jobs'
   config:
     completionDelivery: quiet
+    inlineOutputBytes: 0
 # == @deepseek-ai/dsh-base
 - id: fs-observation-policy
   name: '@deepseek-ai/dsh-fs-observation-policy'

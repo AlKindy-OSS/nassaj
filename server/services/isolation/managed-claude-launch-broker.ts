@@ -14,6 +14,8 @@ import util from 'node:util';
 
 import type { PermissionChildIdentity } from '@/modules/database/index.js';
 import { readRuntimeProcessIdentity, type PermissionExecutionHandle } from '@/modules/execution-permissions/index.js';
+// eslint-disable-next-line boundaries/dependencies
+import { assertHarnessNotUpdating, beginHarnessLaunch } from '@/modules/providers/harness-update/spawn-admission.js';
 
 import { isEngineRoutedVerdict } from './claude-spawn-env-guard.js';
 import { assertNoSettingsOverrideArgv, isEngineRoutedEnv } from './engine-anthropic-credential-guard.js';
@@ -44,7 +46,10 @@ function readBootId(): string {
   try { return fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || 'boot-unavailable'; }
   catch { return 'boot-unavailable'; }
 }
-type Pending = { registration: Registration; env: NodeJS.ProcessEnv; execution: PermissionExecutionHandle | null; expiresAt: number; started: boolean; identity: PermissionChildIdentity | null };
+// `releaseLaunch` is the server-side live-launch registration (B-1832), held from start to settle/revoke.
+// `child` is the claude process the wrapper reported after spawning it (B-1840); null until reported.
+type LaunchChild = { pid: number; startTicks: string };
+type Pending = { registration: Registration; env: NodeJS.ProcessEnv; execution: PermissionExecutionHandle | null; expiresAt: number; started: boolean; identity: PermissionChildIdentity | null; releaseLaunch: (() => void) | null; child: LaunchChild | null };
 const registrations = new Map<string, Registration>();
 const pending = new Map<string, Pending>();
 let server: net.Server | null = null;
@@ -59,14 +64,18 @@ const readStartTicks = (pid: number): string | null => {
     return suffix[19] ?? null;
   } catch { return null; }
 };
+/** PPID from /proc/<pid>/stat (the field after process state); null when unreadable. */
+const readParentPid = (pid: number): number | null => {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const parent = Number(stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/u)[1]);
+    return Number.isSafeInteger(parent) ? parent : null;
+  } catch { return null; }
+};
 const isDescendant = (pid: number, ancestor: number): boolean => {
-  for (let current = pid, steps = 0; current > 1 && steps < 64; steps += 1) {
+  for (let current: number | null = pid, steps = 0; current !== null && current > 1 && steps < 64; steps += 1) {
     if (current === ancestor) return true;
-    try {
-      const stat = fs.readFileSync(`/proc/${current}/stat`, 'utf8');
-      const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/u);
-      current = Number(fields[1]); // PPID follows process state.
-    } catch { return false; }
+    current = readParentPid(current);
   }
   return false;
 };
@@ -90,8 +99,12 @@ const resumeFromArgv = (argv: string[]): string | null => {
   return session;
 };
 const validate = (record: Registration, pid: unknown, startTicks: unknown): number => {
-  const callerPid = typeof pid === 'number' && Number.isSafeInteger(pid) ? pid : fail('BROKER_CALLER_PID_INVALID');
   if (record.revoked || Date.now() - record.createdAt > TTL_MS) fail('BROKER_SELECTOR_EXPIRED');
+  return validateCaller(record, pid, startTicks);
+};
+/** The caller is a live descendant of the registered PTY leader (no TTL: settle uses it alone, B-1832). */
+const validateCaller = (record: Registration, pid: unknown, startTicks: unknown): number => {
+  const callerPid = typeof pid === 'number' && Number.isSafeInteger(pid) ? pid : fail('BROKER_CALLER_PID_INVALID');
   if (record.ptyPid === null || record.ptyStartTicks === null) return fail('BROKER_PTY_UNBOUND');
   const rootPid = record.ptyPid;
   const rootStartTicks = record.ptyStartTicks;
@@ -106,6 +119,10 @@ async function authorize(record: Registration, pid: unknown, startTicks: unknown
   const requestedSession = resumeFromArgv(argv as string[]);
   if (record.mode === 'session-bound' && requestedSession !== record.sessionId) fail('BROKER_SESSION_SCOPE_MISMATCH');
   const targetSessionId = record.mode === 'session-bound' ? record.sessionId : requestedSession;
+  // B-1832/T-1749: the harness-update gate runs HERE, in the server process that
+  // holds the lease, reconcile state and the configured app database — not in
+  // the PTY wrapper, which has none of them.
+  assertHarnessNotUpdating('claude');
   const [{ assertSessionAccessible }, { resolveClaudeRunProfileOrThrow }, { authorizeRuntimeUserProviderEffect }] = await Promise.all([
     import('@/modules/providers/index.js'),
     import('./resolve-claude-run-profile.js'),
@@ -132,7 +149,7 @@ async function authorize(record: Registration, pid: unknown, startTicks: unknown
     workspacePath: record.cwd,
   });
   const launch = crypto.randomUUID();
-  pending.set(launch, { registration: record, env: profile.env, execution, expiresAt: Date.now() + 30_000, started: false, identity: null });
+  pending.set(launch, { registration: record, env: profile.env, execution, expiresAt: Date.now() + 30_000, started: false, identity: null, releaseLaunch: null, child: null });
   return { launch, env: profile.env, engineOrigins: profile.engineOrigins ? [...profile.engineOrigins] : [] };
 }
 function start(record: Registration, pid: unknown, startTicks: unknown, launch: unknown): Record<string, unknown> {
@@ -148,17 +165,53 @@ function start(record: Registration, pid: unknown, startTicks: unknown, launch: 
   // death boot reconciliation can prove by itself — so a closed terminal no
   // longer settles reconciled_unknown and fences 1:claude:spawn.
   const identity = readRuntimeProcessIdentity(callerPid);
+  // B-1832: authoritative admission immediately before the wrapper spawns; the
+  // registration makes this live claude child visible to the harness updater.
+  let releaseLaunch: () => void;
+  try { releaseLaunch = beginHarnessLaunch('claude'); }
+  catch (error) {
+    pending.delete(launch as string);
+    try { active.execution?.notStarted(); } catch { /* best effort */ }
+    throw error;
+  }
   try { active.execution?.consume(); active.execution?.markStarted(identity ?? undefined); active.started = true; active.identity = identity; }
-  catch (error) { pending.delete(launch as string); throw error; }
+  catch (error) { releaseLaunch(); pending.delete(launch as string); throw error; }
+  active.releaseLaunch = releaseLaunch;
+  ensureDeadWrapperSweeper();
   return { ok: true };
 }
+/**
+ * B-1832 M1: a started launch settles by the identity recorded at `start`, not
+ * by the selector TTL (30 min from registration): a claude session may outlive
+ * it, and a refused settle left the live-launch registration held until the
+ * terminal closed. A revoked selector has no pending items, so it still fails.
+ */
 function settle(record: Registration, pid: unknown, startTicks: unknown, launch: unknown, exitCode: unknown): Record<string, unknown> {
-  validate(record, pid, startTicks);
+  const callerPid = validateCaller(record, pid, startTicks);
   const item = typeof launch === 'string' ? pending.get(launch) : undefined;
   if (!item || item.registration !== record || !item.started) return fail('BROKER_LAUNCH_INVALID');
+  if (item.identity && item.identity.pid !== callerPid) return fail('BROKER_PTY_IDENTITY_MISMATCH');
   const active = item;
   pending.delete(launch as string);
+  active.releaseLaunch?.();
   active.execution?.settle(exitCode === 0 ? 'succeeded' : 'failed');
+  return { ok: true };
+}
+/**
+ * B-1840: the wrapper reports the claude child it just spawned. The broker
+ * records it only when it is a live DIRECT child of the proven wrapper, with
+ * its own start ticks, so a later liveness check survives PID reuse.
+ */
+function spawned(record: Registration, pid: unknown, startTicks: unknown, launch: unknown, childPid: unknown): Record<string, unknown> {
+  const callerPid = validateCaller(record, pid, startTicks);
+  const item = typeof launch === 'string' ? pending.get(launch) : undefined;
+  if (!item || item.registration !== record || !item.started || item.child) return fail('BROKER_LAUNCH_INVALID');
+  if (item.identity && item.identity.pid !== callerPid) return fail('BROKER_PTY_IDENTITY_MISMATCH');
+  if (typeof childPid !== 'number' || !Number.isSafeInteger(childPid) || childPid <= 1
+    || readParentPid(childPid) !== callerPid) return fail('BROKER_CHILD_INVALID');
+  const childStartTicks = readStartTicks(childPid);
+  if (!childStartTicks) return fail('BROKER_CHILD_INVALID');
+  item.child = { pid: childPid, startTicks: childStartTicks };
   return { ok: true };
 }
 async function handle(message: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -168,6 +221,7 @@ async function handle(message: Record<string, unknown>): Promise<Record<string, 
   if (message.action === 'authorize') return authorize(record, message.pid, message.startTicks, message.argv);
   if (message.action === 'start') return start(record, message.pid, message.startTicks, message.launch);
   if (message.action === 'settle') return settle(record, message.pid, message.startTicks, message.launch, message.exitCode);
+  if (message.action === 'spawned') return spawned(record, message.pid, message.startTicks, message.launch, message.childPid);
   return fail('BROKER_ACTION_INVALID');
 }
 function ensureServer(): string {
@@ -253,6 +307,8 @@ type TerminateDeps = {
   now: () => number;
   delay: (ms: number) => Promise<void>;
   bootId: () => string;
+  /** /proc start ticks of a pid; the seam lets a test present a reused pid. */
+  startTicks: (pid: number) => string | null;
 };
 const TERMINATE_POLL_MS = 100;
 const TERMINATE_WINDOW_MS = 3_000;
@@ -262,6 +318,7 @@ let terminateDeps: TerminateDeps = {
   now: () => Date.now(),
   delay: ms => new Promise(resolve => { setTimeout(resolve, ms); }),
   bootId: readBootId,
+  startTicks: readStartTicks,
 };
 
 /** Reuse the reconciliation liveness check (runtime-gateway.processAlive) rather than duplicate it. */
@@ -298,10 +355,54 @@ function settleQuietly(execution: PermissionExecutionHandle, outcome: 'failed' |
 async function terminateWrapperAndSettle(
   execution: PermissionExecutionHandle | null,
   identity: PermissionChildIdentity | null,
+  releaseLaunch: (() => void) | null = null,
 ): Promise<void> {
-  if (!execution) return;
-  try { await settleWrapperFromLiveness(execution, identity); }
-  catch { settleQuietly(execution, 'reconciled_unknown'); }
+  try {
+    if (!execution) return;
+    try { await settleWrapperFromLiveness(execution, identity); }
+    catch { settleQuietly(execution, 'reconciled_unknown'); }
+  } finally {
+    releaseLaunch?.();
+  }
+}
+
+/**
+ * B-1832 M1: a wrapper killed outright (SIGKILL) or whose fire-and-forget
+ * settle was lost never reaches `settle`. This sweep releases every started
+ * launch whose wrapper is PROVEN dead and settles it 'failed', as revoke does.
+ * An unreadable identity proves nothing and stays until revoke.
+ *
+ * B-1840: a SIGKILLed wrapper does not take its claude child with it. When the
+ * wrapper reported that child (`spawned`), the launch stays live until the
+ * child's pid + start ticks are gone too. When it never reported one (wrapper
+ * killed between `start` and the report, or an older wrapper), the child's
+ * death is not proven and the launch is released on the wrapper's death alone.
+ */
+/** The recorded claude child still runs: same pid AND same start ticks (no PID reuse). */
+const launchChildAlive = (child: LaunchChild | null): boolean =>
+  child !== null && terminateDeps.startTicks(child.pid) === child.startTicks;
+
+async function sweepDeadWrappers(): Promise<void> {
+  const started = [...pending].filter(([, item]) => item.started && item.identity);
+  if (started.length === 0) return;
+  const childAlive = await resolveChildAlive();
+  const bootId = terminateDeps.bootId();
+  for (const [key, item] of started) {
+    if (pending.get(key) !== item || childAlive(bootId, item.identity!) || launchChildAlive(item.child)) continue;
+    pending.delete(key);
+    if (item.execution) settleQuietly(item.execution, 'failed');
+    item.releaseLaunch?.();
+  }
+}
+
+const DEAD_WRAPPER_SWEEP_MS = 30_000;
+let deadWrapperSweeper: NodeJS.Timeout | null = null;
+/** Starts the periodic sweep once; it never keeps the process alive. */
+function ensureDeadWrapperSweeper(): void {
+  if (deadWrapperSweeper) return;
+  deadWrapperSweeper = setInterval(() => { void sweepDeadWrappers().catch(() => { /* next pass retries */ }); },
+    DEAD_WRAPPER_SWEEP_MS);
+  deadWrapperSweeper.unref();
 }
 
 /** Signal the recorded wrapper and settle from proven liveness; only ever thrown from by the unexpected. */
@@ -347,7 +448,8 @@ export function revokeManagedClaudeTerminal(selector: string | undefined): void 
   registrations.delete(selector);
   for (const [key, item] of pending) if (item.registration === record) {
     pending.delete(key);
-    if (item.started) { lastTerminationForTest = terminateWrapperAndSettle(item.execution, item.identity); }
+    // B-1832 M4: the live registration is released only once the wrapper's settlement is proven.
+    if (item.started) { lastTerminationForTest = terminateWrapperAndSettle(item.execution, item.identity, item.releaseLaunch); }
     else { try { item.execution?.notStarted(); } catch { /* best effort */ } }
   }
 }
@@ -357,6 +459,16 @@ export function __setTerminateDepsForTest(overrides: Partial<TerminateDeps>): ()
   const previous = terminateDeps;
   terminateDeps = { ...terminateDeps, ...overrides };
   return () => { terminateDeps = previous; };
+}
+
+/** Test seam: run one dead-wrapper sweep now. */
+export function __sweepDeadWrappersForTest(): Promise<void> {
+  return sweepDeadWrappers();
+}
+
+/** Test seam: pids of the claude children reported by pending launches. */
+export function __reportedChildPidsForTest(): number[] {
+  return [...pending.values()].flatMap(item => (item.child ? [item.child.pid] : []));
 }
 
 /** Test seam: await the async settlement started by the most recent revoke. */

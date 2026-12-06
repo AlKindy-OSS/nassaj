@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test, { mock } from 'node:test';
 
@@ -150,5 +150,29 @@ test('document shares survive ordinary and admitted startup without advancing th
     await initializeDatabase();
     assert.equal((database.prepare("SELECT id FROM document_shares WHERE id='stable'").get() as { id: string })?.id, 'stable');
     assert.equal(writerEpoch(database), before);
+  });
+});
+
+test('ADR-240: admitted boot drops the forward snapshot API-key generation triggers', async () => {
+  await withAdmittedFixture(async ({ database }) => {
+    const snapshot = JSON.parse(await readFile(new URL('../../scripts/fixtures/compatible-forward-schema-v1.json',
+      import.meta.url), 'utf8')) as { objects: Array<{ type: string; name: string; sql: string }> };
+    const predecessor = snapshot.objects.filter((row) => row.type === 'trigger'
+      && row.name.startsWith('trg_api_keys_authorization_generation_'));
+    assert.equal(predecessor.length, 3);
+    for (const trigger of predecessor) database.exec(trigger.sql);
+    const keyTriggers = () => database.prepare(`SELECT name FROM sqlite_schema
+      WHERE type = 'trigger' AND tbl_name = 'api_keys' AND sql LIKE '%UPDATE users%'`).all();
+    assert.equal(keyTriggers().length, 3, 'fixture carries the predecessor triggers');
+    admitted = true;
+    await initializeDatabase();
+    admitted = false;
+    assert.deepEqual(keyTriggers(), []);
+    const owner = database.prepare("SELECT id, authorization_generation AS generation FROM users WHERE username = 'admitted-owner'")
+      .get() as { id: number; generation: number };
+    database.prepare(`INSERT INTO api_keys (user_id, key_name, key_digest, key_prefix)
+      VALUES (?, 'admitted', ?, 'ck_admitte')`).run(owner.id, 'f'.repeat(64));
+    assert.equal((database.prepare('SELECT authorization_generation AS generation FROM users WHERE id = ?')
+      .get(owner.id) as { generation: number }).generation, owner.generation);
   });
 });

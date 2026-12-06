@@ -509,6 +509,35 @@ function finishWalletPasswordLogin(req, res, user) {
   });
 }
 
+/**
+ * Transparently upgrades a legacy (bcrypt) hash to argon2id after a correct
+ * password, and returns the account row every credential must be minted from.
+ *
+ * B-1879: the users trigger trg_users_authorization_generation advances
+ * authorization_generation on ANY password_hash write, so the row read before
+ * the upgrade is stale; a token minted from it carries the old auth_gen and is
+ * refused on the very next request ("Token invalidated"). The row is therefore
+ * re-read after the write (or after losing the race to a concurrent login's
+ * write). A failed upgrade leaves the row untouched and the pre-upgrade row is
+ * still current.
+ * @param {object} user full users row (with password_hash) from the login lookup
+ * @param {string} password the plaintext that was just verified against it
+ * @returns {Promise<object>} the users row as it stands after the upgrade
+ */
+async function upgradeLegacyPasswordHash(user, password) {
+  if (!needsRehash(user.password_hash)) return user;
+  try {
+    // Compare-and-set: a concurrent login that already upgraded wins, and this
+    // one only re-reads, so the generation moves once for both tokens. The
+    // boolean result is ignored on purpose: either way the re-read row is current.
+    userDb.upgradePasswordHashIfUnchanged(user.id, user.password_hash, await hashPassword(password));
+  } catch (err) {
+    console.error('Password rehash failed', { userId: user.id, error: err?.message });
+    return user;
+  }
+  return userDb.getRawById(user.id) ?? user;
+}
+
 router.post('/login', authLimiter, async (req, res) => {
   try {
     if (multiAccountSwitchingEnabled() && !isTrustedOrigin(req)) {
@@ -584,19 +613,11 @@ router.post('/login', authLimiter, async (req, res) => {
       });
     }
 
-    // Transparent upgrade of legacy bcrypt hashes to argon2id on login.
-    if (needsRehash(user.password_hash)) {
-      try {
-        const newHash = await hashPassword(password);
-        userDb.setPasswordHash(user.id, newHash);
-      } catch (err) {
-        console.error('Password rehash failed', { error: err?.message });
-      }
-    }
+    const current = await upgradeLegacyPasswordHash(user, password);
 
-    if (multiAccountSwitchingEnabled()) return finishWalletPasswordLogin(req, res, user);
+    if (multiAccountSwitchingEnabled()) return finishWalletPasswordLogin(req, res, current);
 
-    const token = generateToken(user);
+    const token = generateToken(current);
     res.clearCookie(PASSWORD_CHANGE_COOKIE, SESSION_COOKIE_OPTIONS);
     // ADR-194 A3: a stale device cookie must not sit beside the new bearer.
     clearDeviceCookie(res);
@@ -1288,12 +1309,52 @@ router.delete('/users/:id', authenticateToken, requireRole('owner'), async (req,
 // Self-service account management (C-3)
 // ---------------------------------------------------------------------------
 
+/**
+ * T-2146: the optional `revokeApiKeys` of PATCH /me/password. Omitted means
+ * true (B-1883 default: every key is deleted). Only a real JSON boolean is
+ * accepted; a string such as "false" is never coerced. Returns null when invalid.
+ */
+function parseRevokeApiKeys(body) {
+  if (!Object.prototype.hasOwnProperty.call(body, 'revokeApiKeys')) return true;
+  return typeof body.revokeApiKeys === 'boolean' ? body.revokeApiKeys : null;
+}
+
+/**
+ * Writes the caller's new password through the path that matches the session
+ * mode, deleting the API keys in the same transaction unless `revokeApiKeys` is
+ * false. A forced change (limited cookie or must_change_password) always
+ * deletes them. Returns the device session issued by a forced rotation (or
+ * null) and how many keys were deleted.
+ */
+function writeOwnPassword(req, fullUser, newHash, changedAt, revokeApiKeys) {
+  const forced = req.passwordChangeSession === true || fullUser.must_change_password === 1;
+  const revoke = forced || revokeApiKeys;
+  if (multiAccountSwitchingEnabled() && req.passwordChangeSession) {
+    // B-1529: always a new device; the presented one is revoked, never merged into.
+    const established = accountWalletService.completeForcedPasswordRotation(
+      req.user.id, newHash, changedAt, readCookie(req, DEVICE_COOKIE), DEVICE_IDLE_TTL_MS,
+    );
+    return { established, revokedApiKeys: established.revokedApiKeys };
+  }
+  if (multiAccountSwitchingEnabled()) {
+    const revokedApiKeys = accountWalletService.rotatePassword(
+      req.user.id, newHash, changedAt, req.devicePrincipal?.slotId ?? null, false, revoke,
+    );
+    return { established: null, revokedApiKeys };
+  }
+  const revokedApiKeys = userDb.changePassword(req.user.id, newHash, changedAt, { revokeApiKeys: revoke });
+  return { established: null, revokedApiKeys };
+}
+
 // Change own password. Rate-limited (verifies a credential). On success the
 // current device's token is rotated and returned so it keeps working; all other
-// tokens are invalidated via the advanced password_changed_at.
+// tokens are invalidated via the advanced password_changed_at. T-2146: the
+// optional boolean `revokeApiKeys` (default true) lets the user keep their API
+// keys; the response reports `revokedApiKeys` (count deleted).
 router.patch('/me/password', authenticatePasswordChange, authLimiter, async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body ?? {};
+    const revokeApiKeys = parseRevokeApiKeys(req.body ?? {});
 
     if (
       typeof currentPassword !== 'string' ||
@@ -1302,6 +1363,9 @@ router.patch('/me/password', authenticatePasswordChange, authLimiter, async (req
       !newPassword
     ) {
       return res.status(400).json({ error: 'Current and new password are required' });
+    }
+    if (revokeApiKeys === null) {
+      return res.status(400).json({ error: 'revokeApiKeys must be a boolean' });
     }
     if (newPassword.length < MIN_PASSWORD_LENGTH) {
       return res
@@ -1338,26 +1402,7 @@ router.patch('/me/password', authenticatePasswordChange, authLimiter, async (req
     if (req.assertCurrentIdentity?.() === false) {
       return res.status(409).json({ error: 'Identity changed during request', code: 'identity_changed' });
     }
-    let established = null;
-    if (multiAccountSwitchingEnabled() && req.passwordChangeSession) {
-      // B-1529: always a new device; the presented one is revoked, never merged into.
-      established = accountWalletService.completeForcedPasswordRotation(
-        req.user.id,
-        newHash,
-        changedAt,
-        readCookie(req, DEVICE_COOKIE),
-        DEVICE_IDLE_TTL_MS,
-      );
-    } else if (multiAccountSwitchingEnabled()) {
-      accountWalletService.rotatePassword(
-        req.user.id,
-        newHash,
-        changedAt,
-        req.devicePrincipal?.slotId ?? null,
-      );
-    } else {
-      userDb.changePassword(req.user.id, newHash, changedAt);
-    }
+    const { established, revokedApiKeys } = writeOwnPassword(req, fullUser, newHash, changedAt, revokeApiKeys);
 
     // B-165: authenticateToken may already have attached an `X-Refreshed-Token`
     // (auto-refresh past half-life) minted with the OLD pwd_iat. That token died
@@ -1390,6 +1435,7 @@ router.patch('/me/password', authenticatePasswordChange, authLimiter, async (req
 
     res.set('Cache-Control', 'no-store').json({
       success: true,
+      revokedApiKeys,
       ...(token ? { token } : {}),
       ...(established ? { wallet: established.wallet } : {}),
     });

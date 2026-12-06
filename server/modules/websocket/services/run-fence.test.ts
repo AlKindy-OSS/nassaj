@@ -69,6 +69,9 @@ before(async () => {
   closeConnection();
   root = fs.mkdtempSync(path.join(os.tmpdir(), 't1854-run-fence-'));
   process.env.WORKSPACES_ROOT = root;
+  // I6: run fences exist only under membership enforcement; ADR-233 (m4) makes
+  // the sweep a no-op while enforcement is off.
+  process.env.PROJECT_MEMBERSHIP_ENFORCE = '1';
   await initializeDatabase();
   owner = userDb.createUser('rf_owner', 'hash', 'owner') as User;
   admin = userDb.createUser('rf_admin', 'hash', 'admin') as User;
@@ -88,6 +91,7 @@ beforeEach(() => {
 after(() => {
   __resetProjectFenceStateForTests();
   delete process.env.WORKSPACES_ROOT;
+  delete process.env.PROJECT_MEMBERSHIP_ENFORCE;
   closeConnection();
 });
 

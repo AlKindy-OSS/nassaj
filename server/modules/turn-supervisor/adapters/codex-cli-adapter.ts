@@ -220,7 +220,9 @@ export function createCodexCliAdapter(options: CodexCliAdapterOptions = {}): Tur
         '--config', 'approval_policy="never"',
         '--config', 'web_search="disabled"',
         '--config', `developer_instructions=${JSON.stringify(hidden)}`,
-        request.prompt,
+        // B-1785: end-of-options, so a prompt such as `--help`, `-c ...` or `resume`
+        // stays the single PROMPT positional (clap; verified on codex-cli 0.169.0).
+        '--', request.prompt,
       ] as const;
       let identity: CodexLaunchIdentity;
       try {

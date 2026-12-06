@@ -24,6 +24,7 @@ import { createParityBroker } from '@/services/permission-parity/parity-broker.j
 import { cancelParityPermissionsForRun, requestParityPermission } from '@/services/permission-parity/parity-permissions.js';
 import { ClaudeTranscriptMirror, claudeTranscriptMirrorPath } from '@/services/permission-parity/claude-transcript-mirror.js';
 import { opencodePermissionCard } from '@/services/permission-parity/opencode-claude-tools.js';
+import { serverRedactOutput } from '@/services/permission-parity/server-tool-output-redactor.js';
 
 /** The protocol literal; the same string is in the channel-client plugin. */
 export const OPENCODE_PARITY_PROTOCOL = 'nassaj-opencode-parity/1';
@@ -219,7 +220,8 @@ export function startOpenCodeParityTurn(prepared: OpenCodeParityPrepared, input:
   // requireHash: the plugin always sends one; strictFailures: the hook fires for every call,
   // so a failed result with no record at all is a bypass, not an excuse.
   const broker: Broker = createParityBroker({
-    engine, askMember, requireHash: true, strictFailures: true,
+    engine, askMember, requireHash: true, strictFailures: true, // qa round 2: one scan in flight per run, round-robin across runs.
+    redactOutput: (texts: string[], call: { tool?: string; args?: unknown }) => serverRedactOutput(texts, { ...call, run: runId }),
     helloPolicy: { nonce, pluginDigest: input.pluginDigest, protocol: OPENCODE_PARITY_PROTOCOL },
     kill: () => killTree(broker.state.refusal ?? broker.state.killCode ?? OPENCODE_RUNTIME_CODES.violation),
     onIncident: (incident: object) => console.warn('[OpenCode] parity incident', { userId: input.userId, ...incident }),

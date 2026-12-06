@@ -12,13 +12,34 @@
  * objects (ad-hoc test doubles) are never judged revoked.
  */
 
-import { unwrapWriter } from './writer-target.js';
+import { WRITER_TARGET, unwrapWriter } from './writer-target.js';
 
 let clock = 0;
 const writerEpochs = new WeakMap();
 /** String(userId) → { epoch, reason } of that user's latest revocation. */
 const revocations = new Map();
 let lateRunHandler = null;
+/** Run tokens whose late abort is already scheduled (B-1826c: one stop per run). */
+const scheduledLateAborts = new WeakSet();
+
+/**
+ * Hands `run` to the late-run handler on the next turn of the event loop, once
+ * per run token: a re-registration of the same run (setPid, writer refresh)
+ * before or after the stop must not send a second stop frame.
+ *
+ * The token is marked when the abort is SCHEDULED, not when it lands. That is
+ * safe because the handler (abortLateRevokedRun) skips a token only when it is
+ * no longer the current registration, and a token never becomes current again:
+ * a new registration mints a new token, which is judged afresh.
+ */
+function scheduleLateAbort(handler, run, reason) {
+  const token = run.token;
+  if (token && typeof token === 'object') {
+    if (scheduledLateAborts.has(token)) return;
+    scheduledLateAborts.add(token);
+  }
+  setImmediate(() => handler({ ...run, reason }));
+}
 
 /**
  * Records the creation epoch of a transport writer. Call from every writer
@@ -83,6 +104,83 @@ export function abortIfWriterRevoked(run) {
   const reason = revocationReasonForWriter(run?.writer);
   const handler = lateRunHandler;
   if (!reason || !handler || !run?.sessionId) return false;
-  setImmediate(() => handler({ ...run, reason }));
+  scheduleLateAbort(handler, run, reason);
+  return true;
+}
+
+/** ADR-233 (T-2123, qa HIGH-2): typed reason of a run that lost project access before registering. */
+export const PROJECT_ACCESS_REVOKED = 'project_access_revoked';
+let lateProjectAccessCheck = null;
+/** Per-run writer → logical project path the turn was admitted for (B-1826b). */
+const admittedProjectPaths = new WeakMap();
+
+/**
+ * Records the logical project path a turn was admitted for on its per-run
+ * writer, so a late registration that knows neither a session row nor a cwd is
+ * still judged (B-1826b). Never call it with a shared socket writer: every run
+ * on that socket would inherit the path.
+ * @param {unknown} writer per-run writer (a wrapper, not the socket writer)
+ * @param {string|null|undefined} projectPath
+ */
+export function recordAdmittedProjectPath(writer, projectPath) {
+  if (!writer || typeof writer !== 'object' || typeof projectPath !== 'string' || projectPath.trim() === '') return;
+  admittedProjectPaths.set(writer, projectPath);
+}
+
+/** The admitted path recorded on `writer` or on any writer it wraps, or null. */
+function admittedProjectPathFor(writer) {
+  let current = writer;
+  for (let depth = 0; depth < 32 && current && typeof current === 'object'; depth += 1) {
+    const recorded = admittedProjectPaths.get(current);
+    if (recorded) return recorded;
+    const inner = current[WRITER_TARGET];
+    if (!inner || inner === current) return null;
+    current = inner;
+  }
+  return null;
+}
+
+/**
+ * Binds the predicate that tells whether a registering run's launcher has lost
+ * the project it runs in (e.g. a turn admitted under visibility 'all' that
+ * registers after the owner switched to 'members'). Returns an unbind that
+ * only removes this check.
+ * @param {(run: { userId: unknown, sessionId: string, projectPath: string|null,
+ *   admittedProjectPath: string|null }) => boolean} check
+ * @returns {() => void}
+ */
+export function bindLateProjectAccessCheck(check) {
+  lateProjectAccessCheck = check;
+  return () => {
+    if (lateProjectAccessCheck === check) lateProjectAccessCheck = null;
+  };
+}
+
+/**
+ * Called by every registration point after abortIfWriterRevoked. When the bound
+ * check says the launcher lost access, the run is handed to the same late-run
+ * handler with reason `project_access_revoked`. A throwing check fails closed.
+ * @param {{ sessionId: string, provider: string, token: unknown, writer: unknown }} run
+ * @param {string|null|undefined} projectPath working directory the run registered with
+ * @returns {boolean}
+ */
+export function abortIfProjectAccessLost(run, projectPath) {
+  const handler = lateRunHandler;
+  const check = lateProjectAccessCheck;
+  if (!handler || !check || !run?.sessionId) return false;
+  const userId = unwrapWriter(run.writer)?.userId ?? null;
+  let lost;
+  try {
+    lost = check({
+      userId,
+      sessionId: run.sessionId,
+      projectPath: projectPath ?? null,
+      admittedProjectPath: admittedProjectPathFor(run.writer),
+    }) === true;
+  } catch {
+    lost = true;
+  }
+  if (!lost) return false;
+  scheduleLateAbort(handler, run, PROJECT_ACCESS_REVOKED);
   return true;
 }

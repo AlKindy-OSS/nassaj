@@ -54,7 +54,7 @@ import { useComposerShellMode } from '../../hooks/useComposerShellMode';
 import FileAttachment from './FileAttachment';
 import ComposerShellToggle from './ComposerShellToggle';
 import TeamChatToggle from '../../../internal-session-chat/TeamChatToggle';
-import { TeamComposerPanel, TeamMentionList } from '../../../internal-session-chat/TeamComposerPanel';
+import { TeamComposerPanel, TeamMentionHint, TeamMentionList } from '../../../internal-session-chat/TeamComposerPanel';
 import { useComposerTeamMode } from '../../../internal-session-chat/useComposerTeamMode';
 import type { InternalSessionChatController } from '../../../internal-session-chat/useInternalSessionChat';
 import { COMPOSER_ICON_BUTTON_CLASS } from './composerToolbarStyles';
@@ -96,6 +96,10 @@ import ThinkingModeSelector from './ThinkingModeSelector';
 import CredentialNotLinkedNotice from '../../../credential-link/CredentialNotLinkedNotice';
 import type { CredentialNotLinkedInfo } from '../../../credential-link/credentialNotLinked';
 import TokenUsageSummary from './TokenUsageSummary';
+import AttachmentSendStatus from './AttachmentSendStatus';
+import type { AttachmentSendStatus as AttachmentSendStatusValue } from '../../utils/chatImageUpload';
+import { attachmentSendBlockedReasonKey, collectAttachmentRejections } from '../../utils/attachmentSendBlock';
+import { useScrollEdges } from '../../../../hooks/useScrollEdges';
 import { useScheduledMessages } from '../../hooks/useScheduledMessages';
 import type { ScheduledMessage } from '../../hooks/useScheduledMessages';
 import {
@@ -103,11 +107,21 @@ import {
   ScheduleMessageDialog,
   ScheduledMessagesPanel,
 } from './ScheduledMessages';
+import ComposerMentionMenu from './ComposerMentionMenu';
 
 interface MentionableFile {
   name: string;
   path: string;
 }
+
+/** ADR-239 §1: a person offered by the `@` list. */
+interface MentionablePerson {
+  userId: number;
+  username: string;
+}
+
+const NO_PEOPLE: MentionablePerson[] = [];
+const noopSelectPerson = (_person: MentionablePerson) => undefined;
 
 interface SlashCommand {
   name: string;
@@ -213,6 +227,11 @@ interface ChatComposerProps {
   filteredFiles: MentionableFile[];
   selectedFileIndex: number;
   onSelectFile: (file: MentionableFile) => void;
+  /** ADR-239: people above files in the `@` list (absent: files only). */
+  filteredPeople?: MentionablePerson[];
+  /** Index over people then files; when absent the file index is used. */
+  selectedMentionIndex?: number;
+  onSelectPerson?: (person: MentionablePerson) => void;
   filteredCommands: SlashCommand[];
   selectedCommandIndex: number;
   onCommandSelect: (command: SlashCommand, index: number, isHover: boolean) => void;
@@ -254,6 +273,10 @@ interface ChatComposerProps {
   executingCommand?: { name: string; sessionId: string | null } | null;
   /** Non-null error message to display when the last send failed (e.g. WS disconnected). */
   sendError?: string | null;
+  /** Where a send with attachments stands: uploading, uploaded, or failed at a step. */
+  attachmentSendStatus?: AttachmentSendStatusValue | null;
+  /** Clears the attachment failure line and the rejected-file errors. */
+  onDismissAttachmentAlerts?: () => void;
   /**
    * T-2083 — a run refused with CREDENTIAL_NOT_LINKED outside the outbox (a
    * reply fork): which account is not linked and how to link it. Stays until
@@ -1122,6 +1145,9 @@ export default function ChatComposer({
   filteredFiles,
   selectedFileIndex,
   onSelectFile,
+  filteredPeople = NO_PEOPLE,
+  selectedMentionIndex,
+  onSelectPerson = noopSelectPerson,
   filteredCommands,
   selectedCommandIndex,
   onCommandSelect,
@@ -1150,6 +1176,8 @@ export default function ChatComposer({
   isWsConnected = true,
   executingCommand = null,
   sendError = null,
+  attachmentSendStatus = null,
+  onDismissAttachmentAlerts,
   credentialNotice = null,
   onDismissCredentialNotice,
   outboxEntries = EMPTY_OUTBOX_ENTRIES,
@@ -1282,6 +1310,18 @@ export default function ChatComposer({
   const isViewerComposer = Boolean(viewerStarterName);
   const promptSubmitStatus = (isBtwReady || isSteerReady || isViewerComposer) ? 'ready' : undefined;
   const promptSubmitActive = isLoading && !isBtwReady && !isSteerReady && !isViewerComposer;
+  const hasAttachments = attachedImages.length > 0 || attachedFiles.length > 0;
+  const attachmentBlockedKey = attachmentSendBlockedReasonKey({
+    hasAttachments,
+    isWsConnected,
+    isImageCropping,
+    isCommandRunning: Boolean(executingCommand),
+    isReplyRunning: promptSubmitActive,
+  });
+  const attachmentRejections = useMemo(
+    () => collectAttachmentRejections(imageErrors, fileErrors),
+    [imageErrors, fileErrors],
+  );
   const promptSubmitAriaLabel = promptSubmitActive
     ? t('input.sendBusy', { defaultValue: 'Sending is unavailable while a reply is streaming' })
     : t('input.send', { defaultValue: 'Send' });
@@ -1335,6 +1375,10 @@ export default function ChatComposer({
   // نافذة إفصاح واحدة بنصّين: أيّ وضع فتحها هو ما يحدّد النصّ ومفتاح الموافقة.
   const [consentFor, setConsentFor] = useState<VoiceMode | null>(null);
   const voiceButtonRef = useRef<HTMLButtonElement>(null);
+  // صفّ الأدوات يتمرّر أفقياً على العرض الضيّق؛ الحافة التي تخفي أزراراً تتلاشى
+  // كي يظهر أن خلفها المزيد (لا تلاشي حين يتّسع الصفّ لكل شيء).
+  const toolsRowRef = useRef<HTMLDivElement>(null);
+  const toolsEdges = useScrollEdges(toolsRowRef);
   // «جلسة استماع قائمة» = التقاط جارٍ أو بدء معلّق. الحالة المعروضة تفصل بينهما:
   // الزرّ يستجيب فوراً بـisActive، وشارة «يستمع» لا تظهر إلا عند التقاط فعلي.
   const isVoiceActive = isAccurate
@@ -1795,6 +1839,13 @@ export default function ChatComposer({
         </div>
       )}
 
+      <AttachmentSendStatus
+        status={attachmentSendStatus}
+        blockedReason={attachmentBlockedKey ? t(attachmentBlockedKey) : null}
+        rejections={attachmentRejections}
+        onDismiss={onDismissAttachmentAlerts}
+      />
+
       {contextFitNotice && (
         <div
           role="status"
@@ -1864,31 +1915,15 @@ export default function ChatComposer({
             باستخدام إزاحة سالبة هشّة تتوقّف على ما يسبقه في DOM. */}
       {!hasQuestionPanel && <div className="relative mx-auto max-w-4xl">
 
-        {!shellMode.active && !teamMode.active && showFileDropdown && filteredFiles.length > 0 && (
-          <div className="absolute bottom-full start-0 end-0 z-50 mb-2 max-h-48 overflow-y-auto rounded-xl border border-border/50 bg-card/95 shadow-lg backdrop-blur-md">
-            {filteredFiles.map((file, index) => (
-              <div
-                key={file.path}
-                className={`cursor-pointer touch-manipulation border-b border-border/30 px-4 py-3 last:border-b-0 ${
-                  index === selectedFileIndex
-                    ? 'bg-primary/8 text-primary'
-                    : 'text-foreground hover:bg-accent/50'
-                }`}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                }}
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onSelectFile(file);
-                }}
-              >
-                <div className="text-sm font-medium">{file.name}</div>
-                <div className="font-mono text-xs text-muted-foreground">{file.path}</div>
-              </div>
-            ))}
-          </div>
+        {!shellMode.active && !teamMode.active && showFileDropdown
+          && (filteredFiles.length > 0 || filteredPeople.length > 0) && (
+          <ComposerMentionMenu
+            people={filteredPeople}
+            files={filteredFiles}
+            selectedIndex={selectedMentionIndex ?? selectedFileIndex}
+            onSelectPerson={onSelectPerson}
+            onSelectFile={onSelectFile}
+          />
         )}
 
         <CommandMenu
@@ -2054,7 +2089,10 @@ export default function ChatComposer({
               rows={1}
               // وضع الطرفية: الأوامر لاتينية دائماً، فالاتجاه ltr والخط أحادي المسافة.
               dir={teamMode.active ? teamDir : shellMode.active ? 'ltr' : composerDir}
-              className={shellMode.active ? 'font-mono' : undefined}
+              // touch-manipulation: يتغلّب على pan-y الذي تفرضه قاعدة الجوال على
+              // [overflow-y-auto] في index.css، فيبقى التمرير والتكبير بالقرص ويسقط
+              // تكبير Gecko المتحرّك عند اللمس (Bug 1746126).
+              className={cn('touch-manipulation', shellMode.active && 'font-mono')}
               spellCheck={shellMode.active ? false : undefined}
               autoCapitalize={shellMode.active ? 'off' : undefined}
               aria-label={teamMode.active ? t('internalChat.draftLabel') : shellMode.active ? t('shellMode.badge') : undefined}
@@ -2090,7 +2128,7 @@ export default function ChatComposer({
               // فيقرأ السطران ككتلة واحدة متناسقة لا كسطرين بمقاسين مختلفين.
               // ‏-mt-2 يلغي حشوة الـtextarea السفلية (py-2) فيلتصق التلميح بالنائب
               // سطراً تالياً له تماماً (24px = leading-6) بدل فجوة ~36px.
-              className={`pointer-events-none -mt-2 hidden select-none px-4 pb-2 text-sm leading-6 text-muted-foreground/50 transition-opacity duration-200 sm:block ${
+              className={`chat-input-hint pointer-events-none -mt-2 hidden select-none px-4 pb-2 text-sm leading-6 text-muted-foreground/50 transition-opacity duration-200 sm:block ${
                 input.trim() || shellMode.active || teamMode.active ? 'opacity-0' : 'opacity-100'
               }`}
             >
@@ -2121,7 +2159,12 @@ export default function ChatComposer({
               فيبقى الصفّ 36px والمُؤلِّف بقياسه. وأبعد من 8px يقصّ
               `overflow-hidden` على PromptInput نفسه — فهي سقف الميزانية،
               وعليها بُنيت شدّة التوهّج في index.css (لا تزد أحدهما وحده). */}
-          <PromptInputTools className="scrollbar-hide -my-1.5 flex-nowrap gap-2 overflow-x-auto py-1.5">
+          <PromptInputTools
+            ref={toolsRowRef}
+            data-fade-start={toolsEdges.start || undefined}
+            data-fade-end={toolsEdges.end || undefined}
+            className="composer-tools-fade scrollbar-hide -my-1.5 flex-nowrap gap-2 overflow-x-auto py-1.5"
+          >
             {/* ارتفاع موحّد 32px (h-8) لكل عناصر الشريط — أزرار وحبوب ومؤشّرات —
                 فيقرأ الصفّ خطاً واحداً بدل 28/32/36/40 متفاوتة. */}
             <PromptInputButton
@@ -2441,7 +2484,7 @@ export default function ChatComposer({
                 with a hidden scrollbar, so on a tight composer (tablet with sidebar open)
                 the ring, its last item, was scrolled out of view. shrink-0 keeps the
                 slot from collapsing under the fixed 32px ring. */}
-            <span className="inline-flex shrink-0">
+            <span className="inline-flex shrink-0" data-testid="context-ring-slot">
               <TokenUsageSummary
                 usage={tokenBudget}
                 provider={displayProvider}
@@ -2460,7 +2503,7 @@ export default function ChatComposer({
                 ? !teamMode.canSend
                 : shellMode.active
                 ? !input.trim()
-                : (!input.trim() && attachedImages.length === 0) || Boolean(executingCommand) || (isLoading && !isBtwReady && !isSteerReady && !isViewerComposer) || !isWsConnected || isImageCropping}
+                : (!input.trim() && !hasAttachments) || Boolean(executingCommand) || (isLoading && !isBtwReady && !isSteerReady && !isViewerComposer) || !isWsConnected || isImageCropping}
               title={!shellMode.active && !teamMode.active && !isWsConnected ? t('ws.sendDisabledTitle', { defaultValue: 'Cannot send — connection lost' }) : undefined}
               aria-label={teamMode.active
                 ? t('internalChat.send')
@@ -2470,6 +2513,7 @@ export default function ChatComposer({
           </div>
         </PromptInputFooter>
       </PromptInput>
+        {teamMode.active && teamChat?.room && <TeamMentionHint draft={teamChat.draft} members={teamChat.members} />}
         </div>
       <ScheduleMessageDialog
         open={scheduleOpen}

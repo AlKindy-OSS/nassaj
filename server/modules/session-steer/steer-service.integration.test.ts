@@ -64,7 +64,7 @@ beforeEach(async () => {
   __resetMidTurnInjectionForTests();
   run = createSteerRun({
     sessionId: () => SID, turnId: TURN, starterUserId: 1, permissionMode: () => mode,
-    injectionArmed: () => armed, taintHookArmed: () => taintArmed,
+    injectionArmed: () => armed, taintHookArmed: () => taintArmed, hookProven: () => true, starterOnline: () => true,
     broadcast: (event) => { events.push(event); }, persistStatus: (item, status) => { messageCoordinationDb.updateSteerStatus(item.clientMsgId, item.senderUserId, status); },
     confirmDelivery: async () => true,
   });
@@ -161,15 +161,18 @@ test('closed input or abort: later injections refused; abort marks queued rows r
 
 test('policy/consent storage: defaults, corruption fails closed, generic UI prefs cannot grant consent', () => {
   appConfigDb.set('session_steer_policy', '');
-  assert.deepEqual(getSteerPolicy(), { mode: 'per_user' });
+  assert.deepEqual(getSteerPolicy(), { mode: 'on' });
   appConfigDb.set('session_steer_policy', '{"mode":"everyone"}');
   assert.deepEqual(getSteerPolicy(), { mode: 'off' });
-  assert.equal(setSteerPolicy({ mode: 'on' }, 1).ok, false);
+  assert.equal(setSteerPolicy({ mode: 'everyone' }, 1).ok, false);
   assert.equal(setSteerPolicy({ mode: 'off', extra: 1 }, 1).ok, false);
-  assert.equal(getSteerConsent(3), false, 'missing consent is false');
-  uiPreferencesDb.updateUiPreferences(3, { collab: { allowSteerOnMyRuns: true, other: 1 } });
-  assert.equal(getSteerConsent(3), false, 'generic PUT cannot write consent');
+  assert.equal(getSteerConsent(3), true, 'missing consent is on by default (ADR-235)');
+  uiPreferencesDb.updateUiPreferences(3, { collab: { allowSteerOnMyRuns: false, other: 1 } });
+  assert.equal(getSteerConsent(3), true, 'generic PUT cannot opt out');
   assert.deepEqual(uiPreferencesDb.getUiPreferences(3).collab, { other: 1 });
+  setSteerConsent(3, { allowSteerOnMyRuns: false });
+  uiPreferencesDb.updateUiPreferences(3, { collab: { allowSteerOnMyRuns: true } });
+  assert.equal(getSteerConsent(3), false, 'generic PUT cannot write consent');
   assert.equal(setSteerConsent(3, { allowSteerOnMyRuns: 'yes' }).ok, false);
   assert.equal(setSteerConsent(3, { allowSteerOnMyRuns: true, x: 1 }).ok, false);
   setSteerConsent(3, { allowSteerOnMyRuns: true });
@@ -222,7 +225,7 @@ test('self-steer then another member: only the other member taints the turn', as
 test('unknown starter stays fail-closed: starter_unknown for everyone', () => {
   run = createSteerRun({
     sessionId: () => SID, turnId: TURN, starterUserId: null, permissionMode: () => mode,
-    injectionArmed: () => armed, taintHookArmed: () => taintArmed,
+    injectionArmed: () => armed, taintHookArmed: () => taintArmed, hookProven: () => true, starterOnline: () => true,
     broadcast: () => {}, persistStatus: () => {}, confirmDelivery: async () => true,
   });
   assert.equal(code(handleSessionSteer(req(1), ctx(1))), 'starter_unknown:409');

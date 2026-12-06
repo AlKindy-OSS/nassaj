@@ -44,8 +44,11 @@ const { initializeDatabase, closeConnection, userDb } = await import('@/modules/
 const { admitCredentialTurn, resolveModelRunEnv } = await import('./credential-gate.js');
 const { userConfigDir } = await import('./provision-user-dirs.js');
 const { _resetProviderSecretsServerKeyCache } = await import('./provider-secrets-store.js');
+// eslint-disable-next-line boundaries/no-unknown -- entry point under test: the agent route's refusal seam.
 const { refuseUnlinkedAgentRun } = await import('@/routes/agent.js');
+// eslint-disable-next-line boundaries/dependencies -- entry point under test: the adapter itself, not the barrel.
 const { createClaudeSdkTurnAdapter } = await import('@/modules/turn-supervisor/adapters/claude-sdk-adapter.js');
+// eslint-disable-next-line boundaries/no-unknown -- entry points under test: the Codex app-server spawns.
 const { startCodexCompaction, callCodexAppServer, spawnCodexSideQuery } = await import('@/services/codex-app-server.js');
 
 await initializeDatabase();
@@ -126,7 +129,7 @@ describe('turn supervisor', () => {
 
 describe('workflow supervisor and background tasks', () => {
   it('the supervisor env resolver is the gated seam; an unlinked member is refused before any env', () => {
-    assert.match(read('server/modules/workflow-supervisor/supervisor.ts'), /return resolveModelRunEnv\(userId, provider, baseEnv, 'agent'\)/);
+    assert.match(read('server/modules/workflow-supervisor/supervisor-cycle.ts'), /return resolveModelRunEnv\(userId, provider, baseEnv, 'agent'\)/);
     const user = ebtehal();
     assert.throws(() => resolveModelRunEnv(user.id, 'claude', { PATH: '/usr/bin' }, 'agent'), { code: 'CREDENTIAL_NOT_LINKED' });
     assert.equal(fs.existsSync(userConfigDir(user.id, '.claude')), false, 'nothing provisioned');

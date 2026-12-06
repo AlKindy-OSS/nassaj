@@ -2,6 +2,7 @@
  * RUNNER: vitest (`npm run test:client`) — jsdom.
  * B-1593: the editor opens a project `.env` only after the user confirms, saves
  * it with the same confirmation, and never saves over a declined file.
+ * B-1825: a file kept for administrators is shown as such, never asked about.
  */
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -65,6 +66,20 @@ describe('useCodeEditorDocument with a secrets file', () => {
     const { result } = renderHook(() => useCodeEditorDocument({ file: envFile as never }));
     await waitFor(() => expect(result.current.secretDeclined).toBe(true));
     expect(result.current.content).toBe('');
+    expect(readFile).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await result.current.handleSave(); });
+    expect(saveFile).not.toHaveBeenCalled();
+  });
+
+  it('B-1825: a member refused as admin-only is not asked, sees nothing and never saves', async () => {
+    readFile.mockResolvedValue(jsonResponse(403, { code: 'secret_file_admin_only' }));
+
+    const { result } = renderHook(() => useCodeEditorDocument({ file: envFile as never }));
+    await waitFor(() => expect(result.current.secretAdminOnly).toBe(true));
+    expect(result.current.secretDeclined).toBe(true);
+    expect(result.current.content).toBe('');
+    expect(confirmDialog).not.toHaveBeenCalled();
     expect(readFile).toHaveBeenCalledTimes(1);
 
     await act(async () => { await result.current.handleSave(); });

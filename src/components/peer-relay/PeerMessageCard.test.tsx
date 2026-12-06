@@ -13,7 +13,7 @@ const TARGET = 'sess-target';
 const view = (over: Partial<PeerMessageView> = {}): PeerMessageView => ({
   id: 'pm-1', chainId: 'pm-1', hop: 0, state: 'delivered', cause: null,
   fromSessionId: SENDER, fromName: 'Build bot', fromMode: 'bypass', toSessionId: TARGET, toName: '',
-  summary: null, body: 'please rerun the tests', createdAt: Date.UTC(2026, 9, 27, 10, 0),
+  summary: null, body: 'please rerun the tests', bodyPurged: false, createdAt: Date.UTC(2026, 9, 27, 10, 0),
   updatedAt: Date.UTC(2026, 9, 27, 10, 1), deliveredAt: null, ...over,
 });
 

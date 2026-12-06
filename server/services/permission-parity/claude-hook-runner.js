@@ -13,6 +13,11 @@
  *  - exit 0 JSON: `continue:false`, `decision:"block"`, hookSpecificOutput
  *    permissionDecision / decision.behavior / additionalContext; for UserPromptSubmit plain
  *    stdout is context.
+ * T-1801 M3 (ADR-236 R5): on this path redaction is in-server, so the PostToolUse hook tagged
+ * `# nassaj-service-gate:secret-redact` (Claude's own redaction hook) does not run, and a
+ * third-party `updatedToolOutput` is ignored with a notice (it would be an injection channel).
+ * T-1801 M6: the tagged PreToolUse write guard is skipped too; the parity engine applies the same
+ * rule in-server (model-write-guard.js).
  * Nassaj-stricter rules: a hook that rewrites input (updatedInput) is refused; a hook whose
  * output exceeds the cap blocks; a timeout (or the output cap) kills the hook's process group; hooks never
  * run in tmpfs (cwd refused, TMPDIR moved to /var/tmp); a concurrency cap applies.
@@ -34,6 +39,9 @@ const DEFAULT_TIMEOUT_S = 60;
 const MANAGED_LABEL = 'managed policy settings';
 const STDOUT_CAP = 1024 * 1024;
 const SAFE_TMPDIR = '/var/tmp';
+/** Claude's redaction hook (ADR-236 M4) and write guard (M6); skipped where both run in-server (R5). */
+export const SECRET_REDACT_HOOK_TAG = '# nassaj-service-gate:secret-redact';
+const SECRET_REDACT_EVENTS = new Set(['PostToolUse', 'PreToolUse']);
 
 /** A launch-time refusal of the hook runner. */
 export class HookRefusal extends Error {
@@ -204,17 +212,22 @@ function combineBlocking(outcomes, { plainStdoutIsContext }) {
   let reason = null;
   const additionalContext = [];
   const notices = [];
+  let ignoredUpdatedToolOutput = false;
   for (const out of outcomes) {
     if (out.kind === 'error') { notices.push(out.notice); continue; }
     if (out.kind === 'block') { reason ??= out.reason; continue; }
     const json = out.json ?? {};
+    if (json.hookSpecificOutput?.updatedToolOutput !== undefined) {
+      ignoredUpdatedToolOutput = true;
+      notices.push('A hook returned updatedToolOutput; Nassaj ignores it on this harness (ADR-236 R5).');
+    }
     const context = json.hookSpecificOutput?.additionalContext;
     if (typeof context === 'string') additionalContext.push(context);
     else if (plainStdoutIsContext && out.stdout) additionalContext.push(out.stdout);
     if (json.decision === 'block') reason ??= json.reason ?? 'Blocked by a hook.';
     if (json.continue === false) reason ??= json.stopReason ?? 'A hook stopped the turn.';
   }
-  return { blocked: reason !== null, reason, additionalContext, notices };
+  return { blocked: reason !== null, reason, additionalContext, notices, ...(ignoredUpdatedToolOutput ? { ignoredUpdatedToolOutput } : {}) };
 }
 
 /** PermissionRequest: allow / deny behavior (deny wins). */
@@ -256,7 +269,8 @@ export function createClaudeHookRunner({ hooks, env, cwd, sessionId, transcriptP
 
   /** Runs every hook of `event` matching `name` (null: no matcher filter). */
   async function run(event, name, payload) {
-    const matching = (hooks[event] ?? []).filter((hook) => name === null || matcherMatches(hook.matcher, name));
+    const matching = (hooks[event] ?? []).filter((hook) => (name === null || matcherMatches(hook.matcher, name))
+      && !(SECRET_REDACT_EVENTS.has(event) && hook.command.includes(SECRET_REDACT_HOOK_TAG)));
     return Promise.all(matching.map((hook) => slot(() => globalSlot(async () => classify(
       await runCommand(hook, payload, { env: hookEnv(env, cwd, hook.pluginRoot), cwd, stdoutCap }), hook)))));
   }

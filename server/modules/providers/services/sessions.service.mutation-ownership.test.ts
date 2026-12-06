@@ -198,6 +198,8 @@ test('the owner still archives, restores, renames and force-deletes their own se
   const deleted = await sessionsService.deleteOrArchiveSessionById(PUBLIC_SESSION, ownerId, {
     force: true,
     deletedFromDisk: true,
+    // ADR-241 D10: a hard delete needs the typed session name.
+    confirmation: { kind: 'phrase', value: 'Owner title' },
   });
   assert.equal(deleted.action, 'deleted');
   assert.equal(deleted.deletedFromDisk, true, 'the destructive path still works for the owner');
@@ -211,6 +213,7 @@ test('force delete settles the row after unlink, then suppresses the stale respo
     () => sessionsService.deleteOrArchiveSessionById(PUBLIC_SESSION, ownerId, {
       force: true,
       deletedFromDisk: true,
+      confirmation: { kind: 'phrase', value: sessionsDb.getSessionById(PUBLIC_SESSION)?.custom_name ?? null },
       assertCurrent: (notStarted) => {
         phases.push(notStarted);
         if (!notStarted) throw new AppError('Project access changed.', {

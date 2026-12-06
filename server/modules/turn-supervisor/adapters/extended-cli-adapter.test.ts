@@ -133,6 +133,10 @@ describe('extended CLI mechanical adapters', () => {
     assert.equal(opencodeAgentIsToolless('no json at all'), false);
     const args = opencodeSpec({ binary: 'o', cwd: '/', env: {}, model: 'm', prompt: 'p', system: 's' }).args;
     for (const flag of OPENCODE_RUN_FLAGS) assert.ok(args.includes(flag), `cell uses ${flag}`);
+    // B-1785: the prompt follows end-of-options, so `--version`/`-c` stay message text.
+    assert.deepEqual(args.slice(-2), ['--', 'p']);
+    const flagged = opencodeSpec({ binary: 'o', cwd: '/', env: {}, model: 'm', prompt: '--continue', system: 's' }).args;
+    assert.deepEqual(flagged.slice(-2), ['--', '--continue']);
   });
 
   it('never falls back on effects, cancellation, launch failure, or empty response', async () => {

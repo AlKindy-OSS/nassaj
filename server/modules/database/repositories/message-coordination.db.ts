@@ -5,6 +5,7 @@ import { hashMessageAuthorContent } from '@/modules/database/repositories/messag
 
 import { readSteerImageRefs } from '../../../../shared/session-steer.contract.js';
 import type { SteerImageRef } from '../../../../shared/session-steer.contract.js';
+import { guardSchemaGroup } from '@/modules/database/schema-catchup-registry.js';
 
 /** Structural view of the providers-module HistoryReadLease; no cross-module import (T-1632). */
 type HistoryReadLease = {
@@ -77,7 +78,7 @@ function fingerprint(input: {
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
-export const messageCoordinationDb = {
+const messageCoordinationDbUnguarded = {
   /** Bounded successful Codex verdicts within the authenticated owner/session; no schema change. */
   readCodexVerdicts(userId: number, sessionId: string,
     lease?: { queryRows: (db: ReturnType<typeof getConnection>, sql: string, parameters: any[]) => unknown[] }) {
@@ -136,10 +137,15 @@ export const messageCoordinationDb = {
   },
 
   /** Atomic ingress claim. The first accepted payload is immutable. */
+  /**
+   * Claims one turn. ADR-239: `mentionOrigin` ('interactive' for a person's
+   * interactive send, else null) is stored on the new row only and is not
+   * part of the request fingerprint; null never notifies anyone.
+   */
   claim(input: {
     sessionId: string | null; clientMsgId: string; userId: number; provider: string;
     canonicalContent: string; coordinationLevel: StoredCoordinationLevel;
-    attachmentFingerprint?: string;
+    attachmentFingerprint?: string; mentionOrigin?: 'interactive' | null;
   }): CoordinationClaimResult {
     const validAttachmentFingerprint = typeof input.attachmentFingerprint === 'string'
       && /^[0-9a-f]{64}$/u.test(input.attachmentFingerprint);
@@ -150,15 +156,16 @@ export const messageCoordinationDb = {
     }
     const requestFingerprint = fingerprint(input);
     const db = getConnection();
+    const origin = input.mentionOrigin === 'interactive' ? 'interactive' : null;
     const result = db.prepare(
       `INSERT OR IGNORE INTO message_coordination_ingress
         (session_id, client_msg_id, user_id, provider, canonical_content, content_hash,
-         request_fingerprint, coordination_level, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         request_fingerprint, coordination_level, created_at${origin ? ', mention_origin' : ''})
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?${origin ? ', ?' : ''})`,
     ).run(
       input.sessionId, input.clientMsgId, input.userId, input.provider,
       input.canonicalContent, hashMessageAuthorContent(input.canonicalContent),
-      requestFingerprint, input.coordinationLevel, new Date().toISOString(),
+      requestFingerprint, input.coordinationLevel, new Date().toISOString(), ...(origin ? [origin] : []),
     );
     if (result.changes === 1) return { action: 'dispatch' };
     const existing = db.prepare(
@@ -199,6 +206,34 @@ export const messageCoordinationDb = {
        WHERE client_msg_id = ? AND user_id = ? AND provider = ? AND session_id = ?
          AND lifecycle_status IN ('claimed', 'started')`,
     ).run(new Date().toISOString(), input.clientMsgId, input.userId, input.provider, input.sessionId).changes === 1;
+  },
+
+  /**
+   * ADR-239 §4 (M3, N1, N2): the one conditional claimed → started write of a
+   * turn. Returns the row it moved (`id`, `mentionOrigin`), or the current state
+   * when it moved none: `not_claimed` (already started, settled or unknown) or
+   * `pending` (still claimed but not bound to this session yet). When mentions
+   * are not ready the same write stamps the row resolved, so it never notifies.
+   */
+  transitionStarted(
+    input: { clientMsgId: string; userId: number; provider: string; sessionId: string },
+    mentionsReady: boolean,
+  ): { id: number; mentionOrigin: string | null } | 'not_claimed' | 'pending' {
+    const db = getConnection();
+    const now = new Date().toISOString();
+    const row = db.prepare(`UPDATE message_coordination_ingress
+      SET lifecycle_status='started', accepted_at=COALESCE(accepted_at, ?),
+          mention_resolved_at=CASE WHEN ?=1 THEN mention_resolved_at ELSE COALESCE(mention_resolved_at, ?) END
+      WHERE client_msg_id=? AND user_id=? AND provider=? AND session_id=? AND lifecycle_status='claimed'
+        AND delivery_kind='message'
+      RETURNING id, mention_origin AS mentionOrigin`)
+      .get(now, mentionsReady ? 1 : 0, now, input.clientMsgId, input.userId, input.provider, input.sessionId) as
+      { id: number; mentionOrigin: string | null } | undefined;
+    if (row) return row;
+    const current = db.prepare(`SELECT lifecycle_status AS status FROM message_coordination_ingress
+      WHERE client_msg_id=? AND user_id=? AND provider=?`).get(input.clientMsgId, input.userId, input.provider) as
+      { status: string } | undefined;
+    return !current || current.status !== 'claimed' ? 'not_claimed' : 'pending';
   },
 
   recordVerdict(
@@ -293,4 +328,7 @@ export const messageCoordinationDb = {
     return lease ? lease.queryRows<MessageCoordinationRow>(db, sql, [sessionId])
       : db.prepare(sql).all(sessionId) as MessageCoordinationRow[];
   },
-};
+}
+/** ADR-242 C-1: methods touching catch-up group objects refuse with 503 when the group failed. */
+export const messageCoordinationDb = guardSchemaGroup('ingress_delivery', guardSchemaGroup('ingress_receipt', messageCoordinationDbUnguarded, ['bindClaudeIdentity', 'readClaudeIdentities', 'insertSteer', 'listSteerBySession']), ['readClaudeIdentities', 'transitionStarted', 'insertSteer', 'updateSteerStatus', 'listSteerBySession', 'listBySession']);
+;

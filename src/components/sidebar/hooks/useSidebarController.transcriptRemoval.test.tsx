@@ -11,6 +11,8 @@ const apiMocks = vi.hoisted(() => ({
   deleteProject: vi.fn(),
   bulkProjects: vi.fn(),
   bulkSessions: vi.fn(),
+  getSessionDeletePreview: vi.fn(),
+  getProjectDeletePreview: vi.fn(),
 }));
 
 vi.mock('../../../utils/api', () => ({ api: apiMocks }));
@@ -19,6 +21,8 @@ vi.mock('../../../utils/api', () => ({ api: apiMocks }));
 const dialogMocks = vi.hoisted(() => ({
   confirmDialog: vi.fn<(options: unknown) => Promise<boolean>>(),
   alertDialog: vi.fn<(options: unknown) => Promise<void>>(),
+  // B-1880: hard deletes are confirmed by typing the phrase from the preview.
+  typedConfirmDialog: vi.fn<(options: { phrase: string }) => Promise<string | null>>(),
 }));
 
 vi.mock('../../../shared/dialogs/dialogService', () => dialogMocks);
@@ -84,6 +88,12 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   apiMocks.archivedProjects.mockResolvedValue(response({ success: true, data: { projects: [] } }));
   apiMocks.getArchivedSessions.mockResolvedValue(response({ success: true, data: { sessions: [] } }));
+  const preview = (confirmPhrase: string) => response({ success: true, data: {
+    confirmPhrase, counts: { sessions: 1, teamMessages: 0, peerMessages: 0, scheduled: 0 }, filesKept: true,
+  } });
+  apiMocks.getSessionDeletePreview.mockResolvedValue(preview('One'));
+  apiMocks.getProjectDeletePreview.mockResolvedValue(preview('alpha'));
+  dialogMocks.typedConfirmDialog.mockImplementation(async ({ phrase }) => phrase);
 });
 
 describe('B-1610 — session delete', () => {
@@ -97,7 +107,7 @@ describe('B-1610 — session delete', () => {
 
     expect(confirm).toHaveBeenCalledWith('messages.deleteSessionRetry');
     expect(apiMocks.deleteSession).toHaveBeenCalledTimes(2);
-    expect(apiMocks.deleteSession).toHaveBeenLastCalledWith('s1', true);
+    expect(apiMocks.deleteSession).toHaveBeenLastCalledWith('s1', true, 'One');
     expect(onSessionDelete).toHaveBeenCalledOnce();
     expect(dialogMocks.alertDialog).not.toHaveBeenCalled();
   });
@@ -200,8 +210,8 @@ describe('B-1610 — project delete', () => {
 });
 
 describe('B-1610 — bulk delete', () => {
-  it('asks with the danger tone and sends nothing when declined (T-2039)', async () => {
-    dialogMocks.confirmDialog.mockResolvedValue(false);
+  it('asks for the typed phrase and sends nothing when declined (T-2039, B-1880)', async () => {
+    dialogMocks.typedConfirmDialog.mockResolvedValue(null);
     const { result } = renderController();
     act(() => {
       result.current.enterBulkSelection('sessions');
@@ -211,7 +221,7 @@ describe('B-1610 — bulk delete', () => {
     await act(async () => { outcome = await result.current.runBulkAction('delete_permanently'); });
 
     expect(outcome).toBe(false);
-    expect(dialogMocks.confirmDialog).toHaveBeenCalledWith(expect.objectContaining({ tone: 'danger' }));
+    expect(dialogMocks.typedConfirmDialog).toHaveBeenCalledWith(expect.objectContaining({ phrase: 'delete 2 conversations' }));
     expect(apiMocks.bulkSessions).not.toHaveBeenCalled();
     expect(result.current.bulkSelectedIds).toEqual(new Set(['s1', 's2']));
   });

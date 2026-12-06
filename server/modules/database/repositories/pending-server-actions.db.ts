@@ -30,6 +30,7 @@ import { randomBytes } from 'node:crypto';
 import type Database from 'better-sqlite3';
 
 import { getConnection } from '@/modules/database/connection.js';
+import { guardSchemaGroup } from '@/modules/database/schema-catchup-registry.js';
 
 export type PendingServerActionStatus =
   | 'pending' | 'executing' | 'succeeded' | 'failed' | 'superseded';
@@ -281,7 +282,7 @@ export function getPendingServerActionById(db: Database.Database, id: string): P
   return row ? mapRow(row) : null;
 }
 
-export const pendingServerActionsDb = {
+const pendingServerActionsDbUnguarded = {
   /**
    * Inserts a new pending action. Idempotent via the partial-unique dedup index
    * (ON CONFLICT DO NOTHING): a second request for the same (action_type,
@@ -933,4 +934,7 @@ export const pendingServerActionsDb = {
       .get() as { count: number };
     return row.count;
   },
-};
+}
+/** ADR-242 C-1: methods touching catch-up group objects refuse with 503 when the group failed. */
+export const pendingServerActionsDb = guardSchemaGroup('command_board', pendingServerActionsDbUnguarded);
+;

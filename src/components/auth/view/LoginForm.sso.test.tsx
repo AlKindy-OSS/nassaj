@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import arAuth from '../../../i18n/locales/ar/auth.json';
 import enAuth from '../../../i18n/locales/en/auth.json';
 
 function lookup(key: string): string {
@@ -150,6 +151,18 @@ describe('LoginForm SSO-only refusal (T-1939)', () => {
       fireEvent.click(screen.getByRole('button', { name: enAuth.login.submit }));
     });
     expect(screen.getByText('Invalid username or password')).toBeTruthy();
+  });
+
+  it('translates an origin refusal instead of the server English text (B-1833a)', async () => {
+    authMock.login.mockResolvedValueOnce({ success: false, error: 'Request rejected', code: 'origin_rejected' });
+    await renderForm(true);
+    fireEvent.change(screen.getByLabelText(enAuth.login.username), { target: { value: 'member' } });
+    fireEvent.change(screen.getByLabelText(enAuth.login.password), { target: { value: 'right' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: enAuth.login.submit }));
+    });
+    expect(screen.getByText(enAuth.login.errors.requestRejected)).toBeTruthy();
+    expect(arAuth.login.errors.requestRejected).toBe('تعذّر قبول الطلب. حدّث الصفحة وحاول مجدداً.');
   });
 });
 

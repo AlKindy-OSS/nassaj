@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { runSchemaGuardedTick } from '../modules/database/schema-catchup-registry.js';
 /**
  * One-click activation (T-1751; ADR-159, owner decision 2026-09-12).
  *
@@ -438,9 +439,11 @@ export function createUpdateAutoActivator({
          * B-1448 slice 2: after the owner closed the terminals, try this job now:
          * its lock-contention backoff is cleared and a tick is scheduled (never
          * awaited: a successful tick restarts this process). The caller authorizes.
+         * B-1841: a no-op until start(), like wake(): an activator the boot never
+         * started (update writers refused, e.g. a session overlay) must never act.
          */
         activateNow(jobId) {
-            if (typeof jobId !== 'string' || jobId.length === 0) return false;
+            if (!timer || typeof jobId !== 'string' || jobId.length === 0) return false;
             contentionBackoff.delete(jobId);
             // T2: if a tick is running it already read the old state; it re-runs
             // in its finally. Otherwise the scheduled tick clears the flag.
@@ -482,9 +485,10 @@ export function createUpdateAutoActivator({
         },
         start() {
             if (timer) return;
-            timer = setInterval(() => { void tick(); }, intervalMs);
+            // ADR-242 C-2: a degraded update_jobs group skips the tick (one log line), never crashes.
+            timer = setInterval(() => runSchemaGuardedTick('update-auto-activator', tick), intervalMs);
             timer.unref?.();
-            void tick();
+            runSchemaGuardedTick('update-auto-activator', tick);
         },
         stop() { if (timer) clearInterval(timer); timer = null; },
     });

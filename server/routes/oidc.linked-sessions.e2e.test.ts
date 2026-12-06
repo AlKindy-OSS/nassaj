@@ -66,6 +66,7 @@ const { getConnection } = await import('../modules/database/connection.js');
 const {
   apiKeysDb, revokedTokenSidsDb, ssoDeviceSessionsDb, userDb, userIdentitiesDb,
 } = await import('../modules/database/index.js');
+const { currentApiKeyFence } = await import('../modules/database/repositories/api-key-fence.fixture.js');
 const { clearSsoConfig, writeSsoRow, FIXTURE_ISSUER } = await import('../services/__tests__/sso-config-fixture.js');
 const { resetSsoConfigCacheForTests } = await import('../services/sso-config.service.js');
 const { setSsoNetworkOverridesForTests } = await import('../services/sso-oidc-runtime.service.js');
@@ -275,7 +276,7 @@ test('an owner session ends on sign-out and on back-channel logout; a kill-switc
 test('D6 member, sid matched: only that browser ends; sockets close; other browser, API keys and epoch stay', async () => {
   const browserA = await signIn({ ...MEMBER, sid: 'V1_m-a' });
   const browserB = await signIn({ ...MEMBER, sid: 'V1_m-b' });
-  apiKeysDb.createApiKey(member.id, 'automation');
+  apiKeysDb.createApiKey(member.id, 'automation', currentApiKeyFence(member.id));
   let closed = 0;
   registerTokenSessionSocket(browserA, () => { closed += 1; });
   const epochBefore = userDb.getTokenEpoch(member.id);

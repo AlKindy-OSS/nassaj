@@ -22,6 +22,7 @@ import { writeDisabledRecordOn } from '@/modules/database/repositories/sso-oidc-
 import { apiKeysDb } from '@/modules/database/repositories/api-keys.js';
 import { userIdentitiesDb } from '@/modules/database/repositories/user-identities.js';
 import { userDb } from '@/modules/database/repositories/users.js';
+import { currentApiKeyFence } from '@/modules/database/repositories/api-key-fence.fixture.js';
 
 import settingsRouter from './settings.js';
 
@@ -123,7 +124,7 @@ test('owner changes the window: audited once, applied to the next key check', as
   const member = userDb.createUser('window-linked', 'hash', 'admin');
   const linkId = userIdentitiesDb.link(member.id, 'https://idp.example', 'sub-window');
   userIdentitiesDb.markAttested(linkId, member.id, Date.now() - 10 * DAY_MS);
-  const key = apiKeysDb.createApiKey(member.id, 'window');
+  const key = apiKeysDb.createApiKey(member.id, 'window', currentApiKeyFence(member.id));
   assert.equal(refusal(key.apiKey), 'sso_attestation_expired', '10 days > default 7');
 
   const res = await call('PUT', { windowDays: 30 });

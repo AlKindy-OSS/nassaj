@@ -47,6 +47,7 @@ mock.module('@/opencode-cli.js', { namedExports: { spawnOpenCode: recorder('open
 const {
   apiKeysDb, closeConnection, initializeDatabase, projectsDb, userDb,
 } = await import('@/modules/database/index.js');
+const { currentApiKeyFence } = await import('@/modules/database/repositories/api-key-fence.fixture.js');
 const { setExternalApiEnabled } = await import('@/services/external-api-config.js');
 const { default: agentRouter } = await import('./agent.js');
 const { default: cursorRouter } = await import('./cursor.js');
@@ -81,7 +82,7 @@ before(async () => {
   closeConnection();
   await initializeDatabase();
   const owner = userDb.createUser('retired-rest-owner', 'hash', 'owner');
-  apiKey = apiKeysDb.createApiKey(owner.id, 'retired-rest').apiKey;
+  apiKey = apiKeysDb.createApiKey(owner.id, 'retired-rest', currentApiKeyFence(owner.id)).apiKey;
   projectPath = path.join(os.homedir(), 'retired-rest-project');
   await fs.mkdir(projectPath, { recursive: true });
   projectId = projectsDb.createProjectPath(projectPath, null, owner.id).project.project_id;

@@ -92,6 +92,28 @@ describe('server background lifecycle', () => {
     assert.deepEqual(events, ['credentials:start', 'logged', 'credentials:stop']);
   });
 
+  it('starts the model-redaction known values with the others; a failure is logged (T-1801)', async () => {
+    const events: string[] = [];
+    const lifecycle = createServerBackgroundLifecycle({
+      prepareTurnSupervisor: async () => {},
+      startTurnSupervisorWatchdogs: () => {},
+      stopTurnSupervisorWatchdogs: async () => {},
+      initializeSessionsWatcher: async () => {},
+      closeSessionsWatcher: async () => {},
+      startCostLedgerScheduler: () => {},
+      stopCostLedgerScheduler: () => {},
+      startModelRedactionKnownValues: async () => { events.push('known:start'); throw new Error('boom'); },
+      stopModelRedactionKnownValues: async () => { events.push('known:stop'); },
+      logger: { error: () => { events.push('logged'); } },
+    });
+    await lifecycle.prepare();
+    lifecycle.start();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(events, ['known:start', 'logged']);
+    await lifecycle.stop();
+    assert.deepEqual(events, ['known:start', 'logged', 'known:stop']);
+  });
+
   it('refuses to start before supervisor recovery has completed', () => {
     const lifecycle = createServerBackgroundLifecycle({
       prepareTurnSupervisor: async () => {},

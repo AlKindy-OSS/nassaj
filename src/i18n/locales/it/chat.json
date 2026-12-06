@@ -170,6 +170,7 @@
   },
   "tools": {
     "settings": "Impostazioni strumento",
+    "exitCodeBadge": "Codice di uscita {{code}}",
     "error": "Errore strumento",
     "result": "Risultato strumento",
     "viewParams": "Vedi parametri input",
@@ -727,6 +728,7 @@
     "loadError": "Impossibile caricare questa immagine per la modifica.",
     "exportError": "Impossibile salvare il disegno. Riprova.",
     "tooLarge": "L'immagine modificata supera {{maxMb}} MB e non può essere allegata. Scaricala invece.",
+    "attachLimit": "Questo messaggio ha già {{max}} immagini, il massimo consentito. Rimuovine una o scarica l'immagine.",
     "penColor": "Colore penna",
     "penWidth": "Spessore penna",
     "undo": "Annulla ultima",

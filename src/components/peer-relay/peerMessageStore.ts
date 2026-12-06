@@ -37,6 +37,8 @@ export type PeerMessageView = {
   toName: string;
   summary: string | null;
   body: string;
+  /** ADR-241 D3: the body was blanked because one side's session was deleted. */
+  bodyPurged: boolean;
   createdAt: number;
   updatedAt: number;
   deliveredAt: number | null;
@@ -79,6 +81,7 @@ export function parsePeerMessageView(value: unknown): PeerMessageView | null {
     toName: isText(m.toName) ? m.toName : '',
     summary: optionalText(m.summary),
     body: m.body,
+    bodyPurged: m.bodyPurged === true,
     createdAt: m.createdAt,
     updatedAt: m.updatedAt,
     deliveredAt: isTime(m.deliveredAt) ? m.deliveredAt : null,

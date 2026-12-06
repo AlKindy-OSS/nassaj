@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import DocumentShareButton from '../../../document-sharing/DocumentShareButton';
 
 import { authenticatedFetch, fileContentUrl } from '../../../../utils/api';
+import { useFileChangeRevision } from '../../hooks/useFileChangeRevision';
 import type { CodeEditorFile } from '../../types/types';
 import { getPreviewMimeType, type PreviewKind } from '../../utils/previewableFile';
 
@@ -35,6 +36,50 @@ const looksLikePdf = async (blob: Blob): Promise<boolean> => {
   return new TextDecoder('latin1').decode(header).includes('%PDF-');
 };
 
+type PreviewBlob = { blob: Blob; etag: string | null };
+
+/**
+ * Fetches the raw bytes with a MIME type the browser can render. The content
+ * endpoint requires the auth header, so the media element gets a blob URL
+ * instead of a bare src; a whole blob (rather than a stream) also lets
+ * <video>/<audio> seek.
+ */
+const fetchPreviewBlob = async (
+  contentUrl: string,
+  fileName: string,
+  kind: PreviewKind,
+  signal: AbortSignal,
+): Promise<PreviewBlob> => {
+  const response = await authenticatedFetch(contentUrl, { signal });
+  if (!response.ok) {
+    throw new Error(`Request failed with status ${response.status}`);
+  }
+  const etag: string | null = response.headers.get('etag');
+  const blob = await response.blob();
+
+  // Preserve a valid Content-Type from the server, but supply an
+  // extension-specific default when it is missing or generic
+  // (application/octet-stream), otherwise formats like webm/ogg/flac/svg won't render.
+  const fallbackMime = getPreviewMimeType(fileName);
+  const isGenericType = !blob.type || blob.type === 'application/octet-stream';
+  const isMislabeledVideo = kind === 'video' && Boolean(fallbackMime) && !blob.type.startsWith('video/');
+  let outType = isGenericType || isMislabeledVideo ? (fallbackMime ?? blob.type) : blob.type;
+
+  if (kind === 'pdf') {
+    // The PDF renders in a same-origin <iframe>, so verify the bytes are
+    // really a PDF and pin the type to application/pdf. That forces the
+    // browser's PDF handler and prevents a mislabeled HTML/SVG file from
+    // executing scripts in the app's origin.
+    if (!(await looksLikePdf(blob))) {
+      throw new Error('File is not a valid PDF');
+    }
+    outType = 'application/pdf';
+  }
+
+  const typed = outType && outType !== blob.type ? new Blob([blob], { type: outType }) : blob;
+  return { blob: typed, etag };
+};
+
 export default function CodeEditorMediaPreview({
   file,
   kind,
@@ -55,6 +100,19 @@ export default function CodeEditorMediaPreview({
   const fileSessionId = file.sessionId ?? null;
   const sourceKey = `${projectId ?? ''}:${fileSessionId ?? ''}:${file.path}:${kind}`;
 
+  // ETag of the shown bytes; when the server sends one, a change on disk is
+  // picked up and swapped in without a loading flash.
+  const [etag, setEtag] = useState<string | null>(null);
+  // Which file the shown blob belongs to; a reload of that file is silent.
+  const shownKeyRef = useRef<string | null>(null);
+  const revision = useFileChangeRevision({
+    projectId,
+    filePath: file.path,
+    sessionId: fileSessionId,
+    enabled: loadedKey === sourceKey && Boolean(etag),
+    knownEtag: etag,
+  });
+
   useEffect(() => {
     if (!projectId) {
       setUrl(null);
@@ -64,82 +122,44 @@ export default function CodeEditorMediaPreview({
       return;
     }
 
-    let objectUrl: string | null = null;
     const controller = new AbortController();
+    const background = shownKeyRef.current === sourceKey;
 
     const loadMedia = async () => {
       try {
-        setLoading(true);
-        setError(null);
-        setUrl(null);
-
-        // The content endpoint requires the auth header, so we fetch the bytes
-        // ourselves and hand the media element a blob URL instead of a bare src.
-        // Fetching a blob (rather than streaming) also lets <video>/<audio> seek.
+        if (!background) {
+          shownKeyRef.current = null;
+          setLoading(true);
+          setError(null);
+          setUrl(null);
+        }
         // B-1689: the chat session's overlay copy when opened from that chat.
         const contentUrl = fileContentUrl(projectId, file.path, fileSessionId);
-        const response = await authenticatedFetch(contentUrl, { signal: controller.signal });
-
-        if (!response.ok) {
-          throw new Error(`Request failed with status ${response.status}`);
-        }
-
-        const blob = await response.blob();
-
-        // Pick the MIME type to expose to the browser. Preserve a valid
-        // Content-Type from the server, but supply an extension-specific
-        // default when it is missing or generic (application/octet-stream),
-        // otherwise formats like webm/ogg/flac/svg won't render.
-        const fallbackMime = getPreviewMimeType(file.name);
-        const isGenericType = !blob.type || blob.type === 'application/octet-stream';
-        const isMislabeledVideo = kind === 'video' && Boolean(fallbackMime) && !blob.type.startsWith('video/');
-        let outType = isGenericType || isMislabeledVideo ? (fallbackMime ?? blob.type) : blob.type;
-
-        if (kind === 'pdf') {
-          // The PDF renders in a same-origin <iframe>, so verify the bytes are
-          // really a PDF and pin the type to application/pdf. That forces the
-          // browser's PDF handler and prevents a mislabeled HTML/SVG file from
-          // executing scripts in the app's origin.
-          if (!(await looksLikePdf(blob))) {
-            throw new Error('File is not a valid PDF');
-          }
-          outType = 'application/pdf';
-        }
-
-        const typed = outType && outType !== blob.type ? new Blob([blob], { type: outType }) : blob;
-        objectUrl = URL.createObjectURL(typed);
-
-        // The cleanup may have already run (deps changed during an await), in
-        // which case it revoked nothing because objectUrl was still null. Don't
-        // publish a URL the cleanup will never revoke — drop it ourselves.
-        if (controller.signal.aborted) {
-          URL.revokeObjectURL(objectUrl);
-          objectUrl = null;
-          return;
-        }
-
-        setUrl(objectUrl);
+        const loaded = await fetchPreviewBlob(contentUrl, file.name, kind, controller.signal);
+        // Create the URL only for a load that is still current, so none leaks.
+        if (controller.signal.aborted) return;
+        shownKeyRef.current = sourceKey;
+        setUrl(URL.createObjectURL(loaded.blob));
+        setEtag(loaded.etag);
         setLoadedKey(sourceKey);
       } catch (loadError: unknown) {
-        if (loadError instanceof Error && loadError.name === 'AbortError') {
-          return;
-        }
+        if (controller.signal.aborted) return;
         console.error('Error loading preview:', loadError);
-        setError(labels.error);
+        // A failed reload keeps the last good view.
+        if (!background) setError(labels.error);
       } finally {
         setLoading(false);
       }
     };
 
     loadMedia();
+    return () => controller.abort();
+  }, [file.path, file.name, fileSessionId, projectId, kind, sourceKey, labels.error, revision]);
 
-    return () => {
-      controller.abort();
-      if (objectUrl) {
-        URL.revokeObjectURL(objectUrl);
-      }
-    };
-  }, [file.path, file.name, fileSessionId, projectId, kind, sourceKey, labels.error]);
+  // Frees each blob URL once it is replaced or the preview closes.
+  useEffect(() => () => {
+    if (url) URL.revokeObjectURL(url);
+  }, [url]);
 
   // Only expose the blob once it matches the file currently being shown, so a
   // stale URL from the previous file is never rendered during a switch.

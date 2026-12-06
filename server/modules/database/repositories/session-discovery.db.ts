@@ -18,8 +18,10 @@ import { logicalProjectPathForWorkspace } from '@/modules/session-workspaces/ind
 import { credentialPrincipalId } from '@/services/isolation/credential-principal.js';
 // eslint-disable-next-line boundaries/no-unknown -- shared guard (B-1373), same seam as project-management
 import { isForbiddenProjectRoot } from '@/shared/secret-path-guard.js';
-import { pathHasGitDirSegment } from '../../../../shared/git-safety.js';
 import { normalizeProjectPath } from '@/shared/utils.js';
+import { unqueueSessionPurge } from '@/modules/database/session-purge-queue.js';
+
+import { pathHasGitDirSegment } from '../../../../shared/git-safety.js';
 
 /**
  * Discovery writers for the `sessions` table (ADR-201 A2).
@@ -269,6 +271,8 @@ function insertRow(db: Database, input: DiscoveredSession, projectPath: string, 
     input.sessionId, input.provider, input.customName ?? null, projectPath, input.jsonlPath?.trim() || null,
     normalizeDiscoveryTimestamp(input.createdAt), normalizeDiscoveryTimestamp(input.updatedAt),
   );
+  // ADR-241 D9: a transcript that came back within the grace keeps its content.
+  unqueueSessionPurge(db, input.sessionId);
 }
 
 /**

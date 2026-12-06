@@ -15,6 +15,7 @@ import { BrandingProvider } from './contexts/BrandingContext';
 import AppContent from './components/app/AppContent';
 import WikiPanel from './components/wiki/view/WikiPanel';
 import { QuickSettingsPanel } from './components/quick-settings-panel';
+import { NotificationsProvider } from './components/mention-notifications/NotificationsProvider';
 import i18n from './i18n/config.js';
 
 // The authenticated application shell. Everything here sits behind
@@ -25,6 +26,8 @@ export function AuthenticatedApp() {
   return (
     <WebSocketProvider>
       <ProtectedRoute>
+        {/* ADR-238 §5: mounted once; the three bells are views of it. */}
+        <NotificationsProvider>
         <Routes>
           {/* B-1469 round 4: "/", "/session/:sessionId" and "/scheduled" used to be
               three separate <Route> entries all rendering <AppContent />. React
@@ -76,6 +79,7 @@ export function AuthenticatedApp() {
               hop now that this IS the catch-all. */}
           <Route path="/*" element={<AppContent />} />
         </Routes>
+        </NotificationsProvider>
         {/* The side notch: once for every signed-in page (chat, settings,
             project lists, empty states, the wiki), not only inside chat. */}
         <QuickSettingsPanel />

@@ -1,4 +1,9 @@
 {
+  "projectAccessRevoked": {
+    "single": "You no longer have access to the project \"{{name}}\". It was removed from your list.",
+    "multiple": "You no longer have access to these projects: {{names}}. They were removed from your list.",
+    "dismiss": "Dismiss notice"
+  },
   "buttons": {
     "save": "Save",
     "cancel": "Cancel",
@@ -101,6 +106,7 @@
     "newSession": "New Session",
     "untitledSession": "Untitled Session",
     "projectFiles": "Project Files",
+    "projectTitle": "Project",
     "sessionIdTooltip": "Session ID: {{id}} — click to copy",
     "sessionIdCopy": "Copy session ID {{id}}",
     "sessionResolving": "Opening conversation",
@@ -417,11 +423,11 @@
       },
       "restart_queued": {
         "name": "Awaiting your safe restart",
-        "description": "The update will not advance until you press the safe restart button in the command board."
+        "description": "The update will not advance until you confirm its safe activation."
       },
       "restart_queued_auto": {
         "name": "Activating when the node is idle",
-        "description": "A safe restart runs automatically as soon as no session is live. No session will be stopped."
+        "description": "A safe restart runs automatically once no session is live, no terminal is open and no scheduled message is due soon. No session will be stopped."
       },
       "activating": {
         "name": "Activating",
@@ -457,9 +463,9 @@
       "button_one": "Close 1 terminal and update",
       "button_other": "Close {{count}} terminals and update",
       "confirmTitle": "Close the open terminals and start the update?",
-      "confirmMessage": "This closes {{count}} open terminals of every member, then the update starts at once.",
-      "confirmMessage_one": "This closes 1 open terminal, then the update starts at once.",
-      "confirmMessage_other": "This closes {{count}} open terminals of every member, then the update starts at once.",
+      "confirmMessage": "This closes {{count}} open terminals of every member, then the safe restart starts.",
+      "confirmMessage_one": "This closes 1 open terminal, then the safe restart starts.",
+      "confirmMessage_other": "This closes {{count}} open terminals of every member, then the safe restart starts.",
       "usersLabel": "Held by:",
       "noUsers": "The holders' names are not available.",
       "warning": "The terminal tabs are deleted, not just disconnected: their output and scrollback are erased, unsaved work in them is lost, and any command still running in them stops.",
@@ -469,9 +475,9 @@
       "cancel": "Cancel",
       "closing": "Closing terminals...",
       "changed": "The open terminals changed since you looked. Nothing was closed. Review the new list and confirm again.",
-      "done": "Closed {{count}} terminals. The update is starting.",
-      "done_one": "Closed 1 terminal. The update is starting.",
-      "done_other": "Closed {{count}} terminals. The update is starting.",
+      "done": "Closed {{count}} terminals. The safe restart starts as soon as the server confirms the node is idle.",
+      "done_one": "Closed 1 terminal. The safe restart starts as soon as the server confirms the node is idle.",
+      "done_other": "Closed {{count}} terminals. The safe restart starts as soon as the server confirms the node is idle.",
       "errors": {
         "notOverridable": "This update can no longer be started this way. It has moved on or is not waiting for terminals.",
         "jobNotFound": "This update job no longer exists. Close this window and open it again.",
@@ -492,6 +498,7 @@
       "terminalsUnit": "{{count}} terminals",
       "terminalsUnit_one": "1 terminal",
       "terminalsUnit_other": "{{count}} terminals",
+      "doneNotRunning": "Closed {{closedLabel}}, but the automatic restart is not running on this server, so the update did not start by itself. Check the update status, then start the restart from the command board.",
       "doneRemaining": "Closed {{closedLabel}}, but {{count}} are still open. The update keeps waiting for them.",
       "doneRemaining_one": "Closed {{closedLabel}}, but 1 is still open. The update keeps waiting for it.",
       "doneRemaining_other": "Closed {{closedLabel}}, but {{count}} are still open. The update keeps waiting for them."
@@ -693,7 +700,9 @@
       "tmpfs_database_root": "The database snapshot path is on tmpfs, not disk. Contact the operator.",
       "insufficient_disk": "There is not enough free disk space to stage the update. Free space on the server, then retry.",
       "insufficient_disk_detail": "There is not enough free disk space to stage the update: {{shortfall}} short (available {{available}} of {{required}} required). Free space, then retry.",
-      "storage_probe_failed": "The storage pre-flight check could not run before the update. Check the source and TMPDIR paths, then retry."
+      "storage_probe_failed": "The storage pre-flight check could not run before the update. Check the source and TMPDIR paths, then retry.",
+      "update_writers_disabled": "The server could not verify its repository when it started, so its update service is off. No update was started. Restart the server, then try again.",
+      "update_writers_disabled_not_main_worktree": "Nassaj cannot run updates from this copy of the server (for example, a session's working copy), so its update service is off here. No update was started. Run the update from the main installation."
     },
     "buttons": {
       "close": "Close",
@@ -1213,7 +1222,9 @@
     "title": "Secrets file",
     "confirm": "This is a secrets file. Do you want to open it?\n{{fileName}}",
     "declined": "Not opened: this is a secrets file and opening it was not confirmed.",
-    "badge": "Secrets file: opening it asks for confirmation"
+    "adminOnly": "Only an administrator can open this secrets file: {{fileName}}",
+    "badge": "Secrets file: opening it asks for confirmation",
+    "badgeAdminOnly": "Secrets file: reserved for administrators"
   },
   "whatsNew": {
     "title": "What's new",
@@ -1261,5 +1272,63 @@
     "openGrants": "Open sharing settings",
     "acknowledge": "Got it",
     "ackFailed": "The notice could not be dismissed. Try again."
+  },
+  "modelRedactionWarning": {
+    "short": "Secret hiding incomplete",
+    "title": "Secrets in this session may reach the AI model",
+    "reasons": {
+      "claude_hook_inactive": "The Claude secret-hiding hook is not active on this server (not installed, changed, or not checked yet).",
+      "harness_unenforced": "This agent cannot hide secrets from its model.",
+      "harness_best_effort": "This agent hides secrets from most tool output, but some output (still-running or background commands, tool errors) can reach its model.",
+      "harness_unverified": "This agent's installed version was not verified with secret hiding; it may pass some output unhidden.",
+      "unprovisioned": "Secret hiding is not set up on this server yet.",
+      "stale": "The secret list has not been refreshed recently; new secrets may not be hidden.",
+      "integrity": "The secret list failed its integrity check.",
+      "claude_unverified": "This Claude version was not verified with secret hiding."
+    },
+    "guardGaps": {
+      "short": "Some tools unguarded",
+      "title": "Some tool input in this session runs without nassaj guard checks",
+      "reasons": {
+        "agy_unjudged_tools": "run_workflow, swarm and task input run without guard checks.",
+        "codex_write_stdin": "Interactive shell input (write_stdin) runs without guard checks.",
+        "codex_core_guards_incomplete": "nassaj guards incomplete on this server: update nassaj-core. Missing: {{guards}}."
+      }
+    }
+  },
+  "hardDelete": {
+    "confirm": "Delete permanently",
+    "willDelete": "This deletes:",
+    "counts": {
+      "sessions_one": "{{count}} conversation",
+      "sessions_other": "{{count}} conversations",
+      "teamMessages_one": "{{count}} team chat message",
+      "teamMessages_other": "{{count}} team chat messages",
+      "peerMessages_one": "{{count}} message relayed between sessions",
+      "peerMessages_other": "{{count}} messages relayed between sessions",
+      "scheduled_one": "{{count}} scheduled task",
+      "scheduled_other": "{{count}} scheduled tasks"
+    },
+    "filesKept": "Only the conversations are deleted. Your project files and attachments stay where they are.",
+    "typeToConfirm": "To confirm, type the text below:",
+    "copyPhrase": "Copy the text to type",
+    "copied": "Copied",
+    "sessionTitle": "Delete this conversation permanently?",
+    "sessionMessage": "The conversation “{{name}}” and everything recorded with it will be deleted for good. This cannot be undone.",
+    "projectTitle": "Delete this project permanently?",
+    "projectMessage": "The project “{{name}}” and all of its conversations will be deleted for good. This cannot be undone.",
+    "bulkTitle_one": "Delete {{count}} conversation permanently?",
+    "bulkTitle_other": "Delete {{count}} conversations permanently?",
+    "bulkMessage": "The selected conversations and everything recorded with them will be deleted for good. This cannot be undone.",
+    "errors": {
+      "HARD_DELETE_REQUIRES_TRANSCRIPT": "A permanent delete must also remove the conversation file. Nothing was deleted.",
+      "DELETION_UNAVAILABLE": "Permanent delete is temporarily unavailable. Archiving still works.",
+      "DELETE_CONFIRM_MISMATCH": "The text you typed did not match. Nothing was deleted.",
+      "SESSION_BUSY": "This conversation is still running. Stop it first, then delete it.",
+      "OPENCODE_DELETE_RETRY": "The OpenCode conversation could not be removed right now. Nothing was deleted. Try again?",
+      "RETENTION_RUN_INVALID": "This deletion run expired. Nothing more was deleted; run it again.",
+      "RETENTION_RUN_EXHAUSTED": "This deletion run already deleted the number of conversations you confirmed.",
+      "RETENTION_NOT_OLD_ENOUGH": "Some conversations were kept because they are newer than the retention period."
+    }
   }
 }

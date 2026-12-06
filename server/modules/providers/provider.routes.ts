@@ -110,6 +110,9 @@ import {
 import localModelsRoutes from './local-models.routes.js';
 import localOverlayRoutes from './local-overlay.routes.js';
 import { HistoryHttpSink } from './services/history-response.service.js';
+import {
+  buildSessionDeletePreview, bulkConfirmationMatches, issueRetentionRun, readBulkConfirmation, readDeleteConfirm,
+} from './services/session-hard-delete.service.js';
 
 const router = express.Router();
 router.use('/local', localModelsRoutes);
@@ -147,6 +150,9 @@ const readAuthenticatedUserId = (req: Request): string | number | null =>
 // identity and the gate downstream refuses access fail-closed.
 const readRequesterUserId = (req: Request): number | null =>
   coerceUserId((req as Request & { user?: { id?: string | number } }).user?.id ?? null);
+
+/** Request facts recorded in the ADR-241 delete audit (no body, no phrase). */
+const deleteRequestMeta = (req: Request) => ({ ipAddress: req.ip ?? null, userAgent: req.get('user-agent') ?? null });
 
 type IdentityFencedRequest = Request & { assertCurrentIdentity?: () => boolean };
 
@@ -2548,6 +2554,13 @@ router.post(
     const requesterUserId = readRequesterUserId(req);
     const results: BulkMutationResult[] = [];
     let anyEffectStarted = false;
+    // ADR-241 D10: the bulk phrase (or a retention run token) is checked before any item.
+    const confirmation = readBulkConfirmation(req, ids.length);
+    if (action === 'delete_permanently' && !bulkConfirmationMatches(confirmation)) {
+      throw new AppError('The confirmation does not match. Nothing was deleted.', {
+        code: 'DELETE_CONFIRM_MISMATCH', statusCode: 409,
+      });
+    }
 
     for (const id of ids) {
       try {
@@ -2569,6 +2582,8 @@ router.post(
           result = await sessionsService.deleteOrArchiveSessionById(id, requesterUserId, {
             force: true,
             deletedFromDisk: true,
+            confirmation,
+            request: deleteRequestMeta(req),
             assertCurrent,
             markEffectStarted: () => { anyEffectStarted = true; },
           });
@@ -2605,6 +2620,28 @@ router.post(
   }),
 );
 
+/**
+ * ADR-241 D10: one confirmation for a Settings retention run (`delete N conversations
+ * older than D days`) → a one-time token for the chunks, bound to the caller, N, D and
+ * 10 minutes. Body: { count, olderThanDays, confirm }.
+ */
+router.post(
+  '/sessions/retention-run',
+  asyncHandler(async (req: Request, res: Response) => {
+    res.json(createApiSuccessResponse(issueRetentionRun(readRequesterUserId(req), req.body)));
+  }),
+);
+
+/** ADR-241 D10: what a hard delete removes and the phrase that confirms it (hard-delete mandate). */
+router.get(
+  '/sessions/:sessionId/delete-preview',
+  asyncHandler(async (req: Request, res: Response) => {
+    const sessionId = parseSessionId(req.params.sessionId);
+    const session = assertSessionPermanentlyDeletable(sessionId, readRequesterUserId(req));
+    res.json(createApiSuccessResponse(buildSessionDeletePreview(session)));
+  }),
+);
+
 router.get(
   '/sessions/archived',
   asyncHandler(async (req: Request, res: Response) => {
@@ -2627,6 +2664,9 @@ router.delete(
     const result = await sessionsService.deleteOrArchiveSessionById(sessionId, readRequesterUserId(req), {
       force,
       deletedFromDisk,
+      // ADR-241 D10: body `confirm` or the X-Nassaj-Delete-Confirm header, never the URL.
+      confirmation: { kind: 'phrase', value: readDeleteConfirm(req) },
+      request: deleteRequestMeta(req),
       assertCurrent,
     });
     assertCurrent(false);

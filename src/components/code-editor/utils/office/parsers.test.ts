@@ -237,7 +237,7 @@ describe('parsePptx', () => {
     });
     const { slides, truncated } = await parsePptx(pkg);
     expect(truncated).toBe(false);
-    expect(slides).toEqual([
+    expect(slides.map(({ number, paragraphs }) => ({ number, paragraphs }))).toEqual([
       { number: 1, paragraphs: ['العنوان', 'نقطة'] },
       { number: 2, paragraphs: ['Second'] },
     ]);
@@ -245,7 +245,7 @@ describe('parsePptx', () => {
 
   it('accepts a template with no slides and flags too many slides', async () => {
     const empty = await parsePptx(await openFiles({ 'ppt/presentation.xml': `<p:presentation xmlns:p="${PML}"/>` }));
-    expect(empty).toEqual({ slides: [], truncated: false });
+    expect(empty).toMatchObject({ slides: [], truncated: false });
     const ids = Array.from({ length: MAX_SLIDES + 1 }, (_, index) => `<p:sldId id="${index}" r:id="x"/>`).join('');
     const many = await parsePptx(await openFiles({ 'ppt/presentation.xml': `<p:presentation xmlns:p="${PML}" xmlns:r="${REL}"><p:sldIdLst>${ids}</p:sldIdLst></p:presentation>` }));
     expect(many.truncated).toBe(true);
@@ -261,14 +261,13 @@ describe('OpenDocument text and presentations', () => {
         <text:list><text:list-item><text:p>item</text:p></text:list-item></text:list>
         <text:p/></office:text>`),
     });
-    expect(await parseOdt(pkg)).toEqual({
-      blocks: [
-        { text: 'سياسة التشغيل', heading: 2 },
-        { text: 'a   b\tc\nd', heading: null },
-        { text: 'item', heading: null },
-      ],
-      truncated: false,
-    });
+    const { blocks, truncated } = await parseOdt(pkg);
+    expect(truncated).toBe(false);
+    expect(blocks.map(({ text, heading }) => ({ text, heading }))).toEqual([
+      { text: 'سياسة التشغيل', heading: 2 },
+      { text: 'a   b\tc\nd', heading: null },
+      { text: 'item', heading: null },
+    ]);
   });
 
   it('caps very long ODT documents', async () => {
@@ -285,7 +284,9 @@ describe('OpenDocument text and presentations', () => {
           <presentation:notes><draw:frame><draw:text-box><text:p>speaker</text:p></draw:text-box></draw:frame></presentation:notes></draw:page>
         <draw:page draw:name="p2"/></office:presentation>`),
     });
-    expect(await parseOdp(pkg)).toEqual({ slides: [{ number: 1, paragraphs: ['عنوان'] }, { number: 2, paragraphs: [] }], truncated: false });
+    const { slides, truncated } = await parseOdp(pkg);
+    expect(truncated).toBe(false);
+    expect(slides.map(({ number, paragraphs }) => ({ number, paragraphs }))).toEqual([{ number: 1, paragraphs: ['عنوان'] }, { number: 2, paragraphs: [] }]);
   });
 
   it('caps space runs from text:s', () => {

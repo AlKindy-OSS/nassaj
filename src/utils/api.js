@@ -379,12 +379,16 @@ export const api = {
 
     // Self-service profile (Phase-MU F-1 / F-2).
     // Change own password — returns a fresh token so the current device stays signed in.
-    changePassword: (currentPassword, newPassword, options = {}) =>
+    // `revokeApiKeys` (T-2146) is sent only when the caller chose it explicitly;
+    // the server then reports `revokedApiKeys` (count) in the response.
+    changePassword: (currentPassword, newPassword, options = {}, revokeApiKeys) =>
       authenticatedFetch('/api/auth/me/password', {
         ...options,
         method: 'PATCH',
         credentials: 'same-origin',
-        body: JSON.stringify({ currentPassword, newPassword }),
+        body: JSON.stringify(typeof revokeApiKeys === 'boolean'
+          ? { currentPassword, newPassword, revokeApiKeys }
+          : { currentPassword, newPassword }),
       }),
     // Change own username.
     changeUsername: (username) =>
@@ -552,6 +556,31 @@ export const api = {
       }),
   },
 
+  // Project visibility for members (ADR-233). Read: owner/admin get the full
+  // state + impact preview, a member gets `{mode}`. Write: owner only; switching
+  // to 'members' must echo the planHash from the last read.
+  // T-1801 M5 (ADR-236): the owner switch and the session header warning.
+  modelRedaction: {
+    get: () => authenticatedFetch('/api/model-redaction'),
+    update: (body) =>
+      authenticatedFetch('/api/model-redaction', {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }),
+    sessionWarning: (provider, sessionId) =>
+      authenticatedFetch(
+        `/api/model-redaction-warning?${new URLSearchParams({ provider, sessionId }).toString()}`,
+      ),
+  },
+  projectVisibility: {
+    get: () => authenticatedFetch('/api/project-visibility'),
+    update: (body) =>
+      authenticatedFetch('/api/project-visibility', {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }),
+  },
+
   // App-wide branding (custom logo + title). Read is available to any
   // authenticated user (needed to render the header); writes are owner-only,
   // enforced on the server.
@@ -674,11 +703,15 @@ export const api = {
     }),
   // Batch mutations take opaque database IDs only; the server authorizes each
   // item independently and returns the IDs it actually changed.
-  bulkProjects: (ids, action) =>
+  // ADR-241 D10: a permanent delete carries one typed phrase per project.
+  bulkProjects: (ids, action, confirms) =>
     authenticatedFetch('/api/projects/bulk', {
       method: 'POST',
-      body: JSON.stringify({ ids, action }),
+      body: JSON.stringify(confirms ? { ids, action, confirms } : { ids, action }),
     }),
+  // ADR-241 D10: what a hard delete removes and the phrase that confirms it.
+  getProjectDeletePreview: (projectId) =>
+    authenticatedFetch(`/api/projects/${encodeURIComponent(projectId)}/delete-preview`),
   // Project membership management (manager-only). Optional in this UI wave.
   getProjectMembers: (projectId, options = {}) =>
     authenticatedFetch(`/api/projects/${encodeURIComponent(projectId)}/members`, options),
@@ -700,40 +733,47 @@ export const api = {
     ),
   // Session deletion now mirrors project deletion:
   // - default: archive only (`isArchived = 1`)
-  // - hardDelete: remove the row and, by default, its persisted transcript file
-  deleteSession: (sessionId, hardDelete = false) => {
-    const params = new URLSearchParams();
-    if (hardDelete) {
-      params.set('force', 'true');
-    }
-    const qs = params.toString();
-    return authenticatedFetch(`/api/providers/sessions/${sessionId}${qs ? `?${qs}` : ''}`, {
+  // - hardDelete: remove the row, its content and its transcript file. The typed
+  //   phrase (ADR-241 D10) travels in the JSON body, never in the URL.
+  deleteSession: (sessionId, hardDelete = false, confirm) => {
+    const qs = hardDelete ? '?force=true' : '';
+    return authenticatedFetch(`/api/providers/sessions/${sessionId}${qs}`, {
       method: 'DELETE',
+      ...(hardDelete ? { body: JSON.stringify({ confirm }) } : {}),
     });
   },
+  getSessionDeletePreview: (sessionId) =>
+    authenticatedFetch(`/api/providers/sessions/${encodeURIComponent(sessionId)}/delete-preview`),
+  // ADR-241 D10: one confirmation per Settings retention run → a short-lived run token.
+  startRetentionRun: (count, olderThanDays, confirm) =>
+    authenticatedFetch('/api/providers/sessions/retention-run', {
+      method: 'POST',
+      body: JSON.stringify({ count, olderThanDays, confirm }),
+    }),
   getArchivedSessions: () =>
     authenticatedFetch('/api/providers/sessions/archived'),
   restoreSession: (sessionId) =>
     authenticatedFetch(`/api/providers/sessions/${sessionId}/restore`, {
       method: 'POST',
     }),
-  bulkSessions: (ids, action) =>
+  // `confirm`: the bulk phrase or `retention:<runToken>` of a permanent delete.
+  bulkSessions: (ids, action, confirm) =>
     authenticatedFetch('/api/providers/sessions/bulk', {
       method: 'POST',
-      body: JSON.stringify({ ids, action }),
+      body: JSON.stringify(confirm === undefined ? { ids, action } : { ids, action, confirm }),
     }),
   renameSession: (sessionId, summary) =>
     authenticatedFetch(`/api/providers/sessions/${sessionId}`, {
       method: 'PUT',
       body: JSON.stringify({ summary }),
     }),
-  // `hardDelete` => server `?force=true` (remove DB row + Claude *.jsonl + sessions rows for path).
-  deleteProject: (projectId, hardDelete = false) => {
-    const params = new URLSearchParams();
-    if (hardDelete) params.set('force', 'true');
-    const qs = params.toString();
-    return authenticatedFetch(`/api/projects/${projectId}${qs ? `?${qs}` : ''}`, {
+  // `hardDelete` => server `?force=true` (remove DB row + Claude *.jsonl + sessions rows for path),
+  // confirmed by the typed project phrase in the body (ADR-241 D10).
+  deleteProject: (projectId, hardDelete = false, confirm) => {
+    const qs = hardDelete ? '?force=true' : '';
+    return authenticatedFetch(`/api/projects/${projectId}${qs}`, {
       method: 'DELETE',
+      ...(hardDelete ? { body: JSON.stringify({ confirm }) } : {}),
     });
   },
   searchConversationsUrl: (query, limit = 50) => {
@@ -816,15 +856,17 @@ export const api = {
       + (confirmSecret ? '&confirmSecret=1' : '')
       + (sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : '')),
   /**
-   * Raw file bytes. `signal` lets a caller abort a streamed read early.
+   * Raw file bytes. `signal` lets a caller abort a streamed read early;
+   * `headers` adds request headers (e.g. `If-None-Match` for a change check).
    * @param {string} projectId
    * @param {string} filePath
-   * @param {{ confirmSecret?: boolean, signal?: AbortSignal, sessionId?: string|null }} [options]
+   * @param {{ confirmSecret?: boolean, signal?: AbortSignal, sessionId?: string|null,
+   *   headers?: Record<string, string> }} [options]
    * @returns {Promise<Response>}
    */
-  readFileBlob: (projectId, filePath, { confirmSecret = false, signal, sessionId = null } = {}) =>
+  readFileBlob: (projectId, filePath, { confirmSecret = false, signal, sessionId = null, headers } = {}) =>
     authenticatedFetch(fileContentUrl(projectId, filePath, sessionId)
-      + (confirmSecret ? '&confirmSecret=1' : ''), signal ? { signal } : {}),
+      + (confirmSecret ? '&confirmSecret=1' : ''), { ...(signal ? { signal } : {}), ...(headers ? { headers } : {}) }),
   /**
    * Save text content; `sessionId` (B-1689) saves into the same overlay copy it was read from.
    * @param {string} projectId

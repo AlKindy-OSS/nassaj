@@ -44,7 +44,7 @@ export async function parseOfficeFile(format: OfficeFormat, data: Uint8Array, si
       result = { kind: 'slides', presentation: await parseOdp(pkg, signal) };
       break;
     default:
-      result = { kind: 'text', text: await parseOdt(pkg) };
+      result = { kind: 'text', text: await parseOdt(pkg, signal) };
   }
   throwIfAborted(signal);
   return result;

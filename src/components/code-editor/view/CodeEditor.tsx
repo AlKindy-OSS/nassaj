@@ -21,6 +21,8 @@ import CodeEditorBinaryFile from './subcomponents/CodeEditorBinaryFile';
 import CodeEditorMediaPreview from './subcomponents/CodeEditorMediaPreview';
 import CodeEditorOfficePreview from './subcomponents/office/CodeEditorOfficePreview';
 
+const BYTES_PER_MEGABYTE = 1024 * 1024;
+
 type CodeEditorProps = {
   file: CodeEditorFile;
   /** Close request (X / Esc); the owner decides whether to prompt first. */
@@ -53,7 +55,7 @@ export default function CodeEditor({
   onToggleExpand = null,
   onPopOut = null,
 }: CodeEditorProps) {
-  const { t } = useTranslation('codeEditor');
+  const { t, i18n } = useTranslation('codeEditor');
   const paletteOps = usePaletteOps();
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showDiff, setShowDiff] = useState(Boolean(file.diffInfo));
@@ -83,6 +85,8 @@ export default function CodeEditor({
     isBinary,
     isDirty,
     secretDeclined,
+    secretAdminOnly,
+    loadError,
     previewKind,
     fileProjectId,
     handleSave,
@@ -272,13 +276,28 @@ export default function CodeEditor({
   }
 
   // Binary file display; also used when the user declined to open a secrets
-  // file (B-1593), so no empty buffer can be typed into and saved over it.
+  // file (B-1593), or when the text could not be loaded (B-1644), so no empty
+  // buffer can be typed into and saved over the real file.
   // Legacy Office files (doc/xls/ppt) explain that they are download-only.
-  if (isBinary || secretDeclined) {
-    const isLegacyOffice = !secretDeclined && isLegacyOfficeFile(file.name);
+  if (isBinary || secretDeclined || loadError) {
+    const isLegacyOffice = !secretDeclined && !loadError && isLegacyOfficeFile(file.name);
     let binaryScreenTitle = t('binaryFile.title', 'Binary File');
     let binaryScreenMessage = t('binaryFile.message', 'The file "{{fileName}}" cannot be displayed in the text editor because it is a binary file.', { fileName: file.name });
-    if (secretDeclined) {
+    if (loadError?.kind === 'tooLarge') {
+      binaryScreenTitle = t('loadError.tooLargeTitle');
+      binaryScreenMessage = loadError.maxBytes
+        ? t('loadError.tooLargeMessage', {
+          fileName: file.name,
+          maxSize: new Intl.NumberFormat(i18n.language).format(Math.round(loadError.maxBytes / BYTES_PER_MEGABYTE)),
+        })
+        : t('loadError.tooLargeMessageNoLimit', { fileName: file.name });
+    } else if (loadError) {
+      binaryScreenTitle = t('loadError.failedTitle');
+      binaryScreenMessage = t('loadError.failedMessage', { fileName: file.name });
+    } else if (secretAdminOnly) {
+      binaryScreenTitle = t('common:secretFile.title', 'Secrets file');
+      binaryScreenMessage = t('common:secretFile.adminOnly', { fileName: file.name });
+    } else if (secretDeclined) {
       binaryScreenTitle = t('common:secretFile.title', 'Secrets file');
       binaryScreenMessage = t('common:secretFile.declined', 'Not opened: this is a secrets file and opening it was not confirmed.');
     } else if (isLegacyOffice) {

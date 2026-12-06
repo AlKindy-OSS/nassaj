@@ -108,17 +108,62 @@ export function resolveOpenCodeDatabasePathForUser(
  * before looking it up here by exact id.
  */
 export function knownOpenCodeDatabasePaths(): string[] {
-  const paths = new Set<string>([operatorOpenCodeDatabasePath()]);
   try {
-    for (const user of userDb.listUsers()) {
-      paths.add(userConfigDir(user.id, path.join('.local', 'share', OPENCODE_DATA_SUBDIR, OPENCODE_DB_FILENAME)));
-    }
+    return knownOpenCodeDatabasePathsStrict();
   } catch (error) {
     console.error('Failed to enumerate per-user opencode databases; using operator DB only', {
       error: error instanceof Error ? error.message : String(error),
     });
+    return [operatorOpenCodeDatabasePath()];
+  }
+}
+
+/** Like knownOpenCodeDatabasePaths, but a failure to list member DBs throws (delete must not guess). */
+function knownOpenCodeDatabasePathsStrict(): string[] {
+  const paths = new Set<string>([operatorOpenCodeDatabasePath()]);
+  for (const user of userDb.listUsers()) {
+    paths.add(userConfigDir(user.id, path.join('.local', 'share', OPENCODE_DATA_SUBDIR, OPENCODE_DB_FILENAME)));
   }
   return [...paths];
+}
+
+/** ADR-241 D11 (qa round 2): where a session to be deleted lives, without ever guessing. */
+export type OpenCodeDeleteLookup = { state: 'found'; dbPath: string } | { state: 'absent' } | { state: 'unknown'; reason: string };
+
+/**
+ * Delete-specific lookup: `found` in a readable opencode.db; `absent` only when every
+ * known DB was read (a missing file or an unmigrated DB without a `session` table is
+ * absent); `unknown` on any real read error (open failure, corrupt file, SQLITE_BUSY,
+ * permission denied) or when the member DBs cannot be listed. Read-only.
+ */
+export function locateOpenCodeSessionForDelete(sessionId: string): OpenCodeDeleteLookup {
+  let paths: string[];
+  try {
+    paths = knownOpenCodeDatabasePathsStrict();
+  } catch {
+    return { state: 'unknown', reason: 'member opencode databases could not be listed' };
+  }
+  let unknown: string | null = null;
+  for (const dbPath of paths) {
+    const presence = strictSessionPresence(dbPath, sessionId);
+    if (presence === true) return { state: 'found', dbPath };
+    if (presence === null) unknown = 'an opencode database could not be read';
+  }
+  return unknown ? { state: 'unknown', reason: unknown } : { state: 'absent' };
+}
+
+/** true / false (file missing, no session table, no row) / null (real read error). */
+function strictSessionPresence(dbPath: string, sessionId: string): boolean | null {
+  if (!fsSync.existsSync(dbPath)) return false;
+  let db: Database.Database | null = null;
+  try {
+    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    return db.prepare('SELECT 1 FROM session WHERE id = ?').get(sessionId) !== undefined;
+  } catch (error) {
+    return error instanceof Error && /no such table: session$/.test(error.message) ? false : null;
+  } finally {
+    db?.close();
+  }
 }
 
 /** Whether `sessionId` is a row of `dbPath`: false when the file is absent, null when unreadable. */

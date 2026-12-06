@@ -16,6 +16,9 @@ import { peerMessagesDb } from '@/modules/database/repositories/peer-messages.db
 // eslint-disable-next-line boundaries/dependencies -- ADR-219 P2: the relay's own hold table, a leaf like peer_messages.
 import { peerHoldsDb, type PeerHoldRow } from '@/modules/database/repositories/peer-holds.db.js';
 
+// eslint-disable-next-line boundaries/dependencies -- ADR-241 L6: the purge event as a leaf (tests mock the barrel).
+import { onSessionContentPurged, type SessionContentPurgedEvent } from '@/modules/database/session-row-deletion.js';
+
 // eslint-disable-next-line boundaries/no-unknown -- the single IS_PLATFORM source (server/constants/config.js).
 import { IS_PLATFORM } from '../../constants/config.js';
 
@@ -460,3 +463,31 @@ export function listPeerMessageViews(sessionId: string): PeerMessageView[] {
     .map((row) => toPeerMessageView(row, senderName(row.from_session_id), senderName(row.to_session_id)))
     .reverse();
 }
+
+/**
+ * ADR-241 L6: after a hard delete commits, each relay row kept for a surviving party
+ * is re-sent to THAT party only, so an open bubble or hold card shows "content deleted
+ * with its session". Never throws.
+ */
+export function publishPurgedPeerRows(event: SessionContentPurgedEvent): void {
+  const deleted = new Set(event.sessionIds);
+  const survivor = (from: string, to: string): string | null => (deleted.has(from) ? (deleted.has(to) ? null : to) : from);
+  for (const id of event.purge.peer.survivingMessageIds) {
+    try {
+      const row = peerMessagesDb.get(id);
+      const target = row ? survivor(row.from_session_id, row.to_session_id) : null;
+      if (row && target) {
+        deps.notifySession(target, JSON.stringify(buildPeerMessageFrame(row, senderName(row.from_session_id), senderName(row.to_session_id))));
+      }
+    } catch { /* the UI view must never break the delete */ }
+  }
+  for (const id of event.purge.peer.survivingHoldIds) {
+    try {
+      const row = peerHoldsDb.get(id);
+      const target = row ? survivor(row.from_session_id, row.to_session_id) : null;
+      if (row && target) deps.notifySession(target, JSON.stringify(buildPeerHoldFrame(holdView(row))));
+    } catch { /* the UI view must never break the delete */ }
+  }
+}
+
+onSessionContentPurged(publishPurgedPeerRows);

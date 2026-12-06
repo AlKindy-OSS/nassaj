@@ -15,6 +15,8 @@ export type PendingTurnStart = {
   readonly starterUserId: number | null;
   /** Identity of the raw connection the turn was sent on. */
   readonly connection: unknown;
+  /** Logical project path the turn was admitted for (ADR-233 sweep), when known. */
+  readonly projectPath?: string | null;
   stopped: boolean;
 };
 
@@ -53,6 +55,28 @@ export class PendingTurnStarts {
     if (!found) return null;
     found.stopped = true;
     return found;
+  }
+
+  /**
+   * ADR-233 (qa HIGH-2): marks every pending start `shouldStop` answers true
+   * for, so the dispatch never starts its provider. A throwing predicate
+   * stops the entry (fail closed). Returns the entries newly stopped.
+   */
+  stopWhere(shouldStop: (entry: PendingTurnStart) => boolean): PendingTurnStart[] {
+    const stopped: PendingTurnStart[] = [];
+    for (const entry of this.#entries) {
+      if (entry.stopped) continue;
+      let stop: boolean;
+      try {
+        stop = shouldStop(entry);
+      } catch {
+        stop = true;
+      }
+      if (!stop) continue;
+      entry.stopped = true;
+      stopped.push(entry);
+    }
+    return stopped;
   }
 
   /** Number of turns currently in their pre-start window. */

@@ -34,6 +34,7 @@ import StatusBadge from '../../StatusBadge';
 const EMPTY_STATE_CLASS = 'py-6 text-center text-[13px] leading-relaxed text-muted-foreground';
 
 import InviteUserModal from './InviteUserModal';
+import ProjectVisibilitySection from './ProjectVisibilitySection';
 import ResetPasswordModal from './ResetPasswordModal';
 import SsoIdentityModal from './SsoIdentityModal';
 
@@ -181,6 +182,9 @@ export default function UsersSettingsTab() {
           <span className="ms-1.5">{t('users.inviteButton')}</span>
         </Button>
       </div>
+
+      {/* ADR-233: who sees which projects — owner edits, admin reads. */}
+      <ProjectVisibilitySection isOwner={isOwner} />
 
       {/* صندوق الخطأ كان منسوخاً حرفياً هنا وفي المودالين بألوان خامّة
           (`red-300/red-100`). `Alert` المشترك يقوله بالرمز الدلالي مرّة واحدة. */}

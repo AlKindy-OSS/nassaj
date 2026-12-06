@@ -25,6 +25,7 @@ import { getConnection, initializeDatabase, projectsDb, sessionsDb, userDb } fro
 // eslint-disable-next-line boundaries/dependencies -- fixture layout constant, as in adr201-sandbox.e2e
 import { AGY_BRAIN_UNDER_HOME } from '@/modules/providers/list/antigravity/agy-brain-layout.js';
 import { deleteOrArchiveProject } from '@/modules/projects/services/project-delete.service.js';
+import { buildProjectDeletePreview } from '@/modules/providers/index.js';
 import { AppError } from '@/shared/utils.js';
 
 process.env.CLAUDE_CONFIG_DIR = path.join(SANDBOX_HOME, '.claude');
@@ -87,9 +88,15 @@ function recordSession(projectPath: string, id: string, provider: string, jsonlP
 
 type DeleteOutcome = Awaited<ReturnType<typeof deleteOrArchiveProject>>;
 
+/** ADR-241 D10: the typed project phrase, read from the preview the dialog shows. */
+const confirmed = (projectId: string) => ({
+  actorUserId: null, reason: 'user_project' as const,
+  confirm: buildProjectDeletePreview(projectsDb.getProjectById(projectId)!).confirmPhrase,
+});
+
 /** Force-deletes the project and asserts its rows are gone (unchanged row behaviour). */
 async function forceDelete(project: { projectId: string; projectPath: string }, ids: string[]): Promise<DeleteOutcome> {
-  const outcome = await deleteOrArchiveProject(project.projectId, true);
+  const outcome = await deleteOrArchiveProject(project.projectId, true, confirmed(project.projectId));
   assert.equal(projectsDb.getProjectById(project.projectId), null, 'project row deleted');
   for (const id of ids) assert.equal(sessionsDb.getSessionById(id), null, `session row ${id} deleted`);
   return outcome;
@@ -331,7 +338,7 @@ test('M1: a transient admission failure refuses the delete with 409 before anyth
     if (args[0] === file) throw eio();
     return open(...args);
   }, async () => {
-    await assert.rejects(() => deleteOrArchiveProject(project.projectId, true),
+    await assert.rejects(() => deleteOrArchiveProject(project.projectId, true, confirmed(project.projectId)),
       (error: unknown) => error instanceof AppError && error.statusCode === 409);
   });
   assert.notEqual(projectsDb.getProjectById(project.projectId), null, 'project row kept for a retry');

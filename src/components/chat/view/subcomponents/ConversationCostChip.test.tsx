@@ -252,6 +252,17 @@ describe('الرقم المعروض', () => {
     expect(chip().getAttribute('aria-label')).toContain('conversationCost.tokensUnavailable');
   });
 
+  it('B-1878: سبب «لا استهلاك مسجّل» من الخادم يُترجَم بمفتاح لا يُعرض بالإنجليزية', () => {
+    const reason = 'This conversation records no token usage, so its cost cannot be measured.';
+    mountWith({ ...COST, available: false, reason, snapshotStatus: 'unavailable', snapshotReason: reason, totalUsd: 0 });
+
+    const title = chip().getAttribute('title') ?? '';
+    expect(title).toContain('conversationCost.reasons.noTokenUsage');
+    expect(title).not.toContain('records no token usage');
+    expect(arChat.conversationCost.reasons.noTokenUsage).toMatch(/[؀-ۿ]/);
+    expect(enChat.conversationCost.reasons.noTokenUsage).toBe(reason);
+  });
+
   it('التغطية الجزئية توسَم على الرقم نفسه', () => {
     mountWith({ ...COST, complete: false, unpricedModels: ['glm-5.2'] });
     expect(chip().textContent).toContain('~$12.34');

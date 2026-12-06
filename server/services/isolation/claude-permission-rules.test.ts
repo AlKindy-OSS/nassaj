@@ -1,5 +1,6 @@
 /** ADR-221 (B-1711): the shared settings reader, the Claude rule IR, and the OpenCode emitter. */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -36,6 +37,16 @@ describe('readClaudeSpawnSettings', () => {
     assert.equal(by['managed policy settings'], 'unreadable');
     assert.equal(by['project settings'], 'ok');
     assert.equal(by['local project settings'], 'missing');
+  });
+
+  it('a FIFO in place of a settings file is unreadable and never blocks the server (T-1801 qa I7)', () => {
+    const l = layout({});
+    spawnSync('mkfifo', [path.join(l.cwd, '.claude', 'settings.local.json')]);
+    const script = `import('${path.join(import.meta.dirname, 'claude-spawn-settings.js')}').then((m) => console.log(JSON.stringify(`
+      + `m.readClaudeSpawnSettings(${JSON.stringify(l.env)}, '${l.cwd}', ${JSON.stringify(l.ctx)}).map((s) => [s.label, s.status]))))`;
+    const r = spawnSync(process.execPath, ['--import', 'tsx', '-e', script], { encoding: 'utf8', timeout: 8000 });
+    assert.equal(r.status, 0, `returned instead of blocking: ${r.stderr}`);
+    assert.equal(Object.fromEntries(JSON.parse(r.stdout))['local project settings'], 'unreadable');
   });
 
   it('caches per (user, cwd) and re-reads when a file changes', () => {

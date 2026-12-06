@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
@@ -10,24 +10,41 @@ import {
   type ConnectorStepUpOutcomeInput,
   type StepUpReturn,
 } from '../../settings/view/tabs/connectorStepUpClient';
+import {
+  API_KEYS_SETTINGS_PATH,
+  apiKeyStepUpIsNewest,
+  handOffApiKeyStepUpReturn,
+  takePendingApiKeyAction,
+} from '../../settings/view/tabs/api-settings/apiKeyStepUp';
 
 import AuthScreenLayout from './AuthScreenLayout';
 
 /**
- * Connector step-up return (T-1939 slice 6C). The grant is scrubbed from the
- * address bar first, redeemed exactly once (StrictMode re-runs effects) and
- * never stored. The outcome code is left for the
- * connectors tab, which reopens where the member started.
+ * SSO step-up return. Connector (T-1939 slice 6C): the grant is scrubbed from
+ * the address bar first, redeemed exactly once (StrictMode re-runs effects)
+ * and never stored; the outcome code is left for the connectors tab, which
+ * reopens where the member started. API key (ADR-240 D6, T-2144): when this
+ * tab's newest pending step-up is an API-key action, the action and the grant
+ * (or the refusal) are handed in memory to the API-keys tab, which completes
+ * the create / re-enable itself so the new key is shown there once.
  */
 export default function OidcStepUpReturn({ result, scrubUrl }: { result: StepUpReturn; scrubUrl: () => void }) {
   const { t } = useTranslation('settings');
   const navigate = useNavigate();
   const started = useRef(false);
+  // A pure read, safe to repeat; the marker itself is taken once below.
+  const [toApiKeys] = useState(() => apiKeyStepUpIsNewest());
 
   useEffect(() => {
     if (started.current) return;
     started.current = true;
     scrubUrl();
+    if (toApiKeys) {
+      const action = takePendingApiKeyAction();
+      if (action) handOffApiKeyStepUpReturn({ action, ...result });
+      navigate(API_KEYS_SETTINGS_PATH, { replace: true });
+      return;
+    }
     const finish = (outcome: ConnectorStepUpOutcomeInput) => {
       recordConnectorStepUpOutcome(outcome);
       navigate(CONNECTOR_SETTINGS_PATH, { replace: true });
@@ -39,7 +56,7 @@ export default function OidcStepUpReturn({ result, scrubUrl }: { result: StepUpR
       .then(outcome => finish(outcome.ok ? { verified: true } : {
         verified: false, code: outcome.code === 'step_up_failed' ? 'sso_grant_failed' : outcome.code,
       }));
-  }, [navigate, result, scrubUrl]);
+  }, [navigate, result, scrubUrl, toApiKeys]);
 
   return (
     <AuthScreenLayout
@@ -49,7 +66,7 @@ export default function OidcStepUpReturn({ result, scrubUrl }: { result: StepUpR
     >
       <p role="status" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
         <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-        {t('connectorsSettings.stepUp.returning')}
+        {t(toApiKeys ? 'apiKeys.stepUp.returning' : 'connectorsSettings.stepUp.returning')}
       </p>
     </AuthScreenLayout>
   );

@@ -1,0 +1,15 @@
+{
+  "session_id": "33333333-3333-7333-8333-333333333333",
+  "turn_id": "44444444-4444-7444-8444-444444444444",
+  "transcript_path": "/var/tmp/t1801-m7/spike/codex/codex-home/sessions/2026/12/04/rollout-2026-12-04T22-31-12-33333333-3333-7333-8333-333333333333.jsonl",
+  "cwd": "/var/tmp/t1801-m7/spike/codex/work",
+  "hook_event_name": "PostToolUse",
+  "model": "gpt-5",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "cat fixture.env"
+  },
+  "tool_response": "APP_NAME=demo\nGITHUB_TOKEN=${FAKE_SECRET}\n",
+  "tool_use_id": "call_1"
+}

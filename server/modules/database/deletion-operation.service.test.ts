@@ -11,9 +11,11 @@ import { registerDeletionIntents, DELETION_GUARDS_SQL } from './deletion-guards.
 import { createDeletionOperationService } from './deletion-operation.service.js';
 import { createDeletionOperationRepository } from './deletion-operation.repository.js';
 import { createFixtureDeletionIssuer } from './__tests__/deletion-capability-fixture.js';
+import { migratePeerMessages } from './peer-messages.migration.js';
+import { migratePeerHolds } from './peer-holds.migration.js';
 import type { DeletionOperationBoundaries, DeleteCommand, DeleteTarget, VerifiedInventory } from './deletion-operation.contract.js';
 
-function fixture(count=1,actorRole='owner'){
+function fixture(count=1,actorRole='owner',survivor=false){
  const db=new Database(':memory:');db.pragma('foreign_keys=ON');db.pragma('recursive_triggers=ON');db.pragma('synchronous=FULL');
  for(const value of Object.values(schema))if(typeof value==='string')for(const match of value.matchAll(/CREATE TABLE(?: IF NOT EXISTS)?\s+\w+\s*\([\s\S]*?\);/gi))db.exec(match[0]);
  db.exec(DELETION_PREPARATION_SQL);db.exec(SESSION_TOMBSTONE_OPERATION_EXPANSION_SQL);db.exec(DELETION_OPERATION_EXPANSION_SQL);
@@ -23,6 +25,8 @@ function fixture(count=1,actorRole='owner'){
  const insert=db.prepare("INSERT INTO sessions(session_id,provider,project_path) VALUES(?,'claude','/fixture')");
  const bind=db.prepare("INSERT INTO session_generation_bindings VALUES(?,'p','g',?,'nassaj_created','proof')");
  for(let i=0;i<count;i++){insert.run(`s${i}`);bind.run(`s${i}`,`source${i}`);}
+ // ADR-241 D3: a relay peer outside the project that survives the delete (inserted before the guards).
+ if(survivor)db.prepare("INSERT INTO sessions(session_id,provider,project_path) VALUES('survivor','claude',NULL)").run();
  db.prepare("INSERT INTO platform_protocol_marker VALUES('deletion',1,'test-build','now')").run();
  registerPlatformProtocol(db,{buildId:'test-build',supports:{deletion:[1],credential_scope:[],outcomes:[]}});
  registerDeletionIntents(db,(p,f,k)=>p==='/fixture'&&f==='fingerprint'&&k===1);db.exec(PLATFORM_PROTOCOL_GUARDS_SQL);db.exec(DELETION_GUARDS_SQL);
@@ -183,4 +187,46 @@ test('unindexed proved source receives a permanent witness and its own strict au
    }else{assert.throws(()=>f.service().execute(command('project')),{code:'DELETION_NOT_FOUND'});assert.equal(n(f.db,'tombstones'),0);assert.equal(n(f.db,'audit'),0);}
   }finally{f.db.close();}
  }
+});
+
+// B-1876: the ADR-219 relay tables come from startup migrations, not schema.ts. With them present the
+// manifest must still pass, per-session relay baselines must go with the session, and the shared relay
+// ledger (peer_messages, peer_holds) must survive for the other side of the conversation.
+// ADR-241 D3 (B-1880): it survives only while that other side has a sessions row, and without text.
+function seedPeerRows(db:Database.Database,sessionIds:readonly string[]):void{
+ migratePeerMessages(db);migratePeerHolds(db);
+ for(const id of [...sessionIds,'survivor']){
+  db.prepare('INSERT INTO peer_session_cost_totals(session_id,total_cost_usd,updated_at) VALUES(?,1,1)').run(id);
+  db.prepare("INSERT INTO peer_agent_origin_hops(session_id,agent_id,origin_hop,created_at) VALUES(?,'agent',1,1)").run(id);
+  db.prepare("INSERT INTO session_permission_modes(session_id,owner_user_id,permission_mode,updated_at) VALUES(?,1,'default',1)").run(id);
+ }
+ db.prepare(`INSERT INTO peer_messages(id,ref_token,chain_id,from_user_id,from_session_id,from_mode,to_user_id,to_session_id,project_id,
+  body,body_sha256,body_bytes,hop,state,created_at,updated_at) VALUES('m','ref','c',1,?,'default',1,'survivor','p','hi','h',2,1,'delivered',1,1)`).run(sessionIds[0]);
+ db.prepare(`INSERT INTO peer_holds(id,chain_id,from_user_id,from_session_id,from_mode,to_user_id,to_session_id,project_id,body,body_sha256,
+  body_bytes,hop,hold_causes,state,expires_at,created_at,updated_at) VALUES('h','c',2,'survivor','default',1,?,'p','hi','h',2,1,'cross_member','rejected',9,1,1)`).run(sessionIds[0]);
+}
+function peerCounts(db:Database.Database):Record<string,number>{
+ const count=(sql:string)=>(db.prepare(sql).get() as {n:number}).n;
+ return {costs:count('SELECT count(*) AS n FROM peer_session_cost_totals'),hops:count('SELECT count(*) AS n FROM peer_agent_origin_hops'),
+  modes:count('SELECT count(*) AS n FROM session_permission_modes'),messages:count('SELECT count(*) AS n FROM peer_messages'),holds:count('SELECT count(*) AS n FROM peer_holds')};
+}
+
+test('B-1876: session delete with startup-migrated relay tables removes session baselines and keeps the relay ledger',()=>{
+ const f=fixture(1,'owner',true);try{
+  seedPeerRows(f.db,['s0']);
+  assert.equal(f.service().execute(command()).status,202);assert.equal(n(f.db,'sessions'),1,'only the survivor is left');
+  assert.deepEqual(peerCounts(f.db),{costs:1,hops:1,modes:1,messages:1,holds:1});
+  assert.equal(f.db.prepare("SELECT 1 FROM peer_session_cost_totals WHERE session_id='s0'").get(),undefined);
+  assert.deepEqual(f.db.prepare("SELECT body,summary FROM peer_messages UNION ALL SELECT body,summary FROM peer_holds").all(),
+   [{body:'',summary:null},{body:'',summary:null}],'ADR-241 D3: the survivor keeps a text-free trail');
+ }finally{f.db.close();}
+});
+
+test('B-1876: project delete with startup-migrated relay tables removes every member session baseline',()=>{
+ const f=fixture(2,'owner',true);try{
+  seedPeerRows(f.db,['s0','s1']);
+  assert.equal(f.service().execute(command('project')).status,202);assert.equal(n(f.db,'projects'),0);assert.equal(n(f.db,'sessions'),1);
+  assert.deepEqual(peerCounts(f.db),{costs:1,hops:1,modes:1,messages:1,holds:1});
+  assert.equal(f.db.prepare("SELECT 1 FROM session_permission_modes WHERE session_id IN ('s0','s1')").get(),undefined);
+ }finally{f.db.close();}
 });

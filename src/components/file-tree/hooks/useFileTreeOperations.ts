@@ -2,7 +2,12 @@ import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import JSZip from 'jszip';
 import { api } from '../../../utils/api';
-import { SECRET_FILE_DECLINED, requestWithSecretConfirmation } from '../../../utils/secretFileConfirmation';
+import {
+  SECRET_FILE_ADMIN_ONLY,
+  SECRET_FILE_DECLINED,
+  notifySecretFileAdminOnly,
+  requestWithSecretConfirmation,
+} from '../../../utils/secretFileConfirmation';
 import type { FileTreeNode } from '../types/types';
 import type { Project } from '../../../types/app';
 
@@ -294,6 +299,10 @@ export function useFileTreeOperations({
       { fileName: item.name },
     );
     if (response === SECRET_FILE_DECLINED) return;
+    if (response === SECRET_FILE_ADMIN_ONLY) {
+      await notifySecretFileAdminOnly(item.name);
+      return;
+    }
 
     if (!response.ok) {
       throw new Error('Failed to download file');
@@ -315,11 +324,12 @@ export function useFileTreeOperations({
 
       if (node.type === 'file') {
         // B-1593: each secrets file in the folder asks; a declined one is left out.
+        // B-1825: so is one kept for administrators (no dialog per file).
         const response = await requestWithSecretConfirmation(
           (confirmSecret) => api.readFileBlob(selectedProject.projectId, node.path, { confirmSecret }),
           { fileName: fullPath },
         );
-        if (response === SECRET_FILE_DECLINED) return;
+        if (response === SECRET_FILE_DECLINED || response === SECRET_FILE_ADMIN_ONLY) return;
         if (!response.ok) {
           throw new Error(`Failed to download "${node.name}" for ZIP export`);
         }

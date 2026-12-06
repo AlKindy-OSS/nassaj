@@ -3,8 +3,8 @@
  * against the approved brief (T-1748/T-1750).
  *
  * States checked:
- *  1. active staging  — stepper at phase 4, 38%, spinning loader
- *  2. restart_queued  — stepper at phase 6, 63%, Clock icon, owner action status
+ *  1. active staging  — stepper at phase 4, 33%, spinning loader
+ *  2. restart_queued  — stepper at phase 6, 56%, Clock icon, owner action status
  *  3. failed/staging + dirty_worktree — red failed phase, error panel
  *
  * These DOM assertions complement the required rendered browser inspection;
@@ -70,7 +70,7 @@ describe('Visual gate — 3 required modal states', () => {
 
   // ── State 1: active staging ──────────────────────────────────────────────
 
-  it('STATE 1 — staging (38%): stepper shows all 9 phases, highlights "Building candidate"', async () => {
+  it('STATE 1 — staging (33%): stepper shows all 9 phases, highlights "Building candidate"', async () => {
     localStorage.setItem('nassaj:update-attempt:v2', JSON.stringify({
       idempotencyKey: 'vg-1', jobId: 'vg-j1',
       statusUrl: '/api/system/update/jobs/vg-j1', targetVersion: '1.45.0.0', createdAt: Date.now(),
@@ -92,16 +92,16 @@ describe('Visual gate — 3 required modal states', () => {
     // Current phase description is shown
     await screen.findByText(/Fetching the release, checking tree and branch cleanliness/);
 
-    // Progress bar is determinate at 38%
+    // Progress bar is determinate at 33%
     const progressbar = screen.getByRole('progressbar');
-    expect(progressbar.getAttribute('aria-valuenow')).toBe('38');
+    expect(progressbar.getAttribute('aria-valuenow')).toBe('33');
     expect(progressbar.getAttribute('aria-valuemin')).toBe('0');
     expect(progressbar.getAttribute('aria-valuemax')).toBe('100');
 
     // Step counter line shows "Step 4 of 9" and the percentage exactly once (owner, 2.3.1.11)
     expect(screen.getByText('Step 4 of 9')).not.toBeNull();
     expect(screen.queryByText(/Step 4 of 9 · /)).toBeNull();
-    expect(screen.getAllByText(/38%/)).toHaveLength(1);
+    expect(screen.getAllByText(/33%/)).toHaveLength(1);
 
     // Loader spinner present (not restart_queued, not activated)
     expect(document.querySelector('svg.animate-spin')).not.toBeNull();
@@ -122,7 +122,7 @@ describe('Visual gate — 3 required modal states', () => {
 
   // ── State 2: restart_queued ─────────────────────────────────────────────
 
-  it('STATE 2 — restart_queued (63%): Clock icon, amber bar, owner action status', async () => {
+  it('STATE 2 — restart_queued (56%): Clock icon, amber bar, owner action status', async () => {
     localStorage.setItem('nassaj:update-attempt:v2', JSON.stringify({
       idempotencyKey: 'vg-2', jobId: 'vg-j2',
       statusUrl: '/api/system/update/jobs/vg-j2', targetVersion: '1.45.0.0', createdAt: Date.now(),
@@ -136,15 +136,15 @@ describe('Visual gate — 3 required modal states', () => {
     await screen.findByText('Awaiting your safe restart');
 
     // Phase description visible
-    expect(screen.getByText(/will not advance until you press the safe restart button/)).not.toBeNull();
+    expect(screen.getByText(/will not advance until you confirm its safe activation/)).not.toBeNull();
 
-    // Progress bar is present at 63% (determinate)
+    // Progress bar is present at 56% (determinate)
     const progressbar = screen.getByRole('progressbar');
-    expect(progressbar.getAttribute('aria-valuenow')).toBe('63');
+    expect(progressbar.getAttribute('aria-valuenow')).toBe('56');
 
     // Step counter shows step 6 of 9, with the percentage shown once
     expect(screen.getByText('Step 6 of 9')).not.toBeNull();
-    expect(screen.getAllByText(/63%/)).toHaveLength(1);
+    expect(screen.getAllByText(/56%/)).toHaveLength(1);
 
     // No spinning Loader2 (Clock is used for restart_queued)
     expect(document.querySelector('svg.animate-spin')).toBeNull();

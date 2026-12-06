@@ -13,7 +13,11 @@
  */
 
 /** Typed reason carried in the terminal frame of every stopped turn. */
-export type AgentRunRevocationReason = 'account_disabled' | 'account_deleted' | 'role_changed';
+export type AgentRunRevocationReason =
+  | 'account_disabled'
+  | 'account_deleted'
+  | 'role_changed'
+  | 'identity_unlinked';
 
 export type UserRealtimeRevocationResult = Readonly<{
   /** Provider runs whose abort bridge was invoked. */
@@ -120,6 +124,17 @@ export const ACCOUNT_DELETED_REVOCATION: UserRealtimeRevocation = Object.freeze(
  */
 export const SSO_ROLE_WITHDRAWN_REVOCATION: UserRealtimeRevocation = Object.freeze({
   abortReason: 'role_changed',
+  endInteractiveSessions: true,
+});
+
+/**
+ * T-1942: the owner removed an account's IdP link(s) — a lower-ranked member's,
+ * or a link planted on the owner account itself. Turns launched while that
+ * link was attached may have been started by whoever holds the IdP subject,
+ * so they stop now, together with shells, terminals and every socket.
+ */
+export const IDENTITY_UNLINK_REVOCATION: UserRealtimeRevocation = Object.freeze({
+  abortReason: 'identity_unlinked',
   endInteractiveSessions: true,
 });
 

@@ -17,6 +17,7 @@ import { isSteeringAllowedFor } from './steer-policy.js';
 import { getMidTurnInjection } from './steer-registry.js';
 import type { SteerRun } from './steer-run.js';
 import { buildSteerWrapper, sanitizeSteerText } from './steer-text.js';
+import { isConcreteSteerWriter } from './steer-writers.js';
 
 export const STEER_RATE_PER_MINUTE = 5;
 const RATE_WINDOW_MS = 60_000;
@@ -25,7 +26,7 @@ const TURN_ID = /^[0-9a-f-]{36}$/u;
 
 const STATUS: Record<SteerRejectCode, number> = {
   invalid_request: 400, text_empty: 400, not_writable: 403, steer_disabled: 403, steer_not_consented: 403,
-  steer_unsupported: 409, turn_not_active: 409, starter_unknown: 409, plan_mode: 409, steer_unavailable: 409,
+  steer_unsupported: 409, steer_starter_offline: 409, hook_unproven: 409, turn_not_active: 409, starter_unknown: 409, plan_mode: 409, steer_unavailable: 409,
   duplicate: 409, turn_aborted: 409, image_rejected: 400, text_too_long: 413, steer_rate_limited: 429, steer_turn_limit: 429,
   steer_queue_full: 429, internal_error: 500,
 };
@@ -126,14 +127,17 @@ function audit(req: Request, sender: number, starter: number | null, mode: strin
 /**
  * Admits one steer request. Order: shape → write access → provider capability
  * → live run → known starter → plan mode → policy+consent (per sender) →
- * arming → turn authority → rate/turn/queue limits → text bounds. Never throws.
+ * arming → hook proven (others only, ADR-237 D5) → turn authority → starter
+ * connected (others only) → rate/turn/queue limits → text bounds. Never throws.
  *
  * The starter may steer his own turn: consent (which is about OTHERS) is
  * skipped for him, the admin policy still applies, his note never taints, and
  * he needs only an armed injection path. Another member needs policy AND the
  * starter's current consent (else steer_disabled / steer_not_consented) AND the
- * taint hook registered at run start (else steer_unavailable — e.g. consent
- * granted after the run began, or the no-hook retry path).
+ * steer hook registered at run start (else steer_unavailable — e.g. consent
+ * granted after the run began) AND proven live by the CLI (else hook_unproven).
+ * D4: a steerer who is not a concrete writer of the session forces starter
+ * approval for the run.
  */
 export function handleSessionSteer(data: unknown, ctx: SteerContext): SessionSteerResult {
   const req = readRequest(data);
@@ -162,7 +166,9 @@ export function handleSessionSteer(data: unknown, ctx: SteerContext): SessionSte
     if (!allowed.allowed) return refuse(allowed.code);
     const selfSteer = senderId === starter;
     if (!(selfSteer ? run.injectionArmed() : run.taintHookArmed())) return refuse('steer_unavailable');
+    if (!selfSteer && !run.hookProven()) return refuse('hook_unproven');
     if (run.turnId !== req.turnId) return refuse('turn_not_active');
+    if (!selfSteer && !run.starterOnline()) return refuse('steer_starter_offline');
     const now = (ctx.now ?? Date.now)();
     const rateKey = `${senderId}:${req.sessionId}`;
     if (rateLimited(rateKey, now)) return refuse('steer_rate_limited');
@@ -175,7 +181,8 @@ export function handleSessionSteer(data: unknown, ctx: SteerContext): SessionSte
     if (!wrapped) return refuse('text_too_long', clean.text);
     const payloadSha256 = adapter.payloadHash(wrapped);
     if (!payloadSha256) return refuse('text_too_long', clean.text);
-    return admit(req, run, { provider: provider as string, senderId, senderName, text: clean.text,
+    const forcedApproval = !selfSteer && !isConcreteSteerWriter({ sessionId: req.sessionId, userId: senderId });
+    return admit(req, run, { provider: provider as string, senderId, senderName, text: clean.text, forcedApproval,
       images: readSteerImageRefs(ctx.images), wrapped, payloadSha256, mode, refuse,
       onPersisted: () => recordRate(rateKey, now) });
   } catch {
@@ -216,7 +223,7 @@ export async function handleSessionSteerWithImages(data: unknown, ctx: SteerCont
 
 type Admission = {
   provider: string; senderId: number; senderName: string; text: string; images: SteerImageRef[];
-  wrapped: string; payloadSha256: string;
+  wrapped: string; payloadSha256: string; forcedApproval: boolean;
   mode: string | null; refuse: (code: SteerRejectCode, text?: string | null) => SessionSteerResult;
   onPersisted: () => void;
 };
@@ -242,7 +249,7 @@ function admit(req: Request, run: SteerRun, a: Admission): SessionSteerResult {
     return reply(req, 'internal_error');
   }
   const queued = run.enqueue({ clientMsgId: req.clientMsgId, senderUserId: a.senderId,
-    senderName: a.senderName, text: a.text, wrapped: a.wrapped, uuid,
+    senderName: a.senderName, text: a.text, wrapped: a.wrapped, uuid, forcedApproval: a.forcedApproval,
     ...(a.images.length > 0 ? { images: a.images } : {}) });
   if (!queued.ok) {
     databaseModule.messageCoordinationDb.updateSteerStatus(req.clientMsgId, a.senderId, 'rejected');

@@ -543,3 +543,16 @@ test('T-2024 S0: no signal without restart_queued; a throwing hook never fails t
     assert.equal(await worker.processOne(), true);
     assert.equal(jobs.job.state, 'restart_queued');
 });
+
+test('B-1837: a stopped worker never claims a job, even when processOne is called directly', async () => {
+    const jobs = fakeJobs();
+    const touched = [];
+    jobs.claim = () => { touched.push('claim'); return null; };
+    jobs.reapOrphanEffects = () => { touched.push('reapOrphanEffects'); return true; };
+    const worker = createSourceUpdateWorker({
+        jobs, identity, resolveRelease: async () => ({ release }), runUpdate: async () => updateResult,
+    });
+    worker.stop();
+    assert.equal(await worker.processOne(), false);
+    assert.deepEqual(touched, []);
+});

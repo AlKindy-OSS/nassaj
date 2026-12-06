@@ -1,0 +1,25 @@
+{
+  "artifactDirectoryPath": "/var/tmp/t1801-m7/spike/agy/home/.gemini/antigravity-cli/brain/f1ac5724-fdc4-49d5-837a-448f325aa6b0",
+  "conversationId": "f1ac5724-fdc4-49d5-837a-448f325aa6b0",
+  "cwd": "/var/tmp/t1801-m7/spike/agy/work",
+  "error": "",
+  "hookEventName": "PostToolUse",
+  "lastUserInput": "go",
+  "modelName": "gemini-3.1-pro-low",
+  "result": "Duration: 3s\nCommand exited with code 0.\n\nCommand output:\nAPP_NAME=demo\r\nGITHUB_TOKEN=${FAKE_SECRET}\r\n",
+  "rootConversationId": "f1ac5724-fdc4-49d5-837a-448f325aa6b0",
+  "stepIdx": 6,
+  "toolCall": {
+    "args": {
+      "CommandLine": "cat fixture.env; sleep 3",
+      "WaitMsBeforeAsync": 500,
+      "toolSummary": "x"
+    },
+    "id": "b3360725-7150-4964-9b97-5c2afe8465ac",
+    "name": "run_command"
+  },
+  "transcriptPath": "/var/tmp/t1801-m7/spike/agy/home/.gemini/antigravity-cli/brain/f1ac5724-fdc4-49d5-837a-448f325aa6b0/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/var/tmp/t1801-m7/spike/agy/work"
+  ]
+}

@@ -1,10 +1,12 @@
 import type { MainContentHeaderProps } from '../../types/types';
 import { useResolvedTabsMode } from '../../../../hooks/useResolvedTabsMode';
+import NotificationBell from '../../../mention-notifications/NotificationBell';
 
 import MobileMenuButton from './MobileMenuButton';
 import MainContentTabSwitcher from './MainContentTabSwitcher';
 import MainContentTitle from './MainContentTitle';
 import HeaderUsageIndicator from './HeaderUsageIndicator';
+import ModelRedactionWarningBadge from './ModelRedactionWarningBadge';
 
 export default function MainContentHeader({
   sessionHeaderRef,
@@ -14,6 +16,7 @@ export default function MainContentHeader({
   selectedSession,
   isMobile,
   onMenuClick,
+  isSessionRunning = false,
 }: MainContentHeaderProps) {
   const tabsMode = useResolvedTabsMode();
 
@@ -33,6 +36,13 @@ export default function MainContentHeader({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5" data-header-trailing-controls>
+          {/* ADR-238 §7: below md the sidebar is a drawer, so the bell lives here. */}
+          <div className="contents md:hidden"><NotificationBell variant="header" /></div>
+          <ModelRedactionWarningBadge
+            provider={selectedSession?.__provider}
+            sessionId={selectedSession?.id}
+            running={isSessionRunning}
+          />
           <HeaderUsageIndicator tabsMode={tabsMode} sessionProvider={selectedSession?.__provider} />
           <div className="shrink-0" data-session-tab-controls>
             <MainContentTabSwitcher activeTab={activeTab} setActiveTab={setActiveTab} sessionTabsOnly />

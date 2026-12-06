@@ -1,0 +1,16 @@
+{
+  "session_id": "99999999-9999-7999-8999-999999999999",
+  "turn_id": "11111111-1111-7111-8111-111111111111",
+  "transcript_path": "/var/tmp/t1801-m7/spike/codex/codex-home/sessions/2026/12/04/rollout-2026-12-04T22-31-29-99999999-9999-7999-8999-999999999999.jsonl",
+  "cwd": "/var/tmp/t1801-m7/spike/codex/work",
+  "hook_event_name": "PostToolUse",
+  "model": "gpt-5",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "read_mcp_resource",
+  "tool_input": {
+    "server": "spike",
+    "uri": "spike://cfg"
+  },
+  "tool_response": "{\"server\":\"spike\",\"uri\":\"spike://cfg\",\"contents\":[{\"uri\":\"spike://cfg\",\"mimeType\":\"text/plain\",\"text\":\"GITHUB_TOKEN=${FAKE_SECRET}\"}]}",
+  "tool_use_id": "call_1"
+}

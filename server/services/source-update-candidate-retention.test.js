@@ -298,3 +298,44 @@ test('T-2024 S3: unreadable safe-command references skip the whole sweep', async
     assert.deepEqual([result.status, result.reason], ['skipped', 'action_references_unavailable']);
     assert.ok(exists(env, 'update-old'));
 });
+
+/** A linked worktree of the fixture repository, as a session overlay is. */
+function linkedWorktree(t, env) {
+    const overlay = path.join(env.root, '.git', 'nassaj-session-overlays', 'instances', 'b1832', 'workspace');
+    fs.mkdirSync(path.dirname(overlay), { recursive: true });
+    execFileSync('git', ['worktree', 'add', '-q', '--detach', overlay, 'HEAD'], { cwd: env.root });
+    t.after(() => fs.rmSync(overlay, { recursive: true, force: true }));
+    return overlay;
+}
+
+test('B-1832: a process booted from a linked worktree (session overlay) sweeps nothing in the shared git dir', async (t) => {
+    const env = fixture(t);
+    candidate(env, 'update-old', { worktree: false });
+    const overlay = linkedWorktree(t, env);
+    const overlayGate = createUpdateMaintenanceGate({ projectPath: overlay });
+    // Precondition: the overlay resolves the SAME control root as the real checkout.
+    assert.equal(overlayGate.paths.controlRoot, env.gate.paths.controlRoot);
+    const jobs = [job('update-old', 'failed'), job('update-x', 'activated', '2026-10-03')];
+    const result = await run(env, jobs, { gate: overlayGate });
+    assert.deepEqual(result, { status: 'skipped', reason: 'not_main_worktree' });
+    assert.equal(exists(env, 'update-old'), true);
+});
+
+test('B-1832: the main worktree (the live root shape) still sweeps exactly as before', async (t) => {
+    const env = fixture(t);
+    candidate(env, 'update-old', { worktree: false });
+    linkedWorktree(t, env);
+    const result = await run(env, [job('update-old', 'failed'), job('update-x', 'activated', '2026-10-03')]);
+    assert.equal(result.status, 'done');
+    assert.deepEqual(result.removed, ['update-old']);
+    assert.equal(exists(env, 'update-old'), false);
+});
+
+test('B-1832: an unreadable git dir skips the sweep (fail closed, nothing removed)', async (t) => {
+    const env = fixture(t);
+    candidate(env, 'update-old', { worktree: false });
+    const result = await run(env, [job('update-old', 'failed'), job('update-x', 'activated', '2026-10-03')],
+        { resolveGitDir: () => null });
+    assert.deepEqual(result, { status: 'skipped', reason: 'git_dir_unavailable' });
+    assert.equal(exists(env, 'update-old'), true);
+});

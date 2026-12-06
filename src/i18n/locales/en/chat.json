@@ -250,6 +250,7 @@
       "no_answer": "A safety check gave no usable answer, so it didn't check this action."
     },
     "hookFailed": "A hook failed while checking this step.",
+    "redactionHookDrift": "Hiding secrets from the model is incomplete on this server (the protection files changed or are missing). The session continues; tell the owner.",
     "hookDetails": "Show details",
     "sessionWritesLost": {
       "ENOSPC": "The server's disk is full, so part of this session wasn't saved.",
@@ -274,6 +275,7 @@
   },
   "tools": {
     "settings": "Tool Settings",
+    "exitCodeBadge": "Exit code {{code}}",
     "error": "Tool Error",
     "result": "Tool Result",
     "viewParams": "View input parameters",
@@ -886,7 +888,27 @@
     "olderModels_other": "{{count}} earlier models"
   },
   "composer": {
-    "replyInProgress": "The agent is working now — wait for the reply to finish or stop it to send your message."
+    "replyInProgress": "The agent is working now — wait for the reply to finish or stop it to send your message.",
+    "attachments": {
+      "uploading": "Uploading attachments…",
+      "uploaded": "Uploaded — sending the message…",
+      "step": {
+        "blocked": "Upload did not start:",
+        "upload": "Upload failed:",
+        "send": "Send failed:"
+      },
+      "networkError": "Network error, the request did not reach the server",
+      "timeout": "The upload timed out before the server answered",
+      "unknownError": "Unknown error",
+      "imageTooLarge": "Image exceeds the {{maxMb}} MB limit",
+      "imageEmpty": "The file is empty or could not be read",
+      "tooManyImages": "At most {{max}} images per message",
+      "blockedNoProject": "No project is selected for this conversation",
+      "blockedOffline": "Connection to the server is lost; sending resumes when it is back",
+      "blockedCropping": "Close the image crop window first",
+      "blockedCommandRunning": "A previous command is still running in this conversation",
+      "dismiss": "Dismiss"
+    }
   },
   "ws": {
     "statusConnected": "Connected",
@@ -1124,7 +1146,10 @@
     "resolvedSubagentRollouts": "Resolved subagent rollout chains: {{count}}",
     "subagentModelCalls": "Subagent model calls: {{count}}",
     "responseTurnDurationLabel": "Response time",
-    "totalWorkDuration": "Total work time (durations may overlap): {{duration}}"
+    "totalWorkDuration": "Total work time (durations may overlap): {{duration}}",
+    "reasons": {
+      "noTokenUsage": "This conversation records no token usage, so its cost cannot be measured."
+    }
   },
   "closeConversation": {
     "close": "Close conversation",
@@ -1352,6 +1377,7 @@
     "loadError": "Couldn't load this image for editing.",
     "exportError": "Couldn't save the drawing. Try again.",
     "tooLarge": "The edited image is over {{maxMb}} MB, so it can't be attached. Download it instead.",
+    "attachLimit": "This message already has {{max}} images, the most it can carry. Remove one, or download the image instead.",
     "penColor": "Pen colour",
     "penWidth": "Pen width",
     "undo": "Undo",
@@ -1390,6 +1416,7 @@
     "exit": "Exit",
     "toggleWithMentions": "Team chat — {{count}} unread mentions",
     "mentionList": "Room members to mention",
+    "mentionNotMember": "{{name}} is not a member of this conversation and will not be notified",
     "inlineLabel": "Internal to the team",
     "bubbleAria": "Team message from {{name}}, not sent to the model",
     "members": {
@@ -1416,6 +1443,38 @@
       "refreshFailed": "The change was saved, but the list couldn't refresh; reopen Members later."
     }
   },
+  "mentionNotifications": {
+    "title": "Mentions",
+    "bellLabelNone": "Mentions",
+    "bellLabel_one": "Mentions, {{count}} unread",
+    "bellLabel_other": "Mentions, {{count}} unread",
+    "markAllRead": "Mark all as read",
+    "close": "Close mentions",
+    "loading": "Loading mentions…",
+    "empty": "No mentions yet. When a teammate mentions you in a conversation, it appears here.",
+    "error": "Couldn't load mentions.",
+    "retry": "Try again",
+    "more": "Load more",
+    "moreError": "Couldn't load more mentions.",
+    "mentionedYouIn": "mentioned you in {{title}}",
+    "untitledSession": "a session",
+    "unknownActor": "A team member",
+    "unread": "Unread",
+    "announce_one": "{{count}} new mention",
+    "announce_other": "{{count}} new mentions",
+    "deepLink": {
+      "gone": "This message is no longer available.",
+      "tooOld": "This message is too old to show here.",
+      "dismiss": "Dismiss"
+    },
+    "toast": {
+      "single": "{{name}} mentioned you in {{title}}",
+      "many_one": "{{count}} new mention",
+      "many_other": "{{count}} new mentions",
+      "open": "Open",
+      "dismiss": "Dismiss notification"
+    }
+  },
   "steer": {
     "command": {
       "description": "Send a mid-turn steer to the running turn"
@@ -1434,7 +1493,7 @@
       "text": "{{name}} steered this run",
       "stopTurn": "Stop turn"
     },
-    "composerNote": "Counted against {{starter}}’s quota",
+    "composerNote": "Runs under {{starter}}’s name; any change needs their approval.",
     "composerNoteSelf": "Type /steer followed by your message to deliver it into your running turn.",
     "hintLabel": "Steering hint",
     "errors": {
@@ -1444,7 +1503,7 @@
       "turn_not_active": "The turn ended before your steer arrived.",
       "starter_unknown": "This turn's owner is unknown, so it can't be steered.",
       "plan_mode": "Steering isn't available in plan mode.",
-      "steer_unavailable": "Steering is temporarily unavailable.",
+      "steer_unavailable": "This turn can't be steered right now; try again on the next turn.",
       "steer_disabled": "Mid-turn steering is disabled for this server.",
       "steer_not_consented": "This session's starter hasn't allowed steering.",
       "steer_rate_limited": "Too many steers — wait a moment and try again.",
@@ -1458,7 +1517,9 @@
       "internal_error": "Couldn't send the steer.",
       "disconnected": "Couldn't send the steer — you're disconnected.",
       "timeout": "Couldn't send the steer — no response from the server.",
-      "sendAsNormalMessage": "Send as normal message"
+      "sendAsNormalMessage": "Send as normal message",
+      "steer_starter_offline": "The turn's owner isn't connected right now, so their turn can't be steered.",
+      "hook_unproven": "The safety check isn't ready for this turn yet; try again in a moment or on the next turn."
     }
   },
   "inlineCode": {
@@ -1660,7 +1721,8 @@
       "unsupported_dispatch_path": "This server cannot deliver relayed messages in its current mode.",
       "budget_stop": "Delivered; the reply stopped at its cost limit.",
       "repaired_requeue": "Requeued after a server restart.",
-      "unknown": "Reason code: {{code}}"
+      "unknown": "Reason code: {{code}}",
+      "session_deleted": "The other session was deleted."
     },
     "hold": {
       "heading": "Message from another member",
@@ -1704,7 +1766,8 @@
         "sender_disabled": "The sender's account was disabled.",
         "target_archived": "The receiving session was archived.",
         "rehold": "The session's run mode or owner changed after approval, so it needs a new decision.",
-        "approval_expired": "It was approved but not delivered within 72 hours."
+        "approval_expired": "It was approved but not delivered within 72 hours.",
+        "session_deleted": "The other session was deleted."
       },
       "error": {
         "invalid_request": "The request was not accepted. Reload and try again.",
@@ -1739,7 +1802,8 @@
       "description": "Messages other members' sessions sent to your sessions. Nothing is delivered until you approve it.",
       "empty": "No messages are waiting for you.",
       "emptyAnnounce": "No messages are waiting for your approval."
-    }
+    },
+    "bodyPurged": "Message removed because its session was deleted."
   },
   "syntheticMessage": {
     "label": "Message from a non-user source",
@@ -1811,5 +1875,10 @@
       "timeout": "Change tracking timed out"
     },
     "failed": "Could not record this turn's changes"
+  },
+  "mentions": {
+    "people": "People",
+    "files": "Files",
+    "menuLabel": "Mention suggestions"
   }
 }

@@ -17,7 +17,8 @@ import {
   revokeUserRunsAndSockets,
 } from '@/modules/websocket/services/user-run-revocation.service.js';
 import { trackUserSocket } from '@/modules/websocket/services/websocket-state.service.js';
-import { bindLateRevokedRunHandler } from '@/shared/user-revocation-epoch.js';
+import { isLateRunProjectAccessLost } from '@/modules/websocket/services/project-membership-revocation.service.js';
+import { bindLateProjectAccessCheck, bindLateRevokedRunHandler } from '@/shared/user-revocation-epoch.js';
 import { verifyWebSocketClient } from '@/modules/websocket/services/websocket-auth.service.js';
 import {
   handleShellConnection,
@@ -138,9 +139,16 @@ export function createWebSocketServer(
     }),
   );
   // A run that registers after its user was revoked is aborted on sight.
-  const unbindLateRuns = bindLateRevokedRunHandler(
+  const unbindLateRevokedRuns = bindLateRevokedRunHandler(
     (run) => abortLateRevokedRun(run, dependencies.chat),
   );
+  // ADR-233 (qa HIGH-2): a turn admitted under visibility 'all' that registers
+  // after the switch to 'members' is stopped through the same late-run handler.
+  const unbindLateAccessCheck = bindLateProjectAccessCheck(isLateRunProjectAccessLost);
+  const unbindLateRuns = () => {
+    unbindLateRevokedRuns();
+    unbindLateAccessCheck();
+  };
 
   wss.on('close', () => {
     clearInterval(pingInterval);

@@ -112,7 +112,7 @@ describe('display folding', () => {
 describe('buildPeerEntries', () => {
   const message = (over: Partial<PeerMessageView>): PeerMessageView => ({
     id: 'pm', chainId: 'pm', hop: 0, state: 'queued', cause: null, fromSessionId: 'b1', fromName: '', fromMode: '',
-    toSessionId: 'a1', toName: '', summary: null, body: '', createdAt: 2_000, updatedAt: 2_000, deliveredAt: null, ...over,
+    toSessionId: 'a1', toName: '', summary: null, body: '', bodyPurged: false, createdAt: 2_000, updatedAt: 2_000, deliveredAt: null, ...over,
   });
 
   it('target: the approved message folds into its hold card (one card, not two)', () => {

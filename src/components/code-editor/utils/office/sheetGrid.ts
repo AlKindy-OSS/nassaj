@@ -1,8 +1,13 @@
 // Shared, format-neutral grid model for spreadsheet previews (XLSX and ODS).
+import type { CellStyle } from './sheetStyle';
 
 export type SheetCell = {
   text: string;
   numeric: boolean;
+  /** Index into the sheet's `styles`; absent for default-looking cells. */
+  style?: number;
+  /** Validated http(s)/mailto href (see safeLinkHref). */
+  link?: string;
   colSpan?: number;
   rowSpan?: number;
   /** Covered by a merged cell; not rendered. */
@@ -16,6 +21,26 @@ export type SheetData = {
   rtl: boolean;
   /** True when rows, columns, merges or cells past the preview limits were dropped. */
   truncated: boolean;
+} & SheetLayout;
+
+/** Width (CSS px) or hidden flag of one column. */
+export type ColumnLayout = { widthPx?: number; hidden?: boolean };
+/** Height (CSS px) or hidden flag of one row. */
+export type RowLayout = { heightPx?: number; hidden?: boolean };
+
+/** Optional sheet geometry and styling; formats without it render as a plain grid. */
+export type SheetLayout = {
+  /** Leading rows/columns that stay in view while scrolling (frozen panes). */
+  frozenRows?: number;
+  frozenColumns?: number;
+  /** Sparse, by zero-based column index. */
+  columns?: (ColumnLayout | undefined)[];
+  /** Sparse, by zero-based row index. */
+  rowLayout?: (RowLayout | undefined)[];
+  defaultColumnWidthPx?: number;
+  defaultRowHeightPx?: number;
+  /** Deduplicated styles referenced by `SheetCell.style` (shared across sheets). */
+  styles?: readonly (CellStyle | undefined)[];
 };
 
 export type WorkbookData = { sheets: SheetData[] };
@@ -72,6 +97,14 @@ export class GridBuilder {
     return this.rows[row]?.[col];
   }
 
+  /** Attaches a link to an existing, visible cell; returns false when there is none. */
+  link(row: number, col: number, href: string): boolean {
+    const cell = this.get(row, col);
+    if (!cell || cell.covered) return false;
+    cell.link = href;
+    return true;
+  }
+
   /**
    * Marks a merged range: span on the anchor cell, covered elsewhere. Ranges
    * that start outside the preview, exceed the merge cap or would exhaust the
@@ -102,7 +135,7 @@ export class GridBuilder {
   }
 
   /** Produces the final sheet, trimming trailing empty rows and columns. */
-  build(name: string, rtl: boolean): SheetData {
+  build(name: string, rtl: boolean, layout: SheetLayout = {}): SheetData {
     let lastRow = -1;
     let lastCol = -1;
     this.rows.forEach((cells, rowIndex) => {
@@ -117,7 +150,7 @@ export class GridBuilder {
       const cells = this.rows[rowIndex] ?? [];
       return Array.from({ length: lastCol + 1 }, (__, colIndex) => cells[colIndex]);
     });
-    return { name, rows, columnCount: lastCol + 1, rtl, truncated: this.truncated };
+    return { name, rows, columnCount: lastCol + 1, rtl, truncated: this.truncated, ...layout };
   }
 }
 

@@ -262,10 +262,9 @@ async function flushPendingWatcherUpdate(): Promise<void> {
         skipSynchronization: true,
         // null for an unauthenticated socket: it legitimately owns no stars.
         currentUserId: membershipUserId,
-        // A watcher flush is a background refresh. Progress frames fan out to
-        // every client per project, so leaving them on here would multiply that
-        // noise by the number of connected identities.
-        broadcastProgress: false,
+        // A watcher flush is a background refresh: no progress bar belongs to
+        // it, and one frame per project per connected identity is noise.
+        reportProgress: false,
       });
       serializedByUserId.set(membershipUserId, JSON.stringify({ ...basePayload, projects }));
     }
@@ -398,7 +397,10 @@ async function reconcileUnlink(filePath: string, provider: LLMProvider, generati
 /** Delete transcript index rows only while the enclosing local writer is admitted. */
 function onAdmittedUnlink(filePath: string, provider: LLMProvider): void {
   try {
-    const removedSessionIds = sessionsDb.deleteSessionsByJsonlPath(filePath);
+    // ADR-241 D9: rows go now; their content is purged by the grace sweep.
+    const removedSessionIds = sessionsDb.deleteSessionsByJsonlPath(filePath, {
+      reason: 'transcript_unlinked', actorUserId: null, projectId: null,
+    });
     if (removedSessionIds.length === 0) {
       return;
     }

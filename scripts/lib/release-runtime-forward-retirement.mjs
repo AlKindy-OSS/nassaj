@@ -132,19 +132,31 @@ export function forwardRuntimeEntries(entries) {
         namespace: entry.pm2_env?.namespace, executable: entry.pm2_env?.pm_exec_path, cwd: entry.pm2_env?.pm_cwd,
         interpreter: entry.pm2_env?.exec_interpreter, status: entry.pm2_env?.status, pid: entry.pid })).sort((a, b) => a.pm2Id - b.pm2Id);
 }
-/** Include all process groups; unreadable observations cannot become a zero-writer claim. */
-export function verifyNoForwardDatabaseHolders(databaseFile) {
+const UNREADABLE = new Set(['EACCES', 'EPERM']);
+/** Run a /proc observation; a permission refusal means the holder set is unknown (B-1655), never absent. */
+function procObservation(read) {
+    try { return read(); } catch (error) {
+        if (UNREADABLE.has(error.code)) throw Error('forward_retirement_database_holders_unknown', { cause: error });
+        throw error;
+    }
+}
+/**
+ * Include all process groups; unreadable observations cannot become a zero-writer claim.
+ * B-1655: a descriptor table this uid may not read fails closed with
+ * forward_retirement_database_holders_unknown instead of a raw EACCES. `procRoot` is for tests.
+ */
+export function verifyNoForwardDatabaseHolders(databaseFile, procRoot = '/proc') {
     const files = [databaseFile, `${databaseFile}-wal`, `${databaseFile}-shm`].flatMap(file => {
         try { return [fs.statSync(file, { bigint: true })]; } catch (error) { if (error.code === 'ENOENT' && file !== databaseFile) return []; throw error; }
     });
-    for (const pid of fs.readdirSync('/proc').filter(value => /^\d+$/.test(value))) {
+    for (const pid of fs.readdirSync(procRoot).filter(value => /^\d+$/.test(value))) {
         let descriptors;
-        try { descriptors = fs.readdirSync(`/proc/${pid}/fd`); } catch (error) {
-            if (error.code === 'ENOENT' && !fs.existsSync(`/proc/${pid}`)) continue; throw error;
+        try { descriptors = procObservation(() => fs.readdirSync(`${procRoot}/${pid}/fd`)); } catch (error) {
+            if (error.code === 'ENOENT' && !fs.existsSync(`${procRoot}/${pid}`)) continue; throw error;
         }
         for (const fd of descriptors) {
             let current;
-            try { current = fs.statSync(`/proc/${pid}/fd/${fd}`, { bigint: true }); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+            try { current = procObservation(() => fs.statSync(`${procRoot}/${pid}/fd/${fd}`, { bigint: true })); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
             requireValue(!files.some(file => file.dev === current.dev && file.ino === current.ino), 'database_holder_present');
         }
     }

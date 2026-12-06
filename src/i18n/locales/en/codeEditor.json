@@ -42,6 +42,13 @@
     "download": "Download",
     "downloadError": "Unable to download the file."
   },
+  "loadError": {
+    "tooLargeTitle": "File too large to open",
+    "tooLargeMessage": "The file \"{{fileName}}\" is larger than the editor limit of {{maxSize}} MB, so it was not opened. You can download it to view it.",
+    "tooLargeMessageNoLimit": "The file \"{{fileName}}\" is too large for the editor, so it was not opened. You can download it to view it.",
+    "failedTitle": "Could not open file",
+    "failedMessage": "The file \"{{fileName}}\" could not be loaded, so it was not opened for editing. Try again or download it."
+  },
   "editorSidebar": {
     "dragToResize": "Drag to resize"
   },
@@ -69,6 +76,7 @@
     "slide": "Slide {{number}}",
     "emptySlide": "No text on this slide.",
     "slidesNotice": "Text only: layout, images and formatting are not shown.",
+    "slidesLayoutNotice": "Approximate layout: animations, charts, SmartArt and some effects are not shown.",
     "slidesTruncated": "Only the first {{count}} slides are shown.",
     "legacyTitle": "Legacy Office format",
     "legacyMessage": "\"{{fileName}}\" uses a legacy Office format (.doc, .xls or .ppt) that can't be previewed. Download it to view it.",
@@ -76,6 +84,7 @@
     "showMoreRows": "Show more rows",
     "noSlides": "This presentation has no slides.",
     "textNotice": "Text only: layout, images and formatting are not shown.",
+    "textFormattedNotice": "Simplified preview: page layout, headers, footers and some formatting are not shown.",
     "emptyDocument": "This document has no text.",
     "textTruncated": "Only the beginning of the document is shown.",
     "secretNotPreviewed": "\"{{fileName}}\" is a secrets file, so it is not previewed."

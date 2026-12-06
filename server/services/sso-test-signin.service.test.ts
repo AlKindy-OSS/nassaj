@@ -97,6 +97,38 @@ test('display results expire after 5 minutes, proofs after 24 hours; the sweep n
   assert.equal((db.prepare('SELECT COUNT(*) AS n FROM sso_apply_proofs').get() as { n: number }).n, 0);
 });
 
+test('T-2124: auth_time freshness is measured from the moment the test sign-in started', () => {
+  const startedAt = Date.now() - 7 * 60_000;
+  const started = { ...entry, requestedAtMs: startedAt };
+  const claimsAt = (authTimeMs: number) => ({ roles: ['member'], org: 'org-1', auth_time: Math.floor(authTimeMs / 1000) });
+  const freshness = (testEntry: typeof started, authTimeMs: number, nowMs: number) => {
+    const { resultId } = signIn.completeTestSignIn(testEntry, claimsAt(authTimeMs), { draftRow: draft, nowMs });
+    return signIn.readTestResult(resultId, owner.id, nowMs).authTimeFresh;
+  };
+  assert.equal(freshness(started, startedAt + 30_000, startedAt + 7 * 60_000), true,
+    'a slow sign-in (callback 7 min after start, IdP sign-in just after start) is fresh');
+  assert.equal(freshness(started, startedAt + 5_000, startedAt + 20_000), true, 'a quick fresh sign-in is fresh');
+  assert.equal(freshness(started, startedAt - 30_000, startedAt + 60_000), true, 'within the 60 s clock skew');
+  assert.equal(freshness(started, startedAt - 13 * 24 * 3_600_000, startedAt + 20_000), false,
+    'a reused IdP session from days before the test started is stale');
+  assert.equal(freshness(started, startedAt - 2 * 60_000, startedAt + 20_000), false,
+    'an IdP sign-in before the test started (beyond skew) is stale, even if recent by wall clock');
+  const last = (db.prepare('SELECT shape_flags AS f FROM sso_apply_proofs ORDER BY id DESC LIMIT 1').get() as
+    { f: string }).f;
+  assert.deepEqual(JSON.parse(last), { roleClaimObjectOfObjects: false, authTimePresent: true, authTimeFresh: false },
+    'the shape_flags contract is unchanged');
+  const missing = signIn.completeTestSignIn(started, { roles: ['member'], org: 'org-1' }, { draftRow: draft });
+  assert.equal(signIn.readTestResult(missing.resultId, owner.id).authTimePresent, false);
+});
+
+test('T-2124: an entry without a start time falls back to the 5 min + skew wall-clock window', () => {
+  const nowMs = Date.now();
+  const legacy = (authTimeMs: number) => signIn.evaluateTestClaims(
+    { roles: ['member'], org: 'org-1', auth_time: Math.floor(authTimeMs / 1000) }, draft, nowMs).result.authTimeFresh;
+  assert.equal(legacy(nowMs - 5 * 60_000), true);
+  assert.equal(legacy(nowMs - 7 * 60_000), false);
+});
+
 test('isolation: the module imports nothing from the session, provisioning, linking or grant paths', () => {
   const source = fs.readFileSync(new URL('./sso-test-signin.service.js', import.meta.url), 'utf8');
   const imports = [...source.matchAll(/from '([^']+)'/g)].map((match) => match[1]);

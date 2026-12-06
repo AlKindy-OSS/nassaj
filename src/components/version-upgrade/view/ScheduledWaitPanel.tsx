@@ -7,7 +7,8 @@
  *  - A note that the hold is capped at one hour
  *  - "Update now" — skip ONLY this job's scheduled-message hold; live sessions
  *    and every other restart gate still apply
- *  - The confirmation text once the owner has skipped the wait
+ *  - Once the owner skipped the wait: the confirmation alone, since the
+ *    "deferred until sent" lines would contradict it (B-1448)
  *
  * Contract (server/, already implemented for T-1912):
  *   POST /api/system/update/jobs/:id/skip-scheduled-wait
@@ -117,13 +118,26 @@ export function ScheduledWaitPanel({
       })
       : t('versionUpdate.scheduledWait.messageNoTime', { count: dueSoon.count });
 
+  const panelProps = {
+    role: 'status',
+    'aria-live': 'polite',
+    'aria-label': t('versionUpdate.scheduledWait.panelAriaLabel'),
+    className: 'space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-4 dark:border-amber-700/60 dark:bg-amber-950/25',
+  } as const;
+
+  if (overridden) {
+    return (
+      <div {...panelProps}>
+        <div className="flex items-center gap-2 text-xs font-medium text-amber-900 dark:text-amber-200">
+          <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+          <span>{t('versionUpdate.scheduledWait.overridden')}</span>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      aria-label={t('versionUpdate.scheduledWait.panelAriaLabel')}
-      className="space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-4 dark:border-amber-700/60 dark:bg-amber-950/25"
-    >
+    <div {...panelProps}>
       {/* Title */}
       <div className="flex items-center gap-2">
         <Clock
@@ -143,48 +157,38 @@ export function ScheduledWaitPanel({
         {t('versionUpdate.scheduledWait.capNote')}
       </p>
 
-      {overridden ? (
-        /* Already skipped: confirmation text, no button */
-        <div className="flex items-center gap-2 text-xs font-medium text-amber-900 dark:text-amber-200">
-          <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-          <span>{t('versionUpdate.scheduledWait.overridden')}</span>
+      {/* Skip error */}
+      {skipError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/40 dark:bg-red-900/20 dark:text-red-200"
+        >
+          <AlertCircle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>{skipError}</span>
         </div>
-      ) : (
-        <>
-          {/* Skip error */}
-          {skipError && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/40 dark:bg-red-900/20 dark:text-red-200"
-            >
-              <AlertCircle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{skipError}</span>
-            </div>
-          )}
+      )}
 
-          {/* Update now — skip the wait */}
-          {jobId && (
-            <div className="space-y-1.5">
-              <button
-                type="button"
-                onClick={() => void handleSkip()}
-                disabled={skipping}
-                aria-busy={skipping || undefined}
-                className="flex items-center gap-2 rounded-md border border-amber-400 bg-amber-100 px-3 py-1.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-200 disabled:cursor-not-allowed disabled:opacity-60 dark:border-amber-600/50 dark:bg-amber-900/30 dark:text-amber-200 dark:hover:bg-amber-900/50"
-              >
-                {skipping ? (
-                  <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
-                ) : (
-                  <Clock aria-hidden="true" className="h-3.5 w-3.5" />
-                )}
-                <span>{t('versionUpdate.buttons.updateNow')}</span>
-              </button>
-              <p className="text-xs text-amber-700/70 dark:text-amber-400/70">
-                {t('versionUpdate.scheduledWait.overrideHint')}
-              </p>
-            </div>
-          )}
-        </>
+      {/* Update now — skip the wait */}
+      {jobId && (
+        <div className="space-y-1.5">
+          <button
+            type="button"
+            onClick={() => void handleSkip()}
+            disabled={skipping}
+            aria-busy={skipping || undefined}
+            className="flex items-center gap-2 rounded-md border border-amber-400 bg-amber-100 px-3 py-1.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-200 disabled:cursor-not-allowed disabled:opacity-60 dark:border-amber-600/50 dark:bg-amber-900/30 dark:text-amber-200 dark:hover:bg-amber-900/50"
+          >
+            {skipping ? (
+              <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+            ) : (
+              <Clock aria-hidden="true" className="h-3.5 w-3.5" />
+            )}
+            <span>{t('versionUpdate.buttons.updateNow')}</span>
+          </button>
+          <p className="text-xs text-amber-700/70 dark:text-amber-400/70">
+            {t('versionUpdate.scheduledWait.overrideHint')}
+          </p>
+        </div>
       )}
     </div>
   );

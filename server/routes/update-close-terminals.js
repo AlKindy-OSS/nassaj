@@ -31,7 +31,8 @@ const SNAPSHOT = /^[a-f0-9]{32}$/;
  * @param {() => { count: number, attached: number, detached: number, usernames: string[],
  *   detachedClosesAt: number | null, snapshot: string }} deps.summarizeOpenTerminals
  * @param {() => number} deps.closeAllTerminals closes every terminal; returns how many
- * @param {((jobId: string) => boolean) | null} deps.activateNow runs the job's activation now
+ * @param {((jobId: string) => boolean) | null} deps.activateNow runs the job's activation now;
+ *   false when the activator is not running (the reply says `activation: 'not_running'`)
  * @param {((jobId: string) => string | null) | null} deps.closeTerminalsRefusal why closing is refused now,
  *   or null when open terminals are the only thing holding the activation
  * @param {() => boolean} [deps.isLocalMain] local-main hosts have no release activation to unblock
@@ -78,7 +79,10 @@ export function createCloseTerminalsHandler({
             userId: ownerId,
             metadata: { jobId: job.id, count: closed, usernames: before.usernames, remaining },
         });
-        activateNow(job.id);
-        return res.json({ jobId: job.id, status: 'closed', closed, remaining, activation: 'triggered' });
+        // B-1843: a never-started activator (e.g. writers refused) does nothing; say so.
+        const activated = activateNow(job.id) === true;
+        return res.json({
+            jobId: job.id, status: 'closed', closed, remaining, activation: activated ? 'triggered' : 'not_running',
+        });
     };
 }

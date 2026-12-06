@@ -536,3 +536,58 @@ test('ADR-194 D9: an apply after the grant is issued revokes the grant', async (
     ssoRuntime.runtime.postMintVersion = null;
   }
 });
+
+// ADR-240 D6 / T-2144: /step-up/start carries an allow-listed audience into the grant.
+function startStepUpFor(userId: number, body: unknown) {
+  return fetch(`${baseUrl}/api/auth/oidc/step-up/start`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-test-user-id': String(userId) },
+    body: JSON.stringify(body),
+  });
+}
+
+async function grantFor(userId: number, body: unknown) {
+  const res = await startStepUpFor(userId, body);
+  assert.equal(res.status, 200);
+  const { authorizationUrl } = await res.json() as { authorizationUrl: string };
+  const cookie = (res.headers.get('set-cookie') ?? '').split(';', 1)[0] ?? '';
+  const transaction = {
+    state: new URL(authorizationUrl).searchParams.get('state') ?? '', cookie, txn: cookie.slice(cookie.indexOf('=') + 1),
+  };
+  return { grant: returned(await callback(transaction)).searchParams.get('oidc_step_up') ?? '', txn: transaction.txn };
+}
+
+test('ADR-240 D6: start with audience api_key_mint yields a grant bound to api_key_mint only', async () => {
+  linkMember(18);
+  const minted = await grantFor(18, { audience: 'api_key_mint' });
+  assert.deepEqual(audits.find((record) => record.event === 'oidc_step_up_started')?.metadata,
+    { provider: 'oidc', audience: 'api_key_mint' });
+  assert.ok(audits.some((record) => record.event === 'oidc_step_up_verified'
+    && (record.metadata as { audience: string }).audience === 'api_key_mint'));
+  assert.equal(redeem(minted.grant, 18, minted.txn), false, 'not a connector_owner grant (and burned)');
+  const again = await grantFor(18, { audience: 'api_key_mint' });
+  assert.equal(oidcStepUpGrantStore.consume(again.grant, {
+    userId: 18, audience: 'api_key_mint', browserTransaction: again.txn,
+  }), true);
+});
+
+test('ADR-240 D6: start without an audience keeps connector_owner (back-compat)', async () => {
+  linkMember(19);
+  const plain = await grantFor(19, {});
+  assert.equal(redeem(plain.grant, 19, plain.txn), true);
+  const named = await grantFor(19, { audience: 'connector_owner' });
+  assert.equal(redeem(named.grant, 19, named.txn), true);
+});
+
+test('ADR-240 D6: start refuses an unknown or local-only audience before any IdP trip or quota', async () => {
+  linkMember(29);
+  for (const audience of ['sso_config', 'passkey_registration', 'admin', 7, null, '']) {
+    const res = await startStepUpFor(29, { audience });
+    assert.equal(res.status, 400, String(audience));
+    assert.equal((await res.json()).code, 'step_up_invalid_request');
+    assert.equal(res.headers.get('set-cookie'), null);
+  }
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    assert.equal((await startStepUpFor(29, { audience: 'api_key_mint' })).status, 200, 'quota untouched');
+  }
+});

@@ -19,11 +19,12 @@ vi.mock('react-easy-crop', () => ({
   ),
 }));
 vi.mock('react-easy-crop/react-easy-crop.css', () => ({}));
-vi.mock('../../utils/cropImage', () => ({
+vi.mock('../../utils/cropImage', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../utils/cropImage')>()),
   getCroppedFile: vi.fn(async () => new File(['cropped'], 'image-cropped.png', { type: 'image/png' })),
 }));
 
-import { ComposerAttachContext } from '../../context/ComposerAttachContext';
+import { ComposerAttachContext, MAX_IMAGE_BYTES } from '../../context/ComposerAttachContext';
 import type { ComposerAttach } from '../../context/ComposerAttachContext';
 
 import ImageLightbox from './ImageLightbox';
@@ -43,7 +44,7 @@ class TestPointerEvent extends MouseEvent {
 
 const fakeContext = () => ({
   clearRect: vi.fn(), drawImage: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(),
-  quadraticCurveTo: vi.fn(), stroke: vi.fn(),
+  quadraticCurveTo: vi.fn(), stroke: vi.fn(), fillRect: vi.fn(), fillStyle: '',
   strokeStyle: '', lineWidth: 1, lineCap: 'butt', lineJoin: 'miter',
 });
 
@@ -82,11 +83,11 @@ function renderLightbox(attach: ComposerAttach | null, onClose = vi.fn()) {
 }
 
 /** Open the draw editor and let its picture "load" at 400×200. */
-async function openDrawEditor() {
+async function openDrawEditor(width = 400, height = 200) {
   fireEvent.click(screen.getByRole('button', { name: 'imageEdit.draw' }));
   const picture = await screen.findByTestId('draw-image');
-  Object.defineProperty(picture, 'naturalWidth', { configurable: true, value: 400 });
-  Object.defineProperty(picture, 'naturalHeight', { configurable: true, value: 200 });
+  Object.defineProperty(picture, 'naturalWidth', { configurable: true, value: width });
+  Object.defineProperty(picture, 'naturalHeight', { configurable: true, value: height });
   fireEvent.load(picture);
   return screen.getByTestId('draw-canvas') as HTMLCanvasElement;
 }
@@ -117,7 +118,7 @@ describe('lightbox image editor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'imageEdit.done' }));
     fireEvent.click(await screen.findByRole('button', { name: 'imageEdit.attach' }));
 
-    expect(attachImage).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(attachImage).toHaveBeenCalledTimes(1));
     const file = attachImage.mock.calls[0][0] as File;
     expect(file).toBeInstanceOf(File);
     expect(file.type).toBe('image/png');
@@ -212,5 +213,108 @@ describe('lightbox image editor', () => {
     await waitFor(() => expect(attachImage).toHaveBeenCalledTimes(1));
     expect((attachImage.mock.calls[0][0] as File).type).toBe('image/png');
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('attaching a 12MP drawing shrinks it to a JPEG under the composer limit', async () => {
+    // Encoded size model: PNG half a byte per pixel, JPEG grows with quality.
+    HTMLCanvasElement.prototype.toBlob = function toBlob(callback: BlobCallback, type?: string, quality?: number) {
+      const pixels = this.width * this.height;
+      const bytes = type === 'image/jpeg' ? Math.round(pixels * (quality ?? 0.92) * 1.5) : Math.round(pixels / 2);
+      callback(new Blob([new Uint8Array(bytes)], { type: type ?? 'image/png' }));
+    };
+    const proto = HTMLImageElement.prototype as HTMLImageElement & { decode?: () => Promise<void> };
+    const originalDecode = proto.decode;
+    proto.decode = async () => undefined;
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(4000);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(3000);
+    try {
+      const attachImage = vi.fn((file: File) => (file.size > MAX_IMAGE_BYTES ? 'too-large' as const : 'attached' as const));
+      const onClose = renderLightbox({ attachImage });
+      const canvas = await openDrawEditor(4000, 3000);
+      drawStroke(canvas, [10, 10], [100, 50]);
+      fireEvent.click(screen.getByRole('button', { name: 'imageEdit.done' }));
+      const link = await screen.findByRole('link', { name: 'imageEdit.download' });
+      expect(link.getAttribute('download')).toMatch(/\.png$/);
+
+      fireEvent.click(screen.getByRole('button', { name: 'imageEdit.attach' }));
+      await waitFor(() => expect(attachImage).toHaveBeenCalledTimes(1));
+      const file = attachImage.mock.calls[0][0] as File;
+      expect(file.type).toBe('image/jpeg');
+      expect(file.size).toBeLessThanOrEqual(MAX_IMAGE_BYTES);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      proto.decode = originalDecode;
+    }
+  });
+
+  it('shows a visible error when the composer already holds the image limit', async () => {
+    const attachImage = vi.fn((_file: File) => 'limit' as const);
+    const onClose = renderLightbox({ attachImage });
+    const canvas = await openDrawEditor();
+    drawStroke(canvas, [10, 10], [100, 50]);
+    fireEvent.click(screen.getByRole('button', { name: 'imageEdit.done' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'imageEdit.attach' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('imageEdit.attachLimit');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('while the image loads, the status is announced and focus stays on the pressed button', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => undefined)));
+    renderLightbox(null);
+    const crop = screen.getByRole('button', { name: 'imageEdit.crop' });
+    crop.focus();
+    fireEvent.click(crop);
+
+    expect(screen.getByRole('status').textContent).toContain('imageEdit.loading');
+    expect(document.activeElement).toBe(crop);
+    expect(crop.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).not.toBe(document.body);
+    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
+  });
+
+  it('revokes the blob URL of a load that finishes after the lightbox closed', async () => {
+    let resolveFetch: (value: unknown) => void = () => undefined;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => { resolveFetch = resolve; })));
+    renderLightbox(null);
+    fireEvent.click(screen.getByRole('button', { name: 'imageEdit.draw' }));
+    cleanup();
+    await act(async () => {
+      resolveFetch({ ok: true, status: 200, blob: async () => new Blob(['png'], { type: 'image/png' }) });
+    });
+    await waitFor(() => expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:http://localhost/edit-1'));
+  });
+
+  it('decodes a data: URL locally instead of fetching it', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const attachImage = vi.fn((_file: File) => 'attached' as const);
+    render(
+      <ComposerAttachContext.Provider value={{ attachImage }}>
+        <ImageLightbox src="data:image/png;base64,iVBORw0KGgo=" alt="dot.png" onClose={vi.fn()} />
+      </ComposerAttachContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'imageEdit.draw' }));
+    expect(await screen.findByTestId('draw-image')).toBeDefined();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('repaints only the new segment while the pen moves', async () => {
+    renderLightbox(null);
+    const canvas = await openDrawEditor();
+    const ctx = fakeContext();
+    vi.spyOn(canvas, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+    act(() => {
+      canvas.dispatchEvent(new TestPointerEvent('pointerdown', { clientX: 10, clientY: 10, bubbles: true, button: 0 }));
+    });
+    ctx.clearRect.mockClear();
+    ctx.stroke.mockClear();
+    act(() => {
+      for (let x = 20; x <= 100; x += 10) {
+        canvas.dispatchEvent(new TestPointerEvent('pointermove', { clientX: x, clientY: 20, bubbles: true }));
+      }
+    });
+    expect(ctx.clearRect).not.toHaveBeenCalled();
+    expect(ctx.stroke).toHaveBeenCalledTimes(9);
   });
 });

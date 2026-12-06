@@ -12,6 +12,7 @@ import { newestContextUsage } from './contextUsagePresentation';
 import { normalizedToChatMessages } from './useChatMessages';
 import { runSessionActivityProbe, type SessionActivityProbeOutcome } from './sessionActivity';
 import { findSearchTargetElement } from './searchTargetMatch';
+import { createHistoryReveal } from './historyReveal';
 
 const MESSAGES_PER_PAGE = 20;
 const INITIAL_VISIBLE_MESSAGES = 100;
@@ -682,7 +683,13 @@ export function useChatSessionState({
       };
   }, []);
 
-  useEffect(() => cancelHistoryPipeline, [cancelHistoryPipeline]);
+  // B-1877: the cleanup aborts any in-flight initial load, so it must also forget
+  // the loaded key; otherwise an effect re-run on remount (StrictMode) hits the
+  // "already loaded" guard and never re-issues the read, leaving the view loading.
+  useEffect(() => () => {
+    cancelHistoryPipeline();
+    lastLoadedSessionKeyRef.current = null;
+  }, [cancelHistoryPipeline]);
 
   const canEnrichHistoryNow = useCallback(() => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
@@ -1524,6 +1531,19 @@ export function useChatSessionState({
     return chatMessages.slice(-visibleMessageCount);
   }, [chatMessages, visibleMessageCount]);
 
+  // ADR-238 §6 (M5): the mention deep link reveals older history page by page
+  // through this; it reads the latest render's values, never a stale closure.
+  const historyViewRef = useRef({ chatMessages, visibleMessageCount, hasMoreMessages, loadOlderMessages });
+  historyViewRef.current = { chatMessages, visibleMessageCount, hasMoreMessages, loadOlderMessages };
+  const historyReveal = useMemo(() => createHistoryReveal({
+    view: historyViewRef,
+    epochRef: historyEpochRef,
+    loadingMoreRef: isLoadingMoreRef,
+    scrollContainerRef,
+    showMore: (count) => setVisibleMessageCount((previous) => previous + count),
+    pageSize: MESSAGES_PER_PAGE,
+  }), []);
+
   // Bug 2: this had no dependency array, so it read scrollHeight/scrollTop
   // (forcing a synchronous layout reflow) after EVERY render of the parent
   // ChatInterface — including renders unrelated to messages/scroll, such as
@@ -1755,6 +1775,8 @@ export function useChatSessionState({
     createDiff,
     scrollContainerRef,
     searchScrollActiveRef,
+    searchScrollTimeoutRef,
+    historyReveal,
     scrollToBottom,
     scrollToBottomAndReset,
     isNearBottom,

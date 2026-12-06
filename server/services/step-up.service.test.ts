@@ -21,7 +21,8 @@ import { webauthnCredentialsDb } from '@/modules/database/repositories/webauthn-
 
 import { oidcStepUpGrantStore } from './oidc-step-up-grant.store.js';
 import { hashPassword } from './password.service.js';
-import { StepUpError, verifyStepUpEvidence } from './step-up.service.js';
+import { SSO_ONLY_PASSWORD_HASH } from './sso-only-password.js';
+import { StepUpError, acceptedStepUpMethods, verifyStepUpEvidence } from './step-up.service.js';
 import {
   WebAuthnError,
   createAuthenticationOptions,
@@ -424,4 +425,79 @@ test('ADR-194 D8 refund: a failed passkey consumes, a successful passkey refunds
       'step_up_failed');
   }
   await rejectsCode(stepUp(user, { method: 'password', password: PASSWORD }), 'step_up_rate_limited');
+});
+
+// ---------------------------------------------------------------------------
+// ADR-240 D6 / T-2144: api_key_mint (API-key create and re-enable)
+// ---------------------------------------------------------------------------
+
+const issueGrantFor = (userId: number, audience: string) =>
+  oidcStepUpGrantStore.issue({ userId, audience, browserTransaction: TXN }) as string;
+
+test('api_key_mint: local users step up with a password or an eligible passkey', async () => {
+  const admin = newUser('admin');
+  assert.equal((await stepUp(admin, { method: 'password', password: PASSWORD }, 'api_key_mint')).authMethod,
+    'password');
+  await rejectsCode(stepUp(admin, undefined, 'api_key_mint'), 'step_up_required');
+  const authenticator = await enroll(admin);
+  const options = await createStepUpOptions(admin, 'api_key_mint');
+  assert.equal((await stepUp(admin, { method: 'passkey', response: authenticator.assert(options.challenge) },
+    'api_key_mint')).authMethod, 'webauthn');
+  const other = await createStepUpOptions(admin, 'connector_owner');
+  await rejectsCode(stepUp(admin, { method: 'passkey', response: authenticator.assert(other.challenge) },
+    'api_key_mint'), 'step_up_failed', 'challenge_invalid');
+});
+
+test('api_key_mint: an SSO-linked member steps up only with an api_key_mint grant, once', async () => {
+  const member = newUser('admin');
+  userIdentitiesDb.link(member.id, 'https://idp.example', `sub-${member.id}`);
+  await withOidc(async () => {
+    await rejectsCode(stepUp(member, { method: 'password', password: PASSWORD }, 'api_key_mint'),
+      'sso_step_up_required');
+    await rejectsCode(stepUp(member, undefined, 'api_key_mint'), 'sso_step_up_required');
+    await rejectsCode(grantStep(member, issueGrantFor(member.id, 'connector_owner'), undefined, 'api_key_mint'),
+      'step_up_failed', 'oidc_grant_invalid');
+    await rejectsCode(grantStep(member, issueGrantFor(member.id, 'api_key_mint')),
+      'step_up_failed', 'oidc_grant_invalid');
+    const grant = issueGrantFor(member.id, 'api_key_mint');
+    assert.equal((await grantStep(member, grant, undefined, 'api_key_mint')).authMethod, 'oidc');
+    await rejectsCode(grantStep(member, grant, undefined, 'api_key_mint'), 'step_up_failed', 'oidc_grant_invalid');
+    assert.equal((await grantStep(member, issueGrantFor(member.id, 'connector_owner'))).authMethod, 'oidc',
+      'the connector_owner flow is unchanged');
+  });
+});
+
+test('api_key_mint: must_change_password refuses password evidence', async () => {
+  const admin = newUser('admin');
+  userDb.resetPassword(admin.id, passwordHash, Date.now());
+  await rejectsCode(stepUp(admin, { method: 'password', password: PASSWORD }, 'api_key_mint'),
+    'password_change_required');
+});
+
+test('acceptedStepUpMethods: what the client may offer this user for an audience', async () => {
+  const local = newUser('admin');
+  assert.deepEqual(acceptedStepUpMethods(local, 'api_key_mint'), ['password']);
+  await enroll(local);
+  assert.deepEqual(acceptedStepUpMethods(local, 'api_key_mint'), ['password', 'passkey']);
+  const member = newUser('admin');
+  const owner = newUser('owner');
+  userIdentitiesDb.link(member.id, 'https://idp.example', `sub-${member.id}`);
+  userIdentitiesDb.link(owner.id, 'https://idp.example', `sub-${owner.id}`);
+  await withOidc(async () => {
+    assert.deepEqual(acceptedStepUpMethods(member, 'api_key_mint'), ['oidc_grant']);
+    assert.deepEqual(acceptedStepUpMethods(member, 'passkey_registration'), []);
+    assert.deepEqual(acceptedStepUpMethods(owner, 'api_key_mint'), ['password'], 'the owner is never SSO-only');
+  });
+  assert.deepEqual(acceptedStepUpMethods({ id: 987_654 }, 'api_key_mint'), []);
+});
+
+test('acceptedStepUpMethods: an SSO-only account outside enforced SSO has no password to offer', async () => {
+  const only = userDb.createUser(`stepup_ssoonly_${++userSeq}`, SSO_ONLY_PASSWORD_HASH, 'admin');
+  userIdentitiesDb.link(only.id, 'https://idp.example', `sub-only-${only.id}`);
+  writeDisabledRecordOn(getConnection(), 'owner', Date.now());
+  try {
+    assert.deepEqual(acceptedStepUpMethods(only, 'api_key_mint'), []);
+  } finally {
+    deleteDisabledRecordOn(getConnection());
+  }
 });

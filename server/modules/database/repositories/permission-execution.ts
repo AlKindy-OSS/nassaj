@@ -4,6 +4,12 @@ import crypto from 'node:crypto';
 
 import type { Database } from 'better-sqlite3';
 
+import {
+  apiKeyCredentialState,
+  parseApiKeyCredentialId,
+} from '@/modules/database/repositories/api-key-sso-window.js';
+import { assertSchemaGroup } from '@/modules/database/schema-catchup-registry.js';
+
 export type PermissionPurpose =
   | 'spawn'
   | 'sdk_thread'
@@ -166,6 +172,19 @@ export const digestPermissionWorkspace = (canonicalWorkspace: string): string =>
 };
 
 /**
+ * ADR-240 D2: a `ck` admission is current only while its exact key row is
+ * (active, account active, role, SSO window). A key change no longer moves the
+ * user generation, so the generation alone never vouches for a key.
+ */
+const apiKeyPrincipalCurrent = (database: Database, input: CreatePermissionAdmission): boolean => {
+  if (input.authenticationKind !== 'ck') return true;
+  const apiKeyId = parseApiKeyCredentialId(input.authenticationCredentialId);
+  return apiKeyId !== null && apiKeyCredentialState(database, {
+    apiKeyId, userId: input.userId, nowMs: input.nowMs,
+  }) === 'current';
+};
+
+/**
  * Refuses an admission for a stale actor, a closing or blocked generation, or a fenced scope.
  * Permanent refusals carry the refusing scope kind and reason so callers can explain them.
  */
@@ -174,7 +193,8 @@ const assertAdmissionScopeOpen = (database: Database, input: CreatePermissionAdm
     FROM users WHERE id = ? AND is_active = 1 AND status = 'active'`).get(input.userId) as
     | { generation: number }
     | undefined;
-  if (!actor || actor.generation !== input.authorizationGeneration) {
+  if (!actor || actor.generation !== input.authorizationGeneration
+    || !apiKeyPrincipalCurrent(database, input)) {
     throw new PermissionStateConflictError('ACTOR_REVOKED_OR_STALE');
   }
   const closing = database.prepare(`SELECT 1 FROM permission_rollout_transitions
@@ -215,6 +235,7 @@ export const createPermissionAdmission = (
   database: Database,
   input: CreatePermissionAdmission,
 ): void => {
+  assertSchemaGroup('permission_device');
   assertAdmissionInput(input);
   database.transaction(() => {
     assertAdmissionScopeOpen(database, input);
@@ -256,6 +277,7 @@ export const recordPermissionDenial = (
     | 'ownerStartTicks' | 'effectIdentity' | 'expiresAtMs'>
     & Readonly<{ reasonCodes: readonly string[] }>,
 ): void => {
+  assertSchemaGroup('permission_device');
   assertToken(input.decisionId, 'decision_id');
   if (!Number.isSafeInteger(input.userId) || input.userId <= 0 || input.reasonCodes.length === 0) {
     throw new PermissionStateConflictError('INVALID_DENIAL');
@@ -280,7 +302,11 @@ export const recordPermissionDenial = (
       input.nowMs, input.nowMs);
 };
 
-/** Claims an issued lease exactly once after rechecking actor generation and expiry. */
+/**
+ * Claims an issued lease exactly once after rechecking actor generation and expiry.
+ * A `ck` lease also needs its exact key row still present and active (ADR-240 D2);
+ * role and SSO window are enforced by the gateway check that precedes the claim.
+ */
 export const claimPermissionLease = (
   database: Database,
   leaseId: string,
@@ -314,6 +340,11 @@ export const claimPermissionLease = (
           AND decision.state = 'authorized'
           AND actor.is_active = 1 AND actor.status = 'active'
           AND actor.authorization_generation = decision.authorization_generation
+          AND (decision.authentication_kind <> 'ck' OR EXISTS (
+            SELECT 1 FROM api_keys ak
+            WHERE 'api-key:' || ak.id = decision.authentication_credential_id
+              AND ak.user_id = decision.user_id AND ak.is_active = 1
+          ))
       )`).run(nowMs, nowMs, leaseId, expectedRevision, nowMs);
   if (result.changes !== 1) throw new PermissionStateConflictError('LEASE_NOT_CLAIMABLE');
   const revision = database.prepare(

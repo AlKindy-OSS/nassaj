@@ -49,12 +49,16 @@ import { userDb } from '@/modules/database/repositories/users.js';
 // something the real watcher makes observable: a REFUSED read must not attach a
 // filesystem watcher to a hidden project's docs.
 const watchCalls: string[][] = [];
+/** B-1824: the change handlers each mocked watcher registered, by its targets. */
+const watchHandlers: Array<{ targets: string[]; event: string; handler: () => void }> = [];
 mock.module('chokidar', {
   defaultExport: {
     watch: (targets: string[]) => {
-      watchCalls.push(Array.isArray(targets) ? targets : [String(targets)]);
+      const list = Array.isArray(targets) ? targets : [String(targets)];
+      watchCalls.push(list);
       const watcher = {
-        on() {
+        on(event: string, handler: () => void) {
+          watchHandlers.push({ targets: list, event, handler });
           return watcher;
         },
         async close() {},
@@ -89,6 +93,14 @@ function watchersFor(projectPath: string): number {
 }
 
 const SECRET_MARKER = 'CONFIDENTIAL-ROADMAP-MARKER';
+
+/** B-1824: open sockets as the websocket server stamps them (JWT user id, or none). */
+type BoardSocket = { readyState: number; userId?: number | null; received: Array<{ type: string; projectId: string }> };
+const boardSocket = (userId: number | null): BoardSocket => ({ readyState: 1, userId, received: [] });
+const boardWss = { clients: new Set<BoardSocket & { send: (raw: string) => void }>() };
+function addBoardSocket(socket: BoardSocket): void {
+  boardWss.clients.add(Object.assign(socket, { send: (raw: string) => socket.received.push(JSON.parse(raw)) }));
+}
 
 /** Writes the three board files a real project carries. */
 function seedBoardFiles(projectPath: string, marker: string): void {
@@ -140,6 +152,7 @@ before(async () => {
   publicProjectId = publicCreated.project?.project_id as string;
 
   app = express();
+  app.locals.wss = boardWss;
   app.use(express.json());
   app.use((req, _res, next) => {
     (req as unknown as { user: TestUser | null }).user = currentUser;
@@ -282,4 +295,36 @@ test('PROJECT_MEMBERSHIP_ENFORCE on: non-member gets 404 with no read, admin and
     if (previous === undefined) delete process.env.PROJECT_MEMBERSHIP_ENFORCE;
     else process.env.PROJECT_MEMBERSHIP_ENFORCE = previous;
   }
+});
+
+test('B-1824: the board update frame reaches only sockets whose user may see the project', async () => {
+  const owner = boardSocket(ownerUser.id);
+  const stranger = boardSocket(strangerUser.id);
+  const admin = boardSocket(adminUser.id);
+  const anonymous = boardSocket(null);
+  for (const socket of [owner, stranger, admin, anonymous]) addBoardSocket(socket);
+  assert.equal((await getBoard(privateProjectId, ownerUser)).status, 200);
+  const change = watchHandlers.find((entry) => entry.event === 'change'
+    && entry.targets.some((target) => target.startsWith(privateProjectPath)));
+  assert.ok(change, 'a watcher is attached to the board files');
+  const receivedBy = () => [owner, stranger, admin, anonymous]
+    .map((socket) => socket.received.filter((frame) => frame.projectId === privateProjectId).length);
+  const fire = async () => {
+    for (const socket of [owner, stranger, admin, anonymous]) socket.received.length = 0;
+    change.handler();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  };
+
+  const previous = process.env.PROJECT_MEMBERSHIP_ENFORCE;
+  process.env.PROJECT_MEMBERSHIP_ENFORCE = '1';
+  try {
+    await fire();
+    assert.deepEqual(receivedBy(), [1, 0, 1, 0], 'members: owner and admin only, never the non-member');
+  } finally {
+    if (previous === undefined) delete process.env.PROJECT_MEMBERSHIP_ENFORCE;
+    else process.env.PROJECT_MEMBERSHIP_ENFORCE = previous;
+  }
+  await fire();
+  assert.deepEqual(receivedBy(), [1, 1, 1, 0], 'all: every authenticated member, as ADR-089');
+  boardWss.clients.clear();
 });

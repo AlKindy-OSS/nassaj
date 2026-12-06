@@ -33,6 +33,10 @@ export type AuditAction =
   | 'project.member.remove'
   | 'session_permanently_deleted'
   | 'project_permanently_deleted'
+  // ADR-241 D7: text-free purge evidence, kept past the 90-day prune (RETAINED_AUDIT_ACTIONS).
+  | 'session_content_purged_after_absence'
+  | 'session_rolled_back'
+  | 'session_orphans_purged'
   | 'project_manually_readded'
   | 'login_success'
   | 'login_failure'
@@ -154,6 +158,15 @@ export type AuditAction =
   // { from, to, effective, role }. Never a path or file content.
   | 'harness_files_member_policy_changed'
   | 'harness_files_mode_changed'
+  // ADR-233 (T-2123): owner's project visibility switch. `mode_changed` is
+  // STRICT, in the transaction: { from, to, seededCount, planHash,
+  // expectedLossPairs }; `sweep_completed` follows the post-commit live sweep
+  // with its actual counts. Ids and counts only. `change_refused` (B-1823b) is
+  // non-strict: a 403/409 refused PUT, metadata { reason, attemptedMode } and
+  // the caller's id; no network identifiers.
+  | 'project_visibility_mode_changed'
+  | 'project_visibility_sweep_completed'
+  | 'project_visibility_change_refused'
   // ADR-088 engine-pin decisions (B-258): a deliberate widening of this table
   // beyond auth events — routing a user's payload to a provider they did not
   // choose IS security-relevant. Metadata carries session id, stored/client
@@ -325,7 +338,21 @@ export type AuditAction =
   | 'api_keys_revoked_sso'
   // T-1946: every API key of a member was deleted because the owner suspended
   // or deleted the account. Metadata { trigger, targetUserId, count } only.
+  // ADR-240 D4 adds the triggers password_changed and password_reset_by_admin.
   | 'api_keys_revoked'
+  // T-2146: on a self-service password change the user unticked "revoke my API
+  // keys", so they were kept. Metadata { trigger, targetUserId, count } only.
+  | 'api_keys_kept'
+  // ADR-240 D5: one API key was created, deleted or switched on/off, strictly in
+  // the write's transaction. Metadata { apiKeyId } (toggle adds isActive) only;
+  // never the key name or prefix.
+  | 'api_key_created'
+  | 'api_key_deleted'
+  | 'api_key_toggled'
+  // ADR-240 D6 (T-2144): an API-key create or re-enable refused for a missing
+  // or failed step-up proof. Metadata { action, method, code } only, never the
+  // evidence.
+  | 'api_key_step_up_denied'
   // T-1946: the owner changed the SSO attestation window (days) after which a
   // linked member's API keys stop working. Metadata { from, to } only.
   | 'api_key_sso_window_changed'
@@ -375,7 +402,22 @@ export type AuditAction =
   | 'permission_fence_acknowledged'
   // B-1593: a project secret file (.env*, SQLite) was read, downloaded or saved
   // after explicit confirmation. Metadata: projectId, relative path, access.
-  | 'project_secret_file_accessed';
+  | 'project_secret_file_accessed'
+  // ADR-236 (T-1801): model-input secret redaction. `switch_changed` is the owner
+  // switch, STRICT in the transaction, metadata { from, to }. `provisioned`,
+  // `marker_restored` and `key_replaced` are host-set lifecycle events, metadata
+  // { reason } only. Never a value, a fingerprint or a key.
+  | 'model_redaction_switch_changed'
+  | 'model_redaction_provisioned'
+  | 'model_redaction_marker_restored'
+  | 'model_redaction_key_replaced'
+  // M5: a session ran while secrets could reach the model (best-effort or
+  // unenforced harness, unprovisioned/stale/MAC failure, unverified Claude).
+  // Metadata { provider, sessionId, warnings }; once per session and warning set.
+  | 'model_redaction_session_warning'
+  // T-2128 item 3 (ADR-236 decision 3): a Codex or agy session started while some of its tool
+  // input runs with no nassaj guard check. Metadata { provider, sessionId, gaps }; once per session.
+  | 'harness_guard_gap';
 
 /**
  * Hard cap on the stored User-Agent string (T-182). UA headers can be long and

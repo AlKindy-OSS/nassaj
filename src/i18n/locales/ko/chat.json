@@ -170,6 +170,7 @@
   },
   "tools": {
     "settings": "도구 설정",
+    "exitCodeBadge": "종료 코드 {{code}}",
     "error": "도구 오류",
     "result": "도구 결과",
     "viewParams": "입력 파라미터 보기",
@@ -724,6 +725,7 @@
     "loadError": "편집할 이미지를 불러오지 못했습니다.",
     "exportError": "그림을 저장하지 못했습니다. 다시 시도하세요.",
     "tooLarge": "편집된 이미지가 {{maxMb}}MB를 넘어 첨부할 수 없습니다. 대신 다운로드하세요.",
+    "attachLimit": "이 메시지에는 이미 최대 {{max}}개의 이미지가 있습니다. 하나를 제거하거나 대신 다운로드하세요.",
     "penColor": "펜 색상",
     "penWidth": "펜 굵기",
     "undo": "실행 취소",

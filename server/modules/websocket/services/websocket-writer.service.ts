@@ -6,7 +6,7 @@ import {
 // eslint-disable-next-line boundaries/no-unknown -- ADR-210: display masking is a leaf service shared by every viewer egress.
 import { isSameUser, prepareDisplayFrames } from '@/services/display-secret-mask.js';
 import type { RealtimeClientConnection } from '@/shared/types.js';
-import { abortIfWriterRevoked, stampWriterEpoch } from '@/shared/user-revocation-epoch.js';
+import { abortIfProjectAccessLost, abortIfWriterRevoked, stampWriterEpoch } from '@/shared/user-revocation-epoch.js';
 
 /**
  * Read-only session mirrors (realtime fan-out).
@@ -203,6 +203,27 @@ export function removeSessionMirrorsForUser(
     }
   }
   return removed;
+}
+
+/**
+ * Every live (sessionId, userId) mirror subscription with an authenticated
+ * user. ADR-233 re-checks each against the session predicate on a visibility
+ * switch instead of enumerating users x projects.
+ */
+export function listSessionMirrorSubscriptions(): Array<{ sessionId: string; userId: number }> {
+  const seen = new Set<string>();
+  const subscriptions: Array<{ sessionId: string; userId: number }> = [];
+  for (const [sessionId, mirrors] of sessionMirrors) {
+    for (const socket of mirrors) {
+      const userId = Number(socket.userId);
+      if (socket.userId === null || socket.userId === undefined || !Number.isInteger(userId)) continue;
+      const key = `${sessionId}\u0000${userId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      subscriptions.push({ sessionId, userId });
+    }
+  }
+  return subscriptions;
 }
 
 export function __mirroredSessionCountForTests(): number {
@@ -482,13 +503,20 @@ export class WebSocketWriter {
     return false;
   }
 
-  /** Binds a supervised run that has no child-process monitor registration. */
-  bindRevocableRun(sessionId: string, provider: string): object {
+  /**
+   * Binds a supervised run that has no child-process monitor registration.
+   * `runWriter` is the per-run wrapper the caller holds: called through a
+   * writer proxy, `this` is the raw socket writer, and only the wrapper carries
+   * the project the turn was admitted for (ADR-233, B-1826b).
+   */
+  bindRevocableRun(sessionId: string, provider: string, runWriter: object = this): object {
     const token = {};
     this.revocableRuns.set(sessionId, { provider, token });
     writersWithRevocableRuns.add(this);
     // B-1327 (qa M2): bound after its user was revoked → aborted right away.
-    abortIfWriterRevoked({ sessionId, provider, token, writer: this });
+    // ADR-233 (qa HIGH-2): or after its launcher lost the session's project.
+    const run = { sessionId, provider, token, writer: runWriter };
+    if (!abortIfWriterRevoked(run)) abortIfProjectAccessLost(run, null);
     return token;
   }
 

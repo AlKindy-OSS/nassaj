@@ -17,6 +17,7 @@ import {
   apiKeysDb,
 } from '@/modules/database/repositories/api-keys.js';
 import { userDb } from '@/modules/database/repositories/users.js';
+import { currentApiKeyFence } from '@/modules/database/repositories/api-key-fence.fixture.js';
 
 const RAW_KEY_A = `ck_${'a'.repeat(64)}`;
 const RAW_KEY_B = `ck_${'b'.repeat(64)}`;
@@ -63,7 +64,7 @@ function legacyDatabase(): Database.Database {
 test('created API key is revealed once and only its digest and prefix persist', async () => {
   await withIsolatedDatabase(() => {
     const user = userDb.createUser('synthetic-api-owner', 'hash', 'owner');
-    const created = apiKeysDb.createApiKey(user.id, 'Automation');
+    const created = apiKeysDb.createApiKey(user.id, 'Automation', currentApiKeyFence(user.id));
     assert.match(created.apiKey, /^ck_[0-9a-f]{64}$/);
 
     const stored = getConnection()
@@ -84,7 +85,7 @@ test('created API key is revealed once and only its digest and prefix persist', 
 test('digest uniqueness and disabled-key validation fail closed', async () => {
   await withIsolatedDatabase(() => {
     const user = userDb.createUser('synthetic-api-user', 'hash', 'user');
-    const created = apiKeysDb.createApiKey(user.id, 'Primary');
+    const created = apiKeysDb.createApiKey(user.id, 'Primary', currentApiKeyFence(user.id));
     const digest = digestApiKey(created.apiKey);
     assert.ok(digest);
     assert.throws(() => {
@@ -95,7 +96,7 @@ test('digest uniqueness and disabled-key validation fail closed', async () => {
         .run(user.id, 'Duplicate', digest, created.apiKey.slice(0, 10));
     }, /UNIQUE/);
 
-    assert.equal(apiKeysDb.toggleApiKey(user.id, Number(created.id), false), true);
+    assert.equal(apiKeysDb.toggleApiKey(user.id, Number(created.id), false, currentApiKeyFence(user.id)), true);
     assert.deepEqual(apiKeysDb.resolveApiKey(created.apiKey), { ok: false, reason: 'invalid' });
     assert.deepEqual(apiKeysDb.resolveApiKey('malformed'), { ok: false, reason: 'invalid' });
   });
@@ -105,14 +106,14 @@ test('key-name and per-user count bounds are enforced before storage', async () 
   await withIsolatedDatabase(() => {
     const user = userDb.createUser('synthetic-bounded-user', 'hash', 'user');
     assert.throws(
-      () => apiKeysDb.createApiKey(user.id, 'x'.repeat(81)),
+      () => apiKeysDb.createApiKey(user.id, 'x'.repeat(81), currentApiKeyFence(user.id)),
       (error: unknown) => error instanceof ApiKeyInputError && error.code === 'invalid_name'
     );
     for (let index = 0; index < MAX_API_KEYS_PER_USER; index += 1) {
-      apiKeysDb.createApiKey(user.id, `Key ${index}`);
+      apiKeysDb.createApiKey(user.id, `Key ${index}`, currentApiKeyFence(user.id));
     }
     assert.throws(
-      () => apiKeysDb.createApiKey(user.id, 'One too many'),
+      () => apiKeysDb.createApiKey(user.id, 'One too many', currentApiKeyFence(user.id)),
       (error: unknown) => error instanceof ApiKeyInputError && error.code === 'limit_reached'
     );
   });

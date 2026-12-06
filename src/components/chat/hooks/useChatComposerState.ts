@@ -9,12 +9,18 @@ import type {
   SetStateAction,
   TouchEvent,
 } from 'react';
-import { useDropzone } from 'react-dropzone';
+import { useDropzone, type FileError, type FileRejection } from 'react-dropzone';
 import { useTranslation } from 'react-i18next';
 
 import { validateCodexImageInput } from '../../../../shared/codex-image-input';
 import { authenticatedFetch } from '../../../utils/api';
 import { describeAttachmentUploadFailure } from '../../../utils/attachmentUpload';
+import {
+  describeChatUploadFailure,
+  uploadChatImages,
+  type AttachmentSendStatus,
+  type AttachmentSendStep,
+} from '../utils/chatImageUpload';
 import { useResolvedEnterBehavior } from '../../../hooks/useResolvedEnterBehavior';
 import { useUiPreferences } from '../../../hooks/useUiPreferences';
 import { useAttachmentMaxMb } from '../../../hooks/useAttachmentMaxMb';
@@ -30,6 +36,7 @@ import {
   isComposerShellModeActive,
   registerComposerInsertConsumer,
 } from '../../../stores/composerInsertStore';
+import { useInternalSessionChatCapability } from '../../../stores/serverCapabilitiesStore';
 import { DEFAULT_EFFORT_MODE, effortModes } from '../constants/thinkingModes';
 import { grantClaudeToolPermission } from '../utils/chatPermissions';
 import { safeLocalStorage } from '../utils/chatStorage';
@@ -83,13 +90,14 @@ import {
 import { isArabicCodexSideAlias, normalizeArabicSlashCommand } from '../utils/commandLocalization';
 import { clearPendingCodexPermissionStamp, writePendingCodexPermissionStamp } from '../utils/codexPermissionMode';
 import { isReservedSteerCommand, parseSteerText } from '../utils/steerCommand';
-import { MAX_IMAGE_BYTES } from '../context/ComposerAttachContext';
+import { MAX_ATTACHED_IMAGES, MAX_IMAGE_BYTES } from '../context/ComposerAttachContext';
 
 import { resolveStickyEffortMode } from './stickyEffortMode';
 import { readSessionEngineProvider, writePendingEngineStamp } from './useChatProviderState';
 import type { EngineProvider } from './engineProviderSession';
 import { writePendingModelStamp } from './pendingModelStamp';
 import { dshTurnModel } from './dshTurnModel';
+import { peopleGroupEnabled } from './peopleGroupEnabled';
 import { useFileMentions } from './useFileMentions';
 import { usePromptRecall } from './usePromptRecall';
 import {
@@ -131,7 +139,7 @@ function narrowCoordinationLevel(
 
 // Maximum number of images that can be attached to a single chat message.
 // Must stay in sync with the server-side multer limit (`upload.array('images', 15)`).
-const MAX_IMAGES = 15;
+const MAX_IMAGES = MAX_ATTACHED_IMAGES;
 
 // Maximum number of non-image file attachments per message.
 const MAX_FILES = 10;
@@ -416,24 +424,19 @@ export type CommandModalPayload = {
   data: HelpCommandData | ModelCommandData | CostCommandData | StatusCommandData;
 };
 
-/**
- * Uploads composer images through `/upload-images` and returns the objects the
- * server expects on a prompt. Shared by the normal send and `/steer`.
- */
-async function uploadChatImages(projectId: string, files: File[]): Promise<unknown[]> {
-  if (files.length === 0) return [];
-  const formData = new FormData();
-  files.forEach((file) => {
-    formData.append('images', file);
-  });
-  const response = await authenticatedFetch(`/api/projects/${projectId}/upload-images`, {
-    method: 'POST',
-    headers: {},
-    body: formData,
-  });
-  if (!response.ok) throw new Error('Failed to upload images');
-  const result = await response.json();
-  return result.images;
+/** One localized sentence for a file the dropzone refused before attaching it. */
+function describeDropRejection(
+  error: FileError | undefined,
+  t: (key: string, options?: Record<string, unknown>) => string,
+  maxMb: number,
+  maxCount: number,
+): string {
+  switch (error?.code) {
+    case 'file-too-large': return t('fileAttachment.errorSize', { maxMb });
+    case 'file-invalid-type': return t('fileAttachment.errorType');
+    case 'too-many-files': return t('fileAttachment.errorCount', { max: maxCount });
+    default: return error?.message || t('composer.attachments.unknownError');
+  }
 }
 
 const createFakeSubmitEvent = () => {
@@ -561,6 +564,9 @@ export function useChatComposerState({
   // attachment-upload window, before the parent `isLoading` state can render.
   const [isSubmitSealed, setIsSubmitSealed] = useState(false);
   const submitSealRef = useRef(false);
+  // Where a send with attachments stands (uploading / uploaded / failed at a
+  // step). A failure stays until dismissed or the next attempt — never console-only.
+  const [attachmentSendStatus, setAttachmentSendStatus] = useState<AttachmentSendStatus | null>(null);
   const sendErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // True between issuing an abort and the server confirming it (complete/aborted
   // or error). Disables the STOP button so a double-click can't fire two aborts,
@@ -897,12 +903,17 @@ export function useChatComposerState({
     steerAvailable,
   });
 
+  // ADR-239 §1 (M9, T-5): people only with the capability, outside shell mode and slash drafts.
+  const { chatMentions } = useInternalSessionChatCapability();
   const {
     showFileDropdown,
     filteredFiles,
+    filteredPeople,
+    selectedMentionIndex,
     selectedFileIndex,
     renderInputWithMentions,
     selectFile,
+    selectPerson,
     setCursorPosition,
     handleFileMentionsKeyDown,
   } = useFileMentions({
@@ -910,6 +921,11 @@ export function useChatComposerState({
     input,
     setInput,
     textareaRef,
+    people: {
+      enabled: peopleGroupEnabled({ capability: chatMentions, shellMode: isComposerShellModeActive(), draft: input }),
+      sessionId: currentSessionId ?? selectedSession?.id ?? null,
+      projectId: selectedProject?.projectId ?? null,
+    },
   });
 
   const syncInputOverlayScroll = useCallback((target: HTMLTextAreaElement) => {
@@ -934,11 +950,10 @@ export function useChatComposerState({
 
         if (!file.size || file.size > MAX_IMAGE_BYTES) {
           const fileName = file.name || 'Unknown file';
-          setImageErrors((previous) => {
-            const next = new Map(previous);
-            next.set(fileName, 'File too large (max 5MB)');
-            return next;
-          });
+          const reason = file.size
+            ? t('composer.attachments.imageTooLarge', { maxMb: Math.round(MAX_IMAGE_BYTES / (1024 * 1024)) })
+            : t('composer.attachments.imageEmpty');
+          setImageErrors((previous) => new Map(previous).set(fileName, reason));
           return false;
         }
 
@@ -960,7 +975,7 @@ export function useChatComposerState({
           const anchorName = next[next.length - 1].name || 'Unknown file';
           setImageErrors((previousErrors) => {
             const updated = new Map(previousErrors);
-            updated.set(anchorName, `You can attach at most ${MAX_IMAGES} images`);
+            updated.set(anchorName, t('composer.attachments.tooManyImages', { max: MAX_IMAGES }));
             return updated;
           });
         }
@@ -968,7 +983,7 @@ export function useChatComposerState({
         return next;
       });
     }
-  }, []);
+  }, [t]);
 
   const handleNonImageFiles = useCallback((files: File[]) => {
     const validFiles = files.filter((file) => {
@@ -1066,6 +1081,16 @@ export function useChatComposerState({
     if (nonImageFiles.length > 0) handleNonImageFiles(nonImageFiles);
   }, [handleImageFiles, handleNonImageFiles]);
 
+  // Files the dropzone refuses (type outside `accept`, over `maxSize`, too
+  // many) never reach `onDrop`; they used to vanish without a word.
+  const handleDropRejected = useCallback((rejections: FileRejection[]) => {
+    rejections.forEach(({ file, errors }) => {
+      const reason = describeDropRejection(errors[0], t, attachmentMaxMb, MAX_IMAGES + MAX_FILES);
+      const setErrors = file.type?.startsWith('image/') ? setImageErrors : setFileErrors;
+      setErrors((previous) => new Map(previous).set(file.name || 'Unknown file', reason));
+    });
+  }, [t, attachmentMaxMb]);
+
   const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
     accept: {
       'image/*': ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'],
@@ -1087,6 +1112,7 @@ export function useChatComposerState({
     maxSize: maxFileBytes,
     maxFiles: MAX_IMAGES + MAX_FILES,
     onDrop: handleDroppedFiles,
+    onDropRejected: handleDropRejected,
     noClick: true,
     noKeyboard: true,
   });
@@ -1668,15 +1694,30 @@ export function useChatComposerState({
     [outboxCandidates, settledOutboxIds],
   );
 
+  /** Records a failed send with attachments; persistent until dismissed or retried. */
+  const reportAttachmentFailure = useCallback(
+    (step: AttachmentSendStep, reason: string) => setAttachmentSendStatus({ phase: 'failed', step, reason }),
+    [],
+  );
+
+  /** Clears the failure line and every rejected-file error the composer shows. */
+  const dismissAttachmentAlerts = useCallback(() => {
+    setAttachmentSendStatus(null);
+    setImageErrors(new Map());
+    setFileErrors(new Map());
+  }, []);
+
   const handleSubmit = useCallback(
     async (
       event: FormEvent<HTMLFormElement> | MouseEvent | TouchEvent | KeyboardEvent<HTMLTextAreaElement>,
     ) => {
       event.preventDefault();
+      const hasAttachments = attachedImages.length > 0 || attachedFiles.length > 0;
 
       // Execute-style slash commands own a synchronous lock for their session
       // until their fetch settles. Other conversations remain available.
       if (executingCommandsRef.current.has(activeCommandKey)) {
+        if (hasAttachments) reportAttachmentFailure('blocked', t('composer.attachments.blockedCommandRunning'));
         return;
       }
 
@@ -1757,7 +1798,7 @@ export function useChatComposerState({
               if (!selectedProject) throw new Error('No project selected');
               steerImages = await uploadChatImages(selectedProject.projectId, attachedImages);
             } catch (error) {
-              console.error('Steer image upload failed:', error);
+              reportAttachmentFailure('upload', describeChatUploadFailure(error, t));
               setSendError(t('steer.errors.image_rejected'));
               if (sendErrorTimerRef.current) clearTimeout(sendErrorTimerRef.current);
               sendErrorTimerRef.current = setTimeout(() => setSendError(null), 6000);
@@ -1783,14 +1824,20 @@ export function useChatComposerState({
       // `isLoading`, unaffected by this guard. The user can only interrupt by
       // stopping the run (owner decision: a hint, not a send queue), so this
       // never auto-retries — it just keeps the text in the composer.
-      const hasSendableContent = Boolean(currentInput.trim()) || attachedImages.length > 0;
+      const hasSendableContent = Boolean(currentInput.trim()) || hasAttachments;
       if (isLoading && hasSendableContent) {
+        if (hasAttachments) reportAttachmentFailure('blocked', t('composer.replyInProgress'));
         setSendError(t('composer.replyInProgress'));
         if (sendErrorTimerRef.current) clearTimeout(sendErrorTimerRef.current);
         sendErrorTimerRef.current = setTimeout(() => setSendError(null), 6000);
         return;
       }
 
+      if (!selectedProject && hasAttachments) {
+        reportAttachmentFailure('blocked', t('composer.attachments.blockedNoProject'));
+        return;
+      }
+      // A second press while the first upload runs is visible as "uploading".
       if (!hasSendableContent || isLoading || submitSealRef.current || !selectedProject) {
         return;
       }
@@ -1869,6 +1916,7 @@ export function useChatComposerState({
 
       submitSealRef.current = true;
       setIsSubmitSealed(true);
+      if (hasAttachments) setAttachmentSendStatus({ phase: 'uploading' });
 
       // Upload images and non-image files in parallel.
       const imageUploadPromise = (async () => {
@@ -1896,15 +1944,16 @@ export function useChatComposerState({
       } catch (error) {
         submitSealRef.current = false;
         setIsSubmitSealed(false);
-        const message = error instanceof Error ? error.message : 'Unknown error';
-        console.error('Upload failed:', error);
+        const reason = describeChatUploadFailure(error, t);
+        reportAttachmentFailure('upload', reason);
         addMessage({
           type: 'error',
-          content: `Failed to upload files: ${message}`,
+          content: `Failed to upload files: ${reason}`,
           timestamp: new Date(),
         });
         return;
       }
+      if (hasAttachments) setAttachmentSendStatus({ phase: 'uploaded' });
 
       const effectiveSessionId =
         currentSessionId || selectedSession?.id || sessionStorage.getItem('cursorSessionId');
@@ -1929,7 +1978,9 @@ export function useChatComposerState({
             clearTimeout(sendErrorTimerRef.current);
             sendErrorTimerRef.current = null;
           }
-          setSendError(t(validation.reason === 'too_large' ? 'codexImageInput.tooLarge' : 'codexImageInput.unsupported'));
+          const reason = t(validation.reason === 'too_large' ? 'codexImageInput.tooLarge' : 'codexImageInput.unsupported');
+          setSendError(reason);
+          if (hasAttachments) reportAttachmentFailure('send', reason);
           return;
         }
       }
@@ -1987,6 +2038,7 @@ export function useChatComposerState({
         setIsSubmitSealed(false);
         withdrawOptimisticUserMessage?.(withdrawKey, clientMsgId);
         setSendError(t('outbox.storageFull'));
+        if (hasAttachments) reportAttachmentFailure('send', t('outbox.storageFull'));
         return;
       }
 
@@ -2040,6 +2092,7 @@ export function useChatComposerState({
         setClaudeStatus(null);
         const errMsg = t('ws.sendFailed', { defaultValue: 'Message not sent — connection lost' });
         setSendError(errMsg);
+        if (hasAttachments) reportAttachmentFailure('send', errMsg);
         if (sendErrorTimerRef.current) clearTimeout(sendErrorTimerRef.current);
         sendErrorTimerRef.current = setTimeout(() => setSendError(null), 6000);
         // فشلُ نقلٍ صريح: الإدخال يُرفع إلى بطاقةٍ فوراً — لا انتظار لحكمٍ من
@@ -2064,6 +2117,7 @@ export function useChatComposerState({
       }
 
       setSendError(null);
+      setAttachmentSendStatus(null);
       if (sendErrorTimerRef.current) {
         clearTimeout(sendErrorTimerRef.current);
         sendErrorTimerRef.current = null;
@@ -2127,6 +2181,7 @@ export function useChatComposerState({
       engineProvider,
       permissionMode,
       withdrawOptimisticUserMessage,
+      reportAttachmentFailure,
     ],
   );
 
@@ -3102,6 +3157,8 @@ export function useChatComposerState({
     setCoordinationLevel,
     coordinationLevelAvailable,
     isSubmitSealed,
+    attachmentSendStatus,
+    dismissAttachmentAlerts,
     slashCommandsCount,
     filteredCommands,
     frequentCommands,
@@ -3114,9 +3171,12 @@ export function useChatComposerState({
     handleToggleCommandMenu,
     showFileDropdown,
     filteredFiles: filteredFiles as MentionableFile[],
+    filteredPeople,
+    selectedMentionIndex,
     selectedFileIndex,
     renderInputWithMentions,
     selectFile,
+    selectPerson,
     attachedImages,
     setAttachedImages,
     setImageErrors,

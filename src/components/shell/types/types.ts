@@ -81,7 +81,8 @@ export type OneShotFrame =
   | { type: 'oneshot_capture_unavailable'; runId: string };
 
 export type ShellIncomingMessage =
-  | { type: 'output'; data: string }
+  // `errorCode` marks a server error frame the client may localise (B-1832).
+  | { type: 'output'; data: string; errorCode?: string }
   | { type: 'auth_url'; url?: string }
   | { type: 'url_open'; url?: string }
   // The server refuses a shell for six distinct reasons and says so in this

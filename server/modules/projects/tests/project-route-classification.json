@@ -151,6 +151,9 @@
  "GET /api/projects/:projectId/cost": {
   "class": "project"
  },
+ "GET /api/projects/:projectId/delete-preview": {
+  "class": "project"
+ },
  "GET /api/projects/:projectId/document-shares": {
   "class": "global",
   "reason": "no project context: refused to every plain user by role or missing resource (403)"
@@ -268,6 +271,10 @@
   "class": "global",
   "reason": "per-user Anthropic Admin key and its month-to-date spend; no project context"
  },
+ "POST /api/providers/sessions/retention-run": {
+  "class": "global",
+  "reason": "ADR-241 D10: issues a one-time token bound to the caller, N and D; no project context and nothing disclosed. Each item it spends goes through assertSessionPermanentlyDeletable (read access, then the creator/project-owner/admin mandate)"
+ },
  "PUT /api/providers/claude/api-spend/key": {
   "class": "global",
   "reason": "per-user Anthropic Admin key and its month-to-date spend; no project context"
@@ -311,6 +318,10 @@
  "GET /api/providers/sessions/:sessionId/activity": {
   "class": "global",
   "reason": "guarded by isSessionVisibleToUser; uniform {isProcessing:false} by design"
+ },
+ "GET /api/providers/sessions/:sessionId/delete-preview": {
+  "class": "project",
+  "creatorDenied": "same read gate as GET .../messages: by the time this route is probed the creator has archived the probe project (DELETE /api/projects/:projectId), so read visibility gives SESSION_NOT_FOUND 404; on a live project the creator gets 200 with the phrase (b1880-session-purge.acceptance AT7). Then the creator/project-owner/admin mandate (403)"
  },
  "GET /api/providers/sessions/:sessionId/message-delivery/:clientMsgId": {
   "class": "project",

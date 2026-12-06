@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef } from 'react';
+import { useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle } from 'lucide-react';
 
@@ -6,6 +6,7 @@ import { cn } from '../../../lib/utils';
 
 import { Button } from './Button';
 import { Dialog, DialogContent, DialogTitle } from './Dialog';
+import { useInitialFocus, useRestoreOpenerFocus } from './useDialogFocus';
 
 export type ConfirmDialogTone = 'default' | 'danger';
 
@@ -52,31 +53,8 @@ export function ConfirmDialog({
   const isAlert = variant === 'alert';
   const isDanger = tone === 'danger';
 
-  // DialogHost mounts one ConfirmDialog per request and unmounts it on settle,
-  // so `Dialog`'s open→false restore never runs (T-2039 qa). Capture the opener
-  // before focus moves in and give it back on unmount. With a queue, the next
-  // dialog mounts after this cleanup and so captures the same opener.
-  useLayoutEffect(() => {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    return () => {
-      if (opener && opener.isConnected && opener !== document.body) opener.focus();
-    };
-  }, []);
-
-  // `Dialog` focuses its container on the next frame; move focus one frame later.
-  useEffect(() => {
-    let inner = 0;
-    const outer = requestAnimationFrame(() => {
-      inner = requestAnimationFrame(() => {
-        const target = isDanger && !isAlert ? cancelRef.current : primaryRef.current;
-        target?.focus();
-      });
-    });
-    return () => {
-      cancelAnimationFrame(outer);
-      cancelAnimationFrame(inner);
-    };
-  }, [isAlert, isDanger]);
+  useRestoreOpenerFocus();
+  useInitialFocus(isDanger && !isAlert ? cancelRef : primaryRef);
 
   const primaryLabel = confirmLabel ?? (isAlert ? t('dialog.ok') : t('dialog.confirm'));
 

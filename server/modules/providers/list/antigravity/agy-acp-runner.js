@@ -69,6 +69,11 @@ export function killPooledAgyForMember(userId, options = {}) {
   return agyAcpPool.killMember(userId, options);
 }
 
+/** ADR-233: kills every pooled process whose { userId, cwd } fails `shouldKill`'s check. */
+export function killPooledAgyWhere(shouldKill, options = {}) {
+  return agyAcpPool.killWhere(shouldKill, options);
+}
+
 /** Server shutdown. */
 export function shutdownAgyAcp() {
   agyAcpPool.shutdown();

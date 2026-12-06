@@ -18,6 +18,7 @@ import { browserSupportsWebAuthn } from '@simplewebauthn/browser';
 
 import { api, authenticatedFetch } from '../../../../utils/api';
 import {
+  API_KEY_STEP_UP_PENDING_KEY,
   CONNECTOR_STEP_UP_OUTCOME_KEY,
   CONNECTOR_STEP_UP_PENDING_KEY,
 } from '../../../auth/connectorStepUpMarker';
@@ -25,13 +26,14 @@ import { OIDC_ERROR_PARAM } from '../../../auth/oidc';
 import { isSsoRedirectInFlight } from '../../../auth/ssoReauth';
 import {
   collectStepUpEvidence,
+  type StepUpAudience,
   type StepUpEvidence,
 } from '../../../auth/hooks/useWebAuthn';
 
 export type ConnectorStepUpEvidence = StepUpEvidence | { method: 'oidc_grant'; grant: string };
 export type ConnectorStepUpResult =
   | { ok: true }
-  | { ok: false; code: string; retryAfterSeconds?: number };
+  | { ok: false; code: string; retryAfterSeconds?: number; methods?: readonly string[] };
 export type ConnectorReturnView = 'accounts' | 'installation';
 
 export const CONNECTOR_STEP_UP_PATH = '/api/connectors/owner-session/step-up';
@@ -67,7 +69,7 @@ export const CONNECTOR_RECENT_AUTH_CODES: ReadonlySet<string> = new Set([
   'CONNECTOR_PROVISIONING_RECENT_AUTH_OR_CSRF_REQUIRED',
 ]);
 
-const readCode = async (response: Response): Promise<string> => {
+export const readCode = async (response: Response): Promise<string> => {
   try {
     const body = await response.json() as { code?: unknown };
     return typeof body?.code === 'string' && body.code ? body.code : 'step_up_unavailable';
@@ -76,7 +78,7 @@ const readCode = async (response: Response): Promise<string> => {
   }
 };
 
-const retryAfter = (response: Response): number | undefined => {
+export const retryAfter = (response: Response): number | undefined => {
   const seconds = Number(response.headers?.get?.('Retry-After'));
   return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : undefined;
 };
@@ -104,21 +106,37 @@ export function passkeysSupported(): boolean {
   try { return browserSupportsWebAuthn(); } catch { return false; }
 }
 
+/** A passkey assertion ready to send, or the refusal to show instead. */
+export type PasskeyCollection =
+  | { ok: true; evidence: StepUpEvidence }
+  | { ok: false; code: string; retryAfterSeconds?: number };
+
+/**
+ * Runs the passkey ceremony for `audience` (options → authenticator) and
+ * returns the assertion; the caller presents it with its own request.
+ */
+export async function collectPasskeyStepUp(audience: StepUpAudience): Promise<PasskeyCollection> {
+  const collected = await collectStepUpEvidence({ method: 'passkey' }, audience);
+  if (collected.ok) return { ok: true, evidence: collected.evidence };
+  const { failure } = collected;
+  if (failure.kind === 'cancelled') return { ok: false, code: 'passkey_cancelled' };
+  if (failure.kind === 'network') return { ok: false, code: 'network' };
+  // The server's generic step_up_failed would read as "wrong password".
+  const code = !failure.code || failure.code === 'step_up_failed' ? 'passkey_failed' : failure.code;
+  return failure.retryAfterSeconds
+    ? { ok: false, code, retryAfterSeconds: failure.retryAfterSeconds }
+    : { ok: false, code };
+}
+
+/** A refused passkey answer is "passkey failed", never "wrong password". */
+export const asPasskeyResult = <T extends ConnectorStepUpResult>(result: T): T =>
+  (!result.ok && result.code === 'step_up_failed' ? { ...result, code: 'passkey_failed' } : result);
+
 /** Runs the passkey ceremony for the connector audience, then presents it. */
 export async function submitConnectorPasskeyStepUp(): Promise<ConnectorStepUpResult> {
-  const collected = await collectStepUpEvidence({ method: 'passkey' }, 'connector_owner');
-  if (!collected.ok) {
-    const { failure } = collected;
-    if (failure.kind === 'cancelled') return { ok: false, code: 'passkey_cancelled' };
-    if (failure.kind === 'network') return { ok: false, code: 'network' };
-    // The server's generic step_up_failed would read as "wrong password".
-    const code = !failure.code || failure.code === 'step_up_failed' ? 'passkey_failed' : failure.code;
-    return failure.retryAfterSeconds
-      ? { ok: false, code, retryAfterSeconds: failure.retryAfterSeconds }
-      : { ok: false, code };
-  }
-  const result = await submitConnectorStepUp(collected.evidence);
-  return !result.ok && result.code === 'step_up_failed' ? { ...result, code: 'passkey_failed' } : result;
+  const collected = await collectPasskeyStepUp('connector_owner');
+  if (!collected.ok) return collected;
+  return asPasskeyResult(await submitConnectorStepUp(collected.evidence));
 }
 
 export type StepUpMethod = 'local' | 'sso';
@@ -175,7 +193,7 @@ export function resetConnectorStepUpRedirect(): void {
   stepUpRedirectStartedAt = null;
 }
 
-type StartDeps = {
+export type StartDeps = {
   assign?: (url: string) => void;
   /** The dialog's Cancel: aborts the request and forbids the navigation. */
   signal?: AbortSignal;
@@ -183,7 +201,7 @@ type StartDeps = {
   timeoutMs?: number;
 };
 
-const sessionStore = (storage?: Storage | null): Storage | null => {
+export const sessionStore = (storage?: Storage | null): Storage | null => {
   if (storage !== undefined) return storage;
   try { return window.sessionStorage; } catch { return null; }
 };
@@ -199,17 +217,25 @@ export type OidcStepUpStart =
   | { ok: true; outcome: 'redirected' | 'in_flight' }
   | { ok: false; code: string; retryAfterSeconds?: number };
 
-const CANCELLED: OidcStepUpStart = { ok: false, code: 'cancelled' };
+const CANCELLED: Extract<OidcStepUpStart, { ok: false }> = { ok: false, code: 'cancelled' };
+
+/** Where a SSO step-up records what to resume after the IdP round trip. */
+export type OidcStepUpTarget = {
+  audience: Extract<StepUpAudience, 'connector_owner' | 'api_key_mint'>;
+  /** sessionStorage key and the non-secret record written just before leaving. */
+  pendingKey: string;
+  pending: Record<string, unknown>;
+};
 
 /**
- * Starts "Confirm with SSO": asks the server for the IdP URL, records the
- * view to reopen, and leaves the SPA. `in_flight` means another SSO navigation
- * (this one or an SSO re-attestation) already started; the caller waits. Once
- * `signal` aborts (Cancel), no marker is written and no navigation starts:
- * the result is `cancelled`.
+ * Starts "Confirm with SSO" for `target.audience`: asks the server for the
+ * IdP URL, records what to resume, and leaves the SPA. `in_flight` means
+ * another SSO navigation (this one or an SSO re-attestation) already started;
+ * the caller waits. Once `signal` aborts (Cancel), no marker is written and no
+ * navigation starts: the result is `cancelled`.
  */
-export async function startConnectorOidcStepUp(
-  view: ConnectorReturnView,
+export async function startOidcStepUp(
+  target: OidcStepUpTarget,
   { assign = url => window.location.assign(url), signal, storage, timeoutMs = OIDC_STEP_UP_START_TIMEOUT_MS }: StartDeps = {},
 ): Promise<OidcStepUpStart> {
   if (signal?.aborted) return CANCELLED;
@@ -221,28 +247,15 @@ export async function startConnectorOidcStepUp(
   const timer = setTimeout(() => abort.abort(), timeoutMs);
   try {
     const response = await authenticatedFetch(OIDC_STEP_UP_START_PATH, {
-      method: 'POST', body: '{}', signal: abort.signal,
+      method: 'POST', body: JSON.stringify({ audience: target.audience }), signal: abort.signal,
     });
-    if (!response.ok) {
-      stepUpRedirectStartedAt = null;
-      const seconds = retryAfter(response);
-      const code = await readCode(response);
-      return seconds ? { ok: false, code, retryAfterSeconds: seconds } : { ok: false, code };
-    }
-    const body = await response.json() as { authorizationUrl?: unknown };
-    if (signal?.aborted) {
-      stepUpRedirectStartedAt = null;
-      return CANCELLED;
-    }
-    if (!isNavigableUrl(body?.authorizationUrl)) {
-      stepUpRedirectStartedAt = null;
-      return { ok: false, code: 'step_up_unavailable' };
-    }
+    const url = await readAuthorizationUrl(response, signal);
+    if (!url.ok) return url;
     try {
-      sessionStore(storage)?.setItem(PENDING_KEY, JSON.stringify({ view, at: Date.now() }));
-    } catch { /* The round trip still works; the accounts view reopens. */ }
+      sessionStore(storage)?.setItem(target.pendingKey, JSON.stringify({ ...target.pending, at: Date.now() }));
+    } catch { /* The round trip still works; the caller's default view reopens. */ }
     stepUpRedirectStartedAt = Date.now();
-    assign(body.authorizationUrl);
+    assign(url.authorizationUrl);
     return { ok: true, outcome: 'redirected' };
   } catch {
     stepUpRedirectStartedAt = null;
@@ -254,15 +267,48 @@ export async function startConnectorOidcStepUp(
   }
 }
 
-/** True when this tab started a SSO step-up in the last ten minutes. */
-export function hasPendingConnectorStepUp(storage?: Storage | null, now = Date.now()): boolean {
-  try {
-    const raw = sessionStore(storage)?.getItem(PENDING_KEY);
-    const at = raw ? Number((JSON.parse(raw) as { at?: unknown }).at) : NaN;
-    return Number.isFinite(at) && now - at >= 0 && now - at < PENDING_TTL_MS;
-  } catch {
-    return false;
+/** The IdP URL from a step-up/start answer, or the refusal (and the redirect latch released). */
+async function readAuthorizationUrl(
+  response: Response,
+  signal?: AbortSignal,
+): Promise<{ ok: true; authorizationUrl: string } | Extract<OidcStepUpStart, { ok: false }>> {
+  if (!response.ok) {
+    stepUpRedirectStartedAt = null;
+    const seconds = retryAfter(response);
+    const code = await readCode(response);
+    return seconds ? { ok: false, code, retryAfterSeconds: seconds } : { ok: false, code };
   }
+  const body = await response.json() as { authorizationUrl?: unknown };
+  if (signal?.aborted) {
+    stepUpRedirectStartedAt = null;
+    return CANCELLED;
+  }
+  if (!isNavigableUrl(body?.authorizationUrl)) {
+    stepUpRedirectStartedAt = null;
+    return { ok: false, code: 'step_up_unavailable' };
+  }
+  return { ok: true, authorizationUrl: body.authorizationUrl };
+}
+
+/** Connector step-up through SSO; `view` is the connector view to reopen. */
+export function startConnectorOidcStepUp(view: ConnectorReturnView, deps: StartDeps = {}): Promise<OidcStepUpStart> {
+  return startOidcStepUp({ audience: 'connector_owner', pendingKey: PENDING_KEY, pending: { view } }, deps);
+}
+
+/** When this tab recorded the pending marker under `key`, if within the last ten minutes. */
+export function pendingStepUpAt(key: string, storage?: Storage | null, now = Date.now()): number | null {
+  try {
+    const raw = sessionStore(storage)?.getItem(key);
+    const at = raw ? Number((JSON.parse(raw) as { at?: unknown }).at) : NaN;
+    return Number.isFinite(at) && now - at >= 0 && now - at < PENDING_TTL_MS ? at : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when this tab started a connector SSO step-up in the last ten minutes. */
+export function hasPendingConnectorStepUp(storage?: Storage | null, now = Date.now()): boolean {
+  return pendingStepUpAt(PENDING_KEY, storage, now) !== null;
 }
 
 /** What a SSO step-up return carries: a one-time grant or a refusal code. */
@@ -288,7 +334,7 @@ const returnErrorCode = (raw: string): string =>
 
 /**
  * Classifies the return URL. A plain IdP `error` counts as a step-up refusal
- * only when this tab started a connector step-up moments ago; otherwise it is
+ * only when this tab started a connector or API-key step-up moments ago; otherwise it is
  * an ordinary sign-in failure for the login return page.
  */
 export function readStepUpReturn(params: URLSearchParams): StepUpReturn | null {
@@ -296,7 +342,8 @@ export function readStepUpReturn(params: URLSearchParams): StepUpReturn | null {
   if (grant) return { grant };
   const errorCode = params.get(OIDC_STEP_UP_ERROR_PARAM);
   if (errorCode) return { errorCode: returnErrorCode(errorCode) };
-  if (params.get(OIDC_ERROR_PARAM) && hasPendingConnectorStepUp()) return { errorCode: 'provider_denied' };
+  const pendingStepUp = hasPendingConnectorStepUp() || pendingStepUpAt(API_KEY_STEP_UP_PENDING_KEY) !== null;
+  if (params.get(OIDC_ERROR_PARAM) && pendingStepUp) return { errorCode: 'provider_denied' };
   return null;
 }
 
@@ -365,13 +412,16 @@ const ERROR_KEYS: Readonly<Record<string, string>> = {
   temporarily_unavailable: 'unavailable',
   step_up_failed: 'failed',
   sso_grant_failed: 'ssoGrantFailed',
-  step_up_invalid_request: 'failed',
+  step_up_invalid_request: 'invalidRequest',
   step_up_required: 'failed',
   passkey_failed: 'passkeyFailed',
   no_eligible_passkey: 'noEligiblePasskey',
   passkey_cancelled: 'passkeyCancelled',
   password_change_required: 'passwordChangeRequired',
   step_up_rate_limited: 'rateLimited',
+  login_temporarily_locked: 'loginLocked',
+  api_key_rate_limited: 'apiKeyRateLimited',
+  step_up_unavailable_for_account: 'unavailableForAccount',
   sso_step_up_required: 'ssoRequired',
   sso_step_up_not_applicable: 'ssoNotApplicable',
   step_up_timeout: 'timeout',
@@ -393,3 +443,17 @@ export function connectorStepUpErrorKey(code: string): string {
 export const ORIGIN_PROBLEM_CODES: ReadonlySet<string> = new Set([
   'CONNECTOR_ORIGIN_REJECTED', 'CONNECTOR_RECENT_AUTH_ORIGIN_UNCONFIGURED',
 ]);
+
+/**
+ * Retry-After in human terms, through `translate` relative to
+ * `connectorsSettings.stepUp`: seconds below a minute, then whole minutes
+ * (rounded up), then whole hours.
+ */
+export function retryAfterText(
+  translate: (key: string, options?: Record<string, unknown>) => string,
+  seconds: number,
+): string {
+  if (seconds < 60) return translate('retryIn', { seconds });
+  if (seconds < 3600) return translate('retryInMinutes', { count: Math.ceil(seconds / 60) });
+  return translate('retryInHours', { count: Math.ceil(seconds / 3600) });
+}

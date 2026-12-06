@@ -38,6 +38,14 @@ describe('useCloseTerminals after a close', () => {
     expect(hook.result.current.remainingCount).toBe(1);
   });
 
+  it('B-1843: remembers that the activation did not start', async () => {
+    const hook = await closeWith({ status: 'closed', closed: 2, remaining: 0, activation: 'not_running' });
+    expect(hook.result.current.phase).toBe('done');
+    expect(hook.result.current.activationStarted).toBe(false);
+    const started = await closeWith({ status: 'closed', closed: 2, remaining: 0, activation: 'triggered' });
+    expect(started.result.current.activationStarted).toBe(true);
+  });
+
   it('T4b: stays done while the poll shows the closed set, returns to idle on a new one', async () => {
     const hook = await closeWith({ status: 'closed', closed: 2, remaining: 1, activation: 'triggered' });
     hook.rerender({ terminals: set(A.snapshot) });

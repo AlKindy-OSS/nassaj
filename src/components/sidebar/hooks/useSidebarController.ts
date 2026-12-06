@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
+import { useTranslation } from 'react-i18next';
 
 import { api } from '../../../utils/api';
 import { usePaletteOps } from '../../../contexts/PaletteOpsContext';
@@ -38,6 +39,17 @@ import {
 } from '../utils/utils';
 import { SESSION_BUCKET_KEYS } from '../../../../shared/sessionBuckets';
 import { alertDialog, confirmDialog } from '../../../shared/dialogs/dialogService';
+import { isRetryableDeleteCode } from '../../../shared/dialogs/hardDelete';
+import {
+  askBulkProjectsDelete,
+  askBulkSessionsDelete,
+  askProjectDelete,
+  askSessionDelete,
+  deleteFailureMessage,
+  SESSION_DELETE_FORBIDDEN,
+  SESSION_DELETE_FORBIDDEN_FALLBACK,
+  SESSION_DELETE_FORBIDDEN_KEY,
+} from '../utils/hardDeleteFlow';
 import {
   computeSurfacedSessionsForProject,
   useSurfacedSessionsDriver,
@@ -107,13 +119,6 @@ type UseSidebarControllerArgs = {
   onSectionChange?: (section: SidebarSection) => void;
 };
 
-/** B-1647: server refusal of a permanent delete by a non-creator/non-owner/non-admin. */
-const SESSION_DELETE_FORBIDDEN = 'session_delete_forbidden';
-const SESSION_DELETE_FORBIDDEN_KEY = 'chat:sessionDelete.forbidden';
-const SESSION_DELETE_FORBIDDEN_FALLBACK =
-  "Only the conversation's creator, the project owner, or an admin can delete it permanently. "
-  + 'You can archive it instead.';
-
 /** Bulk `results` entries refused with session_delete_forbidden. */
 function countForbiddenDeletes(results: unknown): number {
   if (!Array.isArray(results)) return 0;
@@ -144,6 +149,8 @@ export function useSidebarController({
   onSectionChange,
 }: UseSidebarControllerArgs) {
   const paletteOps = usePaletteOps();
+  // B-1880: the bulk delete phrase follows the UI language.
+  const { i18n } = useTranslation();
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set());
 
   // B-1431/T-1949: fetches session-context for indicator ids outside an
@@ -1114,10 +1121,15 @@ export function useSidebarController({
     setSessionDeleteConfirmation(null);
 
     try {
-      // B-1610: a transient file failure (409 TRANSCRIPT_REMOVAL_RETRY) keeps the
-      // row, so the user may retry from the same prompt until it succeeds.
+      // B-1880: a hard delete is confirmed by typing the session's phrase first.
+      const confirm = hardDelete ? await askSessionDelete(t, sessionId, t('messages.deleteSessionFailed')) : null;
+      if (hardDelete && confirm === null) return;
+      // B-1610: a transient failure (409 TRANSCRIPT_REMOVAL_RETRY / OPENCODE_DELETE_RETRY)
+      // keeps the row, so the user may retry from the same prompt until it succeeds.
       for (;;) {
-        const response = await api.deleteSession(sessionId, hardDelete);
+        const response = hardDelete
+          ? await api.deleteSession(sessionId, true, confirm)
+          : await api.deleteSession(sessionId, false);
         const body = await readJsonSafely(response);
         if (response.ok) {
           onSessionDelete?.(sessionId);
@@ -1127,22 +1139,19 @@ export function useSidebarController({
           }
           return;
         }
-        if (response.status === 409 && readErrorCode(body) === TRANSCRIPT_REMOVAL_RETRY) {
+        const code = readErrorCode(body);
+        if (response.status === 409 && isRetryableDeleteCode(code)) {
           // T-2039: the themed confirm is async; awaiting it inside the loop keeps the
           // retry semantics of the old blocking confirm.
-          if (await confirmDialog(t('messages.deleteSessionRetry', SESSION_RETRY_FALLBACK))) continue;
+          const question = code === TRANSCRIPT_REMOVAL_RETRY
+            ? t('messages.deleteSessionRetry', SESSION_RETRY_FALLBACK)
+            : deleteFailureMessage(t, code, t('messages.deleteSessionFailed'));
+          if (await confirmDialog(question)) continue;
           return;
         }
-        if (readErrorCode(body) === SESSION_DELETE_FORBIDDEN) {
-          // B-1647: permanent delete is reserved to creator/project owner/admin.
-          void alertDialog(t(SESSION_DELETE_FORBIDDEN_KEY, SESSION_DELETE_FORBIDDEN_FALLBACK));
-          return;
-        }
-        console.error('[Sidebar] Failed to delete session:', {
-          status: response.status,
-          code: readErrorCode(body),
-        });
-        void alertDialog(t('messages.deleteSessionFailed'));
+        console.error('[Sidebar] Failed to delete session:', { status: response.status, code });
+        // B-1647 forbidden and the ADR-241 refusals each have their own message.
+        void alertDialog(deleteFailureMessage(t, code, t('messages.deleteSessionFailed')));
         return;
       }
     } catch (error) {
@@ -1197,6 +1206,11 @@ export function useSidebarController({
     const { project } = deleteConfirmation;
 
     setDeleteConfirmation(null);
+    // B-1880: a hard delete is confirmed by typing the project's name first.
+    const confirm = deleteData
+      ? await askProjectDelete(t, project.projectId, t('messages.deleteProjectFailed'))
+      : null;
+    if (deleteData && confirm === null) return;
     // Track in-flight deletes by projectId so the UI can disable actions
     // even if the project object is rebuilt while the request is flying.
     setDeletingProjects((prev) => new Set([...prev, project.projectId]));
@@ -1204,7 +1218,9 @@ export function useSidebarController({
     try {
       // B-1610: a 409 TRANSCRIPT_REMOVAL_RETRY means nothing was deleted yet.
       for (;;) {
-        const response = await api.deleteProject(project.projectId, deleteData);
+        const response = deleteData
+          ? await api.deleteProject(project.projectId, true, confirm)
+          : await api.deleteProject(project.projectId, false);
         const body = await readJsonSafely(response);
         if (response.ok) {
           onProjectDelete?.(project.projectId);
@@ -1212,15 +1228,19 @@ export function useSidebarController({
           if (notice) void alertDialog(notice);
           return;
         }
-        if (response.status === 409 && readErrorCode(body) === TRANSCRIPT_REMOVAL_RETRY) {
-          if (await confirmDialog(t('messages.deleteProjectRetry', PROJECT_RETRY_FALLBACK))) continue;
+        const code = readErrorCode(body);
+        if (response.status === 409 && isRetryableDeleteCode(code)) {
+          const question = code === TRANSCRIPT_REMOVAL_RETRY
+            ? t('messages.deleteProjectRetry', PROJECT_RETRY_FALLBACK)
+            : deleteFailureMessage(t, code, t('messages.deleteProjectFailed'));
+          if (await confirmDialog(question)) continue;
           return;
         }
         const err = isRecord(body) ? body.error : undefined;
-        const message =
+        const serverMessage =
           typeof err === 'string' ? err : isRecord(err) && typeof err.message === 'string' && err.message
             ? err.message : t('messages.deleteProjectFailed');
-        void alertDialog(message);
+        void alertDialog(deleteFailureMessage(t, code, serverMessage));
         return;
       }
     } catch (error) {
@@ -1409,38 +1429,40 @@ export function useSidebarController({
       return false;
     }
 
-    const isPermanentDelete = action === 'delete_permanently';
-    if (isPermanentDelete) {
-      const count = bulkSelectedIds.size;
-      const kind = bulkSelectionKind === 'projects'
-        ? t('bulk.projects', 'projects')
-        : t('bulk.sessions', 'conversations');
-      const confirmationMessage = t(
-        'bulk.confirmPermanentDelete',
-        'Permanently delete {{count}} {{kind}}? This cannot be undone.',
-        { count, kind },
-      );
-      if (!(await confirmDialog({ message: confirmationMessage, tone: 'danger' }))) {
-        return false;
+    // B-1880 / ADR-241 D10: sessions type the count phrase; projects type each name.
+    const ids = [...bulkSelectedIds];
+    let confirmation: { session?: string; projects?: Record<string, string> } = {};
+    if (action === 'delete_permanently') {
+      const fallback = t('bulk.actionFailed', 'Could not update all selected items. Please try again.');
+      if (bulkSelectionKind === 'projects') {
+        const projects = await askBulkProjectsDelete(t, ids, fallback);
+        if (!projects) return false;
+        confirmation = { projects };
+      } else {
+        const session = await askBulkSessionsDelete(t, ids.length, i18n?.language);
+        if (session === null) return false;
+        confirmation = { session };
       }
     }
 
     setIsBulkMutating(true);
     let failureMessage: string | null = null;
     try {
-      const ids = [...bulkSelectedIds];
       const response = bulkSelectionKind === 'projects'
-        ? await api.bulkProjects(ids, action)
-        : await api.bulkSessions(ids, action);
+        ? await (confirmation.projects ? api.bulkProjects(ids, action, confirmation.projects) : api.bulkProjects(ids, action))
+        : await (confirmation.session !== undefined
+          ? api.bulkSessions(ids, action, confirmation.session)
+          : api.bulkSessions(ids, action));
       if (!response.ok) {
         const errorPayload = await response.json().catch(() => null) as {
-          error?: { message?: unknown };
+          error?: { message?: unknown; code?: unknown };
           message?: unknown;
         } | null;
         const serverMessage = errorPayload?.error?.message ?? errorPayload?.message;
-        failureMessage = typeof serverMessage === 'string' && serverMessage.trim()
+        const code = typeof errorPayload?.error?.code === 'string' ? errorPayload.error.code : null;
+        failureMessage = deleteFailureMessage(t, code, typeof serverMessage === 'string' && serverMessage.trim()
           ? serverMessage
-          : t('bulk.actionFailedStatus', 'Bulk action could not be completed (HTTP {{status}}).', { status: response.status });
+          : t('bulk.actionFailedStatus', 'Bulk action could not be completed (HTTP {{status}}).', { status: response.status }));
         throw new Error(`Bulk action failed (${response.status})`);
       }
       const payload = (await response.json()) as { data?: { results?: unknown } };
@@ -1469,7 +1491,7 @@ export function useSidebarController({
     } finally {
       setIsBulkMutating(false);
     }
-  }, [bulkLifecycleActions, bulkSelectedIds, bulkSelectionKind, exitBulkSelection, fetchArchivedSessions, isBulkMutating, onRefresh, t]);
+  }, [bulkLifecycleActions, bulkSelectedIds, bulkSelectionKind, exitBulkSelection, fetchArchivedSessions, i18n, isBulkMutating, onRefresh, t]);
 
   const updateSessionSummary = useCallback(
     // `_projectId` and `_provider` are preserved for compatibility with

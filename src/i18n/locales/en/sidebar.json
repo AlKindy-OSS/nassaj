@@ -74,6 +74,7 @@
       "add_account_failed": "The account could not be added. Check the details and try again.",
       "account_limit_reached": "This device has reached the account limit.",
       "csrf_token_missing": "This account action is not ready yet.",
+      "csrf_or_origin_rejected": "The request was rejected. Refresh the page and try again.",
       "account_already_added": "This account is already added"
     },
     "roles": {

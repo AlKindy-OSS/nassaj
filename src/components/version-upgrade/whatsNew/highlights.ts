@@ -12,6 +12,32 @@ export interface WhatsNewEntry {
 }
 
 export const WHATS_NEW: Readonly<Record<string, WhatsNewEntry>> = {
+  '2.3.3.5': {
+    ar: [
+      'تُحجب الأسرار من نتائج الأدوات قبل أن يقرأها النموذج.',
+      'شارة في الجلسة حين يكون الحجب ناقصاً أو معطّلاً.',
+      'المالك يشغّل الحجب ويوقفه من الإعدادات، وهو مفعّل افتراضياً.',
+      'مفتاح للمالك يحدّد هل يرى الجميع كل المشاريع أم يرى كل عضو مشاريعه فقط.',
+      'يستطيع زملاؤك توجيه دورك الجاري افتراضياً، ويمكنك إيقاف ذلك من الإعدادات.',
+      'معاينة الملفات تتحدّث تلقائياً وتقرأ اتجاه النص العربي.',
+      'حين يذكرك زميل بـ@اسمك، في محادثة الفريق أو المحادثة الرئيسية، يصلك إشعار في الجرس.',
+      'الحذف النهائي للجلسة يمحو محادثاتها وتبقى ملفاتك، ويطلب كتابة عبارة للتأكيد.',
+      'إنشاء مفتاح API يطلب تأكيد هويتك، وعند تغيير كلمة المرور تختار هل تُلغى المفاتيح.',
+      'عادت محادثة الفريق على العُقد المحدَّثة بزرّ التحديث.',
+    ],
+    en: [
+      'Secrets are removed from tool results before the model reads them.',
+      'A session badge shows when redaction is incomplete or off.',
+      'The owner turns redaction on or off in Settings; it is on by default.',
+      'An owner switch chooses whether everyone sees every project or members see only theirs.',
+      'Teammates can steer your running turn by default; you can turn it off in Settings.',
+      'File preview refreshes live and reads the direction of Arabic text.',
+      'When a teammate mentions you with @name, in team chat or the main chat, the bell notifies you.',
+      'Permanently deleting a session erases its conversations, keeps your files, and asks you to type a phrase.',
+      'Creating an API key asks you to confirm who you are; a password change lets you choose whether keys are revoked.',
+      'Team chat is back on nodes updated with the update button.',
+    ],
+  },
   '2.3.3.4': {
     ar: [
       'قصّ الصورة والرسم عليها من عارض الصور.',

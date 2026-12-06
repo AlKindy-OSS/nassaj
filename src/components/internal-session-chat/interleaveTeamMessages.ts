@@ -1,4 +1,5 @@
 import type { InternalMessage } from './internalSessionChatApi';
+import { parseServerTime } from './serverTime';
 
 type Timed = { timestamp?: string | number | Date };
 
@@ -13,7 +14,8 @@ export type TeamMessagePlacement = TimelinePlacement<InternalMessage>;
 
 const timeOf = (value: string | number | Date | undefined): number | null => {
   if (value == null) return null;
-  const ms = (value instanceof Date ? value : new Date(value)).getTime();
+  // Strings go through the UTC-aware parser: team `createdAt` may be legacy SQLite text (H1).
+  const ms = value instanceof Date ? value.getTime() : typeof value === 'number' ? value : parseServerTime(value);
   return Number.isNaN(ms) ? null : ms;
 };
 

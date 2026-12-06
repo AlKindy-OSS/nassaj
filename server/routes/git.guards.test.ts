@@ -420,6 +420,35 @@ test('B-GIT-SEC-2: a candidate resolving above the project (wider repo) is refus
   assert.ok(!res.text.includes('sibling of the project'), 'content outside the project is not returned');
 });
 
+test('B-1825: GET /file-with-diff and /diff refuse content that is a project secret by content', async () => {
+  currentUserId = 9;
+  // Built at run time so no credential-shaped literal lives in the repository.
+  const liveToken = ['gh', 'o_', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('');
+  const privateKey = ['-----BEGIN OPENSSH ', 'PRIVATE KEY-----\n',
+    'b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW', '\n-----END OPENSSH PRIVATE KEY-----\n'].join('');
+  const fixtures: Array<[string, string, boolean]> = [
+    ['leaky/.env.example', `GITHUB_TOKEN=${liveToken}\n`, true],
+    ['keys/deploy.txt', privateKey, true],
+    ['templates/.env.example', 'GITHUB_TOKEN=ghp_your_token_here\n', false],
+    ['src/fixture.ts', `const t = '${liveToken}';\n`, true],
+    ['src/plain.ts', 'export const answer = 42;\n', false],
+  ];
+  for (const [relative, content, refused] of fixtures) {
+    fs.mkdirSync(path.dirname(path.join(PROJECT_DIR, relative)), { recursive: true });
+    fs.writeFileSync(path.join(PROJECT_DIR, relative), content);
+    gitScript = (args) => (args[0] === 'status' ? { stdout: `?? ${relative}\n` } : undefined);
+    for (const route of ['file-with-diff', 'diff']) {
+      const res = await request('GET', `/api/git/${route}?project=${PUBLIC_PROJECT}&file=${encodeURIComponent(relative)}`);
+      if (refused) {
+        assert.equal(res.text.includes(liveToken) || res.text.includes('PRIVATE KEY-----'), false, relative);
+        assert.match(String(res.json.error), /protected content/, `${route} ${relative}`);
+      } else {
+        assert.equal(res.json.error, undefined, `${route} ${relative} stays readable`);
+      }
+    }
+  }
+});
+
 // ── (d) push credentials ──────────────────────────────────────────────────────
 
 test('B-GIT-SEC-3: direct push fails closed before credentials or Git are reached', async () => {

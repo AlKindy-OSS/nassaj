@@ -509,6 +509,35 @@ export function terminateShellSessionsForUserInProject(
   return ended;
 }
 
+/** A live /shell PTY as the ADR-233 visibility sweep sees it. */
+export type LiveShellSession = { userId: number; projectPath: string; projectId: string | null };
+
+/**
+ * ADR-233: ends every /shell PTY for which `shouldEnd` answers true, with the
+ * same teardown and 4404 close as a membership removal. The user id comes from
+ * the JWT-derived key prefix. Returns the PTYs ended.
+ */
+export function terminateShellSessionsWhere(
+  shouldEnd: (session: LiveShellSession) => boolean,
+): LiveShellSession[] {
+  const ended: LiveShellSession[] = [];
+  for (const [key, entry] of [...ptySessionsMap]) {
+    const userId = Number(key.slice(0, key.indexOf('_')));
+    if (!Number.isInteger(userId)) continue;
+    const session = { userId, projectPath: entry.projectPath, projectId: entry.projectId ?? null };
+    let end = true;
+    try {
+      end = shouldEnd(session);
+    } catch {
+      end = true; // fail closed: an unverifiable PTY is ended
+    }
+    if (!end) continue;
+    endShellSession(key, entry, 4404, 'Project access revoked');
+    ended.push(session);
+  }
+  return ended;
+}
+
 /**
  * B-1327: ends EVERY /shell PTY a user holds, in any project — used when an
  * account is disabled, deleted or loses the free-shell role. Same teardown as
@@ -1880,6 +1909,9 @@ export function handleShellConnection(
           JSON.stringify({
             type: 'output',
             data: frame.data,
+            // B-1832: stable code the client localises; `data` stays the
+            // fallback for clients that do not read it.
+            errorCode: frame.code,
           })
         );
       }

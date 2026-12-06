@@ -3,8 +3,9 @@ import path from 'node:path';
 
 import Database from 'better-sqlite3';
 
-import { participantsDb, sessionsDb } from '@/modules/database/index.js';
+import { participantsDb, sessionsDb, sessionTombstonesDb } from '@/modules/database/index.js';
 import { redactLiteralSecrets } from '@/services/isolation/opencode-qwen-plan.js';
+import { redactTitleText } from '@/services/permission-parity/server-tool-output-redactor.js';
 // eslint-disable-next-line boundaries/no-unknown -- B-1757: the same title cleaner session-title-source uses.
 import { toTitleText } from '@/services/session-title-text.js';
 import type { IProviderSessionSynchronizer } from '@/shared/interfaces.js';
@@ -181,15 +182,22 @@ export class OpenCodeSessionSynchronizer implements IProviderSessionSynchronizer
     if (!sessionId || !projectPath) {
       return null;
     }
+    // ADR-241 D11: a conversation the user hard-deleted is never re-indexed, even if
+    // opencode.db still (or again) holds it.
+    if (sessionTombstonesDb.isTombstoned(sessionId)) {
+      return null;
+    }
 
     const fallbackTitle = 'Untitled OpenCode Session';
     const existingName = sessionsDb.getSessionById(sessionId)?.custom_name;
     // T-1906 / ADR-200 §8: a title/first prompt read from opencode.db never
     // carries a key of any sender in the session or of the data dir's owner.
-    const redact = (text: string | undefined) => redactLiteralSecrets(
+    // T-1801 M3: parity spawns run without OpenCode's title agent, so the name comes from the
+    // first prompt; it is redacted with the model profile too (known values, shapes).
+    const redact = (text: string | undefined) => redactTitleText(redactLiteralSecrets(
       text,
       collectOpenCodeSessionSecrets(sessionId, { dataHome: path.dirname(db.name), extraUserIds: [ownerUserId] }),
-    );
+    ));
     const nextName = this.resolveSessionName(db, sessionId, row.title, existingName, redact);
 
     // OpenCode stores every session in one shared sqlite database, so jsonl_path

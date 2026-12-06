@@ -1,0 +1,25 @@
+{
+  "artifactDirectoryPath": "/var/tmp/t1801-m7/spike/agy/home/.gemini/antigravity-cli/brain/23de3ce3-e6ee-4f35-9016-c223b7dd5c79",
+  "conversationId": "23de3ce3-e6ee-4f35-9016-c223b7dd5c79",
+  "cwd": "/var/tmp/t1801-m7/spike/agy/work",
+  "error": "",
+  "hookEventName": "PostToolUse",
+  "lastUserInput": "go",
+  "modelName": "gemini-3.1-pro-low",
+  "result": "Created the following subagent:\n{\n  \"conversationId\": \"12a7327d-f655-4379-8113-ab1798c3d5f1\",\n  \"logAbsoluteUri\": \"file:///var/tmp/t1801-m7/spike/agy/home/.gemini/antigravity-cli/brain/12a7327d-f655-4379-8113-ab1798c3d5f1/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\": [\n    \"file:///var/tmp/t1801-m7/spike/agy/work\"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.",
+  "rootConversationId": "23de3ce3-e6ee-4f35-9016-c223b7dd5c79",
+  "stepIdx": 10,
+  "toolCall": {
+    "args": {
+      "Prompt": "p",
+      "Role": "helper",
+      "TypeName": "self"
+    },
+    "id": "bf8a63f5-dfe1-406d-ad06-fd09a1cd7195",
+    "name": "invoke_subagent"
+  },
+  "transcriptPath": "/var/tmp/t1801-m7/spike/agy/home/.gemini/antigravity-cli/brain/23de3ce3-e6ee-4f35-9016-c223b7dd5c79/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/var/tmp/t1801-m7/spike/agy/work"
+  ]
+}

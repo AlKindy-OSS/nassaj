@@ -186,6 +186,11 @@ export function applyOpenCodeParityEnv(
   inline.plugin = [ours, ...others];
   inline.lsp = false;
   inline.formatter = false;
+  // T-1801 M3 (qa round 1, 5): OpenCode's title agent sends the first user message (with its
+  // synthetic `--file` text) to the small model without experimental.chat.messages.transform,
+  // so it is the one request the redaction cannot reach. It is disabled on every parity spawn.
+  const agents = inline.agent && typeof inline.agent === 'object' && !Array.isArray(inline.agent) ? inline.agent as Record<string, unknown> : {};
+  inline.agent = { ...agents, title: { ...(agents.title as object | undefined), disable: true } };
   next.OPENCODE_CONFIG_CONTENT = JSON.stringify(inline);
   next.OPENCODE_PERMISSION = parity.l1Text;
   next.OPENCODE_DISABLE_LSP_DOWNLOAD = '1';

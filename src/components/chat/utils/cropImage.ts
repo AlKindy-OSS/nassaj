@@ -15,6 +15,7 @@
  *
  * @module cropImage
  */
+import { MAX_CANVAS_PIXELS } from './imageStrokes';
 
 export interface AreaPixels {
   x: number;
@@ -42,6 +43,11 @@ export interface CropGeometry {
   dh: number;
   /** زاوية الدوران المُطبَّعة (0–359 درجة) */
   rotation: number;
+  /**
+   * معامل تصغير قماشة bbox (≤ 1) كي لا تتجاوز MAX_CANVAS_PIXELS؛ iOS يرفض
+   * القماشات الأكبر. إحداثيات المصدر (sx..sh) تُضرب فيه عند الرسم.
+   */
+  bboxScale: number;
 }
 
 /** الحد الأقصى لأطول ضلع في الناتج (بكسل). السيرفر يُصغّر فوق 1568، فـ 2048 آمن. */
@@ -100,6 +106,10 @@ export function computeCropGeometry(
   const dw = Math.max(Math.round(sw * scale), 1);
   const dh = Math.max(Math.round(sh * scale), 1);
 
+  const bboxArea = bboxW * bboxH;
+  // 0.999 يترك هامشاً لتقريب الأبعاد إلى أعداد صحيحة فلا يعبر الناتج السقف.
+  const bboxScale = bboxArea > MAX_CANVAS_PIXELS ? Math.sqrt(MAX_CANVAS_PIXELS / bboxArea) * 0.999 : 1;
+
   return {
     bboxW,
     bboxH,
@@ -110,6 +120,7 @@ export function computeCropGeometry(
     dw,
     dh,
     rotation: normalizedRotation,
+    bboxScale,
   };
 }
 
@@ -145,16 +156,17 @@ export async function getCroppedFile(
   const nH = img.naturalHeight || 0;
 
   const geo = computeCropGeometry(nW, nH, areaPixels, rotation);
-  const { bboxW, bboxH, sx, sy, sw, sh, dw, dh } = geo;
+  const { bboxW, bboxH, sx, sy, sw, sh, dw, dh, bboxScale: k } = geo;
   const rotRad = (geo.rotation * Math.PI) / 180;
 
-  // القماشة 1: الصورة الكاملة مدوَّرة على bbox
+  // القماشة 1: الصورة الكاملة مدوَّرة على bbox (مصغَّرة بـk إن تجاوزت سقف البكسلات)
   const bboxCanvas = document.createElement('canvas');
-  bboxCanvas.width = bboxW;
-  bboxCanvas.height = bboxH;
+  bboxCanvas.width = Math.max(1, Math.round(bboxW * k));
+  bboxCanvas.height = Math.max(1, Math.round(bboxH * k));
   const bboxCtx = bboxCanvas.getContext('2d');
   if (!bboxCtx) throw new Error('تعذّر الحصول على سياق Canvas للـbbox');
 
+  if (k !== 1) bboxCtx.scale(k, k);
   bboxCtx.translate(bboxW / 2, bboxH / 2);
   bboxCtx.rotate(rotRad);
   bboxCtx.translate(-nW / 2, -nH / 2);
@@ -167,7 +179,8 @@ export async function getCroppedFile(
   const outputCtx = outputCanvas.getContext('2d');
   if (!outputCtx) throw new Error('تعذّر الحصول على سياق Canvas للناتج');
 
-  outputCtx.drawImage(bboxCanvas, sx, sy, sw, sh, 0, 0, dw, dh);
+  if (k === 1) outputCtx.drawImage(bboxCanvas, sx, sy, sw, sh, 0, 0, dw, dh);
+  else outputCtx.drawImage(bboxCanvas, sx * k, sy * k, sw * k, sh * k, 0, 0, dw, dh);
 
   // تحديد نوع الناتج: png بلا جودة، webp وjpeg بجودة 0.9
   const sourceType = outputType ?? file.type;

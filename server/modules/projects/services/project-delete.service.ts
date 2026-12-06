@@ -1,13 +1,45 @@
 import {
-  getConnection, projectsDb, revokeSharesByProject, rotateProjectStructureForPath, sessionsDb,
+  flushSessionDeletionEffects, getConnection, projectsDb, recordStrictAuditOnConnection, revokeSharesByProject,
+  rotateProjectStructureForPath, sessionsDb, type DeletionContext,
 } from '@/modules/database/index.js';
 import { purgeProjectLogoFiles } from '@/modules/projects/services/project-logo.service.js';
 import {
-  createRemovalContext, isRetryableRefusal, probeSessionTranscript, removeSessionTranscript, type TranscriptRemoval,
+  assertHardDeleteReady, assertProjectDeleteConfirmed, assertSessionsIdle, assertStillDeletable, createRemovalContext,
+  isRetryableRefusal, mapDeleteTransactionError, probeSessionTranscript, removeOpenCodeSession, removeSessionTranscript,
+  type TranscriptRemoval,
 } from '@/modules/providers/index.js';
 import { AppError } from '@/shared/utils.js';
 
 type TranscriptRow = { session_id: string; provider: string; jsonl_path: string | null };
+
+/** Who deletes a project, why, and the typed phrase (ADR-241 D10). */
+export type ProjectDeleteActor = {
+  actorUserId: number | null;
+  reason: 'user_project' | 'project_recover';
+  confirm?: string | null;
+};
+
+/**
+ * ADR-241 D4 pre-flight before any irreversible effect: readiness (503), the project
+ * phrase (409), and no running session in the project (409 for the whole project).
+ */
+function preflightProjectDelete(row: { project_id: string; project_path: string; custom_project_name?: string | null },
+  sessions: TranscriptRow[], actor: ProjectDeleteActor): void {
+  assertHardDeleteReady();
+  assertProjectDeleteConfirmed(row, actor.confirm ?? null);
+  assertSessionsIdle(sessions.map((session) => session.session_id));
+}
+
+/** D11: OpenCode conversations of the project leave opencode.db before the DB commit. */
+async function removeOpenCodeSessions(sessions: TranscriptRow[]): Promise<number> {
+  let removed = 0;
+  for (const session of sessions) {
+    if (session.provider !== 'opencode') continue;
+    const outcome = await removeOpenCodeSession(session.session_id);
+    if (outcome.state === 'deleted') removed += 1;
+  }
+  return removed;
+}
 
 /**
  * Session rows that record a transcript, one per distinct recorded path (the
@@ -100,7 +132,7 @@ async function removeTranscripts(rows: TranscriptRow[]): Promise<TranscriptRemov
  * nulled). Both are no-ops in the normal case and log if they ever fire, since
  * that would mean a write reached the table from outside this transaction.
  */
-function deleteProjectRowsAtomically(projectId: string, projectPath: string): void {
+function deleteProjectRowsAtomically(projectId: string, projectPath: string, context: DeletionContext): void {
   const db = getConnection();
 
   const run = db.transaction(() => {
@@ -112,20 +144,18 @@ function deleteProjectRowsAtomically(projectId: string, projectPath: string): vo
 
     // ADR-196: null every share blob before the project row cascades the shares away.
     revokeSharesByProject(db, projectId, 'project_gone');
-    sessionsDb.deleteSessionsByProjectPath(projectPath);
+    // ADR-241: every session row goes through the single delete point (purge + audit).
+    const deleted = sessionsDb.deleteSessionsByProjectPath(projectPath, context);
     projectsDb.deleteProjectById(projectId, { deferFenceRotation: true });
 
-    const reinserted = db
-      .prepare('DELETE FROM sessions WHERE project_path = ?')
-      .run(projectPath).changes;
-
-    let orphaned = 0;
-    if (priorSessionIds.length > 0) {
-      const placeholders = priorSessionIds.map(() => '?').join(', ');
-      orphaned = db
-        .prepare(`DELETE FROM sessions WHERE session_id IN (${placeholders})`)
-        .run(...priorSessionIds).changes;
-    }
+    const reinserted = sessionsDb.deleteSessionsByProjectPath(projectPath, context).length;
+    const orphaned = priorSessionIds.length > 0
+      ? sessionsDb.deleteSessionsByIds(priorSessionIds, context).length
+      : 0;
+    recordStrictAuditOnConnection(db, 'project_permanently_deleted', {
+      userId: context.actorUserId,
+      metadata: { reason: context.reason, projectId, sessions: deleted.length + reinserted + orphaned },
+    });
 
     if (reinserted > 0 || orphaned > 0) {
       console.warn('[project-delete] Swept session rows written during project deletion', {
@@ -137,6 +167,7 @@ function deleteProjectRowsAtomically(projectId: string, projectPath: string): vo
   });
 
   run();
+  flushSessionDeletionEffects(db);
   rotateProjectStructureForPath(projectId, projectPath, { retireProjectId: true });
 }
 
@@ -152,7 +183,11 @@ function deleteProjectRowsAtomically(projectId: string, projectPath: string): vo
  * files first would leave rows pointing at transcripts that no longer exist if
  * the commit then failed.
  */
-export async function deleteOrArchiveProject(projectId: string, force: boolean): Promise<ProjectDeleteOutcome> {
+export async function deleteOrArchiveProject(
+  projectId: string,
+  force: boolean,
+  actor: ProjectDeleteActor = { actorUserId: null, reason: 'user_project' },
+): Promise<ProjectDeleteOutcome> {
   const row = projectsDb.getProjectById(projectId);
   if (!row) {
     throw new AppError(`Unknown projectId: ${projectId}`, {
@@ -169,10 +204,22 @@ export async function deleteOrArchiveProject(projectId: string, force: boolean):
 
   // Collect the transcript rows BEFORE the rows are gone — they are only
   // recoverable from those rows.
-  const transcripts = transcriptRowsOf(sessionsDb.getSessionsByProjectPathIncludingArchived(row.project_path));
+  const sessions = sessionsDb.getSessionsByProjectPathIncludingArchived(row.project_path);
+  preflightProjectDelete(row, sessions, actor);
+  const transcripts = transcriptRowsOf(sessions);
   await assertTranscriptsRemovable(transcripts);
+  const ids = sessions.map((session) => session.session_id);
+  if (sessions.some((session) => session.provider === 'opencode')) assertStillDeletable(ids);
+  const opencode = await removeOpenCodeSessions(sessions);
 
-  deleteProjectRowsAtomically(projectId, row.project_path);
+  assertStillDeletable(ids);
+  try {
+    deleteProjectRowsAtomically(projectId, row.project_path, {
+      actorUserId: actor.actorUserId, reason: actor.reason, projectId, transcript: 'after_commit', opencode: `deleted:${opencode}`,
+    });
+  } catch (error) {
+    throw mapDeleteTransactionError(error);
+  }
 
   const summary = await removeTranscripts(transcripts);
   if (summary.failed > 0) {

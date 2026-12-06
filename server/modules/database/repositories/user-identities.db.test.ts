@@ -7,6 +7,7 @@ import test from 'node:test';
 import { closeConnection, getConnection } from '@/modules/database/connection.js';
 import { initializeDatabase } from '@/modules/database/init-db.js';
 import { stopReconcileScheduler } from '@/modules/database/project-reconcile.service.js';
+import { currentApiKeyFence } from '@/modules/database/repositories/api-key-fence.fixture.js';
 import { apiKeysDb } from '@/modules/database/repositories/api-keys.js';
 import { deviceAccountSessionsDb } from '@/modules/database/repositories/device-account-sessions.js';
 import { userIdentitiesDb } from '@/modules/database/repositories/user-identities.js';
@@ -144,10 +145,10 @@ test('T-1939 slice 3: listStaleLinkedNonOwners selects only stale, active, linke
 test('T-1939 slice 3: revokeAllForUser deletes only that user\'s API keys', () => withDatabase(() => {
   const member = userDb.createUser('keys-a', 'hash', 'user');
   const other = userDb.createUser('keys-b', 'hash', 'user');
-  apiKeysDb.createApiKey(member.id, 'one');
-  const kept = apiKeysDb.createApiKey(member.id, 'two');
-  apiKeysDb.toggleApiKey(member.id, Number(kept.id), false);
-  apiKeysDb.createApiKey(other.id, 'other');
+  apiKeysDb.createApiKey(member.id, 'one', currentApiKeyFence(member.id));
+  const kept = apiKeysDb.createApiKey(member.id, 'two', currentApiKeyFence(member.id));
+  apiKeysDb.toggleApiKey(member.id, Number(kept.id), false, currentApiKeyFence(member.id));
+  apiKeysDb.createApiKey(other.id, 'other', currentApiKeyFence(other.id));
   assert.equal(apiKeysDb.revokeAllForUser(member.id), 2, 'disabled keys are removed too');
   assert.equal(apiKeysDb.getApiKeys(member.id).length, 0);
   assert.equal(apiKeysDb.getApiKeys(other.id).length, 1);

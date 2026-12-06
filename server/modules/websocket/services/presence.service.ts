@@ -521,6 +521,20 @@ export function listRunningSessionIdsForUser(rawUserId: string | number): string
 }
 
 /**
+ * Every in-flight run with its launcher and working directory (ADR-233): the
+ * visibility sweep re-checks each run's launch gate instead of users x projects.
+ */
+export function listAllRunningSessions(): Array<{ userId: string; sessionId: string; projectPath: string | null }> {
+  const runs: Array<{ userId: string; sessionId: string; projectPath: string | null }> = [];
+  for (const state of users.values()) {
+    for (const run of state.runs.values()) {
+      runs.push({ userId: state.userId, sessionId: run.sessionId, projectPath: run.projectPath });
+    }
+  }
+  return runs;
+}
+
+/**
  * Re-broadcasts presence now-ish (debounced). Used after an access change
  * (ADR-172 member removal) so per-recipient project filtering is recomputed.
  */

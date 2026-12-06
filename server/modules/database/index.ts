@@ -19,14 +19,14 @@ export type { ReviewContainer, ReviewIncidentReason } from './repositories/agent
 export type { ReviewBindingEvidence, ReviewCompletionEvidence } from './repositories/agent-review-result-types.js';
 export { assertReviewSession, assertReviewString, assertReviewToken, hashReviewTuple } from './repositories/agent-review-validation.js';
 export { migratePermissionExecution } from '@/modules/database/permission-execution.migration.js';
-export { migrateScheduledMessages, reverseSessionSteerIngress } from '@/modules/database/migrations.js';
+export { migrateScheduledMessages, pruneAuditLog, reverseSessionSteerIngress } from '@/modules/database/migrations.js';
 export {
   reconcileProjects,
   startReconcileScheduler,
   stopReconcileScheduler,
 } from '@/modules/database/project-reconcile.service.js';
 export type { ReconcileResult } from '@/modules/database/project-reconcile.service.js';
-export { closeConnection, getConnection, getDatabasePath } from '@/modules/database/connection.js';
+export { closeConnection, getConnection, getDatabasePath, isSecureDeleteActive } from '@/modules/database/connection.js';
 export { ApiKeyInputError, apiKeysDb } from '@/modules/database/repositories/api-keys.js';
 export {
   API_KEY_SSO_ATTESTATION_EXPIRED_CODE,
@@ -48,15 +48,22 @@ export {
   EngineRestampIntentError,
 } from '@/modules/database/repositories/engine-restamp-intent.db.js';
 export type { EngineRestampIntent } from '@/modules/database/repositories/engine-restamp-intent.db.js';
-export { auditLogDb } from '@/modules/database/repositories/audit-log.js';
+export { auditLogDb, recordStrictAuditOnConnection } from '@/modules/database/repositories/audit-log.js';
 export type { AuditAction } from '@/modules/database/repositories/audit-log.js';
 export {
     createSessionSharesStore,
+    listActiveShares,
     migrateSessionShares,
+    notifySessionSharesRevoked,
+    revokeSharesByIds,
     revokeSharesByProject,
     revokeSharesBySession,
     revokeSharesByUser,
 } from '@/modules/database/session-shares.js';
+export {
+    listLiveClientDocumentShares,
+    revokeDocumentSharesByIds,
+} from '@/modules/database/document-shares.js';
 export { invitesDb } from '@/modules/database/repositories/invites.js';
 export { credentialsDb } from '@/modules/database/repositories/credentials.js';
 export { connectorsDb } from '@/modules/database/repositories/connectors.db.js';
@@ -84,6 +91,17 @@ export type {
 export { governanceExemptionsDb } from '@/modules/database/repositories/governance-exemptions.db.js';
 export { harnessFilesModeDb, ALLOW_MEMBER_PRIVATE_KEY } from '@/modules/database/repositories/harness-files-mode.db.js';
 export type { HarnessFilesStoredMode } from '@/modules/database/repositories/harness-files-mode.db.js';
+export {
+  modelRedactionDb,
+  MODEL_REDACTION_SWITCH_KEY,
+  MODEL_REDACTION_PROVISIONED_KEY,
+} from '@/modules/database/repositories/model-redaction.db.js';
+export {
+  isProjectVisibilityMode,
+  projectVisibilityModeDb,
+  PROJECT_VISIBILITY_MODE_KEY,
+} from '@/modules/database/repositories/project-visibility-mode.db.js';
+export type { ProjectVisibilityMode } from '@/modules/database/repositories/project-visibility-mode.db.js';
 export { credentialGrantsDb } from '@/modules/database/repositories/credential-grants.db.js';
 export type { CredentialGrantRow } from '@/modules/database/repositories/credential-grants.db.js';
 export type { GovernanceExemptionRow } from '@/modules/database/repositories/governance-exemptions.db.js';
@@ -92,6 +110,19 @@ export { hashMessageAuthorContent, messageAuthorsDb } from '@/modules/database/r
 export type { MessageAuthorRow } from '@/modules/database/repositories/message-authors.db.js';
 export { messageCoordinationDb } from '@/modules/database/repositories/message-coordination.db.js';
 export type { MessageCoordinationRow, StoredCoordinationLevel, SteerIngressRow, SteerStatus } from '@/modules/database/repositories/message-coordination.db.js';
+export {
+  configureStartedTurnHooks, createStartedTurnAcceptor, mentionOriginForPrincipal,
+} from '@/modules/database/repositories/started-turn.db.js';
+export type {
+  MentionOrigin, StartedTurnAcceptor, StartedTurnHooks, StartedTurnInput,
+} from '@/modules/database/repositories/started-turn.db.js';
+export {
+  CHAT_MENTION_INGRESS_SQL, chatMentionIngressDb,
+} from '@/modules/database/repositories/chat-mention-ingress.db.js';
+export type { ChatMentionTurn } from '@/modules/database/repositories/chat-mention-ingress.db.js';
+export {
+  isChatMentionsSchemaReady, resetChatMentionsSchemaProbe,
+} from '@/modules/database/internal-notifications-chat.migration.js';
 export { responseTurnMetricsDb } from '@/modules/database/repositories/response-turn-metrics.db.js';
 export type { ResponseTurnMetric } from '@/modules/database/repositories/response-turn-metrics.db.js';
 export { notificationPreferencesDb } from '@/modules/database/repositories/notification-preferences.js';
@@ -184,7 +215,10 @@ export {
   isProjectFenceRuntimeReady,
   isWorkspaceTopologyFenceCurrent,
   isProjectMembershipEnforced,
+  invalidateProjectFormsCache,
   listAccessibleProjectPaths,
+  readProjectMembershipEnvOverride,
+  setProjectVisibilityRuntimeMode,
   releaseFencedRun,
   retireProjectStructure,
   retireProjectSubjectAccess,
@@ -213,10 +247,22 @@ export { scheduledMessagesDb } from '@/modules/database/repositories/scheduled-m
 export type { ScheduledMessage, ScheduledMessageOptions, ScheduledMessageStatus } from '@/modules/database/repositories/scheduled-messages.db.js';
 export { scanStateDb } from '@/modules/database/repositories/scan-state.db.js';
 export { sessionsDb } from '@/modules/database/repositories/sessions.db.js';
+export {
+  evaluateHardDeleteReadiness, flushSessionDeletionEffects, getHardDeleteReadiness, onSessionContentPurged,
+  runSessionPurgeSweep, startSessionPurgeSweepScheduler, stopSessionPurgeSweepScheduler,
+} from '@/modules/database/session-row-deletion.js';
+export type {
+  DeletionContext, DeletionReason, HardDeleteReadiness, SessionContentPurgedEvent,
+} from '@/modules/database/session-row-deletion.js';
+export { SessionPurgeBusyError } from '@/modules/database/session-content-purge.js';
+export { EMPTY_BODY_SHA256, SESSION_DELETED_CAUSE } from '@/modules/database/session-peer-purge.js';
+export { assertDeletionDependencies, findUnclassifiedDependencies } from '@/modules/database/deletion-dependency-manifest.js';
 export { onSessionProjectTransfer } from '@/modules/database/repositories/session-project-transfer-events.js';
 export {
   isInternalSessionChatFlagOn,
   isInternalSessionChatSchemaBlocked,
+  isMainChatMentionsFlagOn,
+  isMentionNotificationsFlagOn,
 } from '@/modules/database/internal-session-chat-flag.js';
 export type { SessionProjectTransferListener } from '@/modules/database/repositories/session-project-transfer-events.js';
 export { sessionWorkspaceModesDb } from '@/modules/database/repositories/session-workspace-modes.db.js';
@@ -310,3 +356,13 @@ export type {
 
 export { localModelServersDb } from './repositories/local-model-servers.js';
 export type { LocalModel, LocalModelServer } from './repositories/local-model-servers.js';
+export {
+  assertSchemaGroup,
+  isSchemaGroupAvailable,
+  isSchemaGroupUnavailableError,
+  reportSchemaGroupRefusal,
+  runSchemaGuardedTick,
+  schemaCatchupStatus,
+  SchemaGroupUnavailableError,
+  type SchemaGroup,
+} from '@/modules/database/schema-catchup-registry.js';

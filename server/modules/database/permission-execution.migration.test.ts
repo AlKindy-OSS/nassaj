@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import Database from 'better-sqlite3';
 
+import { migrateApiKeyGenerationDecoupling } from './api-key-generation-decoupling.migration.js';
 import { migratePermissionExecution } from './permission-execution.migration.js';
 
 const createLegacySchema = (database: Database): void => {
@@ -54,6 +55,23 @@ test('security mutations advance authorization generation atomically', () => {
     createLegacySchema(database);
     migratePermissionExecution(database);
     database.prepare('UPDATE users SET role = ? WHERE id = ?').run('admin', 1);
+    database.prepare('UPDATE users SET password_changed_at = ? WHERE id = ?').run(5, 1);
+
+    const row = database.prepare(
+      'SELECT authorization_generation AS value FROM users WHERE id = ?',
+    ).get(1) as { value: number };
+    assert.equal(row.value, 3);
+  } finally {
+    database.close();
+  }
+});
+
+test('ADR-240: API-key changes leave the generation unchanged and no key trigger exists', () => {
+  const database = new Database(':memory:');
+  try {
+    createLegacySchema(database);
+    migratePermissionExecution(database);
+    migrateApiKeyGenerationDecoupling(database);
     database.prepare(
       'INSERT INTO api_keys (id, user_id, key_digest) VALUES (?, ?, ?)',
     ).run(10, 1, 'digest-a');
@@ -63,13 +81,16 @@ test('security mutations advance authorization generation atomically', () => {
     const row = database.prepare(
       'SELECT authorization_generation AS value FROM users WHERE id = ?',
     ).get(1) as { value: number };
-    assert.equal(row.value, 5);
+    assert.equal(row.value, 1);
+    assert.equal((database.prepare(
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'trg_api_keys_%'",
+    ).get() as { n: number }).n, 0);
   } finally {
     database.close();
   }
 });
 
-test('legacy users-only migration defers API-key triggers until that table exists', () => {
+test('legacy users-only migration succeeds and a later api_keys table gets no generation trigger', () => {
   const database = new Database(':memory:');
   try {
     database.exec(`
@@ -86,10 +107,6 @@ test('legacy users-only migration defers API-key triggers until that table exist
     `);
 
     assert.doesNotThrow(() => migratePermissionExecution(database));
-    assert.equal(database.prepare(
-      "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?",
-    ).get('trg_api_keys_authorization_generation_insert'), undefined);
-
     database.exec(`
       CREATE TABLE api_keys (
         id INTEGER PRIMARY KEY,
@@ -106,7 +123,7 @@ test('legacy users-only migration defers API-key triggers until that table exist
     const row = database.prepare(
       'SELECT authorization_generation AS value FROM users WHERE id = ?',
     ).get(1) as { value: number };
-    assert.equal(row.value, 2);
+    assert.equal(row.value, 1);
   } finally {
     database.close();
   }

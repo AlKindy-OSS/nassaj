@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { sourceUpdateJobsDb } from '../modules/database/index.js';
+import { runSchemaGuardedTick, sourceUpdateJobsDb } from '../modules/database/index.js';
 import { normalizeManifestDrift } from './update-job-snapshot.js';
 import { SUPERSEDING_TARGET_CODES, TARGET_ALREADY_LOADED, isTargetAlreadyLoaded } from './source-update-target-guard.js';
 
@@ -447,9 +447,10 @@ export function createSourceUpdateWorker({
         processOne,
         start() {
             if (timer || stopped) return;
-            timer = setInterval(() => { void processOne(); }, POLL_MS);
+            // ADR-242 C-2: a degraded update_jobs group skips the poll (one log line), never crashes.
+            timer = setInterval(() => runSchemaGuardedTick('source-update-worker', processOne), POLL_MS);
             timer.unref?.();
-            void processOne();
+            runSchemaGuardedTick('source-update-worker', processOne);
         },
         stop() { stopped = true; if (timer) clearInterval(timer); timer = null; },
         identity,

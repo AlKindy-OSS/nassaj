@@ -191,7 +191,8 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
 
     for (const row of rows) {
       if (locateClaudeTranscript(row.jsonl_path).state !== 'absent') continue;
-      if (sessionsDb.deleteSessionById(row.session_id)) {
+      // ADR-241 D9: the row goes now; the content after the grace sweep.
+      if (sessionsDb.deleteSessionById(row.session_id, { reason: 'transcript_absent_prune', actorUserId: null, projectId: null })) {
         pruned += 1;
       }
     }

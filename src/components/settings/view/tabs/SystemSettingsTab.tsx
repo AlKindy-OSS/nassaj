@@ -9,6 +9,7 @@ import PrestageSettingsSection from './PrestageSettingsSection';
 import TmpfsCapSection from './TmpfsCapSection';
 import StoragePolicySection from './StoragePolicySection';
 import PermissionFencesSection from './PermissionFencesSection';
+import ModelRedactionSection from './ModelRedactionSection';
 import SteerPolicySection from './SteerPolicySection';
 
 /**
@@ -48,6 +49,7 @@ export default function SystemSettingsTab({ fenceFilter }: SystemSettingsTabProp
         <PrestageSettingsSection viewerRole={user?.role} />
         <TmpfsCapSection />
         <StoragePolicySection />
+        <ModelRedactionSection />
         <PermissionFencesSection fenceFilter={fenceFilter} />
         <SteerPolicySection />
       </div>

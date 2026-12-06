@@ -611,3 +611,55 @@ test('M2: the organisation shared vendor keys are in the known-value set', () =>
   quietSources({ sharedVendorLiterals: () => { throw new Error('store down'); } });
   assert.equal(maskDisplayLabel('uses nothing'), 'uses nothing', 'an unreadable store never throws');
 });
+
+test('B-1659: a quoted value after a Unicode blank holds the line like an ASCII blank', () => {
+  // The assignment rule accepts NBSP, thin, ideographic … blanks around `=`/`:`; the hold must too.
+  for (const blank of [' ', ' ', '　', ' ', '﻿']) {
+    const line = `password =${blank}"correct horse battery staple" tail\n`;
+    for (let cut = 1; cut < line.length; cut += 1) {
+      const streamed = streamChunks([line.slice(0, cut), line.slice(cut)]);
+      assert.equal(streamed, mask(line), `split at ${cut} with U+${blank.charCodeAt(0).toString(16)}`);
+      assert.ok(!streamed.includes('correct'), 'no word of the value leaks');
+    }
+    // The delimiter (and its blank) arrive in an earlier delta than the value.
+    assert.equal(streamChunks(['token:', `${blank}"x y `, 'z w"\n']), mask(`token:${blank}"x y z w"\n`));
+  }
+});
+
+test('B-1660: replay finish never flushes a lone key prefix while the run is live', () => {
+  // Past any real clock other tests left in the shared live masker's sweep stamp.
+  let now = Date.now() + 24 * 60 * 60 * 1000;
+  quietSources({ now: () => now });
+  const sessionId = 'b1660-live';
+  const delta = (content: string) => ({ kind: 'stream_delta', id: `d-${content.length}`, sessionId, content });
+  const liveOut: unknown[] = [];
+  const live = (payload: Record<string, unknown>) => {
+    const frames = prepareDisplayFrames(payload, sessionId);
+    if (frames) liveOut.push(...frames.before, frames.viewer);
+  };
+  // Unsequenced (agy, or recorded views evicted): the joiner replays through its own pass masker.
+  const ring = [delta('the token is ghp_Ab1Ab1'), delta('Ab1A')];
+  for (const payload of ring) live(payload);
+  // The live masker loses the held tail (idle sweep / stream cap) while the run is still going.
+  now += 11 * 60 * 1000;
+  prepareDisplayFrames({ kind: 'stream_delta', sessionId: 'b1660-other', content: 'x' }, 'b1660-other');
+  const sent: unknown[] = [];
+  const sink = createDisplayReplaySink((payload) => sent.push(payload), { sessionId, isRunActive: () => true });
+  for (const payload of ring) sink(payload);
+  sink.finish();
+  assert.ok(!JSON.stringify(sent).includes('ghp_Ab1'), `no raw prefix to the joiner: ${JSON.stringify(sent)}`);
+  live(delta('b1Ab1Ab1Ab1Ab1Ab1Ab1Ab1Ab1Ab1 ok\n'));
+  live({ kind: 'stream_end', sessionId });
+  const liveText = liveOut.map((f) => (f as { content?: string }).content ?? '').join('');
+  assert.ok(!/ghp_Ab1|b1Ab1Ab1Ab1/.test(liveText), `continuation is masked with its prefix: ${liveText}`);
+  assert.ok(liveText.endsWith(`${M('github-token')} ok\n`), liveText);
+});
+
+test('B-1660: replay finish flushes the held tail masked once the run has ended', () => {
+  const sessionId = 'b1660-ended';
+  const sent: unknown[] = [];
+  const sink = createDisplayReplaySink((payload) => sent.push(payload), { sessionId, isRunActive: () => false });
+  sink({ kind: 'stream_delta', id: 'e1', sessionId, content: `key ${GHP} done` });
+  sink.finish();
+  assert.equal(sent.map((f) => (f as { content?: string }).content ?? '').join(''), `key ${M('github-token')} done`);
+});

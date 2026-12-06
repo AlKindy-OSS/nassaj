@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
 import type { FitAddon } from '@xterm/addon-fit';
 import type { Terminal } from '@xterm/xterm';
+// The app's configured singleton (src/i18n/config.js); importing the config here
+// would initialise react-i18next inside every consumer's module graph.
+import i18n from 'i18next';
 
 import { sanitizeTerminalText } from '../../../../shared/terminalText';
 import type { Project, ProjectSession } from '../../../types/app';
@@ -24,6 +27,23 @@ import {
 const ANSI_ESCAPE_REGEX =
   /(?:\u001B\[[0-?]*[ -/]*[@-~]|\u009B[0-?]*[ -/]*[@-~]|\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)|\u009D[^\u0007\u009C]*(?:\u0007|\u009C)|\u001B[PX^_][^\u001B]*\u001B\\|[\u0090\u0098\u009E\u009F][^\u009C]*\u009C|\u001B[@-Z\\-_])/g;
 const PROCESS_EXIT_REGEX = /Process exited with code (\d+)/;
+
+/** Shape of every server shell `errorCode` (B-1839); anything else is never used as an i18n key. */
+export const SHELL_ERROR_CODE_PATTERN = /^[a-z0-9_]{1,64}$/;
+
+/**
+ * Localised replacement for a server error `output` frame (B-1832).
+ *
+ * @param errorCode The frame's `errorCode`, if any.
+ * @returns The red, sanitised line to write, or `null` to keep the server `data`.
+ */
+function translateShellErrorFrame(errorCode: unknown): string | null {
+  if (typeof errorCode !== 'string' || !SHELL_ERROR_CODE_PATTERN.test(errorCode)) return null;
+  const key = `terminals:shellErrors.${errorCode}`;
+  if (!i18n.exists(key)) return null;
+  const text = sanitizeTerminalText(String(i18n.t(key)));
+  return `\r\n\u001b[31m${text} [${errorCode}]\u001b[0m\r\n`;
+}
 /**
  * Fallback for an `error` frame that carries no text. The server has six of
  * them and any of them used to be swallowed here, leaving a black pane; a
@@ -196,7 +216,7 @@ export function useShellConnection({
         clearShellError();
         const output = typeof message.data === 'string' ? message.data : '';
         handleProcessCompletion(output);
-        terminalRef.current?.write(output);
+        terminalRef.current?.write(translateShellErrorFrame(message.errorCode) ?? output);
         onOutputRef?.current?.();
         return;
       }

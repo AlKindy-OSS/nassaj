@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { mock } from 'node:test';
@@ -393,4 +394,98 @@ test('ADR-227 non-brokered: a local-engine launch is engine-pinned (B-1541 and -
       (error: Error & { code?: string }) => error.code === 'ENGINE_ANTHROPIC_CREDENTIAL_EXPOSED',
     );
   });
+});
+
+// B-1840 qa: a fake broker that authorizes and starts, then refuses `spawned` and `settle` with `refuse`.
+async function refusingBroker(refuse: string) {
+  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'b1840-broker-'));
+  const socketPath = path.join(dir, 'broker.sock');
+  const requests: Array<Record<string, unknown>> = [];
+  const server = net.createServer((socket) => {
+    let body = '';
+    socket.setEncoding('utf8');
+    socket.on('data', (chunk) => { body += chunk; });
+    socket.on('end', () => {
+      const request = JSON.parse(body) as Record<string, unknown>;
+      requests.push(request);
+      const reply = request.action === 'authorize' ? { ok: true, result: { launch: 'launch-1', env: { PATH: '/usr/bin' } } }
+        : request.action === 'start' ? { ok: true, result: {} }
+          : { ok: false, code: refuse };
+      socket.end(JSON.stringify(reply));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+  const env = contractEnv({ NASSAJ_MANAGED_CLAUDE_BROKER_SOCKET: socketPath, NASSAJ_MANAGED_CLAUDE_BROKER_SELECTOR: 'sel-1' });
+  const close = () => new Promise<void>((resolve) => server.close(() => { fs.rmSync(dir, { recursive: true, force: true }); resolve(); }));
+  return { env, requests, close };
+}
+
+/** A child that exits with (code, signal) on the next tick. */
+function exitingSpawn(code: number | null, signal: NodeJS.Signals | null) {
+  return ((..._args: unknown[]) => {
+    const child = new EventEmitter() as EventEmitter & { kill: () => boolean; pid: number };
+    child.kill = () => true;
+    child.pid = 424242;
+    setImmediate(() => child.emit('exit', code, signal));
+    return child;
+  }) as never;
+}
+
+async function until(check: () => boolean, ms = 3000) {
+  const deadline = Date.now() + ms;
+  while (!check() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+}
+
+test('B-1840 qa: a refused settle never becomes an unhandled rejection; only a known code is silent', async () => {
+  for (const [refuse, logged] of [['BROKER_SELECTOR_UNKNOWN', false], ['BROKER_INTERNAL', true]] as const) {
+    const broker = await refusingBroker(refuse);
+    const unhandled = mock.fn();
+    process.on('unhandledRejection', unhandled);
+    const writes: string[] = [];
+    const stderr = mock.method(process.stderr, 'write', (chunk: unknown) => { writes.push(String(chunk)); return true; });
+    try {
+      const code = await launcher.runManagedClaudeLauncher([], broker.env, { spawnImpl: exitingSpawn(0, null) });
+      assert.equal(code, 0);
+      await until(() => broker.requests.some((r) => r.action === 'settle') && (!logged || writes.length >= 2));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(unhandled.mock.callCount(), 0, refuse);
+      const lines = writes.filter((line) => line.includes('managed-claude'));
+      assert.equal(lines.length, logged ? 2 : 0, `${refuse}: ${JSON.stringify(lines)}`);
+      for (const line of lines) {
+        assert.ok(line.includes(refuse), line);
+        assert.equal(/launch-1|sel-1|424242/.test(line), false, `no payload in ${line}`);
+        assert.equal(line.trimEnd().includes('\n'), false, 'one line');
+      }
+    } finally {
+      stderr.mock.restore();
+      process.off('unhandledRejection', unhandled);
+      await broker.close();
+    }
+  }
+});
+
+test('B-1840 qa: a throwing spawnImpl rejects with the original error despite a refused settle', async () => {
+  const broker = await refusingBroker('BROKER_INTERNAL');
+  const original = new Error('spawn exploded');
+  const stderr = mock.method(process.stderr, 'write', () => true);
+  try {
+    const throwing = (() => { throw original; }) as never;
+    await assert.rejects(launcher.runManagedClaudeLauncher([], broker.env, { spawnImpl: throwing }), (error) => error === original);
+    await until(() => broker.requests.some((r) => r.action === 'settle'));
+  } finally {
+    stderr.mock.restore();
+    await broker.close();
+  }
+});
+
+test('B-1840 qa: a signal exit reports 128 + signal number to the caller and the broker alike', async () => {
+  const broker = await refusingBroker('BROKER_SELECTOR_UNKNOWN');
+  try {
+    const code = await launcher.runManagedClaudeLauncher([], broker.env, { spawnImpl: exitingSpawn(null, 'SIGTERM') });
+    assert.equal(code, 128 + os.constants.signals.SIGTERM);
+    await until(() => broker.requests.some((r) => r.action === 'settle'));
+    assert.equal(broker.requests.find((r) => r.action === 'settle')?.exitCode, code);
+  } finally {
+    await broker.close();
+  }
 });

@@ -27,7 +27,7 @@ function getTabTitle(activeTab: AppTab, t: (key: string) => string) {
     return t('wiki.title');
   }
 
-  return 'Project';
+  return t('mainContent.projectTitle');
 }
 
 export default function MainContentTitle({

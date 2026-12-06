@@ -17,14 +17,33 @@ export type EditPhase =
   | { kind: 'crop' | 'draw'; source: EditableImage }
   | { kind: 'result'; result: EditableImage };
 
+/** Decode a data: URL in place; fetching it would break the connect-src CSP. */
+export function dataUrlToBlob(src: string): Blob {
+  const comma = src.indexOf(',');
+  if (!src.startsWith('data:') || comma < 0) throw new Error('Malformed data: URL');
+  const header = src.slice(5, comma);
+  const payload = src.slice(comma + 1);
+  const type = header.split(';')[0] || 'text/plain';
+  if (!header.split(';').includes('base64')) return new Blob([decodeURIComponent(payload)], { type });
+  const binary = atob(payload);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type });
+}
+
+async function blobOf(src: string): Promise<Blob> {
+  if (src.startsWith('data:')) return dataUrlToBlob(src);
+  const response = await fetch(src);
+  if (!response.ok) throw new Error(`Image fetch failed: HTTP ${response.status}`);
+  return response.blob();
+}
+
 /**
- * Fetch the lightbox source (blob:, data: or our own http URL) into a fresh
+ * Load the lightbox source (blob:, data: or our own http URL) into a fresh
  * blob: URL. Drawing an image loaded this way never taints the canvas.
  */
 export async function loadEditableImage(src: string, name: string): Promise<EditableImage> {
-  const response = await fetch(src);
-  if (!response.ok) throw new Error(`Image fetch failed: HTTP ${response.status}`);
-  const blob = await response.blob();
+  const blob = await blobOf(src);
   if (!blob.type.startsWith('image/')) throw new Error(`Not an image: ${blob.type || 'unknown type'}`);
   const file = new File([blob], name, { type: blob.type });
   return { file, url: URL.createObjectURL(file) };
@@ -48,6 +67,10 @@ export function useImageEditSession(src: string, alt: string | undefined) {
     const urls = urlsOf(phase);
     return () => urls.forEach((url) => URL.revokeObjectURL(url));
   }, [phase]);
+
+  // A load still in flight when the lightbox closes must take the revoke
+  // branch below instead of setting state on an unmounted component.
+  useEffect(() => () => { requestRef.current += 1; }, []);
 
   const start = useCallback((mode: EditMode) => {
     const request = ++requestRef.current;

@@ -10,8 +10,12 @@ import { migrateAuthTokenEpoch } from '@/modules/database/auth-token-epoch.migra
 import { migrateShellOneShotRuns } from '@/modules/database/shell-oneshot-runs.migration.js';
 import { migrateSsoLinkedSessions } from '@/modules/database/sso-linked-sessions.migration.js';
 import { migratePermissionExecution } from '@/modules/database/permission-execution.migration.js';
+import { migrateApiKeyGenerationDecoupling } from '@/modules/database/api-key-generation-decoupling.migration.js';
 import { isForeignTempRootPath } from '@/modules/database/temp-root-guard.js';
-import { createUsageStatisticsV3Fresh } from '@/modules/database/usage-statistics-v3.migration.js';
+import {
+  createUsageStatisticsV3Fresh,
+  USAGE_STATISTICS_V3_COLUMN_TOPUPS,
+} from '@/modules/database/usage-statistics-v3.migration.js';
 import {
   API_KEY_DIGEST_PATTERN,
   API_KEY_PREFIX_LENGTH,
@@ -32,6 +36,7 @@ import {
   CONNECTORS_TABLE_SCHEMA_SQL,
   GOVERNANCE_EXEMPTIONS_TABLE_SCHEMA_SQL,
   PROVIDER_CREDENTIAL_GRANTS_TABLE_SCHEMA_SQL,
+  PROVIDER_CREDENTIAL_GRANTS_GRANTEE_INDEX_SQL,
   INVITES_TABLE_SCHEMA_SQL,
   LAST_SCANNED_AT_SQL,
   MESSAGE_AUTHORS_TABLE_SCHEMA_SQL,
@@ -74,12 +79,16 @@ import {
   setInternalSessionChatSchemaBlocked,
 } from '@/modules/database/internal-session-chat-flag.js';
 
+import {
+  addChatMentionIngressColumns, execStatements, rebuildNotificationsForChatMentions, type ChatMentionMigrationOptions,
+} from './internal-notifications-chat.migration.js';
 import { migrateLocalModelServers } from './local-model-servers.migration.js';
 import { retireProviderSharing } from './provider-sharing-retirement.migration.js';
 import { migrateSsoOidc } from './sso-oidc-config.migration.js';
 import { migrateUserIdentities } from './user-identities.migration.js';
 import { migrateUsernameLowerUniqueIndex } from './users-username-lower.migration.js';
 import { migrateWebAuthnStepUpEligible } from './webauthn-step-up.migration.js';
+import { addColumnSql, type ColumnSpec } from './schema-statements.js';
 
 /** Additive durable queue for scheduled conversation messages. */
 export const migrateScheduledMessages = (db: Database): void => {
@@ -104,6 +113,7 @@ export const migrateScheduledMessages = (db: Database): void => {
 
 /** ADR-187 tables in safe drop order (children first). */
 export const INTERNAL_SESSION_CHAT_TABLES = Object.freeze([
+  'session_internal_notifications',
   'session_internal_message_mentions',
   'session_internal_messages',
   'session_internal_room_members',
@@ -115,6 +125,7 @@ const INTERNAL_SESSION_CHAT_ACTOR_COLUMNS = Object.freeze([
   ['session_internal_rooms', 'created_by'],
   ['session_internal_room_members', 'added_by'],
   ['session_internal_messages', 'author_user_id'],
+  ['session_internal_notifications', 'actor_user_id'],
 ] as const);
 
 /** True when an existing table carries the pre-integration draft shape (NOT NULL/RESTRICT actor FK). */
@@ -148,21 +159,47 @@ const replaceEmptyLegacyInternalChatSchema = (db: Database): boolean => {
 };
 
 /**
+ * ADR-238: a database that ran unreleased main holds the notification column as
+ * `session_id`; rename it in place (rows, FK and indexes follow) before the DDL.
+ * Runs whatever the kill switch says: the deletion dependency manifest knows
+ * only `room_session_id`, so a stray `session_id` must not survive a flag-off boot.
+ */
+const renamePreReleaseNotificationColumn = (db: Database): void => {
+  if (!tableExists(db, 'session_internal_notifications')) return;
+  const legacy = db.prepare(`SELECT 1 FROM pragma_table_info('session_internal_notifications')
+    WHERE name='session_id'`).get();
+  if (legacy) db.exec('ALTER TABLE session_internal_notifications RENAME COLUMN session_id TO room_session_id');
+};
+
+/**
  * ADR-187 schema, created at every boot unless the kill switch
  * NASSAJ_INTERNAL_SESSION_CHAT_ENABLED=0|false is set (ON by default since
- * 2026-10-18). Additive (CREATE ... IF NOT EXISTS), idempotent on existing databases, no
+ * 2026-10-18; the ADR-238 column rename runs either way). Additive (CREATE ... IF NOT EXISTS), idempotent on existing databases, no
  * backfill; FKs reference sessions and users, so it runs after both. A populated
  * legacy-shaped schema is left untouched and blocks the feature for this process.
+ * ADR-239: then rebuilds the notification table for main-chat mentions (needs the
+ * ingress columns, added by migrateMessageCoordination, which runs earlier).
  */
-export const migrateInternalSessionChat = (db: Database, env: NodeJS.ProcessEnv = process.env): void => {
+export const migrateInternalSessionChat = (
+  db: Database, env: NodeJS.ProcessEnv = process.env, options: ChatMentionMigrationOptions = {},
+): void => {
   setInternalSessionChatSchemaBlocked(false);
-  if (!isInternalSessionChatFlagOn(env)) return;
+  if (!isInternalSessionChatFlagOn(env)) {
+    db.transaction(() => renamePreReleaseNotificationColumn(db)).immediate();
+    return;
+  }
   db.transaction(() => {
     if (hasLegacyInternalChatShape(db) && !replaceEmptyLegacyInternalChatSchema(db)) {
       setInternalSessionChatSchemaBlocked(true);
       return;
     }
-    db.exec(INTERNAL_SESSION_CHAT_SCHEMA_SQL);
+    renamePreReleaseNotificationColumn(db);
+    execStatements(db, INTERNAL_SESSION_CHAT_SCHEMA_SQL);
+    // ADR-239 §5: its own savepoint; a failure keeps the ADR-238 shape and boot continues.
+    rebuildNotificationsForChatMentions(db, options.integrity ?? {
+      snapshot: () => summarizeForeignKeyViolations(readForeignKeyViolations(db)),
+      assert: (label, before) => assertRebuildPreservedIntegrity(db, label, before),
+    }, options);
   }).immediate();
 };
 
@@ -229,6 +266,17 @@ type TableInfoRow = {
   name: string;
   pk: number;
 };
+
+/** T-1950 project link (ADR-242 group 3). */
+export const PROJECTS_LINK_URL_COLUMN: ColumnSpec = Object.freeze({ table: 'projects', column: 'link_url', definition: 'TEXT' });
+/** T-1684 settle time (ADR-242 group 8). */
+export const PENDING_ACTIONS_SETTLED_AT_COLUMN: ColumnSpec = Object.freeze({
+  table: 'pending_server_actions', column: 'settled_at', definition: 'DATETIME',
+});
+/** T-1751 consent to activate (ADR-242 group 7). */
+export const SOURCE_UPDATE_AUTO_ACTIVATE_COLUMN: ColumnSpec = Object.freeze({
+  table: 'source_update_jobs', column: 'auto_activate', definition: 'INTEGER NOT NULL DEFAULT 0 CHECK (auto_activate IN (0, 1))',
+});
 
 const addColumnToTableIfNotExists = (
   db: Database,
@@ -1339,7 +1387,8 @@ const migratePendingServerActions = (db: Database): void => {
   // own clock instead gives every legacy row one full hour of grace from the
   // deploy, after which normal retention takes over. What is lost is precision
   // on rows whose real settle time nobody recorded; audit_log still holds it.
-  addColumnToTableIfNotExists(db, 'pending_server_actions', columns.map(({ name }) => name), 'settled_at', 'DATETIME');
+  addColumnToTableIfNotExists(db, 'pending_server_actions', columns.map(({ name }) => name),
+    PENDING_ACTIONS_SETTLED_AT_COLUMN.column, PENDING_ACTIONS_SETTLED_AT_COLUMN.definition);
   db.exec(
     `UPDATE pending_server_actions
        SET settled_at = CURRENT_TIMESTAMP
@@ -1435,8 +1484,8 @@ export const migrateSourceUpdateAutoActivate = (db: Database): void => {
   const columns = (db.prepare('PRAGMA table_info(source_update_jobs)').all() as Array<{ name: string }>)
     .map((column) => column.name);
   if (columns.length === 0) throw new Error('source_update_jobs_table_missing');
-  addColumnToTableIfNotExists(db, 'source_update_jobs', columns, 'auto_activate',
-    'INTEGER NOT NULL DEFAULT 0 CHECK (auto_activate IN (0, 1))');
+  addColumnToTableIfNotExists(db, 'source_update_jobs', columns, SOURCE_UPDATE_AUTO_ACTIVATE_COLUMN.column,
+    SOURCE_UPDATE_AUTO_ACTIVATE_COLUMN.definition);
 };
 
 // The one-active partial index (mirrors SOURCE_UPDATE_ACTIVE_STATES): every
@@ -1448,7 +1497,7 @@ const SOURCE_UPDATE_ONE_ACTIVE_INDEX_SQL = `
       'awaiting_sessions',
       'accepted','resolving','resolved','downloading','archive_verified','extracting',
       'staging','candidate_sealed','restart_queued','activating','runtime_verifying','rollback_pending'
-    );`;
+    )`;
 
 // Every source_update_jobs column, in schema order, that predates the deferral
 // columns. The rebuild copies these explicitly and lets the four new deferral
@@ -1511,6 +1560,26 @@ const SOURCE_UPDATE_JOBS_REBUILD_TABLE_SQL = (name: string) => `
     UNIQUE (owner_id, idempotency_key_hash)
   )`;
 
+/**
+ * The four T-1730 deferral columns, with the definitions SOURCE_UPDATE_JOBS_REBUILD_TABLE_SQL
+ * uses (drift-tested). ADR-242 A1/S-4: the admitted fallback ALTERs them when its rebuild fails.
+ */
+export const SOURCE_UPDATE_DEFERRAL_COLUMNS: readonly ColumnSpec[] = Object.freeze([
+  { table: 'source_update_jobs', column: 'defer_until_idle', definition: 'INTEGER NOT NULL DEFAULT 0 CHECK (defer_until_idle IN (0, 1))' },
+  { table: 'source_update_jobs', column: 'deferral_deadline_at', definition: 'INTEGER' },
+  { table: 'source_update_jobs', column: 'deferral_rearm_count', definition: 'INTEGER NOT NULL DEFAULT 0 CHECK (deferral_rearm_count >= 0)' },
+  { table: 'source_update_jobs', column: 'idle_observed_at', definition: 'INTEGER' },
+]);
+
+/** The rebuilt table body, for the A1 drift test of SOURCE_UPDATE_DEFERRAL_COLUMNS. */
+export const sourceUpdateJobsRebuildTableSql = (name: string): string => SOURCE_UPDATE_JOBS_REBUILD_TABLE_SQL(name);
+
+/** True once source_update_jobs carries the widened (deferral) state CHECK. */
+export const sourceUpdateJobsDeferralCheckPresent = (db: Database): boolean =>
+  sourceUpdateJobsStateCheckHas(db, 'awaiting_sessions');
+
+const codedError = (code: string): Error => Object.assign(new Error(code), { code });
+
 const sourceUpdateJobsStateCheckHas = (db: Database, needle: string): boolean => {
   const row = db.prepare(
     "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'source_update_jobs'",
@@ -1542,6 +1611,9 @@ export const migrateSourceUpdateDeferral = (db: Database): void => {
   if (!tableExists(db, 'source_update_jobs')) throw new Error('source_update_jobs_table_missing');
 
   if (!sourceUpdateJobsStateCheckHas(db, 'awaiting_sessions')) {
+    // ADR-242 A1/S-1: PRAGMA foreign_keys is silently ignored inside an open transaction,
+    // and then DROP TABLE would cascade-delete every receipt and effect. Refuse up front.
+    if (db.inTransaction) throw codedError('SOURCE_UPDATE_REBUILD_IN_TRANSACTION');
     backupDatabaseBeforeRebuild(db, 'rebuild-source-update-deferral');
     const violationsBeforeRebuild = summarizeForeignKeyViolations(readForeignKeyViolations(db));
     const childrenBefore = countSourceUpdateChildren(db);
@@ -1549,6 +1621,10 @@ export const migrateSourceUpdateDeferral = (db: Database): void => {
 
     db.exec('PRAGMA foreign_keys = OFF');
     try {
+      // A1/S-1: prove the switch took effect before anything is dropped.
+      if (db.inTransaction || db.pragma('foreign_keys', { simple: true }) !== 0) {
+        throw codedError('SOURCE_UPDATE_REBUILD_FOREIGN_KEYS_NOT_OFF');
+      }
       db.exec('BEGIN TRANSACTION');
       db.exec('DROP TABLE IF EXISTS source_update_jobs__new');
       db.exec(SOURCE_UPDATE_JOBS_REBUILD_TABLE_SQL('source_update_jobs__new'));
@@ -1558,7 +1634,11 @@ export const migrateSourceUpdateDeferral = (db: Database): void => {
       db.exec('ALTER TABLE source_update_jobs__new RENAME TO source_update_jobs');
       db.exec('COMMIT');
     } catch (migrationError) {
-      db.exec('ROLLBACK');
+      // A1/S-5: a failed COMMIT may already have ended the transaction; never let
+      // ROLLBACK's "no transaction" mask the original failure code.
+      if (db.inTransaction) {
+        try { db.exec('ROLLBACK'); } catch { /* the original error is the one to report */ }
+      }
       throw migrationError;
     } finally {
       db.exec('PRAGMA foreign_keys = ON');
@@ -1922,31 +2002,49 @@ export const migrateMessageCoordination = (db: Database): void => {
     // the identity query uses INDEXED BY (a hard requirement in SQLite). The
     // definitions match the live nassaj-dev schema exactly: a no-op there and a
     // real catch-up on every other database.
-    if (!columns.includes('claude_user_uuid')) {
-      console.log('Running migration: Adding claude_user_uuid to message_coordination_ingress');
-      db.exec('ALTER TABLE message_coordination_ingress ADD COLUMN claude_user_uuid TEXT');
+    for (const spec of INGRESS_CLAUDE_RECEIPT_COLUMNS) {
+      if (!columns.includes(spec.column)) {
+        console.log(`Running migration: Adding ${spec.column} to message_coordination_ingress`);
+        db.exec(addColumnSql(spec));
+      }
     }
-    if (!columns.includes('claude_payload_sha256')) {
-      console.log('Running migration: Adding claude_payload_sha256 to message_coordination_ingress');
-      db.exec('ALTER TABLE message_coordination_ingress ADD COLUMN claude_payload_sha256 TEXT');
-    }
+    // ADR-239 §5: mention_origin and mention_resolved_at, nullable, no backfill.
+    addChatMentionIngressColumns(db, columns);
 
     db.exec(
       'CREATE INDEX IF NOT EXISTS idx_message_coordination_session ON message_coordination_ingress(session_id)',
     );
-    db.exec(
-      `CREATE UNIQUE INDEX IF NOT EXISTS idx_coordination_claude_uuid
-       ON message_coordination_ingress(provider, claude_user_uuid) WHERE claude_user_uuid IS NOT NULL`,
-    );
-    db.exec(
-      `CREATE INDEX IF NOT EXISTS idx_coordination_claude_owner_session
-       ON message_coordination_ingress(user_id, provider, session_id) WHERE claude_user_uuid IS NOT NULL`,
-    );
+    db.exec(INGRESS_CLAUDE_UUID_INDEX_SQL);
+    db.exec(INGRESS_CLAUDE_OWNER_SESSION_INDEX_SQL);
     migrateSessionSteerIngress(db, columns);
   });
 
   migrate();
 };
+
+const INGRESS = 'message_coordination_ingress';
+
+/** B-1025 receipt identity columns (ADR-242 group 1a; shared with the admitted catch-up). */
+export const INGRESS_CLAUDE_RECEIPT_COLUMNS: readonly ColumnSpec[] = Object.freeze([
+  { table: INGRESS, column: 'claude_user_uuid', definition: 'TEXT' },
+  { table: INGRESS, column: 'claude_payload_sha256', definition: 'TEXT' },
+]);
+
+/** T-1903 steer columns (ADR-242 group 1b), in ordinary-path order. */
+export const INGRESS_DELIVERY_COLUMNS: readonly ColumnSpec[] = Object.freeze([
+  { table: INGRESS, column: 'delivery_kind', definition: `TEXT NOT NULL
+      DEFAULT 'message' CHECK (delivery_kind IN ('message', 'steer'))` },
+  { table: INGRESS, column: 'turn_id', definition: 'TEXT' },
+  { table: INGRESS, column: 'delivery_status', definition: `TEXT
+      CHECK (delivery_status IS NULL OR delivery_status IN ('queued', 'delivered', 'unconfirmed', 'rejected'))` },
+]);
+
+export const INGRESS_CLAUDE_UUID_INDEX_SQL = `CREATE UNIQUE INDEX IF NOT EXISTS idx_coordination_claude_uuid
+       ON message_coordination_ingress(provider, claude_user_uuid) WHERE claude_user_uuid IS NOT NULL`;
+export const INGRESS_CLAUDE_OWNER_SESSION_INDEX_SQL = `CREATE INDEX IF NOT EXISTS idx_coordination_claude_owner_session
+       ON message_coordination_ingress(user_id, provider, session_id) WHERE claude_user_uuid IS NOT NULL`;
+export const INGRESS_STEER_SESSION_INDEX_SQL = `CREATE INDEX IF NOT EXISTS idx_coordination_steer_session
+     ON message_coordination_ingress(session_id, turn_id) WHERE delivery_kind = 'steer'`;
 
 /**
  * T-1903 (ADR-190): one ingress row per mid-turn injection. Additive: every
@@ -1954,22 +2052,12 @@ export const migrateMessageCoordination = (db: Database): void => {
  * changes meaning. Reversible through {@link reverseSessionSteerIngress}.
  */
 function migrateSessionSteerIngress(db: Database, columns: string[]): void {
-  if (!columns.includes('delivery_kind')) {
-    console.log('Running migration: Adding delivery_kind to message_coordination_ingress');
-    db.exec(`ALTER TABLE message_coordination_ingress ADD COLUMN delivery_kind TEXT NOT NULL
-      DEFAULT 'message' CHECK (delivery_kind IN ('message', 'steer'))`);
+  for (const spec of INGRESS_DELIVERY_COLUMNS) {
+    if (columns.includes(spec.column)) continue;
+    if (spec.column === 'delivery_kind') console.log('Running migration: Adding delivery_kind to message_coordination_ingress');
+    db.exec(addColumnSql(spec));
   }
-  if (!columns.includes('turn_id')) {
-    db.exec('ALTER TABLE message_coordination_ingress ADD COLUMN turn_id TEXT');
-  }
-  if (!columns.includes('delivery_status')) {
-    db.exec(`ALTER TABLE message_coordination_ingress ADD COLUMN delivery_status TEXT
-      CHECK (delivery_status IS NULL OR delivery_status IN ('queued', 'delivered', 'unconfirmed', 'rejected'))`);
-  }
-  db.exec(
-    `CREATE INDEX IF NOT EXISTS idx_coordination_steer_session
-     ON message_coordination_ingress(session_id, turn_id) WHERE delivery_kind = 'steer'`,
-  );
+  db.exec(INGRESS_STEER_SESSION_INDEX_SQL);
 }
 
 /**
@@ -2236,7 +2324,8 @@ const migrateProjectVisibility = (db: Database): void => {
   // T-1950: optional external link for the project (e.g. its live site or
   // repo). Normalized absolute http(s) URL, or NULL. Display-only: the server
   // never fetches it.
-  addColumnToTableIfNotExists(db, 'projects', columnNames, 'link_url', 'TEXT');
+  addColumnToTableIfNotExists(db, 'projects', columnNames, PROJECTS_LINK_URL_COLUMN.column,
+    PROJECTS_LINK_URL_COLUMN.definition);
   addColumnToTableIfNotExists(db, 'projects', columnNames, 'detected_name', 'TEXT');
   // Preserve the pre-v2 visible label. Background reconciliation may improve
   // detected_name later without rewriting an explicit custom name.
@@ -2283,27 +2372,13 @@ const migrateUsageIngestionV2 = (db: Database): void => {
 /** ADR-169 v3 is additive and deliberately has no backfill from v1/v2. */
 const migrateUsageStatisticsV3 = (db: Database): void => {
   createUsageStatisticsV3Fresh(db);
-  const runColumns = getTableInfo(db, 'usage_statistics_runs').map((column) => column.name);
-  addColumnToTableIfNotExists(db, 'usage_statistics_runs', runColumns, 'authority_token', 'INTEGER NOT NULL DEFAULT 0 CHECK (authority_token >= 0)');
-  addColumnToTableIfNotExists(db, 'usage_statistics_runs', runColumns, 'fact_count', 'INTEGER NOT NULL DEFAULT 0 CHECK (fact_count >= 0 AND fact_count <= 500000)');
-  addColumnToTableIfNotExists(db, 'usage_statistics_runs', runColumns, 'source_bytes', 'INTEGER NOT NULL DEFAULT 0 CHECK (source_bytes >= 0 AND source_bytes <= 268435456)');
-  addColumnToTableIfNotExists(db, 'usage_statistics_runs', runColumns, 'source_count', 'INTEGER NOT NULL DEFAULT 0 CHECK (source_count >= 0 AND source_count <= 256)');
-  addColumnToTableIfNotExists(db, 'usage_statistics_runs', runColumns, 'lineage_count', 'INTEGER NOT NULL DEFAULT 0 CHECK (lineage_count >= 0 AND lineage_count <= 4096)');
-  addColumnToTableIfNotExists(db, 'usage_statistics_runs', runColumns, 'work_duration_ms', 'INTEGER CHECK (work_duration_ms IS NULL OR (work_duration_ms >= 0 AND work_duration_ms <= 9007199254740991))');
-  const canonicalRunColumns = getTableInfo(db, 'usage_v3_canonical_runs').map((column) => column.name);
-  addColumnToTableIfNotExists(db, 'usage_v3_canonical_runs', canonicalRunColumns, 'failure_code', 'TEXT CHECK (failure_code IS NULL OR length(failure_code) BETWEEN 1 AND 128)');
-  addColumnToTableIfNotExists(db, 'usage_v3_canonical_runs', canonicalRunColumns, 'metrics_fingerprint', "TEXT NOT NULL DEFAULT '' CHECK (length(metrics_fingerprint) <= 512)");
-  addColumnToTableIfNotExists(db, 'usage_v3_canonical_runs', canonicalRunColumns, 'pricing_version', "TEXT NOT NULL DEFAULT '' CHECK (length(pricing_version) <= 256)");
-  addColumnToTableIfNotExists(db, 'usage_v3_canonical_runs', canonicalRunColumns, 'envelope_json', "TEXT NOT NULL DEFAULT '{}' CHECK (length(CAST(envelope_json AS BLOB)) <= 4096)");
-  addColumnToTableIfNotExists(db, 'usage_v3_canonical_runs', canonicalRunColumns, 'work_duration_ms', 'INTEGER CHECK (work_duration_ms IS NULL OR (work_duration_ms >= 0 AND work_duration_ms <= 9007199254740991))');
-  addColumnToTableIfNotExists(db, 'usage_v3_canonical_runs', canonicalRunColumns, 'fact_count', 'INTEGER NOT NULL DEFAULT 0 CHECK (fact_count BETWEEN 0 AND 500000)');
-  addColumnToTableIfNotExists(db, 'usage_v3_canonical_runs', canonicalRunColumns, 'fact_bytes', 'INTEGER NOT NULL DEFAULT 0 CHECK (fact_bytes BETWEEN 0 AND 268435456)');
-  addColumnToTableIfNotExists(db, 'usage_v3_canonical_runs', canonicalRunColumns, 'lineage_count', 'INTEGER NOT NULL DEFAULT 0 CHECK (lineage_count BETWEEN 0 AND 512)');
-  const receiptColumns = getTableInfo(db, 'usage_v3_preflight_receipts').map((column) => column.name);
-  addColumnToTableIfNotExists(db, 'usage_v3_preflight_receipts', receiptColumns, 'created_at_ms', 'INTEGER NOT NULL DEFAULT 0 CHECK (created_at_ms >= 0)');
-  addColumnToTableIfNotExists(db, 'usage_v3_preflight_receipts', receiptColumns, 'failure_code', 'TEXT CHECK (failure_code IS NULL OR length(failure_code) BETWEEN 1 AND 128)');
-  addColumnToTableIfNotExists(db, 'usage_v3_preflight_receipts', receiptColumns, 'accounted_io_bytes', 'INTEGER NOT NULL DEFAULT 0 CHECK (accounted_io_bytes BETWEEN 0 AND 268435456)');
-  addColumnToTableIfNotExists(db, 'usage_v3_preflight_receipts', receiptColumns, 'io_budget_reserved', 'INTEGER NOT NULL DEFAULT 0 CHECK (io_budget_reserved IN (0, 1))');
+  const columnsByTable = new Map<string, string[]>();
+  for (const spec of USAGE_STATISTICS_V3_COLUMN_TOPUPS) {
+    if (!columnsByTable.has(spec.table)) {
+      columnsByTable.set(spec.table, getTableInfo(db, spec.table).map((column) => column.name));
+    }
+    addColumnToTableIfNotExists(db, spec.table, columnsByTable.get(spec.table)!, spec.column, spec.definition);
+  }
 };
 
 /** Durable response timing sidecar (ADR-126).  No historical backfill: a
@@ -2930,10 +3005,7 @@ const migrateSessionAgentsModel = (db: Database): void => {
  */
 const migrateProviderCredentialGrants = (db: Database): void => {
   db.exec(PROVIDER_CREDENTIAL_GRANTS_TABLE_SCHEMA_SQL);
-  db.exec(
-    'CREATE INDEX IF NOT EXISTS idx_provider_credential_grants_grantee '
-      + 'ON provider_credential_grants(grantee_user_id, provider)'
-  );
+  db.exec(PROVIDER_CREDENTIAL_GRANTS_GRANTEE_INDEX_SQL);
 };
 
 export const runMigrations = (db: Database) => {
@@ -2975,6 +3047,8 @@ export const runMigrations = (db: Database) => {
     // ADR-134: additive permission decisions, leases, transitions, and actor
     // revocation generation. This creates no fleet marker or protocol floor.
     migratePermissionExecution(db);
+    // ADR-240 D1 (B-1881): drop the API-key generation triggers older builds made.
+    migrateApiKeyGenerationDecoupling(db);
 
     db.exec(APP_CONFIG_TABLE_SCHEMA_SQL);
     db.exec(USER_NOTIFICATION_PREFERENCES_TABLE_SCHEMA_SQL);
@@ -3164,6 +3238,11 @@ const AUDIT_LOG_RETENTION_DAYS = 90;
  * of who shared whose credential, and when the install-wide policy was retired.
  * Pruning them would erase the only record of past credential sharing.
  */
+/** ADR-241 D7, owner decision Q2 (default yes): text-free delete evidence outlives the 90-day prune. */
+export const RETAIN_DELETE_AUDIT = true;
+const DELETE_AUDIT_ACTIONS = ['session_permanently_deleted', 'project_permanently_deleted',
+  'session_content_purged_after_absence', 'session_rolled_back', 'session_orphans_purged'];
+
 export const RETAINED_AUDIT_ACTIONS: readonly string[] = Object.freeze([
   'provider_sharing_retired',
   'admin_provider_sharing_update',
@@ -3172,6 +3251,7 @@ export const RETAINED_AUDIT_ACTIONS: readonly string[] = Object.freeze([
   'credential_grant_revoked',
   'credential_grant_declined',
   'credential_grant_accepted',
+  ...(RETAIN_DELETE_AUDIT ? DELETE_AUDIT_ACTIONS : []),
 ]);
 
 /**

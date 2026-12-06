@@ -1,16 +1,25 @@
 /** Persistent store for ADR-187.  This module intentionally knows no provider APIs. */
 import crypto from 'node:crypto';
 
-import { getConnection } from '@/modules/database/index.js';
+import { getConnection, isMentionNotificationsFlagOn } from '@/modules/database/index.js';
 
 import { canUseSession, type InternalChatAccessMode } from './access.js';
+import { resolveMentions } from './mentions.js';
+import { markSessionNotificationsRead, recordMentionNotifications } from './notification-store.js';
 
 export type InternalRole = 'owner' | 'member' | 'viewer';
 export type InternalMemberGrant = { userId: number; role: InternalRole };
 const hash = (value: unknown) => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const ACTIVE_USER_SQL = `u.is_active = 1 AND u.status = 'active'`;
 
-/** Client-facing message shape: camelCase, author name resolved, no idempotency fingerprint. */
+/**
+ * SQL projection of a stored CURRENT_TIMESTAMP column as ISO-8601 UTC with `Z`
+ * (`2026-12-05T09:30:00Z`), so every client parses it as UTC. Only for output:
+ * comparisons and ordering keep using the raw column. NULL stays NULL.
+ */
+export const isoUtcSql = (column: string) => `strftime('%Y-%m-%dT%H:%M:%SZ', ${column})`;
+
+/** Client-facing message shape: camelCase, author name resolved, no idempotency fingerprint; times are ISO UTC `Z`. */
 export type InternalMessageDto = {
   id: string;
   sequence: number;
@@ -24,7 +33,7 @@ export type InternalMessageDto = {
 
 /** The ONE projection every list, send and broadcast payload is built from. */
 const MESSAGE_DTO_SQL = `SELECT x.id, x.sequence, x.author_user_id AS authorUserId, u.username AS authorName,
-    x.body, x.client_message_id AS clientMessageId, x.created_at AS createdAt, x.edited_at AS editedAt
+    x.body, x.client_message_id AS clientMessageId, ${isoUtcSql('x.created_at')} AS createdAt, ${isoUtcSql('x.edited_at')} AS editedAt
   FROM session_internal_messages x LEFT JOIN users u ON u.id = x.author_user_id`;
 
 const messageById = (id: string) => getConnection()
@@ -33,6 +42,19 @@ const messageById = (id: string) => getConnection()
 const bumpRoomVersion = (sessionId: string) => getConnection()
   .prepare('UPDATE session_internal_rooms SET version=version+1,updated_at=CURRENT_TIMESTAMP WHERE session_id=?')
   .run(sessionId);
+
+/** Who a stored message mentions and notifies; ids only. */
+type MentionOutcome = { mentionedUserIds: number[]; notifiedUserIds: number[]; suppressed: number };
+
+/** One structured, content-free line per send that resolved mentions (§8): counts and ids only. */
+function logMentionOutcome(sessionId: string, messageId: string, outcome: MentionOutcome) {
+  if (outcome.mentionedUserIds.length === 0) return;
+  process.stdout.write(`${JSON.stringify({
+    level: 'info', scope: 'internal-chat', code: 'internal_chat_mentions', sessionId, messageId,
+    mentioned: outcome.mentionedUserIds.length, notified: outcome.notifiedUserIds.length,
+    suppressed: outcome.suppressed,
+  })}\n`);
+}
 
 /** A grant target must be an active account the platform already admits to the session. */
 const isEligibleTarget = (sessionId: string, userId: number) =>
@@ -101,7 +123,7 @@ export const internalSessionChatDb = {
       WHERE r.session_id=? AND m.user_id=? AND r.membership_state='active'`)
       .get(sessionId, userId) as Record<string, unknown> | undefined;
     if (!room) return undefined;
-    room.members = db.prepare(`SELECT m.user_id userId,u.username,m.role,m.added_at addedAt,
+    room.members = db.prepare(`SELECT m.user_id userId,u.username,m.role,${isoUtcSql('m.added_at')} addedAt,
         m.last_read_sequence lastReadSequence
       FROM session_internal_room_members m JOIN users u ON u.id=m.user_id
       WHERE m.session_id=? AND ${ACTIVE_USER_SQL} ORDER BY m.role='owner' DESC,m.added_at`).all(sessionId);
@@ -151,10 +173,15 @@ export const internalSessionChatDb = {
         AND x.sequence < COALESCE(?,9223372036854775807) ORDER BY x.sequence DESC LIMIT ?`)
       .all(sessionId, before ?? null, limit) as InternalMessageDto[];
   },
-  send(sessionId: string, userId: number, body: string, clientMessageId: string, mentions: number[]) {
+  /**
+   * Stores a message. Mentions are resolved from the body alone (ADR-238): room
+   * members named by a token who can read the room, minus the author. The
+   * fingerprint keeps its pre-ADR-238 shape with an empty mention list.
+   */
+  send(sessionId: string, userId: number, body: string, clientMessageId: string) {
     const db = getConnection();
-    const fingerprint = hash({ body, mentions: [...mentions].sort((a, b) => a - b) });
-    return db.transaction(() => {
+    const fingerprint = hash({ body, mentions: [] });
+    const result = db.transaction(() => {
       if (!this.activeMember(sessionId, userId, 'write')) return { kind: 'missing' } as const;
       const existing = db.prepare(`SELECT id,request_fingerprint requestFingerprint FROM session_internal_messages
         WHERE session_id=? AND author_user_id=? AND client_message_id=?`)
@@ -164,8 +191,6 @@ export const internalSessionChatDb = {
           ? { kind: 'existing', message: messageById(existing.id) } as const
           : { kind: 'conflict' } as const;
       }
-      // A mention may only name a member who can currently read the room.
-      if (mentions.some(id => !this.activeMember(sessionId, id))) return { kind: 'missing' } as const;
       const room = db.prepare(`UPDATE session_internal_rooms SET next_sequence=next_sequence+1,version=version+1,
           updated_at=CURRENT_TIMESTAMP,last_message_at=CURRENT_TIMESTAMP
         WHERE session_id=? AND membership_state='active' RETURNING next_sequence-1 sequence,version`)
@@ -175,12 +200,30 @@ export const internalSessionChatDb = {
       db.prepare(`INSERT INTO session_internal_messages(id,session_id,sequence,author_user_id,body,
         client_message_id,request_fingerprint) VALUES(?,?,?,?,?,?,?)`)
         .run(id, sessionId, room.sequence, userId, body, clientMessageId, fingerprint);
-      const mention = db.prepare('INSERT INTO session_internal_message_mentions(message_id,mentioned_user_id) VALUES(?,?)');
-      for (const mentionedUserId of new Set(mentions)) mention.run(id, mentionedUserId);
-      return { kind: 'created', message: messageById(id), version: room.version } as const;
+      const outcome = this.storeMentions(sessionId, id, userId, body);
+      return { kind: 'created', message: messageById(id), version: room.version, ...outcome } as const;
     }).immediate();
+    if (result.kind === 'created' && result.message) logMentionOutcome(sessionId, result.message.id, result);
+    return result;
+  },
+  /** In the send transaction: resolve, write mention rows, then notification rows under the caps. */
+  storeMentions(sessionId: string, messageId: string, authorId: number, body: string): MentionOutcome {
+    const mentionedUserIds = resolveMentions(sessionId, authorId, body,
+      candidate => Boolean(this.activeMember(sessionId, candidate)));
+    if (mentionedUserIds.length === 0) return { mentionedUserIds, notifiedUserIds: [], suppressed: 0 };
+    const mention = getConnection().prepare(
+      'INSERT INTO session_internal_message_mentions(message_id,mentioned_user_id) VALUES(?,?)');
+    for (const mentionedUserId of mentionedUserIds) mention.run(messageId, mentionedUserId);
+    // ADR-238 kill switch: the mention row (room badge) stays; no notification row is written.
+    if (!isMentionNotificationsFlagOn()) return { mentionedUserIds, notifiedUserIds: [], suppressed: 0 };
+    const { notified, suppressed } = recordMentionNotifications(sessionId, messageId, authorId, mentionedUserIds);
+    return { mentionedUserIds, notifiedUserIds: notified, suppressed };
   },
   markRead(sessionId: string, userId: number, sequence: number) {
+    return this.markReadWithNotifications(sessionId, userId, sequence)?.room;
+  },
+  /** Advances the room cursor and, in the same transaction, reads the caller's notifications up to it. */
+  markReadWithNotifications(sessionId: string, userId: number, sequence: number) {
     const db = getConnection();
     return db.transaction(() => {
       if (!this.activeMember(sessionId, userId)) return undefined;
@@ -189,7 +232,15 @@ export const internalSessionChatDb = {
       if (sequence < 0 || sequence > (latest.max ?? 0)) return undefined;
       db.prepare(`UPDATE session_internal_room_members SET last_read_sequence=MAX(last_read_sequence,?)
         WHERE session_id=? AND user_id=?`).run(sequence, sessionId, userId);
-      return this.roomFor(sessionId, userId);
+      const notificationsRead = markSessionNotificationsRead(sessionId, userId, sequence);
+      const room = this.roomFor(sessionId, userId);
+      return room ? { room, notificationsRead } : undefined;
     }).immediate();
+  },
+  /** Deep-link lookup (§6): one live message of THIS session, for a current reader only. */
+  findInRoom(sessionId: string, userId: number, messageId: string): InternalMessageDto | undefined {
+    if (!this.activeMember(sessionId, userId)) return undefined;
+    return getConnection().prepare(`${MESSAGE_DTO_SQL} WHERE x.id=? AND x.session_id=? AND x.deleted_at IS NULL`)
+      .get(messageId, sessionId) as InternalMessageDto | undefined;
   },
 };

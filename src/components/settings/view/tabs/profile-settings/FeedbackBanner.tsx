@@ -3,7 +3,8 @@ import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import SettingsCard from '../../SettingsCard';
 
 export type FeedbackKind = 'success' | 'error';
-export type Feedback = { kind: FeedbackKind; message: string } | null;
+/** `detail` is an optional second line under the message (T-2146: revoked API keys). */
+export type Feedback = { kind: FeedbackKind; message: string; detail?: string } | null;
 
 /**
  * Inline success/error banner shared by the profile-settings sections
@@ -41,7 +42,10 @@ export default function FeedbackBanner({ feedback }: { feedback: Feedback }) {
         ) : (
           <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" aria-hidden="true" />
         )}
-        <p>{feedback.message}</p>
+        <div>
+          <p>{feedback.message}</p>
+          {feedback.detail && <p>{feedback.detail}</p>}
+        </div>
       </div>
     </SettingsCard>
   );

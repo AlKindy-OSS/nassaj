@@ -102,3 +102,24 @@ describe('ScheduledWaitPanel — Arabic plural forms (finding 6)', () => {
     expect(screen.queryByText(/2 دقيقة(?!تان)/)).toBeNull();
   });
 });
+
+describe('ScheduledWaitPanel — skipped wait (B-1448 coherence)', () => {
+  it.each(['ar', 'en'] as const)('once skipped, never still says the update waits for the message (%s)', (lang) => {
+    i18n.changeLanguage(lang);
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ScheduledWaitPanel dueSoon={{ count: 1, earliestAt: inMinutes(10) }} jobId="job-1" overridden onOverridden={vi.fn()} />
+      </I18nextProvider>,
+    );
+    const panel = screen.getByRole('status');
+    expect(panel.textContent).toContain(lang === 'ar' ? lookupText(arCommon, 'overridden') : lookupText(enCommon, 'overridden'));
+    for (const key of ['title', 'message_one', 'capNote']) {
+      const text = lookupText(lang === 'ar' ? arCommon : enCommon, key).split('{{')[0].trim();
+      expect(panel.textContent, key).not.toContain(text);
+    }
+  });
+});
+
+function lookupText(locale: unknown, key: string): string {
+  return (locale as { versionUpdate: { scheduledWait: Record<string, string> } }).versionUpdate.scheduledWait[key];
+}

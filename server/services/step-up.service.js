@@ -13,16 +13,19 @@
  *                         password or passkey ONLY — an SSO grant never
  *                         authorizes SSO configuration, and an owner flagged
  *                         must_change_password is refused up front
+ *   api_key_mint          creating or re-enabling an API key (ADR-240 D6,
+ *                         routes/settings.js)
  *
  * Evidence (exactly one):
  *   { method: 'password', password }   the current local password
  *   { method: 'passkey',  response }  an assertion from an ELIGIBLE passkey,
  *                                     answering a step_up challenge issued for
  *                                     the same user and audience, with UV
- *   { method: 'oidc_grant', grant }   SSO-linked members only, connector_owner
- *                                     only: the one-time grant the OIDC
- *                                     step-up callback issued for this user,
- *                                     audience and browser transaction
+ *   { method: 'oidc_grant', grant }   SSO-linked members only, for an audience
+ *                                     in OIDC_GRANT_AUDIENCES (connector_owner,
+ *                                     api_key_mint): the one-time grant the
+ *                                     OIDC step-up callback issued for this
+ *                                     user, audience and browser transaction
  *
  * Order (fixed, tested): reload the active user from the database → an
  * SSO-linked member may present only an oidc_grant (anything else is
@@ -44,12 +47,14 @@ import { admitPasswordCheck, LOGIN_LOCKED_CODE, sharedLoginThrottle } from './lo
 import { readBrowserTransaction } from './oidc-browser-transaction.js';
 import { oidcStepUpGrantStore } from './oidc-step-up-grant.store.js';
 import { verifyPassword } from './password.service.js';
+import { isSsoOnlyPasswordHash } from './sso-only-password.js';
 import { requiresSsoLogin } from './sso-only-policy.js';
+import { OIDC_GRANT_AUDIENCES, STEP_UP_AUDIENCES } from './step-up-audiences.js';
 import { consumeStepUpAttempt, refundStepUpAttempt } from './step-up-quota.js';
 import { webauthnChallengeStore } from './webauthn-challenge.store.js';
 import { WebAuthnError, extractClientChallenge, verifyAssertionCore } from './webauthn.service.js';
 
-export const STEP_UP_AUDIENCES = Object.freeze(['passkey_registration', 'connector_owner', 'sso_config']);
+export { OIDC_GRANT_AUDIENCES, STEP_UP_AUDIENCES };
 
 /** Audiences that accept local evidence only (never an oidc_grant), ADR-194 D8. */
 const LOCAL_EVIDENCE_ONLY_AUDIENCES = new Set(['sso_config']);
@@ -224,7 +229,7 @@ function localOnlyAudienceRefusal(user, audience, evidence) {
  *
  * @param {import('express').Request} req the request (its OIDC transaction cookie binds an oidc_grant)
  * @param {{ id: number }} dbUser the authenticated principal (reloaded here)
- * @param {'passkey_registration' | 'connector_owner' | 'sso_config'} audience
+ * @param {'passkey_registration' | 'connector_owner' | 'sso_config' | 'api_key_mint'} audience
  * @param {unknown} evidence client-supplied evidence (see module doc)
  * @returns {Promise<{ authMethod: 'password' | 'webauthn' | 'oidc', authTimeMs: number }>}
  * @throws {StepUpError}
@@ -241,7 +246,7 @@ export async function verifyStepUpEvidence(req, dbUser, audience, evidence) {
   if (localOnlyRefusal) throw localOnlyRefusal;
   const ssoLinked = requiresSsoLogin(user);
   const oidcGrant = evidence?.method === 'oidc_grant';
-  if (ssoLinked && (!oidcGrant || audience !== 'connector_owner')) {
+  if (ssoLinked && (!oidcGrant || !OIDC_GRANT_AUDIENCES.includes(audience))) {
     throw new StepUpError('sso_step_up_required');
   }
   const parsed = parseEvidence(evidence);
@@ -262,4 +267,40 @@ export async function verifyStepUpEvidence(req, dbUser, audience, evidence) {
   // successful local verification returns it, so only failures consume it.
   refundStepUpAttempt(user.id);
   return result;
+}
+
+/**
+ * The evidence methods `dbUser` can present for `audience` right now, so a
+ * refusal can tell the client which dialog to show (ADR-240 D6). Mirrors the
+ * order in verifyStepUpEvidence: an SSO-linked member may only use an
+ * oidc_grant, and only for OIDC_GRANT_AUDIENCES; everyone else uses the local
+ * password (unless the account is SSO-only and holds the sentinel hash), plus
+ * a passkey when one is step-up eligible. An inactive or unknown user gets an
+ * empty list.
+ *
+ * @param {{ id: number }} dbUser
+ * @param {string} audience one of STEP_UP_AUDIENCES
+ * @returns {Array<'password' | 'passkey' | 'oidc_grant'>}
+ */
+export function acceptedStepUpMethods(dbUser, audience) {
+  const user = Number.isSafeInteger(dbUser?.id) ? userDb.getUserById(dbUser.id) : undefined;
+  if (!user || !STEP_UP_AUDIENCES.includes(audience)) return [];
+  if (requiresSsoLogin(user)) return OIDC_GRANT_AUDIENCES.includes(audience) ? ['oidc_grant'] : [];
+  const methods = isSsoOnlyPasswordHash(userDb.getRawById(user.id)?.password_hash) ? [] : ['password'];
+  if (webauthnCredentialsDb.listStepUpEligibleByUserId(user.id).length > 0) methods.push('passkey');
+  return methods;
+}
+
+/**
+ * True when `dbUser` is an active account with no step-up evidence it could
+ * present for `audience` (e.g. an SSO-only account while SSO is not enforced:
+ * its password is a sentinel and the IdP step-up is not applicable).
+ *
+ * @param {{ id: number }} dbUser
+ * @param {string} audience one of STEP_UP_AUDIENCES
+ * @returns {boolean}
+ */
+export function stepUpUnavailableForAccount(dbUser, audience) {
+  const user = Number.isSafeInteger(dbUser?.id) ? userDb.getUserById(dbUser.id) : undefined;
+  return Boolean(user) && acceptedStepUpMethods(user, audience).length === 0;
 }

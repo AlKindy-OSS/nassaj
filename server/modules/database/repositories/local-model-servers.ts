@@ -1,4 +1,5 @@
 import { getConnection } from '@/modules/database/connection.js';
+import { guardSchemaGroup } from '@/modules/database/schema-catchup-registry.js';
 
 export type LocalModel = { id: string; name?: string; contextWindow?: number; maxOutput?: number };
 export type LocalModelServer = {
@@ -24,7 +25,7 @@ const decode = (row: any): LocalModelServer => {
   return { ...server, models: JSON.parse(modelsJson), verifiedAddresses: decodeAddresses(verifiedAddress) };
 };
 
-export const localModelServersDb = {
+const localModelServersDbUnguarded = {
   /**
    * Reads ONLY the caller's own servers (B-1268). Sharing a granter's server with a
    * grantee is deferred to T-1807: with B-1243 open, a shared block would hand the
@@ -71,4 +72,7 @@ export const localModelServersDb = {
   remove(id: string, ownerId: number): void {
     getConnection().prepare('DELETE FROM local_model_servers WHERE id = ? AND owner_id = ?').run(id, ownerId);
   },
-};
+}
+/** ADR-242 C-1: methods touching catch-up group objects refuse with 503 when the group failed. */
+export const localModelServersDb = guardSchemaGroup('local_models', localModelServersDbUnguarded);
+;

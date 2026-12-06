@@ -47,6 +47,7 @@ process.env.WORKSPACES_ROOT = workspaceRoot;
 const {
   apiKeysDb, closeConnection, initializeDatabase, projectsDb, userDb,
 } = await import('@/modules/database/index.js');
+const { currentApiKeyFence } = await import('@/modules/database/repositories/api-key-fence.fixture.js');
 const { setExternalApiEnabled } = await import('@/services/external-api-config.js');
 const { default: agentRouter } = await import('./agent.js');
 
@@ -76,7 +77,7 @@ before(async () => {
   closeConnection();
   await initializeDatabase();
   const owner = userDb.createUser('b1707-rest-owner', 'hash', 'owner');
-  apiKey = apiKeysDb.createApiKey(owner.id, 'b1707-rest').apiKey;
+  apiKey = apiKeysDb.createApiKey(owner.id, 'b1707-rest', currentApiKeyFence(owner.id)).apiKey;
   projectPath = path.join(workspaceRoot, 'project');
   await fs.mkdir(projectPath);
   projectsDb.createProjectPath(projectPath, null, owner.id);

@@ -101,5 +101,20 @@ describe('MainContentTitle workflow indicator', () => {
     expect(screen.queryByText(session.summary)).toBeNull();
     expect(screen.queryByText(session.id)).toBeNull();
   });
+});
 
+describe('MainContentTitle tab titles (B-1833c)', () => {
+  it('translates the terminals tab title instead of a hard-coded English word', () => {
+    render(<MainContentTitle activeTab="terminal" selectedProject={project} selectedSession={null} />);
+    expect(screen.getByText('mainContent.projectTitle')).toBeTruthy();
+    expect(screen.queryByText('Project')).toBeNull();
+  });
+
+  it('ships the Arabic project title and Shell tab label', async () => {
+    const ar = (await import('../../../../i18n/locales/ar/common.json')).default;
+    const en = (await import('../../../../i18n/locales/en/common.json')).default;
+    expect(ar.mainContent.projectTitle).toBe('المشروع');
+    expect(en.mainContent.projectTitle).toBe('Project');
+    expect(ar.tabs.shell).toBe('الطرفية');
+  });
 });

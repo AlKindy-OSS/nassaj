@@ -4,6 +4,7 @@ import fs from 'node:fs';
 
 import { getConnection } from '@/modules/database/connection.js';
 import { registerPreparedRecoveryCandidate, type PreparedRecoveryRegistration } from '@/modules/database/repositories/source-update-recovery.db.js';
+import { assertSchemaGroup, guardSchemaGroup } from '@/modules/database/schema-catchup-registry.js';
 
 export const SOURCE_UPDATE_ACTIVE_STATES = [
   // `awaiting_sessions` (T-1730 W6) is active — it blocks a parallel job via the
@@ -100,7 +101,7 @@ export function sourceUpdateRequestFingerprint(ownerId: number, expectedVersion:
   return crypto.createHash('sha256').update(JSON.stringify(request)).digest('hex');
 }
 
-export const sourceUpdateJobsDb = {
+const sourceUpdateJobsDbUnguarded = {
   /** Discover only this owner's active job; reading never renews activation consent. */
   getActiveForOwner(ownerId: number) {
     if (!Number.isSafeInteger(ownerId) || ownerId < 1) return null;
@@ -179,6 +180,8 @@ export const sourceUpdateJobsDb = {
    * idempotency and single-active-conflict checks.
    */
   createDeferred(input: { id: string; ownerId: number; expectedVersion: string; idempotencyKeyHash: string; requestFingerprint: string; strategy: SourceUpdateStrategy; autoActivate?: boolean; deferralDeadlineAt: number }, initialState: 'awaiting_sessions' | 'accepted') {
+    // ADR-242 A1/S-4: only parking on sessions needs the widened state CHECK.
+    if (initialState === 'awaiting_sessions') assertSchemaGroup('update_jobs_deferral');
     const db = getConnection();
     return db.transaction(() => {
       const existing = db.prepare(
@@ -634,4 +637,12 @@ export const sourceUpdateJobsDb = {
       updated_at = CURRENT_TIMESTAMP WHERE singleton = 1 AND active_job_id = ? AND worker_id = ? AND fence_epoch = ?`
     ).run(jobId, jobId, workerId, fence).changes === 1;
   },
-};
+}
+/** ADR-242 C-1: methods touching catch-up group objects refuse with 503 when the group failed. */
+// update_jobs: auto_activate, and the deferral columns (ADR-242 A1 marks update_jobs failed only when
+// even the fallback ALTER of those columns failed). update_jobs_deferral: writers of the widened states.
+export const sourceUpdateJobsDb = guardSchemaGroup('update_jobs_deferral', guardSchemaGroup('update_jobs',
+  sourceUpdateJobsDbUnguarded, ['createOrReuse', 'createDeferred', 'listAutoActivatable', 'renewActivationConsent',
+    'listRestartQueuedDeferred', 'recordIdleObservation', 'clearIdleObservation', 'promoteIdle', 'expireDeferrals',
+    'failDeferred']), ['cancelDeferred', 'rearmDeferred']);
+;

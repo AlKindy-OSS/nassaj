@@ -28,6 +28,10 @@ import {
 // member a mock omits (it is only dereferenced on the gate's own code path),
 // whereas a static named import would fail ESM linking against such a mock.
 import * as databaseModule from '@/modules/database/index.js';
+// ADR-239: imported from its file (not the barrel) so stubs of the database barrel keep the real acceptor.
+import {
+  createStartedTurnAcceptor, mentionOriginForPrincipal,
+} from '@/modules/database/repositories/started-turn.db.js';
 import { sourceTreeKeys } from '@/modules/database/repositories/session-source-tree.js';
 import {
   armFencedRun,
@@ -70,6 +74,8 @@ import {
   validateWorkspacePath,
   readCodexCompletionProof,
 } from '@/shared/utils.js';
+import { recordAdmittedProjectPath } from '@/shared/user-revocation-epoch.js';
+import { unwrapWriter } from '@/shared/writer-target.js';
 import {
   bindSessionWorkspace,
   resolveSessionWorkspaceForLaunch,
@@ -400,6 +406,13 @@ export type ChatWebSocketDependencies = {
     clientEngine: string | null; sessionId: string | null;
   }) => unknown;
   /**
+   * T-1801 M5 (ADR-236): audits the redaction warnings of an admitted turn
+   * (services/model-redaction/session-warning.ts). Optional; never throws.
+   */
+  auditRunRedactionWarning?: (input: {
+    userId: unknown; provider: string; sessionId: string | null;
+  }) => void;
+  /**
    * Resolves the authoritative provider for an existing session from the
    * database. Returns null when the session is unknown (e.g. a brand-new
    * conversation that has not been persisted yet).
@@ -592,7 +605,8 @@ export type ChatWebSocketDependencies = {
     lastSeq: number,
     send: (payload: unknown) => void
   ) => number;
-  getPendingApprovalsForSession: (sessionId: string) => unknown[];
+  /** With `starterUserId`, that user's own starter-only prompts are included (never fan that listing out). */
+  getPendingApprovalsForSession: (sessionId: string, starterUserId?: string | number | null) => unknown[];
   getActiveClaudeSDKSessions: () => unknown;
   getActiveCursorSessions: () => unknown;
   getActiveCodexSessions: () => unknown;
@@ -941,6 +955,45 @@ export function isSessionWritableByUser(
 
   try {
     return databaseModule.projectsDb.isProjectWritableByUser(projectRow.project_id, numericUserId);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * T-2125 / ADR-235 (owner decision): is `userId` a CONCRETE writer of the run's
+ * session — the owning project's creator, an explicit project_members row, a
+ * spawner on that project (or on this exact path when no project owns it), or a
+ * participant of this session? A platform owner/admin role or an
+ * open-visibility grant alone is not. An ambiguous owner throws to the caller,
+ * which fails closed.
+ */
+function isConcreteSessionWriter(sessionId: string | null, runPath: string, userId: number): boolean {
+  if (sessionId && databaseModule.participantsDb.isParticipant(sessionId, userId)) return true;
+  if (!runPath) return false;
+  const project = databaseModule.findOwningProject(runPath);
+  if (project) {
+    if (databaseModule.projectsDb.getProjectById(project.project_id)?.created_by === userId) return true;
+    if (databaseModule.projectMembersDb.getRole(project.project_id, userId) !== null) return true;
+  }
+  const root = project?.project_path ?? runPath;
+  return databaseModule.participantsDb.getProjectPathsForUser(userId)
+    .some((spawned) => spawned === runPath || spawned === root || spawned.startsWith(`${root}/`));
+}
+
+/**
+ * T-2126 / ADR-237 D4: is the member steering a run a concrete writer of its
+ * session (`isConcreteSessionWriter` on the session row's path)? A steerer
+ * admitted only by platform role or open visibility is not, and forces the
+ * starter's approval for that run. Unknown session or any error → false
+ * (fail-closed: approval forced).
+ */
+export function isConcreteSessionSteerWriter(sessionId: string, userId: number): boolean {
+  if (!sessionId || !Number.isSafeInteger(userId) || userId <= 0) return false;
+  try {
+    const existing = databaseModule.sessionsDb.getSessionById(sessionId);
+    if (!existing) return false;
+    return isConcreteSessionWriter(sessionId, (existing.project_path ?? '').trim(), userId);
   } catch {
     return false;
   }
@@ -1497,6 +1550,8 @@ function withCoordinationMetadata(
   const clientMsgId = normalizeBoundedOptionalText(options.clientMsgId, 128);
   const userId = toNumericUserId(principalId);
   let boundSessionId: string | null = null;
+  // ADR-239 §4: the per-turn claimed → started transition (and mention resolution).
+  const startedTurn = createStartedTurnAcceptor(databaseModule.messageCoordinationDb);
   const bind = (sessionId: string | null): void => {
     if (boundSessionId || !sessionId || !clientMsgId || userId == null) return;
     if (databaseModule.messageCoordinationDb?.bindSession(clientMsgId, userId, sessionId, provider) === true) {
@@ -1531,7 +1586,7 @@ function withCoordinationMetadata(
       if (matchesTurn && clientMsgId && userId != null) {
         // Claude acceptance comes from raw trusted SDK model frames, never synthetic normalized text.
         if (provider !== 'claude' && boundSessionId && isModelActivityFrame(event)) {
-          databaseModule.messageCoordinationDb?.markStarted?.({ clientMsgId, userId, provider, sessionId: boundSessionId });
+          startedTurn.accept({ clientMsgId, userId, provider, sessionId: boundSessionId });
         }
         if (isTerminalEvent && (boundSessionId || provesNotStarted || !knownSessionId)) {
           const durableVerdict = clientMsgId && !Object.hasOwn(enriched, 'clientMsgId')
@@ -1543,6 +1598,7 @@ function withCoordinationMetadata(
             provesNotStarted ? 'not_started' : 'terminal',
             codexUserProof ? { ...durableVerdict, codexUserProof } : durableVerdict,
           );
+          startedTurn.settle();
         }
       }
     } catch (error) {
@@ -2070,6 +2126,7 @@ function credentialTurnRefusal(
     dependencies.admitCredentialTurn({
       actor: principalId, ...turn, clientEngine: typeof engine === 'string' ? engine : null,
     });
+    dependencies.auditRunRedactionWarning?.({ userId: principalId, provider: turn.provider, sessionId: turn.sessionId });
     return null;
   } catch (error) {
     const details = (error as { code?: unknown; details?: unknown })?.code === 'CREDENTIAL_NOT_LINKED'
@@ -2405,6 +2462,8 @@ async function dispatchFencedProviderCommand(
         provider: targetProvider,
         canonicalContent: command,
         coordinationLevel: immutableCoordinationLevel,
+        // ADR-239 C1: 'interactive' only for an allow-listed human authentication kind.
+        ...(mentionOriginForPrincipal(authenticatedPrincipal) ? { mentionOrigin: 'interactive' as const } : {}),
         ...(attachmentIdentity.kind === 'images'
           ? { attachmentFingerprint: attachmentIdentity.fingerprint }
           : {}),
@@ -2598,6 +2657,14 @@ async function dispatchFencedProviderCommand(
     if (shadow) activeShadowByWriter.set(writer, shadow);
   }
   const runFence = fenceSlot.fence;
+  // ADR-233 (B-1826b): a late registration with no session row and no cwd is
+  // judged by the project this turn was admitted for. Recorded on the per-run
+  // writer only, never on the socket's: withCoordinationMetadata always wraps
+  // (withClientMsgIdEcho and the run fence may wrap too), so `writer` is a
+  // per-run wrapper here; the guard below keeps it that way.
+  if (logicalProjectPath && writer !== unwrapWriter(writer)) {
+    recordAdmittedProjectPath(writer, logicalProjectPath);
+  }
 
   // T-1315 (الموجة الثانية، قرار المالك 2026-08-17): مستوى التنسيق يصل **كل**
   // المحرّكات لا Claude وحده. يُضيَّق مرّةً واحدة هنا fail-closed ثم يُمرَّر على
@@ -2709,6 +2776,7 @@ async function dispatchFencedProviderCommand(
       turnKey: ingressClientMsgId,
       starterUserId: ingressUserId,
       connection: (writer as { ws?: unknown }).ws ?? null,
+      projectPath: logicalProjectPath || null,
     });
     const checkpoint = dependencies.turnCheckpoint ?? withTurnCheckpoint;
     return checkpoint<T | undefined>({
@@ -2795,7 +2863,7 @@ async function dispatchFencedProviderCommand(
                 supervisedOwnership.current.token,
               );
             }
-            const token = writer.bindRevocableRun?.(sessionId, targetProvider);
+            const token = writer.bindRevocableRun?.(sessionId, targetProvider, writer);
             if (token) {
               supervisedOwnership.current = { sessionId, token };
             }
@@ -2876,7 +2944,7 @@ async function dispatchFencedProviderCommand(
                 supervisedOwnership.current.token,
               );
             }
-            const token = writer.bindRevocableRun?.(sessionId, targetProvider);
+            const token = writer.bindRevocableRun?.(sessionId, targetProvider, writer);
             if (token) {
               supervisedOwnership.current = { sessionId, token };
             }
@@ -4387,7 +4455,7 @@ export function handleChatConnection(
           // replay out to every mirror of this session.
           // ADR-210: replayed frames are masked like live ones; the attach is
           // synchronous, so `finish()` releases what this pass held back.
-          const agyReplay = createDisplayReplaySink(sendRawToThisSocket, { sessionId });
+          const agyReplay = createDisplayReplaySink(sendRawToThisSocket, { sessionId, isRunActive: () => isActive });
           dependencies.attachAntigravitySession(sessionId, lastSeq, agyReplay);
           agyReplay.finish();
         } else if (provider === 'opencode') {
@@ -4440,6 +4508,7 @@ export function handleChatConnection(
           // permission prompt stays raw only for the user who owns that run.
           const claudeReplay = createDisplayReplaySink(sendRawToThisSocket, {
             sessionId,
+            isRunActive: () => isActive,
             keepRaw: ownedApprovalPredicate(dependencies.getPendingApprovalsForSession(sessionId), presenceUserId),
           });
           dependencies.attachClaudeSDKSession(sessionId, lastSeq, claudeReplay);
@@ -4530,14 +4599,18 @@ export function handleChatConnection(
         }
         if (sessionId && dependencies.isClaudeSDKSessionActive(sessionId)) {
           const pending = dependencies.getPendingApprovalsForSession(sessionId);
+          // qa r1 #6 (ADR-237 D7): this socket's own listing also carries the
+          // prompts retagged starter-only for its user; mirrors never get them.
+          const own = presenceUserId === null || presenceUserId === undefined
+            ? pending : dependencies.getPendingApprovalsForSession(sessionId, presenceUserId);
           // ADR-210: the run owner's own entries stay raw for this socket (their
           // edited input executes verbatim); every other viewer gets them masked.
-          const listing = (viewer: string | number | null) => ({
+          const listing = (rows: readonly unknown[], viewer: string | number | null) => ({
             type: 'pending-permissions-response',
             sessionId,
-            data: maskPendingPermissionsFor(pending, viewer, sessionId, approvalOwnerOf).map(withoutApprovalOwner),
+            data: maskPendingPermissionsFor(rows, viewer, sessionId, approvalOwnerOf).map(withoutApprovalOwner),
           });
-          writer.sendViewerFrames(listing(presenceUserId), listing(null), sessionId);
+          writer.sendViewerFrames(listing(own, presenceUserId), listing(pending, null), sessionId);
         }
         return;
       }

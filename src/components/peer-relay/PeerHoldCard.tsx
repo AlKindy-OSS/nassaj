@@ -4,7 +4,7 @@ import { Trans, useTranslation } from 'react-i18next';
 
 import { resolveTextDirection } from '../../utils/textDirection';
 
-import { PeerChip, SessionName } from './PeerMessageCard';
+import { PeerChip, PurgedBody, SessionName } from './PeerMessageCard';
 import { timeOf } from './peerDisplay';
 import { holdTimeLeft, peerHoldDisplayState, splitVisibleBody, type PeerHoldDisplayState } from './peerHoldDisplay';
 import { REJECT_REASON_MAX } from './peerHoldActions';
@@ -260,8 +260,8 @@ function DecisionCard({ hold, linked, currentSessionId, viewerUserId, onOpenSess
       <div className="space-y-1.5">
         <HoldFacts hold={hold} showTarget={currentSessionId !== hold.toSessionId} onOpenSession={onOpenSession} />
         {held && <TimeLeft expiresAt={hold.expiresAt} />}
-        <HoldBody hold={hold} />
-        {cause && <p className={`text-xs ${MUTED}`} data-peer-hold-cause>{cause}</p>}
+        {hold.bodyPurged ? <PurgedBody /> : <HoldBody hold={hold} />}
+        {cause && !hold.bodyPurged && <p className={`text-xs ${MUTED}`} data-peer-hold-cause>{cause}</p>}
         {state === 'rejected' && hold.rejectReason && (
           <p className={`text-xs ${MUTED}`} data-peer-hold-reason>
             {t('peerRelay.hold.reasonShown')} <bdi>{hold.rejectReason}</bdi>
@@ -308,13 +308,17 @@ function OutboundCard({ hold, onOpenSession }: PeerHoldCardProps) {
         {time && <time dateTime={new Date(hold.createdAt).toISOString()}>{time}</time>}
         <HoldChip state={state} label={label} who={target} />
       </header>
-      <p className="mt-1 line-clamp-2 whitespace-pre-wrap break-words text-xs text-foreground"
-        dir={resolveTextDirection(preview) ?? undefined} data-peer-body>
-        {preview}
-      </p>
-      <p className={`mt-1 text-xs ${PROBLEM.has(state) ? 'text-[color:var(--session-peer-problem)]' : MUTED}`} data-peer-cause>
-        {state === 'held' ? t('peerRelay.hold.outbound.heldNote') : cause}
-      </p>
+      {hold.bodyPurged ? <PurgedBody className="mt-1" /> : (
+        <>
+          <p className="mt-1 line-clamp-2 whitespace-pre-wrap break-words text-xs text-foreground"
+            dir={resolveTextDirection(preview) ?? undefined} data-peer-body>
+            {preview}
+          </p>
+          <p className={`mt-1 text-xs ${PROBLEM.has(state) ? 'text-[color:var(--session-peer-problem)]' : MUTED}`} data-peer-cause>
+            {state === 'held' ? t('peerRelay.hold.outbound.heldNote') : cause}
+          </p>
+        </>
+      )}
     </article>
   );
 }

@@ -21,6 +21,7 @@ vi.mock('../../../utils/api', () => ({
 const dialogMocks = vi.hoisted(() => ({
   confirmDialog: vi.fn<(options: unknown) => Promise<boolean>>(),
   alertDialog: vi.fn<(options: unknown) => Promise<void>>(),
+  typedConfirmDialog: vi.fn<(options: unknown) => Promise<string | null>>(),
 }));
 
 vi.mock('../../../shared/dialogs/dialogService', () => dialogMocks);
@@ -252,6 +253,7 @@ describe('bulk lifecycle safety', () => {
     });
 
     expect(confirm).not.toHaveBeenCalled();
+    expect(dialogMocks.typedConfirmDialog).not.toHaveBeenCalled();
     expect(apiMocks.bulkProjects).not.toHaveBeenCalled();
     expect(result.current.bulkSelectedIds).toEqual(new Set(['alpha']));
   });

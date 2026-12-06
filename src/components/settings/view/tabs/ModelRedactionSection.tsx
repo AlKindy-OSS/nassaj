@@ -1,0 +1,241 @@
+/**
+ * ModelRedactionSection — «إخفاء الأسرار عن نماذج الذكاء» (T-1801 M5، ADR-236).
+ *
+ * مفتاح المالك وحده: مفعَّل افتراضياً، وإطفاؤه يمرّ بتأكيد صريح. يعرض حالة
+ * مجموعة البصمات (آخر تحديث، غير مهيّأة، قديمة، فشل التحقق) وعدّادات الخطّاف في
+ * آخر 24 ساعة، ومدى الحماية لكل جسد والثغرات المعلنة كما هي. لا قيمة سرّية تصل
+ * الواجهة: الخادم يعيد أعداداً ورموزاً فقط.
+ */
+import { useState } from 'react';
+import { AlertTriangle, ShieldCheck } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+
+import type { RedactionCoverage } from '../../../../../shared/model-redaction-coverage';
+import { Alert, AlertDescription } from '../../../../shared/view/ui';
+import { useAuth } from '../../../auth';
+import { useModelRedaction } from '../../hooks/useModelRedaction';
+import type { ModelRedactionFailure, ModelRedactionView } from '../../hooks/useModelRedaction';
+import SettingsCard from '../SettingsCard';
+import SettingsConfirmDialog from '../SettingsConfirmDialog';
+import SettingsGroup from '../SettingsGroup';
+import SettingsRow from '../SettingsRow';
+import SettingsSection from '../SettingsSection';
+import SettingsToggle from '../SettingsToggle';
+import StatusBadge from '../StatusBadge';
+
+const NOTE_CLASS = 'text-[13px] leading-relaxed text-muted-foreground';
+
+/** Product names: the same in every language. */
+const HOOK_STATES = new Set(['ok', 'not_installed', 'drift', 'unknown']);
+
+/** A state this build does not know reads as unknown, never as ok. */
+const hookState = (view: ModelRedactionView) =>
+  view.claudeHook && HOOK_STATES.has(view.claudeHook.state) ? view.claudeHook.state : 'unknown';
+
+const HARNESS_LABEL: Record<string, string> = {
+  claude: 'Claude', opencode: 'OpenCode', glm: 'GLM', kimi: 'Kimi', qwen: 'Qwen',
+  dsh: 'DeepSeek Harness', codex: 'Codex', antigravity: 'Antigravity',
+};
+
+const LEVEL_TONE: Record<RedactionCoverage, 'success' | 'warning' | 'danger'> = {
+  enforced: 'success', best_effort: 'warning', unenforced: 'danger',
+};
+
+/** The warning lines for the node state, in reading order. */
+function warningLines(view: ModelRedactionView, t: (key: string, options?: Record<string, unknown>) => string) {
+  const lines: string[] = [];
+  if (!view.status.provisioned) lines.push(t('modelRedaction.warnings.unprovisioned'));
+  else if (view.status.stale) lines.push(t('modelRedaction.warnings.stale'));
+  if (view.status.provisioned && !view.status.macOk) lines.push(t('modelRedaction.warnings.integrity'));
+  if (!view.switchMacOk) lines.push(t('modelRedaction.warnings.switchMac'));
+  const state = hookState(view);
+  if (state !== 'ok') lines.push(t(`modelRedaction.warnings.claudeHook.${state}`));
+  const unverified = view.events?.unverified ?? 0;
+  if (unverified > 0) lines.push(t('modelRedaction.warnings.claudeUnverified', { count: unverified }));
+  if (view.events?.readable === false) lines.push(t('modelRedaction.warnings.eventsUnreadable'));
+  return lines;
+}
+
+function WarningCard({ lines }: { lines: string[] }) {
+  if (lines.length === 0) return null;
+  return (
+    <SettingsCard tone="warning">
+      <ul className="space-y-1.5 text-[13px] leading-relaxed text-foreground">
+        {lines.map((line) => (
+          <li key={line} className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
+            <span>{line}</span>
+          </li>
+        ))}
+      </ul>
+    </SettingsCard>
+  );
+}
+
+/** Last refresh, value count and the 24 h hook counts. */
+function Facts({ view }: { view: ModelRedactionView }) {
+  const { t, i18n } = useTranslation('settings');
+  const when = view.status.updatedAt
+    ? new Date(view.status.updatedAt).toLocaleString(i18n.language)
+    : t('modelRedaction.never');
+  const events = view.events;
+  return (
+    <div className="space-y-1">
+      <p className={NOTE_CLASS}>{t('modelRedaction.lastRefresh', { when, count: view.status.count })}</p>
+      {events && (
+        <ul className={`${NOTE_CLASS} flex flex-wrap gap-x-4 gap-y-1`} aria-label={t('modelRedaction.events.title', { hours: events.windowHours })}>
+          <li>{t('modelRedaction.events.redacted', { count: events.redacted })}</li>
+          <li>{t('modelRedaction.events.withheld', { count: events.withheld })}</li>
+          <li>{t('modelRedaction.events.deadline', { count: events.deadline })}</li>
+          <li>{t('modelRedaction.events.writeDenied', { count: events.writeDenied ?? 0 })}</li>
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** The Claude hook check (M6): state, time and problem codes as they are. */
+function ClaudeHook({ view }: { view: ModelRedactionView }) {
+  const { t, i18n } = useTranslation('settings');
+  const state = hookState(view);
+  const checkedAt = view.claudeHook?.checkedAt;
+  const problems = view.claudeHook?.problems ?? [];
+  return (
+    <div className="space-y-1">
+      <p className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-foreground">
+        <span>{t('modelRedaction.claudeHook.title')}</span>
+        <StatusBadge tone={state === 'ok' ? 'success' : 'danger'}>{t(`modelRedaction.claudeHook.states.${state}`)}</StatusBadge>
+      </p>
+      {checkedAt && (
+        <p className={NOTE_CLASS}>
+          {t('modelRedaction.claudeHook.checkedAt', { when: new Date(checkedAt).toLocaleString(i18n.language) })}
+        </p>
+      )}
+      {problems.length > 0 && (
+        <ul className={`${NOTE_CLASS} list-disc space-y-0.5 ps-5`} aria-label={t('modelRedaction.claudeHook.problems')}>
+          {problems.map((code) => <li key={code}><bdi dir="ltr" className="font-mono">{code}</bdi></li>)}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** Per-harness level and the declared gaps (ADR-236 §5). */
+function Coverage({ view }: { view: ModelRedactionView }) {
+  const { t } = useTranslation('settings');
+  if (!view.coverage?.length) return null;
+  return (
+    <div className="space-y-2">
+      <p className="text-[13px] font-medium text-foreground">{t('modelRedaction.coverage.title')}</p>
+      <ul className="flex flex-wrap gap-2">
+        {view.coverage.map(({ harness, level }) => (
+          <li key={harness} className="flex items-center gap-1.5 text-[13px] text-foreground">
+            <span>{HARNESS_LABEL[harness] ?? harness}</span>
+            <StatusBadge tone={LEVEL_TONE[level] ?? 'danger'}>{t(`modelRedaction.coverage.levels.${level}`)}</StatusBadge>
+          </li>
+        ))}
+      </ul>
+      {view.gaps && view.gaps.length > 0 && (
+        <div>
+          <p className={NOTE_CLASS}>{t('modelRedaction.gaps.title')}</p>
+          <ul className={`${NOTE_CLASS} list-disc space-y-0.5 ps-5`}>
+            {view.gaps.map((gap) => <li key={gap}>{t(`modelRedaction.gaps.${gap}`)}</li>)}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+type SwitchRowProps = { view: ModelRedactionView; busy: boolean; onChange: (next: boolean) => void };
+
+function SwitchRow({ view, busy, onChange }: SwitchRowProps) {
+  const { t } = useTranslation('settings');
+  return (
+    <SettingsGroup>
+      <SettingsRow
+        label={t('modelRedaction.switchLabel')}
+        description={t(view.enabled ? 'modelRedaction.stateOn' : 'modelRedaction.stateOff')}
+      >
+        <SettingsToggle
+          checked={view.enabled}
+          onChange={onChange}
+          ariaLabel={t('modelRedaction.switchLabel')}
+          disabled={busy}
+        />
+      </SettingsRow>
+    </SettingsGroup>
+  );
+}
+
+function LoadedBody({ view, busy, error, onChange }: SwitchRowProps & { error: ModelRedactionFailure | null }) {
+  const { t } = useTranslation('settings');
+  return (
+    <div className="space-y-4">
+      <WarningCard lines={warningLines(view, t)} />
+      {!view.enabled && (
+        <SettingsCard tone="danger">
+          <p className="text-[13px] leading-relaxed text-foreground">{t('modelRedaction.offNotice')}</p>
+        </SettingsCard>
+      )}
+      <SwitchRow view={view} busy={busy} onChange={onChange} />
+      {error && (
+        <Alert variant="destructive">
+          <AlertTriangle />
+          <AlertDescription>{t(`modelRedaction.errors.${error}`)}</AlertDescription>
+        </Alert>
+      )}
+      <Facts view={view} />
+      <ClaudeHook view={view} />
+      <Coverage view={view} />
+    </div>
+  );
+}
+
+/** Owner-only section of the System tab; renders nothing for anyone else. */
+export default function ModelRedactionSection() {
+  const { user } = useAuth();
+  const isOwner = user?.role === 'owner';
+  const { t } = useTranslation('settings');
+  const { view, isLoading, loadFailed, save } = useModelRedaction(isOwner);
+  const [confirmOff, setConfirmOff] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ModelRedactionFailure | null>(null);
+
+  if (!isOwner) return null;
+
+  const apply = async (enabled: boolean) => {
+    setConfirmOff(false);
+    setBusy(true);
+    setError(await save(enabled));
+    setBusy(false);
+  };
+  const onChange = (next: boolean) => {
+    setError(null);
+    if (next) void apply(true);
+    else setConfirmOff(true);
+  };
+
+  return (
+    <SettingsSection boxed icon={ShieldCheck} title={t('modelRedaction.title')} description={t('modelRedaction.description')}>
+      {view ? (
+        <LoadedBody view={view} busy={busy} error={error} onChange={onChange} />
+      ) : (
+        <p className={NOTE_CLASS}>{t(isLoading && !loadFailed ? 'modelRedaction.loading' : 'modelRedaction.loadFailed')}</p>
+      )}
+      {confirmOff && (
+        <SettingsConfirmDialog
+          alert
+          destructive
+          title={t('modelRedaction.confirmOff.title')}
+          confirmLabel={t('modelRedaction.confirmOff.confirm')}
+          cancelLabel={t('modelRedaction.confirmOff.cancel')}
+          onConfirm={() => void apply(false)}
+          onCancel={() => setConfirmOff(false)}
+        >
+          <p>{t('modelRedaction.confirmOff.message')}</p>
+        </SettingsConfirmDialog>
+      )}
+    </SettingsSection>
+  );
+}

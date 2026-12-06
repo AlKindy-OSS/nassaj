@@ -10,6 +10,34 @@ export function migrateDocumentShares(db) {
   db.exec('CREATE INDEX IF NOT EXISTS document_shares_project ON document_shares(project_id)');
 }
 
+const documentSharesTableExists = (db) =>
+  Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='document_shares'").get());
+
+/**
+ * ADR-233 (B-1827a): every public (audience 'client', token) document link still
+ * usable now: not revoked and not expired. Ids only.
+ * @returns {Array<{ id: string, project_id: string, created_by: number }>}
+ */
+export function listLiveClientDocumentShares(db, at = new Date().toISOString()) {
+  if (!documentSharesTableExists(db)) return [];
+  return db.prepare(`SELECT id, project_id, created_by FROM document_shares
+    WHERE audience = 'client' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
+    ORDER BY id`).all(at);
+}
+
+/**
+ * ADR-233 (B-1827a): revokes the given document share ids inside the caller's
+ * transaction. An already revoked row keeps its first revocation time.
+ * @returns {number} rows changed
+ */
+export function revokeDocumentSharesByIds(db, ids, at = new Date().toISOString()) {
+  if (!documentSharesTableExists(db) || ids.length === 0) return 0;
+  const statement = db.prepare('UPDATE document_shares SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL');
+  let changes = 0;
+  for (const id of ids) changes += statement.run(at, id).changes;
+  return changes;
+}
+
 /** Dependency-injected persistence; never creates a schema on an HTTP request. */
 export function createDocumentSharesStore(db) {
   return {

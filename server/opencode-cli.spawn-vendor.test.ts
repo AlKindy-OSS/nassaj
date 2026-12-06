@@ -316,7 +316,7 @@ test('flag off: the legacy opencode path, no key read and no guard', async () =>
     const { run } = await launch();
     assert.equal(spawned.length, 1);
     // ADR-226: no provider block; the only inline config is nassaj's (parity plugin, lsp/formatter off).
-    assert.deepEqual(Object.keys(JSON.parse(spawned[0].env.OPENCODE_CONFIG_CONTENT ?? '{}')).sort(), ['formatter', 'lsp', 'plugin']);
+    assert.deepEqual(Object.keys(JSON.parse(spawned[0].env.OPENCODE_CONFIG_CONTENT ?? '{}')).sort(), ['agent', 'formatter', 'lsp', 'plugin']);
     assert.equal(spawned[0].env.NASSAJ_DEEPSEEK_API_KEY, undefined);
     await finish(run);
   }
@@ -390,7 +390,7 @@ test('B-1575: the unified kill switch keeps a spawn-vendor model on the legacy p
   const { run } = await launch();
   assert.equal(spawned.length, 1);
   // ADR-226: no provider block; the only inline config is nassaj's (parity plugin, lsp/formatter off).
-  assert.deepEqual(Object.keys(JSON.parse(spawned[0].env.OPENCODE_CONFIG_CONTENT ?? '{}')).sort(), ['formatter', 'lsp', 'plugin']);
+  assert.deepEqual(Object.keys(JSON.parse(spawned[0].env.OPENCODE_CONFIG_CONTENT ?? '{}')).sort(), ['agent', 'formatter', 'lsp', 'plugin']);
   assert.equal(spawned[0].env.NASSAJ_MOONSHOT_API_KEY, undefined);
   await finish(run);
   assert.deepEqual(keyReads, []);

@@ -30,6 +30,7 @@ mock.module('@/opencode-cli.js', { namedExports: { spawnOpenCode: recorder('open
 const {
   apiKeysDb, closeConnection, getConnection, initializeDatabase, userDb, userIdentitiesDb,
 } = await import('@/modules/database/index.js');
+const { currentApiKeyFence } = await import('@/modules/database/repositories/api-key-fence.fixture.js');
 const { writeDisabledRecordOn } = await import('@/modules/database/repositories/sso-oidc-config.js');
 const { setExternalApiEnabled } = await import('@/services/external-api-config.js');
 const { default: agentRouter } = await import('./agent.js');
@@ -55,16 +56,16 @@ before(async () => {
   const stale = userDb.createUser('agent-window-stale', 'hash', 'admin');
   const staleLink = userIdentitiesDb.link(stale.id, 'https://idp.example', 'sub-agent-stale');
   userIdentitiesDb.markAttested(staleLink, stale.id, Date.now() - 8 * DAY_MS);
-  staleKey = apiKeysDb.createApiKey(stale.id, 'stale').apiKey;
+  staleKey = apiKeysDb.createApiKey(stale.id, 'stale', currentApiKeyFence(stale.id)).apiKey;
   const fresh = userDb.createUser('agent-window-fresh', 'hash', 'admin');
   const freshLink = userIdentitiesDb.link(fresh.id, 'https://idp.example', 'sub-agent-fresh');
   userIdentitiesDb.markAttested(freshLink, fresh.id, Date.now() - DAY_MS);
-  freshKey = apiKeysDb.createApiKey(fresh.id, 'fresh').apiKey;
+  freshKey = apiKeysDb.createApiKey(fresh.id, 'fresh', currentApiKeyFence(fresh.id)).apiKey;
   const ticketUser = userDb.createUser('agent-window-ticket', 'hash', 'admin');
   ticketUserId = ticketUser.id;
   ticketLink = userIdentitiesDb.link(ticketUser.id, 'https://idp.example', 'sub-agent-ticket');
   userIdentitiesDb.markAttested(ticketLink, ticketUser.id, Date.now() - DAY_MS);
-  ticketKey = apiKeysDb.createApiKey(ticketUser.id, 'ticket').apiKey;
+  ticketKey = apiKeysDb.createApiKey(ticketUser.id, 'ticket', currentApiKeyFence(ticketUser.id)).apiKey;
 
   const app = express();
   app.use(express.json());
@@ -169,7 +170,7 @@ describe('POST /api/agent API key SSO window', () => {
   });
 
   it('a fresh ticket passes authentication', async () => {
-    ticketKey = apiKeysDb.createApiKey(ticketUserId, 'ticket-2').apiKey;
+    ticketKey = apiKeysDb.createApiKey(ticketUserId, 'ticket-2', currentApiKeyFence(ticketUserId)).apiKey;
     setTicketAttestation(DAY_MS);
     const minted = await mintTicket(ticketKey);
     assert.equal(minted.status, 201);

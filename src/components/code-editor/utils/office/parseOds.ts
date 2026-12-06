@@ -7,13 +7,18 @@ import {
   MAX_MERGES,
   MAX_ROWS,
   MAX_SHEETS,
+  type RowLayout,
   type SheetData,
   type WorkbookData,
 } from './sheetGrid';
+import { readOdsColumns, readOdsFrozenPanes, readOdsStyles, rowHeightPx, type OdsStyles } from './odsLayout';
+import { safeLinkHref } from './sheetStyle';
 import { OfficeParseError, attrByName, childrenByName, descendantsByName, type OfficePackage } from './zipXml';
 
 const NUMERIC_TYPES = new Set(['float', 'percentage', 'currency']);
 const ROW_CONTAINERS = new Set(['table-header-rows', 'table-row-group', 'table-rows']);
+/** LibreOffice's default column width (2.258 cm) for columns without a width. */
+const DEFAULT_COLUMN_PX = 85;
 
 /** Positive repeat/span count from an ODF attribute (default 1). */
 const repeatCount = (element: Element, name: string): number => {
@@ -55,14 +60,29 @@ function cellDisplayText(cell: Element): string {
 /** Junk (non-cell) siblings tolerated per row before the rest is ignored. */
 const MAX_ROW_SIBLINGS = MAX_COLUMNS * 20;
 
-type RowCell = { col: number; repeat: number; text: string; numeric: boolean; rowSpan: number; colSpan: number };
+type RowCell = {
+  col: number;
+  repeat: number;
+  text: string;
+  numeric: boolean;
+  rowSpan: number;
+  colSpan: number;
+  style?: number;
+  link?: string;
+};
+
+/** The first safe `<text:a>` target inside a cell. */
+function cellLink(cell: Element): string | undefined {
+  const anchor = descendantsByName(cell, 'a')[0];
+  return anchor ? safeLinkHref(attrByName(anchor, 'href')) : undefined;
+}
 type RowModel = { cells: RowCell[]; hasText: boolean; clipped: boolean };
 
 /**
  * Reads one `<table-row>` once: the cells it contributes within the column
  * limit. Repeated rows reuse this model instead of re-reading the XML.
  */
-function readRow(row: Element): RowModel {
+function readRow(row: Element, styles: OdsStyles): RowModel {
   const cells: RowCell[] = [];
   let col = 0;
   let visited = 0;
@@ -76,7 +96,9 @@ function readRow(row: Element): RowModel {
     const repeat = repeatCount(cell, 'number-columns-repeated');
     const text = cell.localName === 'table-cell' ? cellDisplayText(cell) : '';
     const numeric = NUMERIC_TYPES.has(attrByName(cell, 'value-type') ?? '');
-    cells.push({ col, repeat, text, numeric, rowSpan: repeatCount(cell, 'number-rows-spanned'), colSpan: repeatCount(cell, 'number-columns-spanned') });
+    const style = styles.cellStyleIndex.get(attrByName(cell, 'style-name') ?? '');
+    const link = text === '' ? undefined : cellLink(cell);
+    cells.push({ col, repeat, text, numeric, rowSpan: repeatCount(cell, 'number-rows-spanned'), colSpan: repeatCount(cell, 'number-columns-spanned'), style, link });
     col += repeat;
   }
   return { cells, hasText: cells.some((cell) => cell.text !== ''), clipped };
@@ -85,11 +107,12 @@ function readRow(row: Element): RowModel {
 type MergeCounter = { count: number };
 
 function addRowCells(grid: GridBuilder, model: RowModel, rowIndex: number, merges: MergeCounter): void {
-  for (const { col, repeat, text, numeric, rowSpan, colSpan } of model.cells) {
-    if (text !== '') {
+  for (const { col, repeat, text, numeric, rowSpan, colSpan, style, link } of model.cells) {
+    // Styled empty cells (fills, borders) are kept: they are part of the look.
+    if (text !== '' || style !== undefined) {
       const copies = Math.min(repeat, MAX_COLUMNS - col);
-      for (let offset = 0; offset < copies; offset += 1) grid.set(rowIndex, col + offset, { text, numeric });
-      if (repeat > copies) grid.truncated = true;
+      for (let offset = 0; offset < copies; offset += 1) grid.set(rowIndex, col + offset, { text, numeric, style, link });
+      if (text !== '' && repeat > copies) grid.truncated = true;
     }
     if (rowSpan > 1 || colSpan > 1) {
       merges.count += 1;
@@ -99,13 +122,23 @@ function addRowCells(grid: GridBuilder, model: RowModel, rowIndex: number, merge
   }
 }
 
-async function parseTable(table: Element, rtlStyles: Set<string>, budget: CellBudget, checkpoint: () => Promise<void>): Promise<SheetData> {
+/** Height or hidden flag of a `<table-row>`; undefined when it has neither. */
+function readRowLayout(row: Element, styles: OdsStyles): RowLayout | undefined {
+  if (['collapse', 'filter'].includes(attrByName(row, 'visibility') ?? '')) return { hidden: true };
+  const heightPx = rowHeightPx(styles.rowHeights, attrByName(row, 'style-name'));
+  return heightPx === undefined ? undefined : { heightPx };
+}
+
+type TableContext = { rtlStyles: Set<string>; styles: OdsStyles; budget: CellBudget; checkpoint: () => Promise<void> };
+
+async function parseTable(table: Element, { rtlStyles, styles, budget, checkpoint }: TableContext): Promise<SheetData> {
   const grid = new GridBuilder(budget);
   const merges: MergeCounter = { count: 0 };
+  const rowLayout: (RowLayout | undefined)[] = [];
   let rowIndex = 0;
   for (const row of tableRows(table)) {
     await checkpoint();
-    const model = readRow(row);
+    const model = readRow(row, styles);
     if (model.clipped) grid.truncated = true;
     if (rowIndex >= MAX_ROWS) {
       if (model.hasText) grid.truncated = true;
@@ -114,12 +147,18 @@ async function parseTable(table: Element, rtlStyles: Set<string>, budget: CellBu
     const repeat = repeatCount(row, 'number-rows-repeated');
     // Huge empty repeats (a sheet padded to 1M rows) are skipped, not expanded.
     const copies = model.hasText ? Math.min(repeat, MAX_ROWS - rowIndex) : 0;
-    for (let offset = 0; offset < copies; offset += 1) addRowCells(grid, model, rowIndex + offset, merges);
+    const layout = copies > 0 ? readRowLayout(row, styles) : undefined;
+    for (let offset = 0; offset < copies; offset += 1) {
+      addRowCells(grid, model, rowIndex + offset, merges);
+      rowLayout[rowIndex + offset] = layout;
+    }
     if (model.hasText && repeat > copies) grid.truncated = true;
     rowIndex += repeat;
   }
   const rtl = rtlStyles.has(attrByName(table, 'style-name') ?? '');
-  return grid.build(attrByName(table, 'name') ?? '', rtl);
+  const columns = readOdsColumns(table, styles.columnWidths);
+  const sized = columns.length > 0 ? { columns, defaultColumnWidthPx: DEFAULT_COLUMN_PX } : {};
+  return grid.build(attrByName(table, 'name') ?? '', rtl, { ...sized, rowLayout, styles: styles.styles });
 }
 
 /**
@@ -144,12 +183,13 @@ export async function parseOds(pkg: OfficePackage, signal?: AbortSignal): Promis
   const content = await pkg.readXml('content.xml');
   const spreadsheet = content ? descendantsByName(content, 'spreadsheet')[0] : undefined;
   if (!content || !spreadsheet) throw new OfficeParseError('Missing spreadsheet body');
-  const rtlStyles = rightToLeftTableStyles(content);
-  const budget = new CellBudget();
+  const context: TableContext = { rtlStyles: rightToLeftTableStyles(content), styles: readOdsStyles(content), budget: new CellBudget(), checkpoint };
+  const frozen = readOdsFrozenPanes(await pkg.readXml('settings.xml'));
   const sheets: SheetData[] = [];
   for (const table of childrenByName(spreadsheet, 'table').slice(0, MAX_SHEETS)) {
     await checkpoint();
-    sheets.push(await parseTable(table, rtlStyles, budget, checkpoint));
+    const sheet = await parseTable(table, context);
+    sheets.push({ ...sheet, ...frozen.get(sheet.name) });
   }
   if (sheets.length === 0) throw new OfficeParseError('Spreadsheet has no tables');
   return { sheets };

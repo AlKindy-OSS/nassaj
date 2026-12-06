@@ -20,7 +20,7 @@ const EXPECTED = new Set([
   // is refused at spawn sites that cannot run a local engine; they never write a pin.
   'server/modules/turn-supervisor/hosted-turn-supervisor.service.ts',
   'server/modules/workflow-supervisor/launch.route.ts',
-  'server/modules/workflow-supervisor/supervisor.ts',
+  'server/modules/workflow-supervisor/supervisor-cycle.ts',
   // T-2087 context guard: read-only (getChangedActiveModel / getSessionEnginePin).
   'server/modules/context-guard/index.ts',
   'server/modules/context-guard/claude-compaction-model.ts',
@@ -44,6 +44,12 @@ const APP_CONFIG_WRITERS = new Set([
   // ADR-203 (T-2003 C1): the 'harness_files.allow_member_private' switch only,
   // a fixed parameterized key; never the reserved engine_restamp namespace.
   'server/modules/database/repositories/harness-files-mode.db.ts',
+  // ADR-233 (T-2123): the 'project_visibility.mode' key only, a fixed
+  // parameterized key; never the reserved engine_restamp namespace.
+  'server/modules/database/repositories/project-visibility-mode.db.ts',
+  // ADR-236 (T-1801 M2): the owner redaction switch, fixed parameterized keys under the
+  // reserved 'model_redaction.' prefix; never the engine_restamp namespace.
+  'server/modules/database/repositories/model-redaction.db.ts',
   // ADR-194 (T-1962): 'sso.disabled' and 'installation.origin' only; never the
   // reserved engine_restamp namespace (the next test still enforces that).
   'server/modules/database/repositories/sso-oidc-config.ts',
@@ -55,6 +61,9 @@ const APP_CONFIG_WRITERS = new Set([
   // T-1962 test fixtures (not *.test.* files, so the glob sees them).
   'server/routes/__tests__/settings-sso-harness.ts',
   'server/services/__tests__/sso-config-fixture.ts',
+  // ADR-242 S1 test fixture (e966b9849): seeds 'jwt_secret' and the forward snapshot's
+  // migration markers into a throwaway database; never the engine_restamp namespace.
+  'server/modules/database/__tests__/admitted-boot-fixture.ts',
 ]);
 const RESERVED_NAMESPACE_WRITERS = new Set([
   'server/modules/database/repositories/engine-restamp-intent.db.ts',

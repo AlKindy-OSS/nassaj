@@ -777,6 +777,53 @@
 
 /* Mobile optimizations and components */
 @layer components {
+  /* تلاشي حافة صفّ أدوات المُؤلِّف حين تخفي أزراراً (useScrollEdges يضع
+     data-fade-start/end). mask لا لون: يُخفي المحتوى نفسه فيتبع أي سمة.
+     التدرّج لا يملك اتجاهاً منطقياً، فيُقلب صراحةً في RTL، و:dir(ltr) يعيده
+     لجزيرة ltr داخل مستند rtl. بلا حركة.
+     design-ok: #000 هنا قيمة ألفا للقناع (معتم/شفاف) لا لون يُرسم. */
+  .composer-tools-fade {
+    --composer-fade-size: 1.5rem;
+    --composer-fade-start: 0px;
+    --composer-fade-end: 0px;
+  }
+  .composer-tools-fade[data-fade-start] {
+    --composer-fade-start: var(--composer-fade-size);
+  }
+  .composer-tools-fade[data-fade-end] {
+    --composer-fade-end: var(--composer-fade-size);
+  }
+  .composer-tools-fade:is([data-fade-start], [data-fade-end]) {
+    --composer-fade-mask: linear-gradient(
+      to right,
+      transparent,
+      #000 var(--composer-fade-start),
+      #000 calc(100% - var(--composer-fade-end)),
+      transparent
+    );
+    -webkit-mask-image: var(--composer-fade-mask);
+    mask-image: var(--composer-fade-mask);
+  }
+  [dir="rtl"] .composer-tools-fade:is([data-fade-start], [data-fade-end]) {
+    --composer-fade-mask: linear-gradient(
+      to left,
+      transparent,
+      #000 var(--composer-fade-start),
+      #000 calc(100% - var(--composer-fade-end)),
+      transparent
+    );
+  }
+
+  .composer-tools-fade:is([data-fade-start], [data-fade-end]):dir(ltr) {
+    --composer-fade-mask: linear-gradient(
+      to right,
+      transparent,
+      #000 var(--composer-fade-start),
+      #000 calc(100% - var(--composer-fade-end)),
+      transparent
+    );
+  }
+
   /* Mobile touch optimization and safe areas */
   @media (max-width: 768px) {
     * {
@@ -1078,17 +1125,26 @@
     --tw-ring-offset-color: rgb(31 41 55); /* gray-800 */
   }
   
-  /* B-560: iOS تكبّر تلقائياً أي حقل بخطّ أقلّ من 16px عند التركيز.
-     بعد حذف user-scalable=no من viewport، هذا الحارس يمنع التكبير
-     بدلاً من قفل المستخدم. استُثني checkbox/radio/range لأنها لا تظهر
-     لوحة مفاتيح (B-560). */
+  /* B-560: WebKit على iOS يكبّر الصفحة عند تركيز حقل خطّه أقلّ من 16px؛ بعد
+     حذف user-scalable=no من viewport يمنع هذا الحارس التكبير بدل قفل المستخدم.
+     استُثني checkbox/radio/range لأنها لا تُظهر لوحة مفاتيح.
+     الحارس لـ iOS وحده عمداً: Gecko على أندرويد لا يفحص مقاس الخط إطلاقاً
+     (ZoomToFocusedInput مع ONLY_ZOOM_TO_DEFAULT_SCALE يرفع التكبير إلى 1 فقط
+     حين يكون المقياس الحالي أصغر من 1، Bug 1250614)؛ علاجه منع الصفحة من أن
+     تبدأ بمقياس <1 (minimum-scale=1 في index.html وألّا يفيض المستند أفقياً)
+     و`touch-action: manipulation` على حقل المُؤلِّف (Bug 1746126).
+     ‏.chat-input-placeholder طبقة مرآة الـ@mentions فوق حقل المُؤلِّف، و
+     ‏.chat-input-hint تلميح مفتاح الإرسال المطابق لمقاس النائب؛ يتبعان الحقل
+     كي لا تنزاح مستطيلات التمييز ولا يختلف مقاس السطرين. */
   @supports (-webkit-touch-callout: none) {
     input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
-    textarea {
+    textarea,
+    select,
+    .chat-input-placeholder,
+    .chat-input-hint {
       font-size: 16px !important;
     }
     select {
-      font-size: 16px !important;
       -webkit-appearance: none;
     }
   }
@@ -1149,6 +1205,14 @@
 
   .settings-content-enter {
     animation: settings-fade-in 150ms ease-out;
+  }
+
+  /* ADR-238 §6: mention deep-link target. A steady outline (primary on the
+     surface, ≥3:1) that stays until focus leaves the bubble; the flash below is
+     added on top only when motion is allowed. */
+  .mention-target {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 4px;
   }
 
   /* Search result highlight flash */

@@ -264,9 +264,10 @@
     "purgeLabel": "Run deletion now",
     "purgeHint": "Saves the period, then immediately deletes every conversation whose last activity is older than it. Starred conversations are kept.",
     "purgeButton": "Save and run now",
-    "purgeConfirm": "Everything older than the retention period will be deleted for good. There is no trash bin. Continue?",
+    "purgeConfirm": "{{count}} conversations whose last activity is older than {{days}} days will be deleted for good. Starred conversations are kept. There is no trash bin.",
     "purgeResult": "Deleted {{deleted}} conversations; kept {{skippedStarred}} starred.",
-    "purgeFailed": "The deletion could not run. Check the server log."
+    "purgeFailed": "The deletion could not run. Check the server log.",
+    "purgeConfirmTitle": "Delete old conversations permanently?"
   },
   "title": "Settings",
   "common": {
@@ -736,6 +737,12 @@
       "hint": "At least {{min}} characters.",
       "save": "Save password",
       "success": "Password changed successfully",
+      "revokeApiKeys": {
+        "label": "Also revoke all my API keys",
+        "hint": "When ticked, all your API keys stop working and integrations will need new keys. Untick only if you are sure your account is not compromised.",
+        "revoked_one": "{{count}} API key was revoked.",
+        "revoked_other": "{{count}} API keys were revoked."
+      },
       "errors": {
         "required": "Please fill in all password fields",
         "short": "Password must be at least {{min}} characters",
@@ -975,7 +982,53 @@
     },
     "rowActions": "Actions for {{username}}",
     "lastLogin": "Last login",
-    "neverLoggedIn": "Never logged in"
+    "neverLoggedIn": "Never logged in",
+    "visibility": {
+      "title": "Project visibility for members",
+      "membersHint": "Members of each project are managed from the project's members dialog (Manage project members) in the sidebar.",
+      "modeAll": "Every project is visible to every member",
+      "modeMembers": "Each member sees only the projects they were added to",
+      "loading": "Loading…",
+      "loadFailed": "Could not load the project visibility setting.",
+      "refreshFailed": "Could not refresh this setting; the last known value is shown.",
+      "locked": "Set from the server settings",
+      "envInvalid": "The server value is invalid, so it is treated as off: all projects are visible to all members.",
+      "platform": "Not available in platform mode.",
+      "adminReadOnly": "Only the owner can change this setting.",
+      "fallback": "The saved setting could not be read, so the safer mode is applied. Save it again to repair it.",
+      "repair": "Save setting",
+      "cancel": "Cancel",
+      "preview": {
+        "title": "Show each member only their projects?",
+        "zeroProjects": "Members who will see no projects: {{count}}",
+        "membersLosingAccess": "Members who will lose access to at least one project: {{count}}",
+        "noMembers": "Projects without members: {{count}}",
+        "unavailable": "The impact preview is not available.",
+        "zeroWarning": "Some members will see no projects at all until you add them to one.",
+        "seedLaunchers": "Automatically add anyone who worked in a project before as a member of it ({{count}} people)",
+        "seedLaunchers_one": "Automatically add anyone who worked in a project before as a member of it (1 person)",
+        "seedLaunchers_other": "Automatically add anyone who worked in a project before as a member of it ({{count}} people)",
+        "revokeNotice": "Members who are not added lose access immediately, and their terminals, conversations and running work in those projects are closed.",
+        "confirm": "Apply",
+        "shareLinks": "Live share links of people who will lose access: {{count}}",
+        "revokeShareLinks": "Revoke these links",
+        "shareLinksStay": "These links stay readable unless you revoke them."
+      },
+      "confirmAll": {
+        "title": "Show every project to every member?",
+        "message": "Every member will be able to see all projects.",
+        "confirm": "Show all projects"
+      },
+      "errors": {
+        "stale": "The data changed; review the preview again.",
+        "locked": "Set from the server settings",
+        "platform": "Not available in platform mode.",
+        "forbidden": "You do not have permission to change this setting.",
+        "invalid": "The request was not accepted.",
+        "rate_limited": "Too many attempts. Try again shortly.",
+        "failed": "Could not save the setting. Try again."
+      }
+    }
   },
   "notifications": {
     "title": "Notifications",
@@ -1348,7 +1401,14 @@
       "noReleases": "No release is available from the update source",
       "retry": "Retry"
     },
-    "deleteAria": "Delete key {{name}}"
+    "deleteAria": "Delete key {{name}}",
+    "stepUp": {
+      "description": "For your security, confirm your identity before creating or re-enabling an API key.",
+      "returning": "Returning to API keys…"
+    },
+    "errors": {
+      "failed": "The API key change could not be saved. Try again."
+    }
   },
   "agents": {
     "defaults": {
@@ -1701,8 +1761,9 @@
       "title": "Mid-turn steering",
       "description": "Server-wide switch for letting session members inject text into a running turn.",
       "modeLabel": "Mode",
-      "modeOff": "Off (disabled for everyone)",
-      "modePerUser": "Per user (each member opts in)"
+      "modeOn": "On",
+      "modeOff": "Off",
+      "onHint": "When on, each member can turn it off for themselves in Settings → Profile."
     }
   },
   "commandBoardSettings": {
@@ -2486,6 +2547,10 @@
       "cancel": "Cancel",
       "close": "Close",
       "retryIn": "Try again in {{seconds}} seconds.",
+      "retryInMinutes_one": "Try again in 1 minute.",
+      "retryInMinutes_other": "Try again in {{count}} minutes.",
+      "retryInHours_one": "Try again in 1 hour.",
+      "retryInHours_other": "Try again in {{count}} hours.",
       "returnTitle": "Confirming your identity",
       "returning": "Returning to connectors…",
       "errors": {
@@ -2511,7 +2576,12 @@
         "unavailable": "Identity confirmation is temporarily unavailable. Try again shortly.",
         "sessionEnded": "Your session has ended. Sign in again to continue.",
         "network": "Could not reach the server. Check your connection and try again.",
-        "generic": "Your identity could not be confirmed."
+        "generic": "Your identity could not be confirmed.",
+        "invalidRequest": "The confirmation could not be read. Try again.",
+        "loginLocked": "Too many failed attempts. Confirmation is locked for now.",
+        "apiKeyRateLimited": "Too many API key changes in a short time.",
+        "unavailableForAccount": "This account cannot confirm its identity here, so it cannot create or re-enable API keys. Ask the installation owner for help.",
+        "passkeyUnsupported": "This browser cannot use passkeys. Open Nassaj in a browser that supports them."
       }
     },
     "ownerSetup": {
@@ -2634,9 +2704,13 @@
   "steer": {
     "consent": {
       "title": "Mid-turn steering",
-      "toggleLabel": "Allow others to steer my running sessions",
-      "toggleDescription": "Another member can inject a short message into a turn you started.",
-      "globallyDisabledNote": "The owner/admin turned this feature off for everyone."
+      "toggleLabel": "Allow others to steer my running turns",
+      "explanation": "Project members can send Claude a note while it works on your turn. Reading and searching happen right away; any change (editing a file, running a command, a connector) waits for your approval. It runs in your name and on your subscription. Applies from your next turn.",
+      "globallyDisabledNote": "The owner/admin turned this feature off for everyone.",
+      "defaultBadge": "Default",
+      "loadFailed": "Could not load this setting.",
+      "saveFailed": "Could not save this setting; it was left as it was.",
+      "noConnection": "no connection"
     }
   },
   "sso": {
@@ -3187,5 +3261,76 @@
     "own": "Runs on your own account.",
     "grantedBy": "Runs on the account {{username}} shared with you.",
     "notLinked": "Not linked to your account."
+  },
+  "modelRedaction": {
+    "title": "Hide secrets from AI models",
+    "description": "When this is on, Nassaj replaces passwords, keys and tokens with a placeholder in what tools return, before any AI model reads it. Only the owner can change it.",
+    "switchLabel": "Hide secrets from AI models",
+    "stateOn": "On: known secrets are replaced before a model reads tool output.",
+    "stateOff": "Off: tool output reaches models as it is, secrets included.",
+    "offNotice": "Protection is off. Every AI model on this server can read secrets that appear in files, commands and tool results.",
+    "loading": "Loading…",
+    "loadFailed": "Could not load the protection status. Try again later.",
+    "never": "not yet",
+    "lastRefresh": "Last refresh of the secret list: {{when}} · {{count}} known values",
+    "events": {
+      "title": "Claude hook, last {{hours}} hours",
+      "redacted": "Outputs with secrets hidden: {{count}}",
+      "withheld": "Outputs withheld from the model: {{count}}",
+      "deadline": "Of those, withheld for running out of time: {{count}}",
+      "writeDenied": "Writes refused for carrying a hiding marker: {{count}}"
+    },
+    "warnings": {
+      "unprovisioned": "Protection is not set up on this server yet, so nothing is hidden. It is set up when the server starts or when you save this switch.",
+      "stale": "The secret list has not been refreshed recently. New secrets may not be hidden until it refreshes.",
+      "integrity": "The secret list failed its integrity check. Claude sessions withhold tool output until it is rewritten.",
+      "switchMac": "The stored switch value failed its integrity check, so it is treated as on. Save the switch again to repair it.",
+      "claudeUnverified": "{{count}} Claude calls in the last 24 hours ran on a Claude version that was not verified with this protection.",
+      "eventsUnreadable": "The Claude hook log could not be read safely, so the counts may be incomplete.",
+      "claudeHook": {
+        "not_installed": "The Claude hook is not installed on this server, so Claude sessions reach the model without hiding.",
+        "drift": "The Claude hook was changed or is incomplete, so Claude sessions may reach the model without hiding.",
+        "unknown": "The Claude hook could not be checked, so its protection is not confirmed."
+      }
+    },
+    "coverage": {
+      "title": "Protection per agent",
+      "levels": {
+        "enforced": "Protected",
+        "best_effort": "Partly protected",
+        "unenforced": "Not protected"
+      }
+    },
+    "gaps": {
+      "title": "Known gaps (secrets can still reach the model here):",
+      "claude_failed_bash": "Claude: output of a failed command",
+      "mcp_errors": "Error messages from connected tools (MCP)",
+      "claude_monitor": "Claude: background monitoring output",
+      "opencode_pure": "OpenCode started with --pure (no plugins)",
+      "codex_unhooked_output": "Codex: output of a command still running when Codex hands it back, and interactive shell input (write_stdin)",
+      "agy_unhooked_output": "Antigravity: tool error messages, and the first output of a command that moves to the background"
+    },
+    "confirmOff": {
+      "title": "Turn off secret hiding?",
+      "message": "AI models will be able to read passwords, keys and tokens that appear in files and tool results, for every member on this server. This change is recorded in the audit log.",
+      "confirm": "Turn off",
+      "cancel": "Keep it on"
+    },
+    "errors": {
+      "forbidden": "Only the owner, signed in interactively, can change this setting.",
+      "rate_limited": "Too many changes. Wait a minute and try again.",
+      "failed": "The change was not saved. Try again."
+    },
+    "claudeHook": {
+      "title": "Claude hook",
+      "checkedAt": "Last checked: {{when}}",
+      "problems": "Problems found",
+      "states": {
+        "ok": "Active",
+        "not_installed": "Not installed",
+        "drift": "Changed",
+        "unknown": "Not checked"
+      }
+    }
   }
 }

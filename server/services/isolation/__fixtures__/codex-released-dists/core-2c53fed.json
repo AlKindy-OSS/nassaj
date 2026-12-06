@@ -1,0 +1,56 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=/usr/bin:/bin; f=@NASSAJ_CORE@/hooks/service-gate.js; l=@NASSAJ_CORE@/hooks/lib; n=/usr/bin/node; [ -r \"$f\" ] && [ -r \"$l/harness-hook.js\" ] && [ -r \"$l/harness-normalise.js\" ] && [ -x \"$n\" ] || { echo \"service-gate: engine $f, its libs in $l or $n missing; shell call blocked fail-closed\" >&2; exit 2; }; timeout 8 env -i HOME=\"$HOME\" PATH=/usr/bin:/bin ${NASSAJ_LIVE_ROOT_GUARD+\"NASSAJ_LIVE_ROOT_GUARD=$NASSAJ_LIVE_ROOT_GUARD\"} ${NASSAJ_LIVE_ROOT+\"NASSAJ_LIVE_ROOT=$NASSAJ_LIVE_ROOT\"} ${PM2_HOME+\"PM2_HOME=$PM2_HOME\"} ${NASSAJ_TMPFS_GUARD+\"NASSAJ_TMPFS_GUARD=$NASSAJ_TMPFS_GUARD\"} ${NASSAJ_TMPFS_GUARD_ENFORCE+\"NASSAJ_TMPFS_GUARD_ENFORCE=$NASSAJ_TMPFS_GUARD_ENFORCE\"} ${NASSAJ_ZERO_RULE_ENFORCE+\"NASSAJ_ZERO_RULE_ENFORCE=$NASSAJ_ZERO_RULE_ENFORCE\"} ${NASSAJ_RUNNER_SESSION+\"NASSAJ_RUNNER_SESSION=$NASSAJ_RUNNER_SESSION\"} \"$n\" \"$f\" --harness codex; r=$?; [ $r = 0 ] && exit 0; [ $r = 2 ] || echo \"service-gate: engine failed (exit $r); blocked fail-closed\" >&2; exit 2 # nassaj-service-gate",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=/usr/bin:/bin; f=@NASSAJ_CORE@/hooks/live-root-guard.js; l=@NASSAJ_CORE@/hooks/lib; n=/usr/bin/node; [ -r \"$f\" ] && [ -r \"$l/harness-hook.js\" ] && [ -r \"$l/harness-normalise.js\" ] && [ -x \"$n\" ] || { echo \"live-root-guard: engine $f, its libs in $l or $n missing; shell call blocked fail-closed\" >&2; exit 2; }; timeout 8 env -i HOME=\"$HOME\" PATH=/usr/bin:/bin ${NASSAJ_LIVE_ROOT_GUARD+\"NASSAJ_LIVE_ROOT_GUARD=$NASSAJ_LIVE_ROOT_GUARD\"} ${NASSAJ_LIVE_ROOT+\"NASSAJ_LIVE_ROOT=$NASSAJ_LIVE_ROOT\"} ${PM2_HOME+\"PM2_HOME=$PM2_HOME\"} ${NASSAJ_TMPFS_GUARD+\"NASSAJ_TMPFS_GUARD=$NASSAJ_TMPFS_GUARD\"} ${NASSAJ_TMPFS_GUARD_ENFORCE+\"NASSAJ_TMPFS_GUARD_ENFORCE=$NASSAJ_TMPFS_GUARD_ENFORCE\"} ${NASSAJ_ZERO_RULE_ENFORCE+\"NASSAJ_ZERO_RULE_ENFORCE=$NASSAJ_ZERO_RULE_ENFORCE\"} ${NASSAJ_RUNNER_SESSION+\"NASSAJ_RUNNER_SESSION=$NASSAJ_RUNNER_SESSION\"} \"$n\" \"$f\" --harness codex; r=$?; [ $r = 0 ] && exit 0; [ $r = 2 ] || echo \"live-root-guard: engine failed (exit $r); blocked fail-closed\" >&2; exit 2 # nassaj-service-gate:live-root",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=/usr/bin:/bin; f=@NASSAJ_CORE@/hooks/tmpfs-guard.js; l=@NASSAJ_CORE@/hooks/lib; n=/usr/bin/node; [ -r \"$f\" ] && [ -r \"$l/harness-hook.js\" ] && [ -r \"$l/harness-normalise.js\" ] && [ -x \"$n\" ] || { echo \"tmpfs-guard: engine $f, its libs in $l or $n missing; shell call blocked fail-closed\" >&2; exit 2; }; timeout 8 env -i HOME=\"$HOME\" PATH=/usr/bin:/bin ${NASSAJ_LIVE_ROOT_GUARD+\"NASSAJ_LIVE_ROOT_GUARD=$NASSAJ_LIVE_ROOT_GUARD\"} ${NASSAJ_LIVE_ROOT+\"NASSAJ_LIVE_ROOT=$NASSAJ_LIVE_ROOT\"} ${PM2_HOME+\"PM2_HOME=$PM2_HOME\"} ${NASSAJ_TMPFS_GUARD+\"NASSAJ_TMPFS_GUARD=$NASSAJ_TMPFS_GUARD\"} ${NASSAJ_TMPFS_GUARD_ENFORCE+\"NASSAJ_TMPFS_GUARD_ENFORCE=$NASSAJ_TMPFS_GUARD_ENFORCE\"} ${NASSAJ_ZERO_RULE_ENFORCE+\"NASSAJ_ZERO_RULE_ENFORCE=$NASSAJ_ZERO_RULE_ENFORCE\"} ${NASSAJ_RUNNER_SESSION+\"NASSAJ_RUNNER_SESSION=$NASSAJ_RUNNER_SESSION\"} \"$n\" \"$f\" --harness codex; r=$?; [ $r = 0 ] && exit 0; [ $r = 2 ] || echo \"tmpfs-guard: engine failed (exit $r); blocked fail-closed\" >&2; exit 2 # nassaj-service-gate:tmpfs",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=/usr/bin:/bin; f=@NASSAJ_CORE@/hooks/zero-rule-guard.js; l=@NASSAJ_CORE@/hooks/lib; n=/usr/bin/node; [ -r \"$f\" ] && [ -r \"$l/harness-hook.js\" ] && [ -r \"$l/harness-normalise.js\" ] && [ -x \"$n\" ] || { echo \"zero-rule-guard: engine $f, its libs in $l or $n missing; shell call blocked fail-closed\" >&2; exit 2; }; timeout 8 env -i HOME=\"$HOME\" PATH=/usr/bin:/bin ${NASSAJ_LIVE_ROOT_GUARD+\"NASSAJ_LIVE_ROOT_GUARD=$NASSAJ_LIVE_ROOT_GUARD\"} ${NASSAJ_LIVE_ROOT+\"NASSAJ_LIVE_ROOT=$NASSAJ_LIVE_ROOT\"} ${PM2_HOME+\"PM2_HOME=$PM2_HOME\"} ${NASSAJ_TMPFS_GUARD+\"NASSAJ_TMPFS_GUARD=$NASSAJ_TMPFS_GUARD\"} ${NASSAJ_TMPFS_GUARD_ENFORCE+\"NASSAJ_TMPFS_GUARD_ENFORCE=$NASSAJ_TMPFS_GUARD_ENFORCE\"} ${NASSAJ_ZERO_RULE_ENFORCE+\"NASSAJ_ZERO_RULE_ENFORCE=$NASSAJ_ZERO_RULE_ENFORCE\"} ${NASSAJ_RUNNER_SESSION+\"NASSAJ_RUNNER_SESSION=$NASSAJ_RUNNER_SESSION\"} \"$n\" \"$f\" --harness codex; r=$?; [ $r = 0 ] && exit 0; [ $r = 2 ] || echo \"zero-rule-guard: engine failed (exit $r); blocked fail-closed\" >&2; exit 2 # nassaj-service-gate:zero-rule",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=/usr/bin:/bin; f=@NASSAJ_CORE@/hooks/config-protection.js; l=@NASSAJ_CORE@/hooks/lib; n=/usr/bin/node; [ -r \"$f\" ] && [ -r \"$l/harness-hook.js\" ] && [ -r \"$l/harness-normalise.js\" ] && [ -x \"$n\" ] || { echo \"config-protection: engine $f, its libs in $l or $n missing; shell call blocked fail-closed\" >&2; exit 2; }; timeout 8 env -i HOME=\"$HOME\" PATH=/usr/bin:/bin ${NASSAJ_LIVE_ROOT_GUARD+\"NASSAJ_LIVE_ROOT_GUARD=$NASSAJ_LIVE_ROOT_GUARD\"} ${NASSAJ_LIVE_ROOT+\"NASSAJ_LIVE_ROOT=$NASSAJ_LIVE_ROOT\"} ${PM2_HOME+\"PM2_HOME=$PM2_HOME\"} ${NASSAJ_TMPFS_GUARD+\"NASSAJ_TMPFS_GUARD=$NASSAJ_TMPFS_GUARD\"} ${NASSAJ_TMPFS_GUARD_ENFORCE+\"NASSAJ_TMPFS_GUARD_ENFORCE=$NASSAJ_TMPFS_GUARD_ENFORCE\"} ${NASSAJ_ZERO_RULE_ENFORCE+\"NASSAJ_ZERO_RULE_ENFORCE=$NASSAJ_ZERO_RULE_ENFORCE\"} ${NASSAJ_RUNNER_SESSION+\"NASSAJ_RUNNER_SESSION=$NASSAJ_RUNNER_SESSION\"} \"$n\" \"$f\" --harness codex; r=$?; [ $r = 0 ] && exit 0; [ $r = 2 ] || echo \"config-protection: engine failed (exit $r); blocked fail-closed\" >&2; exit 2 # nassaj-service-gate:config-protection",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

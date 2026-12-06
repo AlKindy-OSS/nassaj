@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { forwardRuntimeEntries, observeForwardSavedDefinition, verifyForwardRetirement } from './lib/release-runtime-forward-retirement.mjs';
+import { forwardRuntimeEntries, observeForwardSavedDefinition, verifyForwardRetirement, verifyNoForwardDatabaseHolders }
+    from './lib/release-runtime-forward-retirement.mjs';
 
 function definition(t, name, value) {
     const root = fs.mkdtempSync(path.join(path.resolve(import.meta.dirname, '../.artifacts'), 'forward-retirement-'));
@@ -44,4 +45,34 @@ test('retirement plans must be bound to signed expected identity before any runt
     const journal = { transactionId: 'fixture-operation', forwardRetirement: { schema: 'nassaj-forward-retirement/v1', transactionId: 'fixture-operation' } };
     await assert.rejects(verifyForwardRetirement(config, journal, { effectiveUid: () => 0,
         execFile: () => assert.fail('No command before plan binding') }), /plan_mismatch/);
+});
+/** B-1655: a fake /proc tree (pid -> fd entries) next to a database file. */
+function holderFixture(t) {
+    const root = fs.mkdtempSync(path.join(path.resolve(import.meta.dirname, '../.artifacts'), 'forward-holders-'));
+    t.after(() => { fs.chmodSync(root, 0o700); for (const dir of fs.readdirSync(path.join(root, 'proc'))) fs.chmodSync(path.join(root, 'proc', dir, 'fd'), 0o700);
+        fs.rmSync(root, { recursive: true, force: true }); });
+    const database = path.join(root, 'db.sqlite'); fs.writeFileSync(database, 'x');
+    const proc = path.join(root, 'proc'); fs.mkdirSync(path.join(proc, '100', 'fd'), { recursive: true });
+    fs.symlinkSync('/dev/null', path.join(proc, '100', 'fd', '0'));
+    return { database, proc };
+}
+test('B-1655: no holder in a readable process table passes; an open handle is a holder', t => {
+    const { database, proc } = holderFixture(t);
+    assert.doesNotThrow(() => verifyNoForwardDatabaseHolders(database, proc));
+    fs.symlinkSync(database, path.join(proc, '100', 'fd', '7'));
+    assert.throws(() => verifyNoForwardDatabaseHolders(database, proc), /forward_retirement_database_holder_present/);
+});
+test('B-1655: an unreadable fd directory is an unknown holder, never a raw EACCES or an absence', t => {
+    if (process.geteuid?.() === 0) return t.skip('root reads a mode-000 directory');
+    const { database, proc } = holderFixture(t);
+    fs.mkdirSync(path.join(proc, '200', 'fd'), { recursive: true }); fs.chmodSync(path.join(proc, '200', 'fd'), 0o000);
+    assert.throws(() => verifyNoForwardDatabaseHolders(database, proc),
+        error => error.message === 'forward_retirement_database_holders_unknown' && error.code === undefined);
+});
+test('B-1655: on the live /proc a non-root caller gets a verdict, not a crash', t => {
+    if (process.geteuid?.() === 0) return t.skip('root sees every descriptor');
+    const { database } = holderFixture(t);
+    try { verifyNoForwardDatabaseHolders(database); } catch (error) {
+        assert.equal(error.message, 'forward_retirement_database_holders_unknown');
+    }
 });

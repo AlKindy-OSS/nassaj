@@ -36,7 +36,9 @@ import SettingsGroup from '../SettingsGroup';
 import SettingsRow from '../SettingsRow';
 import SettingsSection from '../SettingsSection';
 import StatusBadge from '../StatusBadge';
-import { confirmDialog } from '../../../../shared/dialogs/dialogService';
+import { typedConfirmDialog } from '../../../../shared/dialogs/dialogService';
+import { hardDeleteErrorMessage, phraseForLanguage } from '../../../../shared/dialogs/hardDelete';
+import { retentionRunPhrases } from '../../../../../shared/delete-confirm-phrase';
 
 /**
  * نفس صنف المنسدلات في تبويب المظهر (`UiFontPicker`, `AppearanceSettingsTab`)
@@ -107,13 +109,8 @@ function BoundedNumberInput({ value, min, max, label, unit, disabled, onCommit }
   );
 }
 
-/**
- * ينفّذ الاحتفاظ الآن عبر المسارين الحيّين القائمين: قائمة جلسات كل مشروع ثم
- * الحذف الجماعي النهائي. لا مسار خادمي جديد: خطّ نشر الخادم محجوز (B-1030)،
- * والمسارات القائمة تمرّ بالبوابة نفسها (الملف والصف معاً، وحقّ الكتابة).
- * المنجَّمة تُستثنى لأن النجمة تصويتٌ بالإبقاء.
- */
-async function purgeExpiredSessions(retentionDays: number): Promise<{ deleted: number; skippedStarred: number }> {
+/** محادثات تجاوز آخر نشاطها المدّة، والمنجَّمة منها مستثناة لأن النجمة تصويتٌ بالإبقاء. */
+async function findExpiredSessions(retentionDays: number): Promise<{ expired: string[]; skippedStarred: number }> {
   const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
   const projectsRes = await api.projects();
   if (!projectsRes.ok) throw new Error(String(projectsRes.status));
@@ -128,16 +125,42 @@ async function purgeExpiredSessions(retentionDays: number): Promise<{ deleted: n
       else expired.push(session.id);
     }
   }
+  return { expired, skippedStarred };
+}
+
+/** رفضٌ من الخادم يحمل رمزه، فتُعرض للمستخدم رسالته المحلية لا رسالة عامة. */
+class DeleteRefused extends Error {
+  constructor(readonly code: string | null, status: number) {
+    super(String(status));
+  }
+}
+
+/**
+ * B-1880 / ADR-241 D10: تأكيدٌ مكتوب واحد لكل تشغيل («delete N conversations
+ * older than D days») يُصدر رمز تشغيل قصير العمر مربوطاً بالمستخدم وN وD، ثم
+ * تُرسل كل دفعة (100) بـ `retention:<runToken>` عبر المسار الجماعي الحيّ.
+ */
+async function startRetentionRun(count: number, days: number, confirm: string): Promise<string> {
+  const res = await api.startRetentionRun(count, days, confirm);
+  const body = (await res.json().catch(() => null)) as { data?: { runToken?: unknown }; error?: { code?: unknown } } | null;
+  const token = body?.data?.runToken;
+  if (!res.ok || typeof token !== 'string') {
+    throw new DeleteRefused(typeof body?.error?.code === 'string' ? body.error.code : null, res.status);
+  }
+  return token;
+}
+
+/** يحذف الدفعات برمز التشغيل ويعدّ الناجح منها وحده (B-1610: 200 قد يحمل إخفاقات فردية). */
+async function deleteWithRunToken(ids: string[], runToken: string): Promise<number> {
   let deleted = 0;
-  for (let i = 0; i < expired.length; i += BULK_CHUNK) {
-    const chunk = expired.slice(i, i + BULK_CHUNK);
-    const res = await api.bulkSessions(chunk, 'delete_permanently');
+  for (let i = 0; i < ids.length; i += BULK_CHUNK) {
+    const chunk = ids.slice(i, i + BULK_CHUNK);
+    const res = await api.bulkSessions(chunk, 'delete_permanently', `retention:${runToken}`);
     if (!res.ok) throw new Error(String(res.status));
-    // B-1610: a 200 can carry per-item failures (e.g. a retryable file error); count successes only.
     const body = (await res.json().catch(() => null)) as { data?: { results?: unknown } } | null;
     deleted += chunk.length - summarizeBulkResults(body?.data?.results).failedIds.length;
   }
-  return { deleted, skippedStarred };
+  return deleted;
 }
 
 /** يجمع كل جلسات المشروع عبر الصفحات، من كل دلاء المزوّدات. */
@@ -157,7 +180,7 @@ const PAGE_SIZE = 100;
 const BULK_CHUNK = 100;
 
 export default function StoragePolicySection() {
-  const { t } = useTranslation('settings');
+  const { t, i18n } = useTranslation('settings');
   const [policy, setPolicy] = useState<StoragePolicy | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -205,18 +228,34 @@ export default function StoragePolicySection() {
     }
   };
 
-  /** يحفظ مسودّة الأيام ثم يطبّق السياسة السارية فوراً بعد تأكيد صريح. */
+  /** يحفظ مسودّة الأيام ثم يطبّق السياسة السارية فوراً بعد تأكيدٍ مكتوب بالعدد والمدّة. */
   const saveAndPurge = async () => {
     commitRetention();
-    if (!(await confirmDialog({ message: t('storagePolicy.purgeConfirm'), tone: 'danger' }))) return;
+    const days = policy?.retentionDays ?? 30;
     setPurging(true);
     setPurgeResult(null);
     try {
-      setPurgeResult(await purgeExpiredSessions(policy?.retentionDays ?? 30));
+      const { expired, skippedStarred } = await findExpiredSessions(days);
+      if (expired.length === 0) {
+        setPurgeResult({ deleted: 0, skippedStarred });
+        setError(null);
+        return;
+      }
+      const confirm = await typedConfirmDialog({
+        title: t('storagePolicy.purgeConfirmTitle'),
+        message: t('storagePolicy.purgeConfirm', { count: expired.length, days }),
+        phrase: phraseForLanguage(retentionRunPhrases(expired.length, days), i18n?.language),
+        counts: { sessions: expired.length, teamMessages: 0, peerMessages: 0, scheduled: 0 },
+        confirmLabel: t('hardDelete.confirm', { ns: 'common' }),
+      });
+      if (confirm === null) return;
+      const runToken = await startRetentionRun(expired.length, days, confirm);
+      setPurgeResult({ deleted: await deleteWithRunToken(expired, runToken), skippedStarred });
       setError(null);
     } catch (err) {
+      const refusal = err instanceof DeleteRefused ? hardDeleteErrorMessage(t, err.code) : null;
       const forbidden = err instanceof Error && err.message === '403';
-      setError(forbidden ? t('storagePolicy.saveForbidden') : t('storagePolicy.purgeFailed'));
+      setError(refusal ?? (forbidden ? t('storagePolicy.saveForbidden') : t('storagePolicy.purgeFailed')));
     } finally {
       setPurging(false);
     }

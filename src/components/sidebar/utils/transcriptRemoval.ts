@@ -1,5 +1,7 @@
 import type { TFunction } from 'i18next';
 
+import { hardDeleteErrorMessage, hasHardDeleteMessage, isRetryableDeleteCode } from '../../../shared/dialogs/hardDelete';
+
 /**
  * Client reading of the transcript-removal outcomes the delete routes return
  * (B-1596 server, B-1610 UI). Pure helpers: they parse payloads and build the
@@ -26,6 +28,8 @@ export type BulkOutcome = {
   retryableCount: number;
   sessionsLeftOnDisk: number;
   transcripts: TranscriptRemovalSummary;
+  /** B-1880: failures per hard-delete refusal code that has its own explanation. */
+  codedFailures?: Record<string, number>;
 };
 
 /** Narrows an unknown JSON value to a plain object. */
@@ -73,13 +77,18 @@ export function summarizeBulkResults(results: unknown): BulkOutcome {
     retryableCount: 0,
     sessionsLeftOnDisk: 0,
     transcripts: { removed: 0, keptForSafety: 0, failed: 0 },
+    codedFailures: {},
   };
   if (!Array.isArray(results)) return outcome;
+  const coded = outcome.codedFailures as Record<string, number>;
   for (const item of results as BulkResult[]) {
     if (!isRecord(item)) continue;
     if (!item.success) {
       outcome.failedIds.push(item.id);
-      if (item.error?.code === TRANSCRIPT_REMOVAL_RETRY) outcome.retryableCount += 1;
+      const code = typeof item.error?.code === 'string' ? item.error.code : null;
+      // OPENCODE_DELETE_RETRY, like a file error, changed nothing: the item stays selected to retry.
+      if (isRetryableDeleteCode(code)) outcome.retryableCount += 1;
+      else if (code && hasHardDeleteMessage(code)) coded[code] = (coded[code] ?? 0) + 1;
       continue;
     }
     if (isSessionLeftOnDisk(item.result)) outcome.sessionsLeftOnDisk += 1;
@@ -143,6 +152,11 @@ export function bulkOutcomeNotices(t: TFunction, outcome: BulkOutcome): string[]
       'For {{count}} deleted conversation(s), no file was removed from this device '
       + '(it was missing or kept for safety reasons).',
       { count: outcome.sessionsLeftOnDisk }));
+  }
+  // B-1880: one plain-words reason per hard-delete refusal code (busy, too new, expired run…).
+  for (const code of Object.keys(outcome.codedFailures ?? {})) {
+    const reason = hardDeleteErrorMessage(t, code);
+    if (reason) lines.push(reason);
   }
   const projectNotice = transcriptSummaryNotice(t, outcome.transcripts);
   if (projectNotice) lines.push(projectNotice);

@@ -29,11 +29,32 @@ function statSignature(file) {
   }
 }
 
+/** Settings larger than this are unreadable (a sane ceiling; real files are a few KB). */
+const SETTINGS_CAP = 16 * 1024 * 1024;
+
+/**
+ * The text of a regular settings file; never blocks (T-1801 qa I7: a member can make a project
+ * settings path a FIFO, which a plain read would wait on forever, freezing the server).
+ * Links are followed (open without O_NOFOLLOW); O_NONBLOCK makes a FIFO open return at once.
+ * @param {string} file @returns {string} throws with `code` (ENOENT…) or `ENOTREG`/`EFBIG`
+ */
+function readRegularSettings(file) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) throw Object.assign(new Error('not a regular file'), { code: 'ENOTREG' });
+    if (stat.size > SETTINGS_CAP) throw Object.assign(new Error('settings file too large'), { code: 'EFBIG' });
+    return fs.readFileSync(fd, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /** @param {string} file @returns {{ status: 'ok'|'missing'|'unreadable', settings: object|null }} */
 function readSource(file) {
   let raw;
   try {
-    raw = fs.readFileSync(file, 'utf8');
+    raw = readRegularSettings(file);
   } catch (error) {
     const code = /** @type {{code?: string}} */ (error)?.code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return { status: 'missing', settings: null };

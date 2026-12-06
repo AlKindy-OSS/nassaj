@@ -294,6 +294,9 @@ const readPersistedTab = (): AppTab => {
   return 'chat';
 };
 
+/** Display names of projects the user just lost access to. */
+export type RevokedAccessNotice = { names: string[] };
+
 export function useProjectsState({
   sessionId,
   navigate,
@@ -310,6 +313,10 @@ export function useProjectsState({
     sessionId: null,
   });
   const [deepLinkRetrySequence, setDeepLinkRetrySequence] = useState(0);
+  /** Projects whose access was just revoked, named for the shell notice (ADR-233). */
+  const [revokedAccessNotice, setRevokedAccessNotice] = useState<RevokedAccessNotice | null>(null);
+  /** Set by an access revoke; holds off the single-project auto-select until the user picks one. */
+  const suppressAutoSelectRef = useRef(false);
 
   // A sidebar refresh may have started before the close request completed, so
   // its response can still say `closed: false`. Keep that older snapshot from
@@ -571,9 +578,18 @@ export function useProjectsState({
     return () => clearTimeout(timeout);
   }, [fetchProjects, projectsSnapshotSignal]);
 
-  // Auto-select the project when there is only one, so the user lands on the new session page
+  // Auto-select the project when there is only one, so the user lands on the new session page.
+  // Not right after an access revoke: the member lands on the choose-a-project screen instead
+  // of being dropped into the remaining project (and its persisted tool tab) unasked.
   useEffect(() => {
-    if (!isLoadingProjects && projects.length === 1 && !selectedProject && !sessionId) {
+    if (selectedProject) {
+      suppressAutoSelectRef.current = false;
+      return;
+    }
+    if (suppressAutoSelectRef.current) {
+      return;
+    }
+    if (!isLoadingProjects && projects.length === 1 && !sessionId) {
       setSelectedProject(projects[0]);
     }
   }, [isLoadingProjects, projects, selectedProject, sessionId]);
@@ -606,6 +622,42 @@ export function useProjectsState({
     setActiveTab('chat');
     setNewSessionTrigger((previous) => previous + 1);
   }, [isLoadingProjects, projects, sessionId]);
+
+  /**
+   * Access to these projects was revoked (membership removed or an ADR-233
+   * visibility switch). Same as a deleted project: drop them from the list
+   * now and, if one is open, clear the selection and go home. Dropping them
+   * first keeps the single-project auto-select from reopening a revoked one
+   * before the refetch lands.
+   */
+  const dropRevokedProjects = useCallback(
+    (revokedProjectIds: readonly string[]) => {
+      if (revokedProjectIds.length === 0) {
+        return;
+      }
+      const revoked = new Set(revokedProjectIds);
+      // Names are read before removal: the notice must say which project went away.
+      const lost = projectsRef.current.filter((project) => revoked.has(project.projectId));
+      if (selectedProject && revoked.has(selectedProject.projectId)) {
+        if (!lost.some((project) => project.projectId === selectedProject.projectId)) {
+          lost.unshift(selectedProject);
+        }
+        setSelectedProject(null);
+        setSelectedSession(null);
+        // The open tool (e.g. Shell) must not carry over to another project.
+        setActiveTab('chat');
+        navigate('/');
+      }
+      if (lost.length > 0) {
+        suppressAutoSelectRef.current = true;
+        setRevokedAccessNotice({ names: lost.map((project) => project.displayName || project.fullPath) });
+      }
+      setProjects((prevProjects) => prevProjects.filter((project) => !revoked.has(project.projectId)));
+    },
+    [navigate, selectedProject],
+  );
+
+  const dismissRevokedAccessNotice = useCallback(() => setRevokedAccessNotice(null), []);
 
   useEffect(() => {
     if (!latestMessage) {
@@ -643,7 +695,23 @@ export function useProjectsState({
       const projectId = typeof latestMessage.projectId === 'string' ? latestMessage.projectId : null;
       if (projectId && latestMessage.accessRevoked !== false) {
         window.dispatchEvent(new CustomEvent('project:membership-revoked', { detail: { projectId } }));
+        dropRevokedProjects([projectId]);
       }
+      void fetchProjects({ showLoadingState: false });
+      return;
+    }
+
+    // ADR-233: one mode switch can revoke many projects at once. Each id gets
+    // the same local revoke as a single-membership loss, then ONE list fetch.
+    if (latestMessage.type === 'project_visibility_changed') {
+      const revokedIds = Array.isArray(latestMessage.revokedProjectIds)
+        ? latestMessage.revokedProjectIds.filter((id: unknown): id is string => typeof id === 'string')
+        : [];
+      for (const projectId of revokedIds) {
+        window.dispatchEvent(new CustomEvent('project:membership-revoked', { detail: { projectId } }));
+      }
+      dropRevokedProjects(revokedIds);
+      window.dispatchEvent(new CustomEvent('project:visibility-changed', { detail: { mode: latestMessage.mode } }));
       void fetchProjects({ showLoadingState: false });
       return;
     }
@@ -723,7 +791,16 @@ export function useProjectsState({
         setSelectedSession(null);
       }
     }
-  }, [latestMessage, selectedProject, selectedSession, activeSessions, projects, fetchProjects, noteServerMerge]);
+  }, [
+    latestMessage,
+    selectedProject,
+    selectedSession,
+    activeSessions,
+    projects,
+    fetchProjects,
+    noteServerMerge,
+    dropRevokedProjects,
+  ]);
 
   useEffect(() => {
     if (
@@ -1305,5 +1382,7 @@ export function useProjectsState({
     handleSidebarRefresh,
     handleSelectedSessionClosedChange,
     retryDeepLinkResolution,
+    revokedAccessNotice,
+    dismissRevokedAccessNotice,
   };
 }

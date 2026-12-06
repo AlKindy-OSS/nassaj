@@ -65,3 +65,21 @@ describe('internalSessionChatApi member management', () => {
     await expect(refreshInternalRoom('s1')).resolves.toEqual({ kind: 'error' });
   });
 });
+
+describe('internalSessionChatApi deep-link reads (ADR-238 §6)', () => {
+  it('pages team messages with beforeSequence and limit', async () => {
+    authenticatedFetch.mockResolvedValue(response([]));
+    const { getInternalMessages } = await import('./internalSessionChatApi');
+    await getInternalMessages('s1', undefined, { beforeSequence: 51, limit: 100 });
+    expect(authenticatedFetch.mock.calls[0][0]).toBe('/api/sessions/s1/internal-messages?beforeSequence=51&limit=100');
+  });
+
+  it('reads one message by id and maps a miss to null', async () => {
+    const { getInternalMessage } = await import('./internalSessionChatApi');
+    const message = { id: 'm-1', sequence: 4, body: 'x', authorUserId: 1, createdAt: '2026-12-01T00:00:00Z' };
+    authenticatedFetch.mockResolvedValueOnce(response(message)).mockResolvedValueOnce(response({ error: 'Not found' }, false));
+    await expect(getInternalMessage('s1', 'm-1')).resolves.toEqual(message);
+    expect(authenticatedFetch.mock.calls[0][0]).toBe('/api/sessions/s1/internal-messages/m-1');
+    await expect(getInternalMessage('s1', 'm-2')).resolves.toBeNull();
+  });
+});

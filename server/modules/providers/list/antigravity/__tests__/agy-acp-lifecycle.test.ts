@@ -15,14 +15,42 @@ function pooled(key: string, userId: number, cwd: string) {
 
 test('member removal kills that member\'s processes in the project only, unless access remains', () => {
   let listener: (e: any) => void = () => {};
-  const unwire = wireAgyAcpLifecycle({ onMemberRemoved: (l: any) => { listener = l; return () => {}; } });
+  const unwire = wireAgyAcpLifecycle({ onProjectAccessLost: (l: any) => { listener = l; return () => {}; } });
   const inProject = pooled('5:A', 5, '/proj/x');
   const elsewhere = pooled('5:B', 5, '/proj/y');
-  listener({ projectId: 'p', projectPath: '/proj/x', userId: 5, removedBy: 1, stillHasAccess: true });
+  listener({ cause: 'member_removed', projectId: 'p', projectPath: '/proj/x', userId: 5, removedBy: 1,
+    stillHasAccess: true });
   assert.equal(inProject.killed, 0, 'an admin who keeps access keeps the process');
-  listener({ projectId: 'p', projectPath: '/proj/x', userId: 5, removedBy: 1, stillHasAccess: false });
+  listener({ cause: 'member_removed', projectId: 'p', projectPath: '/proj/x', userId: 5, removedBy: 1,
+    stillHasAccess: false });
   assert.equal(inProject.killed, 1);
   assert.equal(elsewhere.killed, 0);
+  unwire();
+  agyAcpPool.shutdown();
+});
+
+test('ADR-233: the switch to members kills only processes that fail the launch gate; to all kills none', () => {
+  let listener: (e: any) => any = () => undefined;
+  const unwire = wireAgyAcpLifecycle({
+    onProjectAccessLost: (l: any) => { listener = l; return () => {}; },
+    canUseWorkspacePath: (userId: number, cwd: string) => userId === 1 || cwd.startsWith('/proj/x'),
+  });
+  const lost = pooled('6:A', 6, '/proj/y/src');
+  const kept = pooled('6:B', 6, '/proj/x');
+  const ownerProcess = pooled('1:A', 1, '/proj/y');
+  assert.deepEqual(listener({ cause: 'visibility_mode', from: 'members', to: 'all', changedBy: 1 }), { agyKilled: 0 });
+  assert.deepEqual(listener({ cause: 'visibility_mode', from: 'all', to: 'members', changedBy: 1 }), { agyKilled: 1 });
+  assert.deepEqual([lost.killed, kept.killed, ownerProcess.killed], [1, 0, 0]);
+  unwire();
+  agyAcpPool.shutdown();
+});
+
+test('ADR-233: without a launch gate the switch fails closed and kills every pooled process', () => {
+  let listener: (e: any) => any = () => undefined;
+  const unwire = wireAgyAcpLifecycle({ onProjectAccessLost: (l: any) => { listener = l; return () => {}; } });
+  const a = pooled('7:A', 7, '/proj/x');
+  assert.deepEqual(listener({ cause: 'visibility_mode', from: 'all', to: 'members', changedBy: 1 }), { agyKilled: 1 });
+  assert.equal(a.killed, 1);
   unwire();
   agyAcpPool.shutdown();
 });

@@ -30,6 +30,8 @@ export type SteerItem = {
   uuid: string;
   /** Store refs of the steer's images (B-1697); absent when it carried none. */
   images?: SteerImageRef[];
+  /** ADR-237 D4: the sender was admitted only by platform role or open visibility. */
+  forcedApproval?: boolean;
 };
 
 export type SteerRunDeps = {
@@ -39,8 +41,22 @@ export type SteerRunDeps = {
   permissionMode: () => string | null;
   /** The run can take an injection at all (controller armed, streaming input). Gates the starter. */
   injectionArmed: () => boolean;
-  /** The `.*` taint hook reached the CLI (starter consented at start). Gates every OTHER member. */
+  /** The steer http hook was registered for this run (ADR-237 D2). Gates every OTHER member. */
   taintHookArmed: () => boolean;
+  /** ADR-237 D5: the CLI proved that hook live. Absent or throwing → unproven. */
+  hookProven?: () => boolean;
+  /**
+   * ADR-237 D7: the previous run of this session was steered, so this one is
+   * steered from its start; `forced` carries that run's D4 approval level.
+   */
+  carriedTaint?: { forced: boolean } | null;
+  /** Called once, when the run first becomes steered by another member. */
+  onTainted?: () => void;
+  /**
+   * T-2125: the starter's run socket (where his approval prompts go) is open.
+   * Absent or throwing → offline: another member's steer is refused.
+   */
+  starterOnline?: () => boolean;
   /** Called after every accepted enqueue (the runner re-arms its input-close timer). */
   onQueued?: (item: SteerItem) => void;
   /** Broadcast to the starter and every mirror of the session. */
@@ -65,6 +81,8 @@ export function createSteerRun(deps: SteerRunDeps) {
   let closedReason: SteerRejectCode | null = null;
   let accepted = 0;
   let tainted = false;
+  let forced = deps.carriedTaint?.forced === true;
+  const carried = Boolean(deps.carriedTaint);
   const aggregate: RunUsageAggregate = { results: 0, totalCostUsd: null,
     usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } };
 
@@ -89,13 +107,27 @@ export function createSteerRun(deps: SteerRunDeps) {
   return {
     turnId: deps.turnId,
     starterUserId: deps.starterUserId,
-    /** True from the first accepted injection by a NON-starter until the run ends (a self-steer never taints). */
-    isTainted: () => tainted,
+    /**
+     * True from the first accepted injection by a NON-starter until the run ends
+     * (a self-steer never taints), or for the whole run after a steered one (D7).
+     */
+    isTainted: () => tainted || carried,
+    /** True when THIS run took another member's injection (the next run inherits the taint). */
+    steeredThisRun: () => tainted,
+    /** ADR-237 D4: some steerer of this run (or the carried one) forces approval. */
+    approvalForced: () => forced,
     everInjected: () => accepted > 0,
     isClosed: () => closedReason !== null,
     hasPendingWork: () => queue.length > 0 || inFlight.length > 0,
     injectionArmed: () => deps.injectionArmed(),
     taintHookArmed: () => deps.taintHookArmed(),
+    hookProven: (): boolean => {
+      try { return deps.hookProven?.() === true; } catch { return false; }
+    },
+    /** T-2125: the starter can be asked (fail-closed: no probe or a throwing one → offline). */
+    starterOnline: (): boolean => {
+      try { return deps.starterOnline?.() === true; } catch { return false; }
+    },
     permissionMode: () => deps.permissionMode(),
     /** The accepted item that carries this native uuid (live echo attribution). */
     findByUuid: (uuid: unknown): SteerItem | null => (typeof uuid === 'string' ? byUuid.get(uuid) ?? null : null),
@@ -114,7 +146,12 @@ export function createSteerRun(deps: SteerRunDeps) {
       const refused = this.precheck();
       if (refused) return { ok: false, code: refused };
       accepted += 1;
-      if (item.senderUserId !== deps.starterUserId) tainted = true;
+      if (item.senderUserId !== deps.starterUserId) {
+        if (item.forcedApproval) forced = true;
+        const first = !tainted && !carried;
+        tainted = true;
+        if (first) { try { deps.onTainted?.(); } catch { /* the gate reads isTainted() itself */ } }
+      }
       byUuid.set(item.uuid, item);
       deps.broadcast(event('steer-queued', item, 'queued',
         { text: item.text, ...(item.images?.length ? { images: item.images } : {}) }));
@@ -145,7 +182,7 @@ export function createSteerRun(deps: SteerRunDeps) {
         if (Number.isFinite(usage[key])) aggregate.usage[key] += usage[key];
       }
       // total_cost_usd is cumulative across results of one CLI process (measured by
-      // scripts/smoke/steer-taint-precedence.smoke.mjs): keep the largest, never sum.
+      // the T-1903 smoke on SDK 0.3.152): keep the largest, never sum.
       if (Number.isFinite(message?.total_cost_usd)) {
         aggregate.totalCostUsd = Math.max(aggregate.totalCostUsd ?? 0, message.total_cost_usd);
       }

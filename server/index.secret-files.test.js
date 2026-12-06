@@ -10,6 +10,10 @@
  *     unless the request carries the confirmation flag, then it is served (or
  *     saved) and audited without its content.
  *   - Normal files and the .env template read as before.
+ *   - B-1825: a project secret file opens only for a platform owner/admin
+ *     (after confirmation); an ordinary member gets 403 secret_file_admin_only
+ *     even when confirming. A dotenv-like file (templates included) carrying a
+ *     live credential, or any file carrying a private key, is a project secret.
  *
  * Fixtures live under /var/tmp with a throwaway $HOME, DATABASE_PATH,
  * CLAUDE_CONFIG_DIR and NASSAJ_SERVICE_SECRET_ROOTS.
@@ -22,12 +26,22 @@ import { fileURLToPath } from 'node:url';
 import test, { after, before } from 'node:test';
 
 import { resetSecretPathGuardCache, classifySecretPath } from './shared/secret-path-guard.js';
-import { isResolvedPathInsideRootReal, openReadableProjectFile } from './utils/path-guard.js';
+import { isProjectSecretFileAt, isResolvedPathInsideRootReal, openReadableProjectFile } from './utils/path-guard.js';
+import { guardedFileText, sendNotARegularFile } from './utils/guarded-file-text.js';
 import {
+  SECRET_FILE_ADMIN_ONLY_CODE,
   SECRET_FILE_CONFIRMATION_CODE,
+  SECRET_FILE_DENIED_AUDIT_ACTION,
+  buildSecretFileAuditEntry,
   isSecretFileConfirmed,
+  resetSecretFileDenialAudit,
+  sendSecretFileAdminOnly,
   sendSecretFileConfirmationRequired,
+  sendSecretFileTooLarge,
+  shouldAuditSecretFileDenial,
 } from './utils/secret-file-access.js';
+import { roleSatisfies } from './middleware/auth.js';
+import { applyFileEtag } from './utils/file-etag.js';
 import { rebaseRequestedPath } from './services/session-file-root.js';
 
 const INDEX_SOURCE = fs.readFileSync(
@@ -109,7 +123,17 @@ function makeResponseDouble() {
 }
 
 const quiet = { log: () => {}, warn: () => {}, error: () => {} };
-const member = { id: 2 };
+const member = { id: 2, role: 'user' };
+const admin = { id: 1, role: 'admin' };
+const owner = { id: 0, role: 'owner' };
+/**
+ * A GitHub-token-shaped value built at run time, so no credential-looking
+ * literal lives in the repository (push protection, secret scanners).
+ */
+const FAKE_GITHUB_TOKEN = ['gh', 'o_', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('');
+const FAKE_PRIVATE_KEY = ['-----BEGIN OPENSSH ', 'PRIVATE KEY-----\n',
+  'b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW', '\n-----END OPENSSH ',
+  'PRIVATE KEY-----\n'].join('');
 /** Stand-in for the running process's JWT secret (set as process.env.JWT_SECRET). */
 const LIVE_JWT = 'live-jwt-0123456789abcdef0123456789abcdef';
 
@@ -186,8 +210,29 @@ const auditSecretFileAccess = (_req, projectId, projectRoot, absolutePath, acces
 const projectRootOnly = (_req, _res, root) => ({
   root, overlay: false, sessionId: null, overlayId: null,
 });
+/** Denied-access audit rows written by the REAL auditSecretFileDenied from index.js. */
+let deniedRows = [];
+
+/** The real top-level `function <name>(...)` from index.js, evaluated with collaborators. */
+function buildTopLevelFunction(signature, collaborators) {
+  const at = INDEX_SOURCE.indexOf(signature);
+  assert.notStrictEqual(at, -1, `${signature} not found in index.js`);
+  return evaluate(`${signature}${sliceBalancedBlock(INDEX_SOURCE, at + signature.length)}`, collaborators);
+}
+
+const auditSecretFileDenied = buildTopLevelFunction(
+  'function auditSecretFileDenied(req, projectId, projectRoot, absolutePath, access, overlayScope = null) ', {
+    coerceUserId: (id) => id ?? null,
+    shouldAuditSecretFileDenial,
+    auditLogDb: { record: (action, entry) => deniedRows.push({ action, ...entry }) },
+    SECRET_FILE_DENIED_AUDIT_ACTION,
+    buildSecretFileAuditEntry,
+  });
+
 const secretCollaborators = {
-  isSecretFileConfirmed, sendSecretFileConfirmationRequired, auditSecretFileAccess,
+  isSecretFileConfirmed, sendSecretFileConfirmationRequired, sendSecretFileAdminOnly, roleSatisfies,
+  sendSecretFileTooLarge, auditSecretFileDenied, isProjectSecretFileAt, path,
+  auditSecretFileAccess,
   resolveFileRootOrRespond: projectRootOnly, rebaseRequestedPath,
 };
 
@@ -197,19 +242,23 @@ function readHandler(root = project) {
     coerceUserId: (id) => id,
     projectsDb: { getProjectPathById: async () => root },
     openReadableProjectFile,
+    guardedFileText,
+    sendNotARegularFile,
     console: quiet,
     ...secretCollaborators,
   });
 }
 
-function rawHandler(root = project) {
+function rawHandler(root = project, { visible = true } = {}) {
   return buildHandler("app.get('/api/projects/:projectId/files/content'", {
-    isProjectVisible: () => true,
+    isProjectVisible: () => visible,
     coerceUserId: (id) => id,
     projectsDb: { getProjectPathById: async () => root },
     openReadableProjectFile,
     applyRawFileResponseHeaders: () => {},
+    sendNotARegularFile,
     mime: { lookup: () => 'text/plain' },
+    applyFileEtag,
     console: quiet,
     ...secretCollaborators,
   });
@@ -230,10 +279,10 @@ function saveHandler(root = project) {
   });
 }
 
-async function read(filePath, { root = project, confirm = false } = {}) {
+async function read(filePath, { root = project, confirm = false, user = admin } = {}) {
   const { res, sent } = makeResponseDouble();
   const query = confirm ? { filePath, confirmSecret: '1' } : { filePath };
-  await readHandler(root)({ params: { projectId: 'p' }, query, user: member }, res);
+  await readHandler(root)({ params: { projectId: 'p' }, query, user }, res);
   return { ...sent[0], headers: res.headers };
 }
 
@@ -301,11 +350,11 @@ test('GET /file still reads a normal file and the .env template without confirma
 test('GET /files/content follows the same confirmation contract', async () => {
   audits = [];
   const asked = makeResponseDouble();
-  await rawHandler()({ params: { projectId: 'p' }, query: { path: '.env' }, user: member }, asked.res);
+  await rawHandler()({ params: { projectId: 'p' }, query: { path: '.env' }, user: admin }, asked.res);
   assert.equal(asked.sent[0].status, 428);
 
   const streamed = makeResponseDouble();
-  await rawHandler()({ params: { projectId: 'p' }, query: { path: '.env', confirmSecret: 'true' }, user: member },
+  await rawHandler()({ params: { projectId: 'p' }, query: { path: '.env', confirmSecret: 'true' }, user: admin },
     streamed.res);
   await streamed.done;
   assert.equal(streamed.sent[0].payload, 'JWT_SECRET=s3cret');
@@ -327,7 +376,7 @@ test('PUT /file saves a project .env only with confirmation and refuses service 
   audits = [];
   const save = async (root, filePath, body) => {
     const { res, sent } = makeResponseDouble();
-    await saveHandler(root)({ params: { projectId: 'p' }, body: { filePath, ...body }, user: member }, res);
+    await saveHandler(root)({ params: { projectId: 'p' }, body: { filePath, ...body }, user: admin }, res);
     return sent[0];
   };
 
@@ -348,4 +397,237 @@ test('PUT /file saves a project .env only with confirmation and refuses service 
 
   const normal = await save(project, 'README.md', { content: 'changed' });
   assert.equal(normal.status, 200, 'normal files need no confirmation');
+});
+
+/** Writes the B-1825 fixtures inside the visible project (idempotent). */
+function writeAdminOnlyFixtures() {
+  const write = (relative, content) => {
+    fs.mkdirSync(path.dirname(path.join(project, relative)), { recursive: true });
+    fs.writeFileSync(path.join(project, relative), content);
+  };
+  write('.env.bak-20260905-boot-b', `PORT=3001\nGITHUB_OAUTH_TOKEN=${FAKE_GITHUB_TOKEN}\n`);
+  write('config/nested/.ENV.Local', 'API_URL=https://example.test\n');
+  write('templates/.env.example', 'GITHUB_TOKEN=ghp_your_token_here\nOPENAI_API_KEY=sk-your-key\n');
+  write('leaky/.env.example', `GITHUB_TOKEN=${FAKE_GITHUB_TOKEN}\n`);
+  write('deploy/id_deploy', FAKE_PRIVATE_KEY);
+  const link = path.join(project, 'env-link.txt');
+  if (!fs.existsSync(link)) fs.symlinkSync(path.join(project, '.env.bak-20260905-boot-b'), link);
+}
+
+/** Reads `filePath` through the raw endpoint as `user`. */
+async function rawRead(filePath, { confirm = false, user = admin } = {}) {
+  const raw = makeResponseDouble();
+  const query = confirm ? { path: filePath, confirmSecret: '1' } : { path: filePath };
+  await rawHandler()({ params: { projectId: 'p' }, query, user }, raw.res);
+  await raw.done;
+  return { ...raw.sent[0], headers: raw.res.headers };
+}
+
+const ADMIN_ONLY_FILES = ['.env.bak-20260905-boot-b', 'config/nested/.ENV.Local', 'leaky/.env.example',
+  'deploy/id_deploy', 'env-link.txt', '.env', 'data/local.sqlite'];
+
+test('B-1825 acceptance: an ordinary member cannot open .env.bak holding a GitHub token, even after '
+  + 'confirming; an admin can', async () => {
+  writeAdminOnlyFixtures();
+  audits = [];
+  for (const confirm of [false, true]) {
+    const refused = await read('.env.bak-20260905-boot-b', { confirm, user: member });
+    assert.equal(refused.status, 403, `member confirm=${confirm}`);
+    assert.equal(refused.payload.code, SECRET_FILE_ADMIN_ONLY_CODE);
+    assert.equal(JSON.stringify(refused.payload).includes(FAKE_GITHUB_TOKEN), false);
+    assert.equal(refused.headers['cache-control'], 'no-store');
+  }
+  assert.deepEqual(audits, [], 'a refused member read is never audited as an access');
+
+  const asked = await read('.env.bak-20260905-boot-b', { user: admin });
+  assert.equal(asked.status, 428, 'an admin still confirms first');
+  const opened = await read('.env.bak-20260905-boot-b', { confirm: true, user: admin });
+  assert.equal(opened.status, 200);
+  assert.equal(opened.payload.content.includes(FAKE_GITHUB_TOKEN), true);
+  assert.equal(opened.headers['cache-control'], 'no-store');
+  assert.deepEqual(audits, [{ projectId: 'p', path: '.env.bak-20260905-boot-b', access: 'read' }]);
+
+  const ownerRead = await read('.env.bak-20260905-boot-b', { confirm: true, user: owner });
+  assert.equal(ownerRead.status, 200, 'the platform owner passes like an admin');
+});
+
+test('B-1825: every project secret file is admin-only for members on /file and /files/content', async () => {
+  writeAdminOnlyFixtures();
+  audits = [];
+  for (const filePath of ADMIN_ONLY_FILES) {
+    for (const confirm of [false, true]) {
+      const viaFile = await read(filePath, { confirm, user: member });
+      assert.equal(viaFile.status, 403, `/file ${filePath} confirm=${confirm}`);
+      assert.equal(viaFile.payload.code, SECRET_FILE_ADMIN_ONLY_CODE, filePath);
+      const viaRaw = await rawRead(filePath, { confirm, user: member });
+      assert.equal(viaRaw.status, 403, `/files/content ${filePath} confirm=${confirm}`);
+      assert.equal(viaRaw.payload.code, SECRET_FILE_ADMIN_ONLY_CODE, filePath);
+    }
+    const adminRaw = await rawRead(filePath, { confirm: true, user: admin });
+    assert.equal(adminRaw.status, 200, `admin /files/content ${filePath}`);
+    assert.equal(adminRaw.headers['cache-control'], 'no-store', filePath);
+  }
+  // A missing or unknown role is never treated as an admin (fail closed).
+  for (const user of [{ id: 9 }, { id: 9, role: 'superuser' }, null]) {
+    const refused = await read('.env', { confirm: true, user });
+    assert.equal(refused.status, 403, JSON.stringify(user));
+  }
+  assert.equal(audits.every((entry) => entry.access === 'download'), true, 'only admin reads are audited');
+});
+
+test('B-1825: a .env template with placeholders stays readable by members', async () => {
+  writeAdminOnlyFixtures();
+  for (const filePath of ['templates/.env.example', '.env.example', 'README.md']) {
+    const ok = await read(filePath, { user: member });
+    assert.equal(ok.status, 200, filePath);
+  }
+});
+
+function renameHandler(root = project) {
+  return buildHandler("app.put('/api/projects/:projectId/files/rename'", {
+    coerceUserId: (id) => id,
+    projectsDb: { isProjectWritableByUser: () => true, getProjectPathById: async () => root },
+    validateFilename: (name) => ({ valid: typeof name === 'string' && name.length > 0 && !name.includes('/') }),
+    validatePathInProject: buildValidatePathInProject(),
+    classifySecretPath,
+    fsPromises: fs.promises,
+    path,
+    console: quiet,
+    ...secretCollaborators,
+  });
+}
+
+async function rename(oldPath, newName, user) {
+  const { res, sent } = makeResponseDouble();
+  await renameHandler()({ params: { projectId: 'p' }, body: { oldPath, newName }, user }, res);
+  return sent[0];
+}
+
+/** Writes `content` at `relative` inside the project. */
+function put(relative, content) {
+  fs.mkdirSync(path.dirname(path.join(project, relative)), { recursive: true });
+  fs.writeFileSync(path.join(project, relative), content);
+}
+
+test('B-1825 CRIT-1: a member cannot rename a secret file to an innocent name and then read it', async () => {
+  writeAdminOnlyFixtures();
+  deniedRows = [];
+  resetSecretFileDenialAudit();
+  put('rename/.env.bak-copy', 'JWT_SECRET=plain-but-secret\n');
+  put('rename/holds-token.txt', `T=${FAKE_GITHUB_TOKEN}\n`);
+  put('rename/plain.txt', 'hello\n');
+  for (const [oldPath, newName] of [['rename/.env.bak-copy', 'notes.txt'], ['rename/holds-token.txt', 'other.txt'],
+    ['rename/plain.txt', '.env.local'], ['rename/plain.txt', 'app.env.bak']]) {
+    const refused = await rename(oldPath, newName, member);
+    assert.equal(refused.status, 403, `${oldPath} -> ${newName}`);
+    assert.equal(refused.payload.code, SECRET_FILE_ADMIN_ONLY_CODE);
+    assert.equal(fs.existsSync(path.join(project, oldPath)), true, 'nothing was renamed');
+  }
+  const after = await read('rename/notes.txt', { user: member });
+  assert.equal(after.status, 404, 'the innocent name never came to exist');
+
+  const renamed = await rename('rename/.env.bak-copy', 'notes.txt', admin);
+  assert.equal(renamed.status, 200, 'an admin may rename it');
+  const plainRename = await rename('rename/plain.txt', 'still-plain.txt', member);
+  assert.equal(plainRename.status, 200, 'ordinary renames are untouched');
+});
+
+test('B-1825 CRIT-1: a member cannot save over a project secret file, even confirmed', async () => {
+  writeAdminOnlyFixtures();
+  put('save/holds-token.txt', `T=${FAKE_GITHUB_TOKEN}\n`);
+  for (const filePath of ['.env', 'save/holds-token.txt']) {
+    const before = fs.readFileSync(path.join(project, filePath), 'utf8');
+    const { res, sent } = makeResponseDouble();
+    await saveHandler()({ params: { projectId: 'p' }, body: { filePath, content: 'x', confirmSecret: true }, user: member },
+      res);
+    assert.equal(sent[0].status, 403, filePath);
+    assert.equal(sent[0].payload.code, SECRET_FILE_ADMIN_ONLY_CODE, filePath);
+    assert.equal(fs.readFileSync(path.join(project, filePath), 'utf8'), before, `${filePath} unchanged`);
+  }
+});
+
+test('B-1825 CRIT-2: any file holding a token, and trailing-space dotenv names, are admin-only', async () => {
+  writeAdminOnlyFixtures();
+  put('config/settings.json', `{"token": "${FAKE_GITHUB_TOKEN}"}\n`);
+  put('.env ', 'API=1\n');
+  put('keys/deploy.txt', FAKE_PRIVATE_KEY);
+  for (const filePath of ['config/settings.json', '.env ', 'keys/deploy.txt']) {
+    const viaFile = await read(filePath, { confirm: true, user: member });
+    assert.equal(viaFile.status, 403, filePath);
+    assert.equal(viaFile.payload.code, SECRET_FILE_ADMIN_ONLY_CODE, filePath);
+    const viaRaw = await rawRead(filePath, { confirm: true, user: member });
+    assert.equal(viaRaw.status, 403, `raw ${filePath}`);
+    assert.equal((await read(filePath, { confirm: true, user: admin })).status, 200, `admin ${filePath}`);
+  }
+});
+
+test('B-1825 IMP-4: a refused member access is audited once a minute, without content', async () => {
+  writeAdminOnlyFixtures();
+  deniedRows = [];
+  resetSecretFileDenialAudit();
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await read('.env.bak-20260905-boot-b', { confirm: true, user: member });
+  }
+  await rawRead('.env.bak-20260905-boot-b', { user: member });
+  assert.equal(deniedRows.length, 2, 'one read line and one download line');
+  assert.deepEqual(deniedRows.map((row) => [row.action, row.userId, row.metadata.path, row.metadata.access]), [
+    [SECRET_FILE_DENIED_AUDIT_ACTION, 2, '.env.bak-20260905-boot-b', 'read'],
+    [SECRET_FILE_DENIED_AUDIT_ACTION, 2, '.env.bak-20260905-boot-b', 'download'],
+  ]);
+  const serialized = JSON.stringify(deniedRows);
+  assert.equal(serialized.includes(FAKE_GITHUB_TOKEN), false, 'no content in the audit line');
+  assert.equal(serialized.includes('GITHUB_OAUTH_TOKEN'), false, 'no content in the audit line');
+  assert.equal(shouldAuditSecretFileDenial('k', 0), true);
+  assert.equal(shouldAuditSecretFileDenial('k', 59_999), false);
+  assert.equal(shouldAuditSecretFileDenial('k', 60_000), true);
+});
+
+/** One raw read with request headers; returns status, payload and response headers. */
+async function rawConditional(filePath, headers, { visible = true, confirm = false, user = admin } = {}) {
+  const raw = makeResponseDouble();
+  const query = confirm ? { path: filePath, confirmSecret: '1' } : { path: filePath };
+  await rawHandler(project, { visible })({ params: { projectId: 'p' }, query, headers, user }, raw.res);
+  await raw.done;
+  return { ...raw.sent[0], headers: raw.res.headers };
+}
+
+test('live preview: /files/content answers 304 to a matching If-None-Match, 200 with a new ETag after a change',
+  async () => {
+    const readme = path.join(project, 'README.md');
+    fs.writeFileSync(readme, 'hello');
+    const first = await rawConditional('README.md', {});
+    assert.equal(first.status, 200);
+    assert.equal(first.payload, 'hello');
+    assert.match(first.headers.etag, /^W\/"5-\d+"$/);
+    assert.equal(first.headers['cache-control'], 'no-cache');
+
+    const unchanged = await rawConditional('README.md', { 'if-none-match': first.headers.etag });
+    assert.equal(unchanged.status, 304);
+    assert.equal(unchanged.payload, '', '304 carries no body');
+
+    fs.writeFileSync(readme, 'hello, world');
+    const changed = await rawConditional('README.md', { 'if-none-match': first.headers.etag });
+    assert.equal(changed.status, 200);
+    assert.equal(changed.payload, 'hello, world');
+    assert.notEqual(changed.headers.etag, first.headers.etag);
+    fs.writeFileSync(readme, 'hello');
+  });
+
+test('live preview: a conditional request never bypasses visibility, path or secret guards', async () => {
+  const hidden = await rawConditional('README.md', { 'if-none-match': '*' }, { visible: false });
+  assert.equal(hidden.status, 404, 'invisible project stays 404');
+  assert.equal(hidden.headers.etag, undefined, 'no ETag leaks for an invisible project');
+
+  const missing = await rawConditional('no-such-file.md', { 'if-none-match': '*' });
+  assert.equal(missing.status, 404);
+  assert.equal(missing.headers.etag, undefined);
+
+  const unconfirmed = await rawConditional('.env', { 'if-none-match': '*' });
+  assert.equal(unconfirmed.status, 428, 'a secret still needs confirmation');
+  assert.equal(unconfirmed.headers.etag, undefined);
+
+  const secret = await rawConditional('.env', { 'if-none-match': '*' }, { confirm: true });
+  assert.equal(secret.status, 200, 'secret files are never answered with 304');
+  assert.equal(secret.headers.etag, undefined, 'secret files carry no ETag');
+  assert.equal(secret.headers['cache-control'], 'no-store');
 });

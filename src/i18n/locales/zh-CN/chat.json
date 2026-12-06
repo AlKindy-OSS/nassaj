@@ -170,6 +170,7 @@
   },
   "tools": {
     "settings": "工具设置",
+    "exitCodeBadge": "退出代码 {{code}}",
     "error": "工具错误",
     "result": "工具结果",
     "viewParams": "查看输入参数",
@@ -724,6 +725,7 @@
     "loadError": "无法加载此图片进行编辑。",
     "exportError": "无法保存绘制内容，请重试。",
     "tooLarge": "编辑后的图片超过 {{maxMb}} MB，无法附加。请改为下载。",
+    "attachLimit": "此消息已有 {{max}} 张图片，已达上限。请移除一张，或改为下载此图片。",
     "penColor": "画笔颜色",
     "penWidth": "画笔粗细",
     "undo": "撤销",

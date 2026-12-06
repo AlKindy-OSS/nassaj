@@ -4,7 +4,6 @@
 import './load-env.js';
 // ADR-219 P2 (ش-4): the test-seam fence runs before any import can open the database.
 // A side-effect import, so import ordering never moves it below a database import.
-// eslint-disable-next-line boundaries/dependencies -- must precede every database import; a leaf with no DB access.
 import './modules/peer-relay/peer-relay.test-seams-guard.js';
 import fs, { promises as fsPromises } from 'fs';
 import path from 'path';
@@ -20,14 +19,15 @@ import mime from 'mime-types';
 import { AppError, WORKSPACES_ROOT, validateWorkspacePath } from '@/shared/utils.js';
 import { buildProjectFileTreeResponse, getFileTree } from './utils/file-tree.js';
 import { buildPartialProjectFileTreeResponse } from './utils/file-tree-partial.js';
-import { claudeUsageService, closeSessionsWatcher, configureClaudeResumeBridge, configureClaudeSharedTurnAuthority, configureSessionAgents, forkSessionAtMessage, forkSessionFromSideQuery, initializeSessionsWatcher, isSessionAccessibleByUser, isSessionOwnProjectOwner, isSessionTurnStopPrivileged, readSessionWorkflowAgents, sendSessionAgentsSnapshot, setEngineSwitchLivenessProbe, setSessionLivenessProbes, startCostLedgerScheduler, startParkedTranscriptSweep, stopCostLedgerScheduler } from '@/modules/providers/index.js';
+import { claudeUsageService, closeSessionsWatcher, configureClaudeResumeBridge, configureClaudeSharedTurnAuthority, configureSessionAgents, forkSessionAtMessage, forkSessionFromSideQuery, initializeSessionsWatcher, isSessionAccessibleByUser, notifyProjectMetadataChanged, isSessionOwnProjectOwner, isSessionTurnStopPrivileged, readSessionWorkflowAgents, registerActiveSessionSource, sendSessionAgentsSnapshot, setEngineSwitchLivenessProbe, setSessionLivenessProbes, startCostLedgerScheduler, startParkedTranscriptSweep, stopCostLedgerScheduler } from '@/modules/providers/index.js';
 import { broadcastToSessionMirrors, countLiveMirrors, createWebSocketServer } from '@/modules/websocket/index.js';
 import {
-    abortSessionTurn, dispatchProviderCommand, isModelActivityFrame, isSessionWritableByUser,
-    isSharedSessionWriter, isSharedSessionWritingEnabled,
+    abortSessionTurn, dispatchProviderCommand, isConcreteSessionSteerWriter, isModelActivityFrame,
+    isSessionWritableByUser, isSharedSessionWriter, isSharedSessionWritingEnabled,
 } from '@/modules/websocket/services/chat-websocket.service.js';
 import { terminateAllShellSessionsForUpdate } from '@/modules/websocket/services/shell-websocket.service.js';
 import { WebSocketWriter } from '@/modules/websocket/services/websocket-writer.service.js';
+import { connectedClients, trackedSocketsOfUser } from '@/modules/websocket/services/websocket-state.service.js';
 import {
     createScheduledMessagesRouter, createScheduledMessagesService, createScheduledTurnDispatcher,
 } from '@/modules/scheduled-messages/index.js';
@@ -81,20 +81,33 @@ import { isTrustedOrigin, multiAccountSwitchingEnabled, trustedOriginPolicy } fr
 import { corsAllowedOrigins } from './config/cors-origins.js';
 import { serverPort } from './config/server-port.js';
 import { sanitizeAttachmentName, resolveCollisionFreeDest } from './utils/attachment-helpers.js';
-import { openReadableProjectFile, isResolvedPathInsideRootReal, pathHasGitDirSegment } from './utils/path-guard.js';
+import {
+    openReadableProjectFile, isProjectSecretFileAt, isResolvedPathInsideRootReal, pathHasGitDirSegment,
+} from './utils/path-guard.js';
 import {
     SECRET_FILE_AUDIT_ACTION,
     buildSecretFileAuditEntry,
     isSecretFileConfirmed,
+    SECRET_FILE_DENIED_AUDIT_ACTION,
+    sendSecretFileAdminOnly,
     sendSecretFileConfirmationRequired,
+    sendSecretFileTooLarge,
+    shouldAuditSecretFileDenial,
 } from './utils/secret-file-access.js';
 import { classifySecretPath, isForbiddenProjectRoot, isSecretPath } from '@/shared/secret-path-guard.js';
 import { sanitizeSvg } from './services/svg-sanitizer.js';
 import { createChatImagesRouter } from './routes/chat-images.js';
 import { createDocumentSharesMount, createDocumentSharesRouter } from './routes/document-shares.js';
 import { applyRawFileResponseHeaders } from './utils/raw-file-response-headers.js';
+import { applyFileEtag } from './utils/file-etag.js';
+import { guardedFileText, sendNotARegularFile } from './utils/guarded-file-text.js';
 import { createSessionShareManagementMount } from './routes/session-shares.js';
-import { configureInternalChatSessionAccess, createInternalSessionChatRouter, isInternalChatReady } from './modules/internal-session-chat/index.js';
+import {
+    cancelChatMentionRetries, configureInternalChatSessionAccess, configureNotificationSockets,
+    createInternalSessionChatRouter, createMentionableRouter, createNotificationsRouter, installChatMentionHooks,
+    isInternalChatReady, isMainChatMentionsReady, isMentionNotificationsReady, notificationRealtime,
+    sweepUnresolvedChatMentions,
+} from './modules/internal-session-chat/index.js';
 import { createDocumentSharesStore } from './modules/database/document-shares.js';
 import { createDocumentShareVerifier } from './services/document-share-auth.js';
 import { createSessionShareRuntime } from './services/session-share-runtime.js';
@@ -232,6 +245,8 @@ import providerRoutes from './modules/providers/provider.routes.js';
 import { CLAUDE_HOME_READY } from './modules/providers/list/claude/claude-projects-roots.js';
 import harnessUpdateRoutes from './modules/providers/harness-update/harness-update.routes.js';
 import sessionSteerRoutes from './modules/session-steer/steer.routes.js';
+import { registerSteerWriterProbe } from './modules/session-steer/steer-writers.js';
+import { closeSteerHookServer } from './modules/session-steer/steer-hook-server.js';
 import {
     startHarnessAutoUpdateScheduler,
     stopHarnessAutoUpdateScheduler,
@@ -243,11 +258,15 @@ import { startVendorKeyMigrationSweep } from './modules/providers/services/vendo
 import { logUnresolvedHarnessBinaries, resolveHarnessBinary } from './shared/harness-binaries.js';
 import governancePreferencesRoutes from './modules/providers/governance-preferences.routes.js';
 import { harnessFilesRoutes } from './modules/harness-files/index.js';
+import { getKnownValueService } from './services/model-redaction/known-value-runtime.js';
+import modelRedactionRoutes from './routes/model-redaction.js';
+import { createModelRedactionWarningRouter } from './routes/model-redaction-warning.js';
+import { auditRunRedactionWarning } from './services/model-redaction/session-warning.js';
 import participantsRoutes from './modules/providers/participants.routes.js';
 import { createSessionPermissionFenceRouter } from './modules/providers/session-permission-fence.routes.js';
 import { readSessionTokenUsage } from './modules/providers/services/session-token-usage.service.js';
 import { providerModelsService } from './modules/providers/services/provider-models.service.js';
-import workflowSupervisorLaunchRoutes from './modules/workflow-supervisor/launch.route.js';
+import workflowSupervisorLaunchRoutes, { configureLaunchRunAudit } from './modules/workflow-supervisor/launch.route.js';
 import { ensureBackgroundTasksWatcher } from './modules/workflow-supervisor/background-tasks-watcher.service.js';
 import {
     hostedTurnSupervisor, HOSTED_TURN_SUPERVISOR_OWNER_ID,
@@ -258,11 +277,17 @@ import {
 import { createTurnSupervisorLifecycle } from './modules/turn-supervisor/lifecycle.js';
 import { createTurnCheckpointMaintenance } from './modules/turn-checkpoints/index.js';
 import { scheduleCodexLeaseBootReclaim } from './modules/providers/list/codex/codex-helpers-lease.js';
-import { initializeDatabase, closeConnection, getConnection, projectsDb, sessionsDb, participantsDb, appConfigDb, pendingServerActionsDb, sessionOutcomesDb, sourceUpdateJobsDb, hashSourceUpdateIdempotencyKey, sourceUpdateRequestFingerprint, isSourceUpdateLeaseOwnerAlive, scheduledMessagesDb, userDb, auditLogDb, canAccessProject, canAccessRegisteredProjectPath, captureWorkspaceTopologyFence, isWorkspaceTopologyFenceCurrent, describePlatformModeVisibilityRisk, isProjectMembershipEnforced, DEVICE_COOKIE } from './modules/database/index.js';
+import { initializeDatabase, closeConnection, getConnection, projectsDb, sessionsDb, participantsDb, appConfigDb, pendingServerActionsDb, sessionOutcomesDb, sourceUpdateJobsDb, hashSourceUpdateIdempotencyKey, sourceUpdateRequestFingerprint, isSourceUpdateLeaseOwnerAlive, scheduledMessagesDb, userDb, auditLogDb, canAccessProject, canAccessRegisteredProjectPath, captureWorkspaceTopologyFence, isWorkspaceTopologyFenceCurrent, describePlatformModeVisibilityRisk, isProjectMembershipEnforced, DEVICE_COOKIE, getHardDeleteReadiness, isSecureDeleteActive, isSchemaGroupUnavailableError, schemaCatchupStatus } from './modules/database/index.js';
+import { installProcessFatalHandlers } from './services/process-fatal-handlers.js';
 import { onSessionOutcomeChange } from './modules/websocket/services/session-outcome.service.js';
 import { broadcastSessionOutcome } from './modules/websocket/services/presence.service.js';
-import { revokeProjectLiveAccess } from './modules/websocket/services/project-membership-revocation.service.js';
-import { onMemberRemoved } from './modules/projects/services/project-visibility-management.service.js';
+import {
+    handleProjectAccessLost,
+    isWorkspacePathStillAllowed,
+} from './modules/websocket/services/project-membership-revocation.service.js';
+import { onProjectAccessLost } from './modules/projects/services/project-access-events.js';
+import { loadProjectVisibilityMode } from './modules/projects/services/project-visibility.service.js';
+import { createProjectVisibilityRouter } from './modules/projects/project-visibility.routes.js';
 import { wireAgyAcpLifecycle } from './modules/providers/list/antigravity/agy-acp-lifecycle.js';
 import { shutdownAgyAcp } from './modules/providers/list/antigravity/agy-acp-runner.js';
 import { isProjectVisible, coerceUserId } from './modules/projects/index.js';
@@ -294,6 +319,10 @@ import { readRuntimeIdentity } from './services/runtime-identity.js';
 import { assertLegacyTransitionAllowed, requireStartupAdmission, confirmStartupServing } from './bootstrap-startup-context.js';
 import { createUpdateMaintenanceGate } from './services/update-maintenance-gate.js';
 import { pruneSourceUpdateCandidates } from './services/source-update-candidate-retention.js';
+import {
+    publicUpdateWriters, readUpdateWriters, startSourceUpdateWriters, startWhenUpdateWritersEnabled,
+    updateWritersRefusal,
+} from './services/source-update-writer-guard.js';
 import { acquireApplicationWriterLease, applicationWriterLeaseMiddleware, installLocalUpdateRouteLeases, runOutsideWriterContext, summarizeOpenTerminals, withLocalUpdateWriterLease } from './services/update-writer-lease.js';
 import { createClientPublicationStaticMiddleware, createClientManifestHandler } from './services/client-publication-static.js';
 import { createSharePageRouter, publicAssetCors } from './services/share-page.js';
@@ -315,7 +344,7 @@ import {
     buildTempUploadMulter as buildStagedMulter, resolveUploadStagingRoot,
 } from './services/temp-upload-multer.js';
 import { resolveDatabaseFilePath } from './modules/database/database-path.js';
-import { validateApiKey, authenticateToken, authenticateDeviceCookieIfPresent, authenticateWebSocket, authenticateDeviceWebSocket, liveDeviceSession, requireRole, JWT_SECRET } from './middleware/auth.js';
+import { validateApiKey, authenticateToken, authenticateDeviceCookieIfPresent, authenticateWebSocket, authenticateDeviceWebSocket, liveDeviceSession, requireRole, roleSatisfies, JWT_SECRET } from './middleware/auth.js';
 import { recordAuthRejection } from './middleware/auth-rejection-audit.js';
 import { IS_PLATFORM } from './constants/config.js';
 import { c } from './utils/colors.js';
@@ -421,6 +450,16 @@ const countGovernedActiveSessions = () => [
     getActiveOpenCodeSessions,
     getActiveGlmSessions,
 ].reduce((total, getSessions) => total + getSessions().length, 0) + countDshRuns();
+// ADR-241 D4 (B-1880): the hard-delete busy check reads the same live registries as
+// /health. DSH runs expose only a count and tmux CLI sessions no registry (L-a).
+for (const [name, getter] of [
+    ['claude', getActiveClaudeSDKSessions], ['cursor', getActiveCursorSessions], ['codex', getActiveCodexSessions],
+    ['antigravity', getActiveAntigravitySessions], ['opencode', getActiveOpenCodeSessions], ['glm', getActiveGlmSessions],
+]) {
+    registerActiveSessionSource(name, () => getter()
+        .map((entry) => (typeof entry === 'string' ? entry : entry?.id))
+        .filter((id) => typeof id === 'string'));
+}
 // B-1056 (ADR-156 WI-2). A queued restart row carries the owner's consent for
 // ONE specific package: its job, transaction, activation identity and release
 // commit. When a NEW update job reaches the same build fingerprint and finds a
@@ -856,41 +895,7 @@ console.log('SERVER_PORT from env:', process.env.SERVER_PORT);
 //    log is the deliberate trade: one broken request instead of every session
 //    on the box. It is NOT swallowed — the reason and stack are recorded.
 // ---------------------------------------------------------------------------
-let fatalHandlerRan = false;
-process.on('uncaughtException', (error, origin) => {
-    // Guard against recursion if the logging/close path itself throws.
-    if (fatalHandlerRan) {
-        process.exit(1);
-    }
-    fatalHandlerRan = true;
-    try {
-        // writeSync, NOT console.error: PM2 attaches stderr as a PIPE, and
-        // writes to a pipe are asynchronous — process.exit() below would
-        // truncate the very record we are here to produce. fd 2 written
-        // synchronously always lands in the log first.
-        fs.writeSync(2, `[FATAL] uncaughtException (origin=${origin}) — exiting\n`
-            + `        name: ${error?.name}\n`
-            + `        code: ${error?.code}\n`
-            + `        message: ${error?.message}\n`
-            + `        stack: ${error?.stack}\n`);
-    } catch { /* logging must never mask the original failure */ }
-    try {
-        closeUniversalConversationShadowRuntime();
-        // Flush/checkpoint SQLite rather than dying with an open WAL.
-        closeConnection();
-    } catch { /* best effort only */ }
-    process.exit(1);
-});
-
-process.on('unhandledRejection', (reason) => {
-    const error = reason instanceof Error ? reason : null;
-    console.error('[ERROR] unhandledRejection — request path failed, process kept alive', {
-        name: error?.name,
-        code: error?.code,
-        message: error ? error.message : String(reason),
-        stack: error?.stack,
-    });
-});
+installProcessFatalHandlers({ closeUniversalConversationShadowRuntime, closeConnection });
 
 let privateSecurityReady = false;
 let normalAdmissionReady = false;
@@ -999,6 +1004,8 @@ const wss = createWebSocketServer(server, {
         resolveParityPermission,
         // ADR-152 A1 §3.5: refuse a turn with no linked credential before anything starts.
         admitCredentialTurn,
+        // T-1801 M5: an admitted turn audits its redaction warnings (never throws).
+        auditRunRedactionWarning,
         // T-2087 / ADR-223: refuse a pinned model too small for the conversation.
         contextGuard,
         hostedTurnSupervisor,
@@ -1451,6 +1458,9 @@ app.get('/health', sourceVersionHealthMiddleware, async (req, res) => {
         timestamp: new Date().toISOString(),
         installMode,
         updateMode: resolveHostUpdateMode(),
+        // B-1842/B-1843: a root whose update writers failed closed is visible; the
+        // reason code is owner-only (GET /api/system/update/preflight).
+        updateWriters: publicUpdateWriters(),
         sourceVersion: res.locals.sourceVersion,
         // The identity of the RUNNING build, so "which version is this?" is
         // answered by the loaded artefact and not by a working-tree file that
@@ -1469,6 +1479,12 @@ app.get('/health', sourceVersionHealthMiddleware, async (req, res) => {
         degraded: maintenance.degraded,
         degradedReason: maintenance.degradedReason,
         activeSessions,
+        // ADR-241 D8: false when an unclassified session column switched hard delete off (503).
+        hardDeleteReady: getHardDeleteReadiness().ready,
+        // ADR-242 D2: admitted schema catch-up groups that failed at this boot (retried next boot).
+        schemaCatchup: schemaCatchupStatus(),
+        // ADR-241 D12: the secure_delete read-back of the app connection.
+        secureDeleteActive: isSecureDeleteActive(),
         // B-1699: CLI pids of claude runs held ONLY for a scheduled wake-up, so the
         // safe-restart scan does not count a `/loop` as live work (the drain releases
         // them). Direct local callers only, with this server's pid for the scan to match.
@@ -1510,7 +1526,16 @@ app.get('/health', sourceVersionHealthMiddleware, async (req, res) => {
         // sidebar from offering destructive bulk actions to an older server.
         bulkLifecycleActions: true,
         capabilities: {
-            internalSessionChat: { supported: true, enabled: isInternalChatReady(), schema: 1 },
+            // ADR-238: `notifications: 1` only while chat is ready and NASSAJ_MENTION_NOTIFICATIONS_ENABLED
+            // is not off; absent means no bell and no requests.
+            internalSessionChat: {
+                supported: true,
+                enabled: isInternalChatReady(),
+                schema: 1,
+                ...(isMentionNotificationsReady() ? { notifications: 1 } : {}),
+                // ADR-239: main-chat mentions (composer people group); absent means files only.
+                ...(isMainChatMentionsReady() ? { chatMentions: 1 } : {}),
+            },
             lightHistory: {
                 supported: true,
                 codeReady: true,
@@ -1544,15 +1569,13 @@ app.get('/health', sourceVersionHealthMiddleware, async (req, res) => {
 // launched in the project (abortSessionTurn = the abort-session dispatch).
 // T-1854 (qa H2): chat runs are already aborted by their run fence; this stays
 // as secondary coverage for runs that never crossed one (POST /api/agent SSE).
-onMemberRemoved((event) => revokeProjectLiveAccess(event, {
+// ADR-233 (T-2123 ع1): one project-access-lost event for member removal AND the
+// owner's visibility switch, so every listener below runs for both causes.
+onProjectAccessLost((event) => handleProjectAccessLost(event, {
     abortTurn: (sessionId, userId) => abortSessionTurn(chatDependencies, sessionId, null, userId),
 }));
 // T-2094: pooled agy ACP processes die with the grant or membership they ran on.
-wireAgyAcpLifecycle({ onMemberRemoved });
-// ADR-172 (P1-3): platform mode authenticates everyone as the first user, so
-// per-user project visibility is meaningless there. Warn, never crash.
-const platformVisibilityWarning = describePlatformModeVisibilityRisk(IS_PLATFORM, isProjectMembershipEnforced());
-if (platformVisibilityWarning) console.warn(platformVisibilityWarning);
+wireAgyAcpLifecycle({ onProjectAccessLost, canUseWorkspacePath: isWorkspacePathStillAllowed });
 
 // Shares have their own explicit JWT/capability gate, including on platform installs.
 // ADR-172 (P1-3), owner decision 2026-09-23 (qa #7): once enforcement is on, any
@@ -1605,6 +1628,18 @@ app.use('/api/admin', authenticateToken, adminRoutes);
 app.use('/api/credential-grants', authenticateToken, credentialGrantsRoutes);
 // ADR-152 A1 §3.10: the one-time provider-sharing retirement notice (owner role only).
 app.use('/api/credential-sharing', authenticateToken, credentialSharingRoutes);
+
+// ADR-239 §1: main-composer `@` suggestions (participants and project members only),
+// 120/min per user. Mounted before the /api/projects router so its own 404s win.
+app.use(createMentionableRouter({
+    authenticate: authenticateToken,
+    limiter: createRateLimiter({
+        windowMs: 60_000,
+        max: 120,
+        key: (req) => `user:${req.user?.id ?? 'anonymous'}`,
+        message: 'Too many requests, please slow down',
+    }),
+}));
 
 // Projects API Routes (protected)
 app.use('/api/projects', authenticateToken, projectModuleRoutes);
@@ -1673,11 +1708,34 @@ app.use('/api/sessions', authenticateToken, createSessionPermissionFenceRouter({
 // platform session gate. The same predicate as every session route is injected
 // here so the chat module never imports the provider layer.
 configureInternalChatSessionAccess(isSessionAccessibleByUser);
+// ADR-239: started interactive turns queue main-chat mention resolution.
+installChatMentionHooks();
 app.use('/api/sessions', authenticateToken, createInternalSessionChatRouter({
     // Per-user write budget for room/member/message mutations.
     writeLimiter: createRateLimiter({
         windowMs: 60_000,
         max: 60,
+        key: (req) => `user:${req.user?.id ?? 'anonymous'}`,
+        message: 'Too many requests, please slow down',
+    }),
+}));
+// ADR-238 mention notification inbox. The count frame goes to a user's tracked
+// sockets that are also /ws chat clients (never /shell or /terminal).
+configureNotificationSockets({
+    socketsOfUser: (userId) => trackedSocketsOfUser(userId),
+    isChatSocket: (socket) => connectedClients.has(socket),
+});
+// 60/min per user for read marks, 120/min for the GETs.
+app.use('/api/notifications', authenticateToken, createNotificationsRouter({
+    writeLimiter: createRateLimiter({
+        windowMs: 60_000,
+        max: 60,
+        key: (req) => `user:${req.user?.id ?? 'anonymous'}`,
+        message: 'Too many requests, please slow down',
+    }),
+    readLimiter: createRateLimiter({
+        windowMs: 60_000,
+        max: 120,
         key: (req) => `user:${req.user?.id ?? 'anonymous'}`,
         message: 'Too many requests, please slow down',
     }),
@@ -1705,6 +1763,9 @@ app.use('/api/git', authenticateToken, (req, res, next) => {
     return applicationWriterLeaseMiddleware('git-write')(req, res, next);
 }, gitRoutes);
 
+// ADR-237 D4: a steerer who is not a concrete writer of the session forces starter approval.
+registerSteerWriterProbe(({ sessionId, userId }) => isConcreteSessionSteerWriter(sessionId, userId));
+
 // Cursor API Routes (protected)
 app.use('/api/cursor', authenticateToken, cursorRoutes);
 
@@ -1716,6 +1777,8 @@ app.use('/api/project-board', authenticateToken, projectBoardRoutes);
 // 404 and touches nothing. Writes a DurableTask intent only; the standalone
 // supervisor owns the privileged launch. userId is taken from the JWT, never the
 // body; a non-owner is denied (403) with zero intent written.
+// T-1801 M5: background launches audit their redaction warnings at run start.
+configureLaunchRunAudit(auditRunRedactionWarning);
 app.use('/api/workflow-supervisor', authenticateToken, workflowSupervisorLaunchRoutes);
 
 // Commands API Routes (protected)
@@ -1843,6 +1906,22 @@ app.use('/api/governance', authenticateToken, governancePreferencesRoutes);
 // Shared vs private skills (ADR-203, T-2003): self-scoped; the owner/admin
 // workspace switch is checked IN-HANDLER like the governance switch above.
 app.use('/api/harness-files', authenticateToken, harnessFilesRoutes);
+// T-1801 (ADR-236): the owner-only model-redaction switch; the service re-checks the owner.
+app.use('/api/model-redaction', authenticateToken, requireRole('owner'), modelRedactionRoutes);
+// T-1801 M5: the session header warning, for every signed-in member (codes only, read only).
+app.use('/api/model-redaction-warning', authenticateToken, createModelRedactionWarningRouter({
+    lookupSession: (sessionId, userId) => {
+        const session = sessionsDb.getSessionById(sessionId);
+        if (!session) return null;
+        return isSessionAccessibleByUser(sessionId, session.project_path, userId, 'read')
+            ? { provider: session.provider } : 'forbidden';
+    },
+}));
+// ADR-233 (T-2123): owner's runtime project visibility switch; role checks IN-HANDLER.
+app.use('/api/project-visibility', authenticateToken, createProjectVisibilityRouter({
+    isPlatform: () => IS_PLATFORM,
+    notifyProjectsUpdated: notifyProjectMetadataChanged,
+}));
 // T-1315 (شرط معلَّق من مراجعة سابقة): كانت `modules/references/` وحدةً ثانية
 // لا تحوي إلا سطرَي إعادة تصدير إلى `modules/reference-materials/` — أحدهما
 // (‏.service) بلا مستورِد أصلاً أي كودٌ ميّت. حُذفت الوحدة، والمسار العام
@@ -2119,6 +2198,14 @@ const updateAutoActivator = releaseSourceInvalid && !localActivationMode ? null 
     scheduledDueSoon: readScheduledDueSoon,
 });
 
+/**
+ * B-1841: the activator executes safe-restart rows, so it is an update writer too:
+ * it never starts where the boot verdict refused writers (e.g. a session overlay).
+ */
+function startUpdateAutoActivator() {
+    startWhenUpdateWritersEnabled(updateAutoActivator);
+}
+
 app.post('/api/system/update/jobs', authenticateToken, requireRole('owner'), sourceUpdateCreateLimiter, async (req, res) => {
     try {
         if (process.env.NASSAJ_UPDATE_MODE === 'local-main') {
@@ -2133,6 +2220,9 @@ app.post('/api/system/update/jobs', authenticateToken, requireRole('owner'), sou
         if (!updateHostCapability.ready || !updateHostCapability.jobStrategy) {
             return res.status(503).json({ success: false, code: 'update_capability_unavailable', error: 'The verified v2 update capability is unavailable.' });
         }
+        // B-1841: no worker would ever pick the job up; refuse instead of parking it.
+        const writersRefusal = updateWritersRefusal();
+        if (writersRefusal) return res.status(writersRefusal.status).json(writersRefusal.body);
         const expectedVersion = req.body?.expectedVersion;
         const idempotencyKey = req.get('Idempotency-Key');
         if (!isNassajReleaseVersion(expectedVersion)) {
@@ -2357,7 +2447,7 @@ app.get('/api/system/update/preflight', authenticateToken, requireRole('owner'),
         if (!updateHostCapability.ready || !updateHostCapability.jobStrategy) {
             return res.status(503).json({ success: false, code: 'update_capability_unavailable', error: 'The verified v2 update capability is unavailable.' });
         }
-        return res.json(preflightResponse(await updatePreflight()));
+        return res.json(preflightResponse(await updatePreflight(), readUpdateWriters()));
     } catch (error) {
         console.error('[update-preflight] diagnosis failed:', error?.message || 'unknown error');
         return res.status(500).json({ success: false, code: 'update_preflight_unavailable' });
@@ -2692,20 +2782,35 @@ app.get('/api/projects/:projectId/file', authenticateToken, async (req, res) => 
         // file (B-159). Open only the verified real path; SQLite content is
         // refused from the opened descriptor before anything is returned.
         // B-1593: a project secret file needs `confirmSecret=1` on the request.
+        // B-1825: and an owner/admin caller; a member gets 403 secret_file_admin_only.
         // B-1689: a chat session's overlay copy when the editor names its session.
         const fileScope = resolveFileRootOrRespond(req, res, projectRoot, req.query.sessionId, 'read');
         if (!fileScope) return;
         const fileRoot = fileScope.root;
-        const guard = await openReadableProjectFile(fileRoot, rebaseRequestedPath(filePath, projectRoot, fileRoot), {
+        const requestedPath = rebaseRequestedPath(filePath, projectRoot, fileRoot);
+        const guard = await openReadableProjectFile(fileRoot, requestedPath, {
             confirmSecret: isSecretFileConfirmed(req.query.confirmSecret),
+            // B-1825: only a platform owner/admin may open a project secret file
+            // (in IS_PLATFORM mode every request is the owner; see secret-file-access.js).
+            secretReader: roleSatisfies(req.user?.role, 'admin'),
             trustedOverlayRoot: fileScope.overlay,
         });
         if (!guard.valid) {
             if (guard.code === 'ENOENT') {
                 return res.status(404).json({ error: 'File not found' });
             }
+            if (guard.code === 'SECRET_ADMIN_ONLY') {
+                auditSecretFileDenied(req, projectId, fileRoot, path.resolve(fileRoot, requestedPath), 'read', fileScope);
+                return sendSecretFileAdminOnly(res);
+            }
+            if (guard.code === 'SECRET_TOO_LARGE') {
+                return sendSecretFileTooLarge(res);
+            }
             if (guard.code === 'SECRET_CONFIRMATION_REQUIRED') {
                 return sendSecretFileConfirmationRequired(res);
+            }
+            if (guard.code === 'NOT_A_REGULAR_FILE') {
+                return sendNotARegularFile(res);
             }
             return res.status(403).json({ error: 'Path must be under project root' });
         }
@@ -2718,14 +2823,16 @@ app.get('/api/projects/:projectId/file', authenticateToken, async (req, res) => 
         // but forbid MIME sniffing anyway so the response can never be coerced
         // into an active document.
         res.setHeader('X-Content-Type-Options', 'nosniff');
-        let content;
+        let text;
         try {
-            // Serve the inspected bytes when the guard read the file whole.
-            content = guard.content ? guard.content.toString('utf8') : await guard.handle.readFile('utf8');
+            // B-1644: serve only the bytes the guard inspected; a larger file or a
+            // non-regular file is refused without being read into memory.
+            text = await guardedFileText(guard);
         } finally {
             await guard.handle.close();
         }
-        res.json({ content, path: guard.resolved });
+        if (text.refusal) return res.status(text.refusal.status).json(text.refusal.body);
+        res.json({ content: text.content, path: guard.resolved });
     } catch (error) {
         console.error('Error reading file:', error);
         if (error.code === 'ENOENT') {
@@ -2768,19 +2875,34 @@ app.get('/api/projects/:projectId/files/content', authenticateToken, async (req,
         // the verified real path. A missing file/component surfaces as ENOENT.
         // SQLite content is refused from the opened descriptor (header sniff).
         // B-1593: a project secret file needs `confirmSecret=1` on the request.
+        // B-1825: and an owner/admin caller; a member gets 403 secret_file_admin_only.
         const fileScope = resolveFileRootOrRespond(req, res, projectRoot, req.query.sessionId, 'read');
         if (!fileScope) return;
         const fileRoot = fileScope.root;
-        const guard = await openReadableProjectFile(fileRoot, rebaseRequestedPath(filePath, projectRoot, fileRoot), {
+        const requestedPath = rebaseRequestedPath(filePath, projectRoot, fileRoot);
+        const guard = await openReadableProjectFile(fileRoot, requestedPath, {
             confirmSecret: isSecretFileConfirmed(req.query.confirmSecret),
+            // B-1825: only a platform owner/admin may open a project secret file
+            // (in IS_PLATFORM mode every request is the owner; see secret-file-access.js).
+            secretReader: roleSatisfies(req.user?.role, 'admin'),
             trustedOverlayRoot: fileScope.overlay,
         });
         if (!guard.valid) {
             if (guard.code === 'ENOENT') {
                 return res.status(404).json({ error: 'File not found' });
             }
+            if (guard.code === 'SECRET_ADMIN_ONLY') {
+                auditSecretFileDenied(req, projectId, fileRoot, path.resolve(fileRoot, requestedPath), 'download', fileScope);
+                return sendSecretFileAdminOnly(res);
+            }
+            if (guard.code === 'SECRET_TOO_LARGE') {
+                return sendSecretFileTooLarge(res);
+            }
             if (guard.code === 'SECRET_CONFIRMATION_REQUIRED') {
                 return sendSecretFileConfirmationRequired(res);
+            }
+            if (guard.code === 'NOT_A_REGULAR_FILE') {
+                return sendNotARegularFile(res);
             }
             return res.status(403).json({ error: 'Path must be under project root' });
         }
@@ -2792,7 +2914,14 @@ app.get('/api/projects/:projectId/files/content', authenticateToken, async (req,
         // sandboxing CSP and a download disposition for active document types
         // keep a direct (cookie-authenticated) navigation inert (B-158, M9).
         applyRawFileResponseHeaders(res, mime.lookup(guard.resolved) || 'application/octet-stream');
-        if (guard.secretFile) res.set('Cache-Control', 'no-store');
+        if (guard.secretFile) {
+            res.set('Cache-Control', 'no-store');
+        } else if (await applyFileEtag(req, res, guard)) {
+            // Live preview polling: the client's copy is current (weak ETag, never for secrets).
+            await guard.handle.close();
+            res.status(304).end();
+            return;
+        }
 
         // Stream the already-opened, sniffed descriptor (closed on end) so the
         // checked bytes are the served bytes. A file the guard read whole (and
@@ -2868,7 +2997,13 @@ app.put('/api/projects/:projectId/file', authenticateToken,
         }
         const resolved = validation.resolved;
         // B-1593: writing a project secret file needs an explicit confirmation.
-        const secretFile = classifySecretPath(resolved) === 'project';
+        // B-1825: and an owner/admin; a member gets 403 secret_file_admin_only
+        // (by name, or for an existing file also by content).
+        const secretFile = classifySecretPath(resolved) === 'project' || await isProjectSecretFileAt(resolved);
+        if (secretFile && !roleSatisfies(req.user?.role, 'admin')) {
+            auditSecretFileDenied(req, projectId, fileRoot, resolved, 'save', fileScope);
+            return sendSecretFileAdminOnly(res);
+        }
         if (secretFile && !isSecretFileConfirmed(req.body.confirmSecret)) {
             return sendSecretFileConfirmationRequired(res);
         }
@@ -3090,6 +3225,18 @@ function resolveFileRootOrRespond(req, res, projectRoot, sessionId, mode) {
 function auditSecretFileAccess(req, projectId, projectRoot, absolutePath, access, overlayScope = null) {
     auditLogDb.record(SECRET_FILE_AUDIT_ACTION, buildSecretFileAuditEntry(req, {
         userId: coerceUserId(req.user?.id), projectId, projectRoot, absolutePath, access, overlayScope,
+    }));
+}
+
+/**
+ * B-1825: audit line (no content) for a project secret file refused to a
+ * non-admin member; at most one per user, project, path and access a minute.
+ */
+function auditSecretFileDenied(req, projectId, projectRoot, absolutePath, access, overlayScope = null) {
+    const userId = coerceUserId(req.user?.id);
+    if (!shouldAuditSecretFileDenial([userId, projectId, absolutePath, access].join('\0'))) return;
+    auditLogDb.record(SECRET_FILE_DENIED_AUDIT_ACTION, buildSecretFileAuditEntry(req, {
+        userId, projectId, projectRoot, absolutePath, access, overlayScope,
     }));
 }
 
@@ -3323,6 +3470,15 @@ app.put('/api/projects/:projectId/files/rename', authenticateToken,
             return res.status(409).json({ error: 'A file or directory with this name already exists' });
         } catch {
             // Doesn't exist, which is what we want
+        }
+
+        // B-1825: a member may not rename a project secret file (by name or by
+        // content) nor give any file a secret name; `.env.bak` -> `notes.txt`
+        // would otherwise reopen it to every member without confirmation.
+        if (!roleSatisfies(req.user?.role, 'admin')
+            && (await isProjectSecretFileAt(resolvedOldPath) || classifySecretPath(resolvedNewPath) !== null)) {
+            auditSecretFileDenied(req, projectId, projectRoot, resolvedOldPath, 'rename');
+            return sendSecretFileAdminOnly(res);
         }
 
         // Rename
@@ -3581,6 +3737,15 @@ const uploadFilesHandler = async (req, res) => {
                 if (!destValidation.valid) {
                     console.log('[DEBUG] Destination validation failed for:', destPath);
                     // Clean up temp file
+                    await fsPromises.unlink(file.path).catch(() => {});
+                    continue;
+                }
+
+                // B-1825: a member may not upload onto (or as) a project secret
+                // file; the file is skipped like any other refused destination.
+                if (!roleSatisfies(req.user?.role, 'admin')
+                    && await isProjectSecretFileAt(destValidation.resolved)) {
+                    auditSecretFileDenied(req, projectId, projectRoot, destValidation.resolved, 'upload');
                     await fsPromises.unlink(file.path).catch(() => {});
                     continue;
                 }
@@ -4046,6 +4211,13 @@ app.use((err, req, res, next) => {
       error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large' },
     });
   }
+  // ADR-242 C-1: a repository whose admitted schema group failed at boot refuses with 503.
+  if (isSchemaGroupUnavailableError(err)) {
+    return res.status(503).json({
+      success: false,
+      error: { code: 'SCHEMA_GROUP_UNAVAILABLE', group: err.group, message: 'Temporarily unavailable' },
+    });
+  }
   if (err instanceof AppError) {
     return res.status(err.statusCode).json({
       success: false,
@@ -4281,6 +4453,12 @@ async function startServer() {
         }
         // Initialize authentication database
         await initializeDatabase();
+        // ADR-233: the owner's persisted project visibility mode (env still wins).
+        loadProjectVisibilityMode();
+        // ADR-172 (P1-3): platform mode authenticates everyone as the first user, so
+        // per-user project visibility is meaningless there. Warn, never crash.
+        const platformVisibilityWarning = describePlatformModeVisibilityRisk(IS_PLATFORM, isProjectMembershipEnforced());
+        if (platformVisibilityWarning) console.warn(platformVisibilityWarning);
         const permissionReconciliation = reconcileRuntimePermissionExecutions();
         if (permissionReconciliation.notStarted) {
             console.warn('[permission-execution] startup reconciliation completed', permissionReconciliation);
@@ -4503,11 +4681,21 @@ async function startServer() {
             // B-1771: logs every change of a member's provider credential file (read-only).
             startCredentialFileWatcher: () => credentialFileWatcher.start(),
             stopCredentialFileWatcher: () => credentialFileWatcher.stop(),
+            // T-1801: host known-value set for model-input redaction (refresh on start, watch, sweep).
+            startModelRedactionKnownValues: () => getKnownValueService().start(),
+            stopModelRedactionKnownValues: () => getKnownValueService().stop(),
         });
         startupBackground = backgroundLifecycle;
         await backgroundLifecycle.prepare();
         // ADR-219: boot repair of `delivering` rows runs first, then the claim loop.
         peerRelayDispatcher.start();
+        // ADR-239 M1: resolve main-chat mentions left unresolved by the last process (gives up after 24 h).
+        try {
+            const resolved = sweepUnresolvedChatMentions();
+            if (resolved > 0) console.log('chat_mentions_boot_sweep', { resolved });
+        } catch (error) {
+            console.error('chat_mentions_boot_sweep_failed', { error: error?.name ?? 'unknown' });
+        }
         // ADR-219 (qa م-5): a second member ends native holds so the next turn spawns in relay mode.
         setInterval(() => { releaseNativeHoldsOnRelayTransition(); }, 60 * 1000).unref();
         privateSecurityReady = true;
@@ -4559,9 +4747,19 @@ async function startServer() {
             const retentionBootRetryMs = 5 * 60_000;
             setTimeout(() => { void sweepCandidates(); }, retentionBootRetryMs).unref();
         }
-        if (!forwardStartup && !OID_PAIR_BOOTSTRAP) sourceUpdateWorker?.start();
-        if (!forwardStartup && !OID_PAIR_BOOTSTRAP && !globalThis[SOURCE_UPDATE_OWNERSHIP]) updatePrestager?.start();
-        if (!forwardStartup && !OID_PAIR_BOOTSTRAP && !localActivationMode) updateAutoActivator?.start();
+        // B-1837: only the main worktree runs update writers; a linked worktree
+        // (session overlay) shares the common git dir that holds the candidates.
+        // B-1841: the auto activator follows the same verdict (startUpdateAutoActivator).
+        // Also in local-main now: a failing git can delay listen by up to ~17 s (3 x 5 s + 2 x 1 s).
+        if (!forwardStartup && !OID_PAIR_BOOTSTRAP && (sourceUpdateWorker || updatePrestager || updateAutoActivator)) {
+            await startSourceUpdateWriters({
+                root: APP_ROOT,
+                createGate: () => requestMaintenanceGate,
+                worker: sourceUpdateWorker,
+                prestager: globalThis[SOURCE_UPDATE_OWNERSHIP] ? null : updatePrestager,
+            });
+        }
+        if (!forwardStartup && !OID_PAIR_BOOTSTRAP && !localActivationMode) startUpdateAutoActivator();
         // ADR-156 §3.3: reconcile parked deferrals (expire those that timed out
         // while down, reset the idle debounce for the rest) then run the loop.
         if (!forwardStartup && !OID_PAIR_BOOTSTRAP) {
@@ -4607,7 +4805,7 @@ async function startServer() {
         // minutes. The first sweep writes (UPDATE session_shares), so it must not run
         // in the security_startup_authorized phase; readers enforce expiry themselves.
         sessionShareRuntime.startSweeper();
-        if (localActivationMode && !OID_PAIR_BOOTSTRAP) updateAutoActivator?.start();
+        if (localActivationMode && !OID_PAIR_BOOTSTRAP) startUpdateAutoActivator();
         if (OID_PAIR_BOOTSTRAP) {
             if (!OID_PAIR_BOOTSTRAP.rollback) await recordOidPairApplicationServing(APP_ROOT, OID_PAIR_BOOTSTRAP, {
                 normalAdmissionReady, pid: process.pid, serverProcessStartTicks: SERVER_RUNTIME_ATTESTATION.processStartTicks,
@@ -4618,7 +4816,7 @@ async function startServer() {
                 serverLoadedBuildId: SERVER_BUILD_ID_LOADED_AT_STARTUP,
                 clientBuildIdServed: readBuildIdFile(CLIENT_BUILD_ID_PATH),
             });
-            updateAutoActivator?.start();
+            startUpdateAutoActivator();
         }
         // B-N-DRAIN (ADR-021 / ADR-022) + B-319/ADR-084: a stop signal triggers
         // a TIMED DRAIN instead of an immediate process.exit(0), and the server
@@ -4655,6 +4853,8 @@ async function startServer() {
             finalCleanup: async () => {
                 // T-2094: no long-lived agy ACP process outlives the server.
                 shutdownAgyAcp();
+                // ADR-237 D6: revoke every steer hook token; runs still alive are torn down.
+                await closeSteerHookServer();
                 peerRelayDispatcher.stop();
                 stopHarnessAutoUpdateScheduler();
                 await stopDshProcesses();
@@ -4687,6 +4887,9 @@ async function startServer() {
             // Best-effort by design — a failing close must never prevent exit.
             exit: (code) => {
                 try {
+                    // ADR-238: drop pending notification-count timers before the DB closes.
+                    notificationRealtime.cancelAll();
+                    cancelChatMentionRetries();
                     closeUniversalConversationShadowRuntime();
                     closeConnection();
                 } catch (dbCloseError) {

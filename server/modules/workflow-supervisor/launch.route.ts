@@ -49,6 +49,26 @@ import { HANDOFF_POLICIES, type HandoffPolicy } from './intent.js';
 
 const router = express.Router();
 
+/** T-1801 M5 (ADR-236): the run-start redaction warning audit, injected by the composition root. */
+export type LaunchRunAudit = (input: { userId: unknown; provider: string; sessionId: string | null }) => void;
+
+let launchRunAudit: LaunchRunAudit | null = null;
+
+/** Wires (or clears with null) the run-start audit; the module cannot import services/model-redaction. */
+export function configureLaunchRunAudit(audit: LaunchRunAudit | null): void {
+  launchRunAudit = audit;
+}
+
+/** Reports an admitted launch; an audit failure never refuses the launch. */
+function auditAdmittedLaunch(userId: unknown): void {
+  try {
+    // The background run has no session of its own yet; conversationId is its parent.
+    launchRunAudit?.({ userId, provider: 'claude', sessionId: null });
+  } catch {
+    /* auditing must not stop a launch */
+  }
+}
+
 /**
  * ADR-227: refuses a background launch from a local-pinned conversation or for a
  * local model id (409 LOCAL_ENGINE_SPAWN_UNSUPPORTED). A pin read failure refuses
@@ -211,6 +231,7 @@ router.post(
     // ADR-152 A1 §3.5: a background task runs Claude on the caller's credential
     // (own or granted). None linked => 409 CREDENTIAL_NOT_LINKED, ZERO intent.
     admitCredentialTurn({ actor: userId, provider: 'claude', mode: 'agent', model, sessionId: conversationId });
+    auditAdmittedLaunch(userId);
 
     // C1 (T-820 audit) — per-user PENDING-intent cap. Reject an (N+1)th launch
     // with 429 BEFORE writing, so a single owner cannot flood the intents dir

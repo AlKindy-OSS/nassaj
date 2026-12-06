@@ -56,6 +56,11 @@ import { HISTORY_LIMITS, HistoryReadLease, HistoryBudgetError, historyAdmission 
 import { HistoryHttpSink } from './history-response.service.js';
 import { canPermanentlyDeleteSession, isSessionAccessibleByUser, type SessionAccessMode } from './session-access.js';
 import { probeSessionLiveness } from './session-activity.service.js';
+import { removeOpenCodeSession } from './opencode-session-delete.js';
+import {
+  assertHardDeleteReady, assertSessionDeleteConfirmed, assertSessionsIdle, assertStillDeletable, assertTranscriptRemoval,
+  mapDeleteTransactionError, recordRetentionItemDeleted, type DeleteConfirmation,
+} from './session-hard-delete.service.js';
 
 export { canPermanentlyDeleteSession, isSessionAccessibleByUser, type SessionAccessMode };
 
@@ -557,6 +562,91 @@ export function applyMessageAuthorAttribution(
  * class, keeping normalization/history call sites decoupled from implementation
  * file layout.
  */
+type HardDeleteOptions = {
+  deletedFromDisk?: boolean;
+  confirmation?: DeleteConfirmation;
+  request?: { ipAddress?: string | null; userAgent?: string | null };
+  assertCurrent?: (notStarted: boolean) => void;
+  markEffectStarted?: () => void;
+};
+type DeletableSession = ReturnType<typeof assertSessionPermanentlyDeletable>;
+
+/**
+ * ADR-241 D4 pre-flight, in order, before any irreversible effect: transcript kept
+ * (400) → readiness (503) → typed confirmation (409) → busy (409).
+ */
+function preflightHardDelete(session: DeletableSession, requesterUserId: number | null, options: HardDeleteOptions): void {
+  assertTranscriptRemoval(options.deletedFromDisk);
+  assertHardDeleteReady();
+  assertSessionDeleteConfirmed(session, requesterUserId, options.confirmation ?? { kind: 'phrase', value: null });
+  assertSessionsIdle([session.session_id]);
+}
+
+/**
+ * B-1596 file-first removal of the transcript and (D11) of the OpenCode session, then
+ * the DB transaction (purge, tombstone, delete, audit). A security refusal keeps the
+ * file and still settles the row; a retryable one keeps the row (409).
+ */
+async function removeExternalArtifacts(session: DeletableSession, options: HardDeleteOptions): Promise<{ removed: boolean; opencode: string | null }> {
+  let removed = false;
+  if (session.jsonl_path) {
+    options.assertCurrent?.(true);
+    assertStillDeletable([session.session_id]);
+    const removal = await removeSessionTranscript(session, 'session-delete');
+    if (!removal.removed && isRetryableRefusal(removal.reason)) throw transcriptRetryError();
+    removed = removal.removed;
+  }
+  let opencode: string | null = null;
+  if (session.provider === 'opencode') {
+    options.assertCurrent?.(true);
+    assertStillDeletable([session.session_id]);
+    const outcome = await removeOpenCodeSession(session.session_id);
+    opencode = `${outcome.state}:${outcome.children}`;
+    removed = removed || outcome.state === 'deleted';
+  }
+  if (removed) {
+    try {
+      options.markEffectStarted?.();
+    } catch {
+      // Effect accounting must never interrupt the mandatory row settlement.
+    }
+  }
+  return { removed, opencode };
+}
+
+async function hardDeleteSession(session: DeletableSession, requesterUserId: number | null, options: HardDeleteOptions) {
+  const sessionId = session.session_id;
+  preflightHardDelete(session, requesterUserId, options);
+  const external = await removeExternalArtifacts(session, options);
+  // Once a removal committed, deleting the row is mandatory bounded settlement of
+  // that same operation. A revocation here suppresses the HTTP result at the route
+  // boundary; it must not leave a dangling DB row.
+  if (!external.removed) options.assertCurrent?.(true);
+  revokeSharesBySession(getConnection(), sessionId, 'session_deleted');
+  let deleted: boolean;
+  try {
+    deleted = sessionsDb.deleteSessionById(sessionId, {
+      reason: 'user_session', actorUserId: requesterUserId, projectId: null, request: options.request,
+      transcript: session.jsonl_path ? (external.removed ? 'removed' : 'kept_for_safety') : 'none',
+      opencode: external.opencode ?? undefined,
+    });
+  } catch (error) {
+    throw mapDeleteTransactionError(error);
+  }
+  if (!deleted) {
+    throw new AppError(`Session "${sessionId}" was not found.`, { code: 'SESSION_NOT_FOUND', statusCode: 404 });
+  }
+  // ADR-173 (qa condition 6): drop shared writers' bridge links to this transcript.
+  if (session.provider === 'claude') {
+    removeClaudeResumeBridgeLinks({
+      sessionId, recordedJsonlPath: session.jsonl_path, configDirs: listClaudeConfigDirsReadOnly(),
+    });
+  }
+  if (options.confirmation?.kind === 'retention') recordRetentionItemDeleted(options.confirmation.token);
+  options.assertCurrent?.(false);
+  return { sessionId, action: 'deleted' as const, deletedFromDisk: external.removed };
+}
+
 export const sessionsService = {
   /**
    * Lists provider ids that can load session history and normalize live messages.
@@ -913,6 +1003,8 @@ export const sessionsService = {
     options: {
       force?: boolean;
       deletedFromDisk?: boolean;
+      confirmation?: DeleteConfirmation;
+      request?: { ipAddress?: string | null; userAgent?: string | null };
       assertCurrent?: (notStarted: boolean) => void;
       markEffectStarted?: () => void;
     } = {},
@@ -933,50 +1025,7 @@ export const sessionsService = {
         deletedFromDisk: false,
       };
     }
-
-    let removedFromDisk = false;
-    if (options.deletedFromDisk && session.jsonl_path) {
-      options.assertCurrent?.(true);
-      // B-1596: confined, pinned, id-bound removal. A security refusal keeps the
-      // file and still settles the row; a retryable one keeps the row (409).
-      const removal = await removeSessionTranscript(session, 'session-delete');
-      if (!removal.removed && isRetryableRefusal(removal.reason)) throw transcriptRetryError();
-      removedFromDisk = removal.removed;
-      if (removedFromDisk) {
-        try {
-          options.markEffectStarted?.();
-        } catch {
-          // Effect accounting must never interrupt the mandatory row settlement.
-        }
-      }
-    }
-
-    // Once the transcript unlink commits, deleting the row is mandatory bounded
-    // settlement of that same operation. A revocation here suppresses the HTTP
-    // result at the route boundary; it must not leave a dangling DB row.
-    if (!removedFromDisk) options.assertCurrent?.(true);
-    revokeSharesBySession(getConnection(), sessionId, 'session_deleted');
-    const deleted = sessionsDb.deleteSessionById(sessionId);
-    if (!deleted) {
-      throw new AppError(`Session "${sessionId}" was not found.`, {
-        code: 'SESSION_NOT_FOUND',
-        statusCode: 404,
-      });
-    }
-    // ADR-173 (qa condition 6): drop shared writers' bridge links to this transcript.
-    // Links only, lstat only, never recursive; never throws.
-    if (session.provider === 'claude') {
-      removeClaudeResumeBridgeLinks({
-        sessionId, recordedJsonlPath: session.jsonl_path, configDirs: listClaudeConfigDirsReadOnly(),
-      });
-    }
-    options.assertCurrent?.(false);
-
-    return {
-      sessionId,
-      action: 'deleted',
-      deletedFromDisk: removedFromDisk,
-    };
+    return hardDeleteSession(session, requesterUserId, options);
   },
 
   /**

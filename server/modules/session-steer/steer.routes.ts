@@ -1,11 +1,11 @@
 /**
- * Steering settings routes (T-1903 / ADR-190). Mounted at /api/session-steer
+ * Steering settings routes (T-1903 / ADR-190, ADR-237 D1). Mounted at /api/session-steer
  * behind authenticateToken. Wire shape: shared/session-steer.contract.ts.
  *
  *   GET  /policy    (any authenticated user)  → SteerPolicy
  *   PUT  /policy    (owner/admin, audited)     → SteerPolicy
- *   GET  /consent   (self)                     → SteerConsent
- *   PUT  /consent   (self, audited)            → SteerConsent
+ *   GET  /consent   (self)                     → SteerConsentState
+ *   PUT  /consent   (self, audited)            → SteerConsentState (body: SteerConsentUpdate)
  */
 
 import express, { type Request, type Response } from 'express';
@@ -16,7 +16,7 @@ import { createRateLimiter } from '@/middleware/rate-limit.js';
 import { requireRole } from '@/middleware/auth.js';
 import { AppError, asyncHandler } from '@/shared/utils.js';
 
-import { getSteerConsent, getSteerPolicy, setSteerConsent, setSteerPolicy } from './steer-policy.js';
+import { getSteerConsentState, getSteerPolicy, setSteerConsent, setSteerPolicy } from './steer-policy.js';
 
 const router = express.Router();
 
@@ -46,13 +46,13 @@ router.put('/policy', requireRole('owner', 'admin'), writeLimiter, asyncHandler(
 }));
 
 router.get('/consent', asyncHandler(async (req: Request, res: Response) => {
-  res.json({ allowSteerOnMyRuns: getSteerConsent(requesterId(req)) });
+  res.json(getSteerConsentState(requesterId(req)));
 }));
 
 router.put('/consent', writeLimiter, asyncHandler(async (req: Request, res: Response) => {
   const result = setSteerConsent(requesterId(req), req.body);
   if (!result.ok) throw new AppError(result.error, { code: 'INVALID_STEER_CONSENT', statusCode: 400 });
-  res.json({ allowSteerOnMyRuns: result.allowSteerOnMyRuns });
+  res.json(result.state);
 }));
 
 export default router;

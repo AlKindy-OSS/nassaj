@@ -43,6 +43,7 @@ import { auditLogDb, participantsDb } from './modules/database/index.js';
 import { resolveProviderEnv } from './services/isolation/resolve-provider-env.js';
 import { assertModelRunActor } from './services/isolation/credential-actor.js';
 import { assertLinkModeRunAllowed } from './services/isolation/link-mode-run-gate.js';
+import { materializeCodexHomeHooks } from './services/isolation/codex-home-hooks.js';
 import { CODEX_HOOK_TRUST_CODE, ensureCodexHomeHookTrust } from './services/isolation/codex-hook-trust.js';
 import { CODEX_LOCAL_HOME_CODE } from './services/isolation/codex-local-home.js';
 import {
@@ -964,11 +965,14 @@ async function queryCodexOwned(invocation) {
       // B-1790: the CLI runs a hooks.json hook only when config.toml trusts it, so a
       // cloud run trusts nassaj's own hooks (the B-95 service gate) in the member's
       // CODEX_HOME first, or is refused. A local run's derived home carries its own.
+      // T-2128: the member's hooks.json is first brought to every guard the server's own
+      // nassaj-core declares (codex-home-hooks.js), so an old or fresh home is fixed, not refused.
+      // A home it cannot fix (broken JSON, a link, a FIFO) or a dist that is not the pinned guard
+      // set throws CODEX_HOOK_TRUST_CODE with a message the member can act on (qa round 1 M4).
       if (!localRun) {
-        await ensureCodexHomeHookTrust({
-          codexBin: launchIdentity.executablePath, cwd: workingDirectory,
-          codexHome: spawnEnv.CODEX_HOME || path.join(spawnEnv.HOME || os.homedir(), '.codex'),
-        });
+        const codexHome = spawnEnv.CODEX_HOME || path.join(spawnEnv.HOME || os.homedir(), '.codex');
+        materializeCodexHomeHooks(codexHome);
+        await ensureCodexHomeHookTrust({ codexBin: launchIdentity.executablePath, cwd: workingDirectory, codexHome });
       }
     } catch (identityError) {
       permissionExecution?.notStarted();

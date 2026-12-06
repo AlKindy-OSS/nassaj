@@ -17,6 +17,7 @@ import { closeConnection, getConnection } from '@/modules/database/connection.js
 import { initializeDatabase } from '@/modules/database/init-db.js';
 import { stopReconcileScheduler } from '@/modules/database/project-reconcile.service.js';
 import { SSO_DISABLED_CONFIG_KEY, writeDisabledRecordOn } from '@/modules/database/repositories/sso-oidc-config.js';
+import { currentApiKeyFence } from '@/modules/database/repositories/api-key-fence.fixture.js';
 import { apiKeysDb } from '@/modules/database/repositories/api-keys.js';
 import { userIdentitiesDb } from '@/modules/database/repositories/user-identities.js';
 import { userDb } from '@/modules/database/repositories/users.js';
@@ -57,8 +58,8 @@ before(async () => {
   stopReconcileScheduler();
   owner = userDb.createUser('sso_owner', 'hash-owner', 'owner');
   member = userDb.createUser('sso_member', 'hash-member', 'admin');
-  memberApiKey = String(apiKeysDb.createApiKey(member.id, 'matrix-member').apiKey);
-  ownerApiKey = String(apiKeysDb.createApiKey(owner.id, 'matrix-owner').apiKey);
+  memberApiKey = String(apiKeysDb.createApiKey(member.id, 'matrix-member', currentApiKeyFence(member.id)).apiKey);
+  ownerApiKey = String(apiKeysDb.createApiKey(owner.id, 'matrix-owner', currentApiKeyFence(owner.id)).apiKey);
 });
 
 after(async () => {

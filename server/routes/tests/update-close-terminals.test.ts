@@ -37,6 +37,7 @@ const audits: { action: string; details: any }[] = [];
 let closeCalls = 0;
 let refusal: string | null = null;
 let localMain = false;
+let activatorRunning = true;
 const jobs = new Map<string, any>([
     ['job-1', { id: 'job-1', owner_id: 1, state: 'restart_queued', auto_activate: 1 }],
     ['job-idle', { id: 'job-idle', owner_id: 1, state: 'activated', auto_activate: 1 }],
@@ -61,7 +62,7 @@ app.post('/api/system/update/jobs/:jobId/close-terminals', (req, _res, next) => 
         for (const lease of leases.splice(0)) lease.release();
         return count;
     },
-    activateNow: (jobId: string) => { activations.push(jobId); return true; },
+    activateNow: (jobId: string) => { activations.push(jobId); return activatorRunning; },
     closeTerminalsRefusal: () => refusal,
     isLocalMain: () => localMain,
     audit: (action: string, details: unknown) => { audits.push({ action, details }); },
@@ -95,7 +96,19 @@ function reset() {
     closeCalls = 0;
     refusal = null;
     localMain = false;
+    activatorRunning = true;
 }
+
+test('B-1843: an activator that is not running reports activation not_running, not triggered', async () => {
+    reset();
+    activatorRunning = false;
+    await openTerminal('standalone-pty', 'sara');
+    const snapshot = writerLease.summarizeOpenTerminals().snapshot;
+    const reply = await post('job-1', { expectedSnapshot: snapshot });
+    assert.equal(reply.status, 200);
+    assert.deepEqual(reply.body, { jobId: 'job-1', status: 'closed', closed: 1, remaining: 0, activation: 'not_running' });
+    assert.deepEqual(activations, ['job-1']);
+});
 
 test('non-owners are refused before anything is read or closed', async () => {
     reset();

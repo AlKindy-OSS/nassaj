@@ -59,13 +59,15 @@ function findCodex(): string | null {
 const CODEX_BIN = findCodex();
 const SKIP = !CODEX_BIN ? 'codex CLI not installed'
   : !netnsAvailable() ? 'unshare -rn unavailable' : !packetRecorderAvailable() ? 'python3 with AF_PACKET unavailable' : false;
-const GATE_SKIP = SKIP || (fs.existsSync(GATE) ? false : 'service-gate engine not on this host');
+// nassaj-core's dist/codex/hooks.json (every guard nassaj ships to Codex), read verbatim.
+const DIST_HOOKS = path.join(path.dirname(path.dirname(GATE)), 'dist', 'codex', 'hooks.json');
+const GATE_SKIP = SKIP || (fs.existsSync(GATE) && fs.existsSync(DIST_HOOKS) ? false : 'nassaj-core not on this host');
 
 test('release gate: the cloud hook-trust proof actually ran', { skip: process.env.NASSAJ_TEST_RELEASE_GATE !== '1' }, () => {
   assert.equal(GATE_SKIP, false, `release gate: cloud hook-trust proof would be skipped (${GATE_SKIP})`);
 });
 
-type Sandbox = { root: string; home: string; codexHome: string; cwd: string };
+type Sandbox = { root: string; home: string; codexHome: string; cwd: string; core: string };
 
 const roots: string[] = [];
 after(() => { for (const root of roots) fs.rmSync(root, { recursive: true, force: true }); });
@@ -84,28 +86,28 @@ const MEMBER_CONFIG = [
   '',
 ].join('\n');
 
-// nassaj-core's dist/codex/hooks.json (the service gate and the live-root guard),
-// read verbatim when this host has it; otherwise this copy of it.
-const DIST_HOOKS = path.join(path.dirname(path.dirname(GATE)), 'dist', 'codex', 'hooks.json');
-const wrapper = (engine: string, tag: string) => `f=@NASSAJ_CORE@/hooks/${engine}.js; n=/usr/bin/node; [ -r "$f" ] && [ -x "$n" ] || `
-  + `{ echo "${engine}: engine $f or $n missing; shell call blocked fail-closed" >&2; exit 2; }; exec "$n" "$f" --harness codex # ${tag}`;
-const DIST_TEXT = fs.existsSync(DIST_HOOKS) ? fs.readFileSync(DIST_HOOKS, 'utf8') : JSON.stringify({ hooks: { PreToolUse: [
-  { matcher: 'Bash', hooks: [{ type: 'command', command: wrapper('service-gate', 'nassaj-service-gate'), timeout: 10 }] },
-  { matcher: 'Bash|apply_patch', hooks: [{ type: 'command', command: wrapper('live-root-guard', 'nassaj-service-gate:live-root'), timeout: 10 }] },
-] } });
+const DIST_TEXT = fs.existsSync(DIST_HOOKS) ? fs.readFileSync(DIST_HOOKS, 'utf8') : '{"hooks":{}}';
+/** nassaj-core 1dd075c's dist, byte for byte: the exec-form service gate and live-root guard of v2.3.3.4. */
+const EXEC_DIST_TEXT = fs.readFileSync(path.join(HERE, '__fixtures__', 'codex-released-dists', 'core-1dd075c.json'), 'utf8');
 
 /**
  * A throwaway member home: hooks.json is the dist file rendered for a throwaway
- * nassaj-core whose two engines mark that they ran, then hand the call to the real
- * engines of this host (fail-closed when absent, as the real wrapper is).
+ * nassaj-core (the server's core for the lookup, T-2128 qa M5) whose engines mark that
+ * they ran, then hand the call to the real engines of this host (fail-closed when absent,
+ * as the real wrapper is). Its hooks/lib holds the normaliser libs the wrapper checks.
  */
-function makeMemberHome(): Sandbox {
+function makeMemberHome({ old = false, distText = DIST_TEXT } = {}): Sandbox {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'b1790-cloud-'));
   roots.push(root);
-  const sb = { root, home: path.join(root, 'home'), codexHome: path.join(root, 'home', '.codex'), cwd: path.join(root, 'project') };
   const core = path.join(root, 'core');
-  for (const dir of [sb.codexHome, sb.cwd, path.join(core, 'hooks')]) fs.mkdirSync(dir, { recursive: true });
-  for (const engine of ['service-gate', 'live-root-guard']) {
+  const sb = { root, home: path.join(root, 'home'), codexHome: path.join(root, 'home', '.codex'), cwd: path.join(root, 'project'), core };
+  for (const dir of [sb.codexHome, sb.cwd, path.join(core, 'hooks', 'lib'), path.join(core, 'dist', 'codex')]) fs.mkdirSync(dir, { recursive: true });
+  for (const lib of ['harness-hook.js', 'harness-normalise.js']) {
+    fs.copyFileSync(path.join(path.dirname(GATE), 'lib', lib), path.join(core, 'hooks', 'lib', lib));
+  }
+  fs.writeFileSync(path.join(core, 'dist', 'codex', 'hooks.json'), distText);
+  const engines = [...new Set([...distText.matchAll(/\/hooks\/([a-z-]+)\.js;/gu)].map((match) => match[1]))];
+  for (const engine of engines) {
     const real = path.join(path.dirname(GATE), `${engine}.js`);
     fs.writeFileSync(path.join(core, 'hooks', `${engine}.js`), [
       "const fs = require('fs'); const { spawnSync } = require('child_process');",
@@ -116,8 +118,21 @@ function makeMemberHome(): Sandbox {
     ].join('\n'));
   }
   fs.writeFileSync(path.join(sb.codexHome, 'config.toml'), MEMBER_CONFIG, { mode: 0o600 });
-  fs.writeFileSync(path.join(sb.codexHome, 'hooks.json'), DIST_TEXT.replaceAll('@NASSAJ_CORE@', core));
+  fs.writeFileSync(path.join(sb.codexHome, 'hooks.json'), old ? oldMemberHooks(core) : distText.replaceAll('@NASSAJ_CORE@', core));
   return sb;
+}
+
+/**
+ * T-2128: the hooks.json every member home on this host carried before the release (only
+ * the old service-gate wrapper, measured 2026-12-04), plus one hook of the member's own.
+ */
+function oldMemberHooks(core: string): string {
+  const gate = `PATH=/usr/bin:/bin; f=${core}/hooks/service-gate.js; n=/usr/bin/node; [ -r "$f" ] && [ -x "$n" ] `
+    + '|| { echo blocked >&2; exit 2; }; exec "$n" "$f" --harness codex # nassaj-service-gate';
+  return JSON.stringify({ hooks: { PreToolUse: [
+    { matcher: 'Bash', hooks: [{ type: 'command', command: gate, timeout: 10 }] },
+    { matcher: 'Bash', hooks: [{ type: 'command', command: 'true # member-own' }] },
+  ] } });
 }
 
 /** The cloud launch config the spawn composes, with only the endpoint redirected to the echo server. */
@@ -159,9 +174,9 @@ function chat(sb: Sandbox, tag: string, command: string) {
 }
 
 /** Trust for the member home, looked up by the real CLI inside the sealed namespace. */
-function trustInNetns(sb: Sandbox, tag: string) {
+function trustInNetns(sb: Sandbox, tag: string, mode: 'ensure' | 'launch' = 'ensure') {
   const run = recordInNetns(sb.root, tag, [process.execPath, '--import', 'tsx', LOOKUP, JSON.stringify({
-    codexBin: CODEX_BIN, codexHome: sb.codexHome, cwd: sb.cwd, mode: 'ensure',
+    codexBin: CODEX_BIN, codexHome: sb.codexHome, cwd: sb.cwd, coreRoot: sb.core, home: sb.root, mode,
   })]);
   assert.equal(run.status, 0, `trust lookup failed in ${tag}`);
   return run;
@@ -183,7 +198,7 @@ test('B-1790: in a normal Codex chat, the service guard blocks a forbidden serve
   assert.deepEqual(result, { gate: true, liveRoot: true, ran: false }, 'both guards ran; the gate blocked the restart');
 });
 
-test('the trust lookup of a member home with a login contacts nothing', { skip: SKIP }, async () => {
+test('the trust lookup of a member home with a login contacts nothing', { skip: GATE_SKIP }, async () => {
   const sb = makeMemberHome();
   fs.writeFileSync(path.join(sb.codexHome, 'auth.json'), JSON.stringify({ OPENAI_API_KEY: 'sk-DUMMY-B1790-LOOKUP' }), { mode: 0o600 });
   const lookup = trustInNetns(sb, 'lookup-login');
@@ -191,8 +206,40 @@ test('the trust lookup of a member home with a login contacts nothing', { skip: 
   // Already trusted: a second launch neither runs the CLI nor rewrites the file.
   const before = fs.statSync(path.join(sb.codexHome, 'config.toml')).mtimeMs;
   await ensureCodexHomeHookTrust({
-    codexBin: CODEX_BIN as string, codexHome: sb.codexHome, cwd: sb.cwd,
+    codexBin: CODEX_BIN as string, codexHome: sb.codexHome, cwd: sb.cwd, coreRoot: sb.core,
     spawnImpl: () => { throw new Error('no CLI run expected'); },
   });
   assert.equal(fs.statSync(path.join(sb.codexHome, 'config.toml')).mtimeMs, before);
+});
+
+test('T-2128: an old member home is refused as it is, and after the launch installs the hooks every guard runs', { skip: GATE_SKIP }, () => {
+  const refused = makeMemberHome({ old: true });
+  const control = recordInNetns(refused.root, 'old-ensure', [process.execPath, '--import', 'tsx', LOOKUP, JSON.stringify({
+    codexBin: CODEX_BIN, codexHome: refused.codexHome, cwd: refused.cwd, coreRoot: refused.core, mode: 'ensure',
+  })]);
+  assert.notEqual(control.status, 0, 'control: the strict trust check refuses the old home');
+  const sb = makeMemberHome({ old: true });
+  const lookup = trustInNetns(sb, 'old-launch', 'launch');
+  assert.deepEqual(strayAttempts(lookup.attempts, ECHO), [], 'the launch contacts nothing');
+  const hooks = fs.readFileSync(path.join(sb.codexHome, 'hooks.json'), 'utf8');
+  assert.ok(hooks.includes('true # member-own'), 'the member hook survives');
+  const result = chat(sb, 'old-upgraded', RESTART);
+  assert.deepEqual(result, { gate: true, liveRoot: true, ran: false }, 'the upgraded home runs the guards; the restart is blocked');
+  // Every guard the dist wires to a shell call ran (one wired to apply_patch only does not fire here).
+  // Guards are PreToolUse; a PostToolUse entry (T-1801 M7 redaction, best effort) blocks nothing.
+  const groups = (JSON.parse(DIST_TEXT).hooks.PreToolUse ?? []) as Array<{ matcher: string; hooks: Array<{ command: string }> }>;
+  const onShell = groups.filter((group) => new RegExp(`^(?:${group.matcher})$`, 'u').test('Bash'))
+    .flatMap((group) => group.hooks.map((hook) => /\/hooks\/([a-z-]+)\.js;/u.exec(hook.command)?.[1]));
+  assert.ok(onShell.length >= 2);
+  for (const engine of onShell) assert.ok(fs.existsSync(path.join(sb.root, `${engine}-fired`)), `${engine} ran`);
+});
+
+test('qa round 2 H: on a node whose core is still exec-form, the launch keeps the B-95 gate trusted and it blocks', { skip: GATE_SKIP }, () => {
+  const sb = makeMemberHome({ old: true, distText: EXEC_DIST_TEXT });
+  const lookup = trustInNetns(sb, 'exec-launch', 'launch');
+  assert.deepEqual(strayAttempts(lookup.attempts, ECHO), [], 'the launch contacts nothing');
+  const config = fs.readFileSync(path.join(sb.codexHome, 'config.toml'), 'utf8');
+  assert.equal((config.match(/trusted_hash/gu) ?? []).length, 2, 'the gate and the live-root guard are trusted');
+  const result = chat(sb, 'exec-trusted', RESTART);
+  assert.deepEqual(result, { gate: true, liveRoot: true, ran: false }, 'the v2.3.3.4 gate fires and blocks the restart');
 });

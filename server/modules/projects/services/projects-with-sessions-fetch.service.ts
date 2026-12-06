@@ -120,8 +120,9 @@ export type ProjectListItem = {
   logoUrl: string | null;
   // Optional external project link (T-1950), or null. Display-only.
   linkUrl: string | null;
-  // True when the requesting user owns or participates in >=1 session whose
-  // project_path belongs to this project. Purely informational: the project
+  // True when the requesting user holds a project_members row for this project
+  // (any role, ADR-172/ADR-233) or participates in >=1 of its sessions
+  // (B-1832: membership alone used to be missed). Purely informational: the project
   // list is NOT filtered server-side (full sharing is preserved) — the frontend
   // "My Projects / All" toggle decides what to show.
   isMember: boolean;
@@ -170,20 +171,21 @@ type GetProjectsWithSessionsOptions = {
   sessionsLimit?: number;
   sessionsOffset?: number;
   // Authenticated requester id (from req.user.id). When provided, each project's
-  // `isMember` flag reflects whether this user participates in >=1 of its
-  // sessions. Read from req.user only — never from request input.
+  // `isMember` flag reflects explicit membership or session participation
+  // (B-1832). Read from req.user only — never from request input.
   currentUserId?: number | null;
   // True when the requester is the platform owner (req.user.role === 'owner').
   // Retained for callers; no longer grants any project-read capability (ADR-089).
   isPlatformOwner?: boolean;
-  // Whether to fan `loading_progress` frames out to every connected socket while
-  // this read walks the project list. Defaults to true, which is right for a
-  // user-initiated read: the sidebar draws its progress bar from those frames.
-  // The watcher flush passes false — it runs this read ONCE PER CONNECTED
-  // IDENTITY (B-825), and each run would otherwise re-broadcast one progress
-  // frame per project to every client, multiplying background noise by the
-  // number of logged-in accounts.
-  broadcastProgress?: boolean;
+  // Whether to send `loading_progress` frames while this read walks the project
+  // list. They go to the requester's own sockets only (B-1831), never to other
+  // users. Defaults to true, which is right for a user-initiated read: the
+  // sidebar draws its progress bar from those frames. The watcher flush passes
+  // false — it runs this read ONCE PER CONNECTED IDENTITY (B-825) in the
+  // background, where a progress bar is noise. B-1834: renamed from
+  // `broadcastProgress`, which no longer describes the behaviour — frames
+  // reach the requester's own sockets, never a broadcast.
+  reportProgress?: boolean;
 };
 
 type SessionPaginationOptions = {
@@ -637,15 +639,24 @@ export function getSessionDeepLinkContexts(
   return contexts;
 }
 
-// Broadcast progress to all connected WebSocket clients
-function broadcastProgress(progress: ProgressUpdate) {
+/**
+ * Sends one `loading_progress` frame to the open sockets of `userId` only
+ * (B-1831). The frame names the project path being read, and the list being
+ * read is that user's own visible set, so no other socket may receive it under
+ * ADR-233 'members'. A load with no resolved user sends nothing.
+ */
+function sendProgressToUser(userId: number | null, progress: ProgressUpdate) {
+  if (userId === null) {
+    return;
+  }
   const message = JSON.stringify({
     type: 'loading_progress',
     ...progress,
   });
+  const recipient = String(userId);
 
   connectedClients.forEach((client: RealtimeClientConnection) => {
-    if (client.readyState === WS_OPEN_STATE) {
+    if (client.readyState === WS_OPEN_STATE && String(client.userId ?? '') === recipient) {
       client.send(message);
     }
   });
@@ -677,13 +688,15 @@ export async function getProjectsWithSessions(
   const currentUserId =
     typeof options.currentUserId === 'number' ? options.currentUserId : null;
 
-  // Opt-out seam for background reads; see `broadcastProgress` in the options.
-  const reportProgress: (progress: ProgressUpdate) => void =
-    options.broadcastProgress === false ? () => {} : broadcastProgress;
+  // Opt-out seam for background reads; see `reportProgress` in the options.
+  const emitProgress: (progress: ProgressUpdate) => void =
+    options.reportProgress === false
+      ? () => {}
+      : (progress) => sendProgressToUser(currentUserId, progress);
 
-  // ADR-089 retired project visibility, so this resolves to every active
-  // project. The call is kept as the single seam every read gate shares: if a
-  // future release reintroduces scoping, it lands here and reaches all of them.
+  // Under the 'all' mode (ADR-089) this resolves to every active project; under
+  // 'members' (ADR-233) it keeps only projects the user may access. It is the
+  // single seam every read gate shares, so scoping reaches all of them here.
   const visibleProjectPaths = new Set(projectsDb.getVisibleProjectPaths(currentUserId));
   const projectRows = allProjectRows.filter((row) => visibleProjectPaths.has(row.project_path));
 
@@ -691,11 +704,16 @@ export async function getProjectsWithSessions(
   const projects: ProjectListItem[] = [];
   let processedProjects = 0;
 
-  // One set-based query: the distinct project paths this user participates in,
-  // used to flag each project's `isMember` without filtering the list.
+  // Two set-based queries flag each project's `isMember` without filtering the
+  // list: session participation (by path) and explicit membership (by id).
+  // B-1832: membership was missing, so a member with no session read false.
   const memberProjectPaths =
     currentUserId !== null
       ? new Set(participantsDb.getProjectPathsForUser(currentUserId))
+      : new Set<string>();
+  const memberProjectIds =
+    currentUserId !== null
+      ? new Set(projectMembersDb.listUserProjectIds(currentUserId))
       : new Set<string>();
 
   // project_ids where the user holds the project_members 'owner' role — one query
@@ -716,7 +734,7 @@ export async function getProjectsWithSessions(
     const projectId = row.project_id;
     const projectPath = row.project_path;
 
-    reportProgress({
+    emitProgress({
       phase: 'loading',
       current: processedProjects,
       total: totalProjects,
@@ -748,7 +766,7 @@ export async function getProjectsWithSessions(
       isStarred: Boolean(row.isStarred),
       logoUrl: row.logo_url ?? null,
       linkUrl: row.link_url ?? null,
-      isMember: memberProjectPaths.has(projectPath),
+      isMember: memberProjectIds.has(projectId) || memberProjectPaths.has(projectPath),
       ownerId,
       isOwner,
       canAccess: accessiblePaths.has(projectPath),
@@ -763,7 +781,7 @@ export async function getProjectsWithSessions(
     });
   }
 
-  reportProgress({
+  emitProgress({
     phase: 'complete',
     current: totalProjects,
     total: totalProjects,
@@ -819,10 +837,9 @@ export async function getArchivedProjectsWithSessions(
     const sessionsPage = readProjectSessionsIncludingArchived(row.project_path, currentUserId);
 
     const ownerId = typeof row.created_by === 'number' ? row.created_by : null;
-    const isOwner =
-      currentUserId !== null &&
-      (ownerId === currentUserId ||
-        projectMembersDb.getRole(row.project_id, currentUserId) === 'owner');
+    const memberRole =
+      currentUserId !== null ? projectMembersDb.getRole(row.project_id, currentUserId) : null;
+    const isOwner = currentUserId !== null && (ownerId === currentUserId || memberRole === 'owner');
     const archivedDirExists = row.dir_exists === null || row.dir_exists === undefined
       ? null
       : Boolean(row.dir_exists);
@@ -835,8 +852,8 @@ export async function getArchivedProjectsWithSessions(
       isStarred: Boolean(row.isStarred),
       logoUrl: row.logo_url ?? null,
       linkUrl: row.link_url ?? null,
-      // Archived view does not drive the "My Projects" filter; default to false.
-      isMember: false,
+      // B-1832: explicit membership, as in the active list (was a fixed false).
+      isMember: memberRole !== null,
       ownerId,
       isOwner,
       canAccess: canAccessProject(row.project_id, currentUserId),

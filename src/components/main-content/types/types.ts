@@ -59,6 +59,8 @@ export type MainContentHeaderProps = {
   selectedSession: ProjectSession | null;
   isMobile: boolean;
   onMenuClick: () => void;
+  /** True while the selected session's turn runs (the redaction badge re-asks on change). */
+  isSessionRunning?: boolean;
 };
 
 export type MainContentStateViewProps = {

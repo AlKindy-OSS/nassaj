@@ -21,7 +21,11 @@ export type AuthUser = {
 
 // `code` carries the server's machine-readable refusal (e.g. T-1939
 // `sso_required`) so a view can show a specific, translated message.
-export type AuthActionResult = { success: true } | {
+export type AuthActionResult = {
+  success: true;
+  /** T-2146: API keys the server revoked during a self-service password change. */
+  revokedApiKeys?: number;
+} | {
   success: false;
   error: string;
   code?: string;
@@ -39,6 +43,8 @@ export type AuthSessionPayload = {
   user?: AuthUser;
   wallet?: { generation: number; activeSlotId: string | null };
   passwordChangeRequired?: boolean;
+  /** T-2146: PATCH /api/auth/me/password — number of API keys revoked. */
+  revokedApiKeys?: number;
   error?: string;
   message?: string;
   code?: string;
@@ -123,7 +129,13 @@ export type AuthContextValue = {
   acceptInvite: (token: string, username: string, password: string) => Promise<AuthActionResult>;
   // Self-service mutations. On password change the fresh token is persisted so
   // the current device stays signed in and the forced-change gate is cleared.
-  changePassword: (currentPassword: string, newPassword: string) => Promise<AuthActionResult>;
+  // `revokeApiKeys` (T-2146): the self-service form's explicit choice; omitted
+  // by the forced-change flow, where the server always revokes.
+  changePassword: (
+    currentPassword: string,
+    newPassword: string,
+    revokeApiKeys?: boolean,
+  ) => Promise<AuthActionResult>;
   changeUsername: (username: string) => Promise<AuthActionResult>;
   // Updates the avatar URL on the in-context user after a successful upload.
   updateAvatar: (avatarUrl: string) => void;

@@ -27,6 +27,7 @@ import { WORKSPACES_ROOT, normalizeProjectPath } from '@/shared/utils.js';
 
 const ALL_PROJECTS_ROLES: ReadonlySet<string> = new Set(['owner', 'admin']);
 const TRUE_FLAG_VALUES: ReadonlySet<string> = new Set(['1', 'true', 'on', 'yes']);
+const FALSE_FLAG_VALUES: ReadonlySet<string> = new Set(['0', 'false', 'off', 'no']);
 
 type OpaqueFenceToken = Readonly<{ nonce: symbol }>;
 
@@ -242,25 +243,48 @@ function selectSweepCandidates(filter: FencedRunSweepFilter): FencedRunEntry[] {
   return [...selected];
 }
 
+/**
+ * ADR-089 reach used under 'all' (B-1823a): the user is still active and the
+ * project still exists. Archived state does not matter, as in
+ * isProjectVisibleToUser. A DB fault answers false (fail closed).
+ */
+const reachesProjectUnderAll = (projectId: string, userId: number): boolean => {
+  try {
+    if (readActiveUserRole(userId) === null) return false;
+    return Boolean(getConnection().prepare('SELECT 1 FROM projects WHERE project_id = ?').get(projectId));
+  } catch {
+    return false;
+  }
+};
+
+/** Marks the run revoked now and calls its handler from a microtask. */
+function revokeFencedRun(entry: FencedRunEntry, reason: FencedRunRevokeReason): void {
+  entry.revoked = true;
+  // The sweep may run inside a caller's synchronous flow; provider I/O waits
+  // for a microtask while `revoked` already drops every frame (I1).
+  queueMicrotask(() => {
+    try {
+      entry.onRevoke(reason);
+    } catch (error) {
+      console.error('[ADR-172] fenced run revocation handler failed', {
+        projectId: entry.projectId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+}
+
 function sweepFencedRun(entry: FencedRunEntry): void {
   if (entry.revoked || entry.released) return;
+  // ADR-233 (m4): a run fenced under 'members' that outlives a switch back to
+  // 'all' is governed by ADR-089 again: a membership change does not revoke it,
+  // but a disabled user or a deleted project still does (B-1823a).
+  if (!isProjectMembershipEnforced()) {
+    if (!reachesProjectUnderAll(entry.projectId, entry.userId)) revokeFencedRun(entry, 'project_access_changed');
+    return;
+  }
   if (!projectFenceRuntimeReady || !canAccessProjectSafe(entry.projectId, entry.userId)) {
-    entry.revoked = true;
-    const reason: FencedRunRevokeReason = projectFenceRuntimeReady
-      ? 'project_access_changed'
-      : 'project_access_unverifiable';
-    // The sweep may run inside a caller's synchronous flow; provider I/O waits
-    // for a microtask while `revoked` already drops every frame (I1).
-    queueMicrotask(() => {
-      try {
-        entry.onRevoke(reason);
-      } catch (error) {
-        console.error('[ADR-172] fenced run revocation handler failed', {
-          projectId: entry.projectId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    });
+    revokeFencedRun(entry, projectFenceRuntimeReady ? 'project_access_changed' : 'project_access_unverifiable');
     return;
   }
   const socketUserId = readPrimarySocketUserId(entry);
@@ -511,10 +535,44 @@ export function __projectFenceTokenCountsForTests(): {
   return { projects: subjectTokens.size, subjects, structures: structureTokens.size };
 }
 
-/** True when ADR-172 membership enforcement is switched on (read per call). */
-export function isProjectMembershipEnforced(env: NodeJS.ProcessEnv = process.env): boolean {
+/**
+ * ADR-233: the owner's persisted choice ('members' = true), loaded once at boot
+ * by project-visibility.service and updated after a committed change. False
+ * until loaded, which is exactly the pre-ADR-233 default.
+ */
+let runtimeMembersMode = false;
+
+/** The env override of ADR-233, or null when PROJECT_MEMBERSHIP_ENFORCE is unset/empty. */
+export function readProjectMembershipEnvOverride(
+  env: NodeJS.ProcessEnv = process.env,
+): { enforced: boolean; recognized: boolean } | null {
   const raw = env.PROJECT_MEMBERSHIP_ENFORCE;
-  return typeof raw === 'string' && TRUE_FLAG_VALUES.has(raw.trim().toLowerCase());
+  if (typeof raw !== 'string' || raw.trim() === '') return null;
+  const token = raw.trim().toLowerCase();
+  return {
+    enforced: TRUE_FLAG_VALUES.has(token),
+    recognized: TRUE_FLAG_VALUES.has(token) || FALSE_FLAG_VALUES.has(token),
+  };
+}
+
+/**
+ * True when ADR-172 membership enforcement is on (read per call). A non-empty
+ * PROJECT_MEMBERSHIP_ENFORCE governs exactly as before; otherwise the owner's
+ * runtime setting (ADR-233) decides.
+ */
+export function isProjectMembershipEnforced(env: NodeJS.ProcessEnv = process.env): boolean {
+  const override = readProjectMembershipEnvOverride(env);
+  return override ? override.enforced : runtimeMembersMode;
+}
+
+/** Sets the in-memory ADR-233 mode. Only project-visibility.service calls it. */
+export function setProjectVisibilityRuntimeMode(mode: 'all' | 'members'): void {
+  runtimeMembersMode = mode === 'members';
+}
+
+/** Test-only: force the runtime mode, or `null` to restore the boot default ('all'). */
+export function __setProjectVisibilityModeForTests(mode: 'all' | 'members' | null): void {
+  runtimeMembersMode = mode === 'members';
 }
 
 /** Pure role check: platform owner and admin see every project. */

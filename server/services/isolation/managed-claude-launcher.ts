@@ -8,6 +8,7 @@
  * PATH and is outside this contract.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -108,6 +109,27 @@ type LauncherDeps = {
   authenticatedPrincipal?: unknown;
 };
 
+/**
+ * B-1840: the catch for a fire-and-forget broker notice (`settle`, `spawned`). A terminal revoked
+ * meanwhile answers BROKER_SELECTOR_UNKNOWN and the revoke already settled it, so that is silent;
+ * any other refusal writes one stderr line with its code only (no launch, selector or pid). Never
+ * rethrows: an unhandled rejection would kill this wrapper.
+ */
+function brokerNoticeRefused(action: 'settle' | 'spawned'): (error: unknown) => void {
+  return (error) => {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code === 'BROKER_SELECTOR_UNKNOWN') return;
+    const safeCode = typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'BROKER_ERROR';
+    process.stderr.write(`[nassaj:managed-claude] broker ${action} refused: ${safeCode}\n`);
+  };
+}
+
+/** The exit value the caller and the broker both get: the code, else 128 + the signal number, else 1. */
+function childExitCode(code: number | null, signal: NodeJS.Signals | null): number {
+  if (code !== null) return code;
+  return signal ? 128 + (os.constants.signals[signal] ?? 0) : 1;
+}
+
 /** Run the real Claude CLI with a server-resolved, session-pinned environment. */
 export async function runManagedClaudeLauncher(
   argv: readonly string[],
@@ -156,10 +178,10 @@ export async function runManagedClaudeLauncher(
     : [...argv];
   const baseEnv = stripManagedClaudeTerminalEnv(sourceEnv);
   const brokered = Boolean(sourceEnv[MANAGED_CLAUDE_BROKER_SOCKET_ENV] && sourceEnv[MANAGED_CLAUDE_BROKER_SELECTOR_ENV]);
-  // T-1749/ADR-159: the managed terminal spawns the REAL claude binary, so it
-  // consults the same harness-update admission gate as the chat entry points.
-  assertHarnessNotUpdating('claude');
-
+  // B-1832: on the brokered path the harness-update gate runs in the BROKER (server process):
+  // the lease, reconcile and live-launch state live there, and this PTY process
+  // has no DATABASE_PATH (stripped host secret), so a local check here read a
+  // fallback database it created inside the code tree.
   if (brokered && deps.permissionExecution === undefined && !deps.authenticatedPrincipal && !deps.authorizeSession && !deps.resolveProfile) {
     const authorization = await requestManagedClaudeBroker(sourceEnv, 'authorize', { argv: childArgv });
     const launch = authorization.launch;
@@ -181,17 +203,31 @@ export async function runManagedClaudeLauncher(
     assertClaudeSettingsRoutingAllowed(profileEnv as NodeJS.ProcessEnv, { cwd: process.cwd(), engineOrigins });
     await requestManagedClaudeBroker(sourceEnv, 'start', { launch });
     const spawnImpl = deps.spawnImpl ?? spawn;
+    // T-1749 item 6: the live-launch registration is held by the broker from
+    // `start` until `settle`/revoke (B-1832), where the updater can see it.
+    const settle = (exitCode: number) => {
+      void requestManagedClaudeBroker(sourceEnv, 'settle', { launch, exitCode }).catch(brokerNoticeRefused('settle'));
+    };
     return new Promise<number>((resolve, reject) => {
       let child: ChildProcess;
-      // T-1749 item 6: a managed terminal is a live claude child that never
-      // registers for presence; the harness-update gate reads this registry too.
-      const releaseLaunch = beginHarnessLaunch('claude');
       try { child = spawnImpl(realBinary, childArgv, { env: profileEnv as NodeJS.ProcessEnv, stdio: 'inherit', shell: false }); }
-      catch (error) { releaseLaunch(); void requestManagedClaudeBroker(sourceEnv, 'settle', { launch, exitCode: 1 }); reject(error); return; }
-      child.once('error', error => { releaseLaunch(); void requestManagedClaudeBroker(sourceEnv, 'settle', { launch, exitCode: 1 }); reject(error); });
-      child.once('exit', (code, signal) => { releaseLaunch(); void requestManagedClaudeBroker(sourceEnv, 'settle', { launch, exitCode: code ?? (signal ? 1 : 1) }); resolve(code ?? (signal ? 128 : 1)); });
+      catch (error) { settle(1); reject(error); return; }
+      // B-1840: the broker holds the launch while this child lives, even past our own death.
+      if (child.pid) {
+        void requestManagedClaudeBroker(sourceEnv, 'spawned', { launch, childPid: child.pid }).catch(brokerNoticeRefused('spawned'));
+      }
+      child.once('error', error => { settle(1); reject(error); });
+      child.once('exit', (code, signal) => { const exit = childExitCode(code, signal); settle(exit); resolve(exit); });
     });
   }
+  // Unbrokered and without an in-process principal (a bare PTY run): refuse
+  // before touching any server state, which this process cannot reach (B-1832).
+  if (deps.permissionExecution === undefined && !deps.authenticatedPrincipal && !deps.authorizeSession) {
+    throw new Error('RUNTIME_EFFECT_AUTHENTICATED_PRINCIPAL_REQUIRED');
+  }
+  // T-1749/ADR-159: the managed terminal spawns the REAL claude binary, so it
+  // consults the same harness-update admission gate as the chat entry points.
+  assertHarnessNotUpdating('claude');
   const authorizeSession = deps.authorizeSession ?? assertSessionAccessible;
   const authorizedSession = targetSessionId
     ? authorizeSession(targetSessionId, userId, 'write')

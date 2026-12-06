@@ -82,6 +82,7 @@
       "add_account_failed": "تعذر إضافة الحساب. تحقق من البيانات وحاول مرة أخرى.",
       "account_limit_reached": "وصل هذا الجهاز إلى الحد الأقصى للحسابات.",
       "csrf_token_missing": "إجراء الحساب هذا غير جاهز بعد.",
+      "csrf_or_origin_rejected": "تعذّر قبول الطلب. حدّث الصفحة وحاول مجدداً.",
       "account_already_added": "هذا الحساب مضاف بالفعل"
     },
     "roles": {

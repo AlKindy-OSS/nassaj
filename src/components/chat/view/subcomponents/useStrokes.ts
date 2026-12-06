@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
 
-import { displayScale, renderStrokes, toCanvasPoint } from '../../utils/imageStrokes';
+import { displayScale, renderStrokes, toCanvasPoint, traceStrokeTail } from '../../utils/imageStrokes';
 import type { Stroke } from '../../utils/imageStrokes';
 
 export interface PenSettings {
@@ -39,8 +39,9 @@ export function useStrokes(canvasRef: RefObject<HTMLCanvasElement>, pen: PenSett
     const active = current.current;
     if (!canvas || !active || active.pointerId !== event.pointerId) return;
     active.stroke.points.push(toCanvasPoint(canvas, event.clientX, event.clientY));
-    renderStrokes(canvas, [...strokes, active.stroke]);
-  }, [canvasRef, strokes]);
+    const ctx = canvas.getContext('2d');
+    if (ctx) traceStrokeTail(ctx, active.stroke);
+  }, [canvasRef]);
 
   const onPointerEnd = useCallback((event: ReactPointerEvent<HTMLCanvasElement>) => {
     const active = current.current;

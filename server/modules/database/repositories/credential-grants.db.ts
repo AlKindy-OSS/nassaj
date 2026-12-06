@@ -14,6 +14,7 @@
  */
 
 import { getConnection } from '@/modules/database/connection.js';
+import { guardSchemaGroup } from '@/modules/database/schema-catchup-registry.js';
 
 export type CredentialGrantRow = {
   ownerUserId: number;
@@ -52,7 +53,7 @@ function toPublic(row: DbRow): CredentialGrantRow {
   };
 }
 
-export const credentialGrantsDb = {
+const credentialGrantsDbUnguarded = {
   /** Monotonic write counter for cache invalidation (in-process). */
   version(): number {
     return writeVersion;
@@ -194,4 +195,7 @@ export const credentialGrantsDb = {
     if (result.changes > 0) writeVersion += 1;
     return result.changes > 0;
   },
-};
+}
+/** ADR-242 C-1: methods touching catch-up group objects refuse with 503 when the group failed. */
+export const credentialGrantsDb = guardSchemaGroup('credential_grants', credentialGrantsDbUnguarded);
+;

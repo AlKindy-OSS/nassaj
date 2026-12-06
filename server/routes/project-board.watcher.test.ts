@@ -29,7 +29,12 @@ import projectBoardRouter, { __test__ as routeTest } from './project-board.js';
 type Sent = { type: string; projectId: string };
 
 const sent: Sent[] = [];
-const wss = { clients: new Set([{ readyState: 1, send: (raw: string) => sent.push(JSON.parse(raw)) }]) };
+// B-1824: the push reaches only sockets stamped with a user who may see the project.
+const wss = { clients: new Set([{
+  readyState: 1,
+  get userId() { return user?.id ?? null; },
+  send: (raw: string) => sent.push(JSON.parse(raw)),
+}]) };
 
 let server: Server;
 let baseUrl = '';

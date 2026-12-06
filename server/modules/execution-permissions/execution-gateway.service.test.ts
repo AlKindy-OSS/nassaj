@@ -4,10 +4,12 @@ import test from 'node:test';
 import Database from 'better-sqlite3';
 
 import { migratePermissionExecution, PermissionStateConflictError } from '@/modules/database/index.js';
+/* eslint-disable boundaries/dependencies -- test swaps the SSO-unavailable gate leaf (ADR-194 D6). */
 import {
   currentApiKeySsoUnavailableGate,
   setApiKeySsoUnavailableGate,
 } from '@/modules/database/repositories/api-key-sso-gate.js';
+/* eslint-enable boundaries/dependencies */
 
 import { createAuthenticatedLaunchActor } from './actor.js';
 import { createExecutionPermissionGateway } from './execution-gateway.service.js';
@@ -185,37 +187,57 @@ test('JWT permit cannot be consumed after global authorization generation change
   }
 });
 
-test('CK permit binds the exact key across disable, re-enable and fresh admission', () => {
+const ckActor = (keyId: number) => createAuthenticatedLaunchActor({
+  id: 1, role: 'owner', status: 'active', is_active: 1,
+  authenticationKind: 'ck', authenticationCredentialId: `api-key:${keyId}`, authorizationGeneration: 1,
+}, '2030-01-01T00:00:00.000Z');
+
+const identityStale = (error: unknown) =>
+  error instanceof PermissionStateConflictError && error.code === 'IDENTITY_STALE';
+
+test('CK permit survives disable then re-enable of its exact key (ADR-240 accepted residual)', () => {
   const database = setup();
   try {
     const permissionGateway = gateway(database, 1, { value: 100 });
     database.prepare("INSERT INTO api_keys(id,user_id,key_digest,is_active) VALUES(11,1,'digest',1)").run();
-    const oldActor = createAuthenticatedLaunchActor({
-      id: 1, role: 'owner', status: 'active', is_active: 1,
-      authenticationKind: 'ck', authenticationCredentialId: 'api-key:11', authorizationGeneration: 2,
-    }, '2030-01-01T00:00:00.000Z');
-    const admitted = permissionGateway.authorize(oldActor, context, 'full_delegation');
+    const admitted = permissionGateway.authorize(ckActor(11), context, 'full_delegation');
     assert.equal(admitted.kind, 'authorized');
     if (admitted.kind !== 'authorized') return;
+    // A key change no longer moves the login generation (ADR-240 D1). Re-enable
+    // restores exactly the authority the holder of key 11 already had.
     database.prepare('UPDATE api_keys SET is_active = 0 WHERE id = 11').run();
     database.prepare('UPDATE api_keys SET is_active = 1 WHERE id = 11').run();
-    assert.throws(() => admitted.execution.consume(), (error: unknown) =>
-      error instanceof PermissionStateConflictError && error.code === 'IDENTITY_STALE');
-
-    const generation = (database.prepare('SELECT authorization_generation AS generation FROM users WHERE id=1')
-      .get() as { generation: number }).generation;
-    const freshActor = createAuthenticatedLaunchActor({
-      id: 1, role: 'owner', status: 'active', is_active: 1,
-      authenticationKind: 'ck', authenticationCredentialId: 'api-key:11',
-      authorizationGeneration: generation,
-    }, '2030-01-01T00:00:00.000Z');
+    assert.equal(admitted.execution.consume().launchId, 'launch-1');
     assert.equal(permissionGateway.authorize(
-      freshActor, { ...context, launchId: 'fresh-ck' }, 'full_delegation',
+      ckActor(11), { ...context, launchId: 'fresh-ck' }, 'full_delegation',
     ).kind, 'authorized');
   } finally {
     database.close();
   }
 });
+
+for (const [change, sql] of [
+  ['deleted', 'DELETE FROM api_keys WHERE id = 11'],
+  ['disabled', 'UPDATE api_keys SET is_active = 0 WHERE id = 11'],
+] as const) {
+  test(`CK permit cannot be consumed once its exact key is ${change}`, () => {
+    const database = setup();
+    try {
+      const permissionGateway = gateway(database, 1, { value: 100 });
+      database.prepare("INSERT INTO api_keys(id,user_id,key_digest,is_active) VALUES(11,1,'digest',1)").run();
+      const admitted = permissionGateway.authorize(ckActor(11), context, 'full_delegation');
+      assert.equal(admitted.kind, 'authorized');
+      if (admitted.kind !== 'authorized') return;
+      database.exec(sql);
+      assert.throws(() => admitted.execution.consume(), identityStale);
+      assert.throws(() => permissionGateway.authorize(
+        ckActor(11), { ...context, launchId: 'after-change' }, 'full_delegation',
+      ), identityStale);
+    } finally {
+      database.close();
+    }
+  });
+}
 
 test('CK launch applies the T-1946 SSO window at authorize and at deferred consume', (t) => {
   // This test's private database has no SSO state; the gate (ADR-194 D6) reads

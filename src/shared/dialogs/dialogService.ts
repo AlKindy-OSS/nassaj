@@ -14,8 +14,13 @@
  */
 import { useSyncExternalStore } from 'react';
 
+import type { TypedConfirmCounts } from '../view/ui/TypedConfirmDialog';
+
 export type DialogTone = 'default' | 'danger';
-export type DialogKind = 'confirm' | 'alert';
+export type DialogKind = 'confirm' | 'alert' | 'typed';
+
+/** What a hard delete removes (ADR-241 D10 preview counts). */
+export type DeleteCounts = TypedConfirmCounts;
 
 export interface DialogOptions {
   /** Optional heading; without it the message is the dialog's accessible name. */
@@ -30,6 +35,15 @@ export interface DialogOptions {
    * monospace block, never interpreted as markup (T-2037).
    */
   code?: string;
+  /** `typed` only: the phrase the user must type before the primary button enables. */
+  phrase?: string;
+  /** `typed` only: what the delete removes, listed above the phrase. */
+  counts?: DeleteCounts;
+}
+
+/** A destructive action confirmed by typing a phrase (B-1880, ADR-241 D10). */
+export interface TypedConfirmOptions extends Omit<DialogOptions, 'tone' | 'code' | 'phrase'> {
+  phrase: string;
 }
 
 export interface DialogRequest extends DialogOptions {
@@ -38,10 +52,16 @@ export interface DialogRequest extends DialogOptions {
   tone: DialogTone;
 }
 
+interface DialogOutcome {
+  accepted: boolean;
+  /** `typed` only: the text the user typed, sent as-is (the server re-normalizes). */
+  value?: string;
+}
+
 interface QueueEntry {
   request: DialogRequest;
   key: string;
-  resolve: (accepted: boolean) => void;
+  resolve: (outcome: DialogOutcome) => void;
 }
 
 type Listener = () => void;
@@ -58,13 +78,13 @@ function normalize(options: DialogOptions | string): DialogOptions {
   return typeof options === 'string' ? { message: options } : options;
 }
 
-function enqueue(kind: DialogKind, input: DialogOptions | string): Promise<boolean> {
+function enqueue(kind: DialogKind, input: DialogOptions | string): Promise<DialogOutcome> {
   const options = normalize(input);
   const tone = options.tone ?? 'default';
-  const key = JSON.stringify([kind, options.title ?? '', options.message, tone, options.code ?? '']);
-  if (queue.some((entry) => entry.key === key)) return Promise.resolve(false);
+  const key = JSON.stringify([kind, options.title ?? '', options.message, tone, options.code ?? '', options.phrase ?? '']);
+  if (queue.some((entry) => entry.key === key)) return Promise.resolve({ accepted: false });
 
-  return new Promise<boolean>((resolve) => {
+  return new Promise<DialogOutcome>((resolve) => {
     const request: DialogRequest = { ...options, id: nextId++, kind, tone };
     queue = [...queue, { request, key, resolve }];
     emit();
@@ -72,8 +92,17 @@ function enqueue(kind: DialogKind, input: DialogOptions | string): Promise<boole
 }
 
 /** Asks a yes/no question. Resolves `true` only when the user confirms. */
-export function confirmDialog(options: DialogOptions | string): Promise<boolean> {
-  return enqueue('confirm', options);
+export async function confirmDialog(options: DialogOptions | string): Promise<boolean> {
+  return (await enqueue('confirm', options)).accepted;
+}
+
+/**
+ * Asks for a typed confirmation (danger tone). Resolves the text the user
+ * typed once it matched the phrase, or null when cancelled.
+ */
+export async function typedConfirmDialog(options: TypedConfirmOptions): Promise<string | null> {
+  const outcome = await enqueue('typed', { ...options, tone: 'danger' });
+  return outcome.accepted && typeof outcome.value === 'string' ? outcome.value : null;
 }
 
 /** Shows a message with a single OK button. Resolves when it is dismissed. */
@@ -82,12 +111,12 @@ export async function alertDialog(options: DialogOptions | string): Promise<void
 }
 
 /** Settles the visible dialog. Ignored for any id that is not the visible one. */
-export function settleDialog(id: number, accepted: boolean): void {
+export function settleDialog(id: number, accepted: boolean, value?: string): void {
   const head = queue[0];
   if (!head || head.request.id !== id) return;
   queue = queue.slice(1);
   emit();
-  head.resolve(head.request.kind === 'confirm' ? accepted : true);
+  head.resolve(head.request.kind === 'alert' ? { accepted: true } : { accepted, value });
 }
 
 function subscribe(listener: Listener): () => void {
@@ -118,5 +147,5 @@ export function resetDialogsForTests(): void {
   const pending = queue;
   queue = [];
   emit();
-  for (const entry of pending) entry.resolve(false);
+  for (const entry of pending) entry.resolve({ accepted: false });
 }

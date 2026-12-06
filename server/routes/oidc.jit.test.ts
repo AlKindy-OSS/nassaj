@@ -419,7 +419,7 @@ test('owner unlinking a JIT account succeeds with a clear note and an audit flag
   assert.equal(body.note, 'sso_only_account_cannot_sign_in');
   assert.equal(userIdentitiesDb.hasAnyLink(jitUser!.id), false);
   const audit = auditRows().find((row) => row.action === 'oidc_identity_unlinked');
-  assert.deepEqual(audit?.metadata, { targetUserId: jitUser?.id, ssoOnlyAccount: true });
+  assert.deepEqual(audit?.metadata, { targetUserId: jitUser?.id, abortedRuns: 0, ssoOnlyAccount: true });
 });
 
 test('owner unlinking an ordinary member carries no note', async () => {

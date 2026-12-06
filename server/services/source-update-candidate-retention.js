@@ -35,6 +35,14 @@
  * released. Registrations whose directory is already missing are dropped the
  * same way; a leftover `.retired-*` from a crash is deleted by the next sweep.
  *
+ * Main worktree only (B-1832): the control root lives in the COMMON git dir,
+ * which every linked worktree of the repository shares. A process booted from a
+ * linked worktree (a session overlay or any `git worktree`) would sweep the real
+ * checkout's candidates with its own, unrelated job rows. The sweep therefore
+ * runs only when this process's git dir IS the common dir — the shape of the
+ * live root, which activation updates in place (ff + exchanges). Anything else,
+ * or an unreadable git dir, skips and removes nothing.
+ *
  * Kill switch: `NASSAJ_UPDATE_CANDIDATE_RETENTION=0`.
  */
 import crypto from 'node:crypto';
@@ -75,18 +83,19 @@ let sweepRunning = false;
  * @param {{info: Function, warn: Function}} [deps.logger]
  * @param {() => number} [deps.now]
  * @param {(args: string[], options: {cwd: string, timeoutMs: number}) => Promise<{code: number}>} [deps.runGit]
+ * @param {(root: string) => Promise<string|null>|string|null} [deps.resolveGitDir] real git dir of `root`, null when unreadable
  * @param {Partial<typeof CANDIDATE_RETENTION_DEFAULTS>} [deps.options]
  */
 export async function pruneSourceUpdateCandidates({
     createGate, listJobReferences, listActionReferences = () => [], env = process.env, logger = console, now = Date.now,
-    runGit = runGitCommand, options = {},
+    runGit = runGitCommand, resolveGitDir = readGitDir, options = {},
 } = {}) {
     if (env[CANDIDATE_RETENTION_KILL_SWITCH] === '0') return report(logger, { status: 'skipped', reason: 'disabled' });
     if (sweepRunning) return report(logger, { status: 'skipped', reason: 'already_running' });
     sweepRunning = true;
     try {
         const settings = { ...CANDIDATE_RETENTION_DEFAULTS, ...options };
-        return report(logger, await sweep({ createGate, listJobReferences, listActionReferences, now, runGit, settings }));
+        return report(logger, await sweep({ createGate, listJobReferences, listActionReferences, now, runGit, resolveGitDir, settings }));
     } catch (error) {
         return report(logger, { status: 'error', reason: reasonOf(error) });
     } finally {
@@ -94,9 +103,11 @@ export async function pruneSourceUpdateCandidates({
     }
 }
 
-async function sweep({ createGate, listJobReferences, listActionReferences, now, runGit, settings }) {
+async function sweep({ createGate, listJobReferences, listActionReferences, now, runGit, resolveGitDir, settings }) {
     const gate = createGate();
     if (gate.paths.artifact || !gate.paths.commonGitDir) return { status: 'skipped', reason: 'not_git_checkout' };
+    const worktreeRefusal = await mainWorktreeRefusal(gate.paths.root, gate.paths.commonGitDir, resolveGitDir);
+    if (worktreeRefusal) return { status: 'skipped', reason: worktreeRefusal };
     const candidatesRoot = path.join(gate.paths.controlRoot, 'candidates');
     if (!fs.existsSync(candidatesRoot)) return { status: 'done', removed: [], registrations: 0, deleted: 0 };
     let lease;
@@ -142,6 +153,39 @@ async function decideAndRetire({ gate, candidatesRoot, listJobReferences, listAc
         fs.rmSync(path.join(gate.paths.controlRoot, `plan-${transactionId}.json`), { force: true });
     }
     return { status: 'done', removed: retired, kept: [...keep.transactions].sort(), registrations };
+}
+
+/**
+ * B-1832: null when `root` is the main worktree of the repository owning
+ * `commonGitDir` (its git dir is the common dir); otherwise why the sweep must
+ * not run from this process.
+ */
+export async function mainWorktreeRefusal(root, commonGitDir, resolveGitDir = readGitDir) {
+    let gitDir;
+    let common;
+    try {
+        gitDir = await resolveGitDir(root);
+        common = fs.realpathSync(commonGitDir);
+    } catch {
+        return 'git_dir_unavailable';
+    }
+    if (typeof gitDir !== 'string' || !gitDir) return 'git_dir_unavailable';
+    return gitDir === common ? null : 'not_main_worktree';
+}
+
+/**
+ * Absolute real path of `root`'s own git dir, or null when git cannot say.
+ * Uses the module's own Git runner (already inventoried), never an injected
+ * `runGit`: a test fake for the worktree calls must not answer this question.
+ * @param {string} root
+ * @param {number} [timeoutMs] boot callers pass a short one (B-1837)
+ */
+export async function readGitDir(root, timeoutMs = CANDIDATE_RETENTION_DEFAULTS.gitTimeoutMs) {
+    const result = await runGitCommand(['rev-parse', '--path-format=absolute', '--git-dir'],
+        { cwd: root, timeoutMs });
+    const output = typeof result.stdout === 'string' ? result.stdout.trim() : '';
+    if (result.code !== 0 || !output) return null;
+    return fs.realpathSync(path.resolve(root, output));
 }
 
 /** Why the journal forbids deleting anything now, or null when it is plainly OPEN. */

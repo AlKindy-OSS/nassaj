@@ -22,6 +22,8 @@ import { mintMutationCsrfToken } from '@/modules/account-wallet/index.js';
 import {
   apiKeysDb, DEVICE_COOKIE, deviceAccountSessionsDb, getConnection, peerMessagesDb, userDb,
 } from '@/modules/database/index.js';
+// eslint-disable-next-line boundaries/dependencies -- test-only fence fixture of the key repository (ADR-240 D3).
+import { currentApiKeyFence } from '@/modules/database/repositories/api-key-fence.fixture.js';
 // eslint-disable-next-line boundaries/dependencies -- test reads the relay's own leaf repository.
 import { peerHoldsDb } from '@/modules/database/repositories/peer-holds.db.js';
 
@@ -260,7 +262,7 @@ test('AT-11: B, D (admin) and an internal_service principal get 403; a 72 h old 
 test('N1: A\'s own API key cannot approve (no interactive credential); the hold is unchanged', async () => {
   send(w.B, w.b1, w.a1, 'hello');
   const [hold] = holdsTo(w.a1);
-  const key = apiKeysDb.createApiKey(w.A, 'n1').apiKey;
+  const key = apiKeysDb.createApiKey(w.A, 'n1', currentApiKeyFence(w.A)).apiKey;
   for (const headers of [{ 'x-api-key': key }, { Authorization: `Bearer ${key}` }]) {
     const res = await call('POST', `/api/peer-relay/holds/${hold.id}/approve`, headers, approveBody(hold));
     assert.ok(res.status === 401 || res.status === 403, `status ${res.status}`);

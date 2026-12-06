@@ -5,7 +5,8 @@ import type Database from 'better-sqlite3';
 import { recordStrictAuditOnConnection } from './repositories/audit-log.js';
 import { DeletionOperationError, DELETION_MAX_SESSIONS } from './deletion-operation.contract.js';
 import type { DeleteCommand, DeleteTarget, DeleteSession, VerifiedInventory, DeleteResult, CleanupCounts } from './deletion-operation.contract.js';
-import { deleteSessionSidecars, deleteProjectSidecars } from './deletion-sidecars.js';
+import { deleteProjectSidecars } from './deletion-sidecars.js';
+import { purgeSessionContent } from './session-content-purge.js';
 import { withProjectMemberIntent } from './deletion-guards.js';
 
 const RESULT_RETAINED = Object.freeze(['deletion_markers','audit','cost_ledger','existing_backups']);
@@ -82,7 +83,9 @@ export function createDeletionOperationRepository(db: Database.Database) {
       if(command.targetKind==='project')recordStrictAuditOnConnection(db,'project_permanently_deleted',{userId:command.actorId,metadata:{operationId:command.operationId,projectId:target.projectId,generation:target.generation,scope:command.scope}});
     },
     removeRows(command:DeleteCommand,target:DeleteTarget):void {
-      deleteSessionSidecars(db,command.operationId);
+      // ADR-241 D2: the same manifest-derived purge as the live delete point.
+      const members=db.prepare('SELECT session_id FROM session_delete_batch_members WHERE operation_id=?').all(command.operationId) as {session_id:string}[];
+      purgeSessionContent(db,members.map(row=>row.session_id));
       const remove=()=>{
         db.prepare(`INSERT INTO session_delete_intents(session_id,operation_id,intent_type,restore_nonce,transaction_nonce)
           SELECT s.session_id,nassaj_deletion_operation(),nassaj_deletion_intent(),nassaj_deletion_restore(),nassaj_deletion_transaction()

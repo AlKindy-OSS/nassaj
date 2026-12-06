@@ -1,0 +1,26 @@
+{
+ "description": "Reviewed model-profile hits in tracked files at HEAD (T-1801). Each entry is a deliberate fake fixture that the profile correctly reads as secret-shaped. Fields: repo, path, rule, count, reason. Never record a value here.",
+ "entries": [
+  {
+   "repo": "nassaj-dev",
+   "path": "server/modules/providers/shared/credentials/subscription-token-guard.test.ts",
+   "rule": "anthropic-key",
+   "count": 1,
+   "reason": "Fake subscription-token fixture that the guard under test must refuse."
+  },
+  {
+   "repo": "nassaj-dev",
+   "path": "src/components/chat/hooks/serverErrorMessage.test.ts",
+   "rule": "jwt",
+   "count": 1,
+   "reason": "Fake JWT (real header, placeholder payload and signature) the error sanitiser must hide."
+  },
+  {
+   "repo": "nassaj-core",
+   "path": "hooks/quota-gate.test.js",
+   "rule": "anthropic-key",
+   "count": 1,
+   "reason": "Fake API-key fixture asserted never to appear in the quota hook output."
+  }
+ ]
+}

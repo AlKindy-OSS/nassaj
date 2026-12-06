@@ -12,6 +12,7 @@
  */
 
 import { getConnection } from '@/modules/database/connection.js';
+import { guardSchemaGroup } from '@/modules/database/schema-catchup-registry.js';
 
 export type WebAuthnCredentialRow = {
   id: string;
@@ -53,7 +54,7 @@ const SUMMARY_COLUMNS =
   'id, user_id, counter, transports, device_type, backed_up, aaguid, name, created_at, last_used_at, '
   + 'step_up_eligible';
 
-export const webauthnCredentialsDb = {
+const webauthnCredentialsDbUnguarded = {
   /** Persists a newly verified registration. */
   create(input: CreateWebAuthnCredentialInput): void {
     const db = getConnection();
@@ -131,4 +132,7 @@ export const webauthnCredentialsDb = {
       .run(id, userId);
     return result.changes > 0;
   },
-};
+}
+/** ADR-242 C-1: methods touching catch-up group objects refuse with 503 when the group failed. */
+export const webauthnCredentialsDb = guardSchemaGroup('webauthn_step_up', webauthnCredentialsDbUnguarded, ['create', 'listByUserId', 'listStepUpEligibleByUserId']);
+;

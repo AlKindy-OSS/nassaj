@@ -9,6 +9,10 @@ import {
   subscribeIdentityBarrier,
 } from '../../../auth/accountIdentityBarrier';
 
+import arAuth from '../../../../i18n/locales/ar/auth.json';
+import arSidebar from '../../../../i18n/locales/ar/sidebar.json';
+import enAuth from '../../../../i18n/locales/en/auth.json';
+import enSidebar from '../../../../i18n/locales/en/sidebar.json';
 import AccountSwitcher from './AccountSwitcher';
 
 const t = ((key: string, options?: Record<string, string>) => options?.name ? `${key}:${options.name}` : key) as unknown as TFunction;
@@ -244,4 +248,26 @@ it('supports Escape and directional keyboard navigation without a focus trap', a
   fireEvent.keyDown(menu, { key: 'Escape' });
   await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
   expect(document.activeElement).toBe(trigger);
+});
+
+it('B-1836: a CSRF/origin rejection on add shows its own translated message, not server text', async () => {
+  fetchMock
+    .mockResolvedValueOnce(response(wallet))
+    .mockResolvedValueOnce(response({ csrfToken: 'csrf-add' }))
+    .mockResolvedValueOnce(response({ code: 'csrf_or_origin_rejected', error: 'Request rejected' }, 403));
+  vi.stubGlobal('fetch', fetchMock);
+  renderSwitcher();
+  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nawras' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'account.add' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'account.identifier' }), { target: { value: 'maha' } });
+  fireEvent.change(document.querySelector('input[type="password"]')!, { target: { value: 'secret' } });
+  fireEvent.click(screen.getByRole('button', { name: 'account.add' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toBe('account.errors.csrf_or_origin_rejected');
+  expect(alert.textContent).not.toContain('Request rejected');
+  for (const locale of [enSidebar, arSidebar]) {
+    expect(locale.account.errors.csrf_or_origin_rejected).toBeTruthy();
+  }
+  expect(arSidebar.account.errors.csrf_or_origin_rejected).toBe(arAuth.login.errors.requestRejected);
+  expect(enSidebar.account.errors.csrf_or_origin_rejected).toBe(enAuth.login.errors.requestRejected);
 });

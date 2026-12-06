@@ -96,6 +96,9 @@ mock.module(dbIndexUrl, {
     sessionsDb: {},
     userDb: {},
     vapidKeysDb: {},
+    // settings.js -> api-key-step-up.js -> step-up.service.js -> webauthn.service.js
+    // (T-2144) imports this at load time; branding never calls it.
+    webauthnCredentialsDb: {},
   },
 });
 

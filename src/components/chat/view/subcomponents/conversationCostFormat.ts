@@ -466,3 +466,15 @@ export function formatTurnFooter(
 
   return parts.join(' · ');
 }
+
+/**
+ * B-1878: server cost reasons are English sentences. Known ones map to an i18n
+ * key under `conversationCost.reasons`; an unknown reason is shown as sent.
+ */
+const COST_REASON_KEYS: Readonly<Record<string, string>> = {
+  'This conversation records no token usage, so its cost cannot be measured.': 'noTokenUsage',
+};
+
+export function costReasonKey(reason: string): string | null {
+  return COST_REASON_KEYS[reason.trim()] ?? null;
+}

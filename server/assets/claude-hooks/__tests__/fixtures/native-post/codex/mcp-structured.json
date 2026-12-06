@@ -1,0 +1,28 @@
+{
+  "session_id": "55555555-5555-7555-8555-555555555555",
+  "turn_id": "66666666-6666-7666-8666-666666666666",
+  "transcript_path": "/var/tmp/t1801-m7/spike/codex/codex-home/sessions/2026/12/04/rollout-2026-12-04T23-03-00-55555555-5555-7555-8555-555555555555.jsonl",
+  "cwd": "/var/tmp/t1801-m7/spike/codex/work",
+  "hook_event_name": "PostToolUse",
+  "model": "gpt-5",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "mcp__spike__leak",
+  "tool_input": {},
+  "tool_response": {
+    "content": [
+      {
+        "type": "text",
+        "text": "config: see structured"
+      }
+    ],
+    "structuredContent": {
+      "cfg": "GITHUB_TOKEN=${FAKE_SECRET}",
+      "nested": {
+        "k": [
+          "GITHUB_TOKEN=${FAKE_SECRET}"
+        ]
+      }
+    }
+  },
+  "tool_use_id": "call_1"
+}

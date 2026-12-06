@@ -247,9 +247,12 @@ test('resolveReadPathInProject refuses service secrets and asks to confirm proje
 
 test('openReadableProjectFile treats SQLite content under an innocent name as a project secret', async () => {
   for (const requested of ['.backups/db.pre-cutover-2.bak', 'notes/renamed.txt']) {
-    const asked = await openReadableProjectFile(project, requested);
+    // B-1825: a non-reader (member) is refused before any confirmation.
+    const member = await openReadableProjectFile(project, requested, { confirmSecret: true });
+    assert.equal(member.valid === false && member.code, 'SECRET_ADMIN_ONLY', requested);
+    const asked = await openReadableProjectFile(project, requested, { secretReader: true });
     assert.equal(asked.valid === false && asked.code, 'SECRET_CONFIRMATION_REQUIRED', requested);
-    const confirmed = await openReadableProjectFile(project, requested, { confirmSecret: true });
+    const confirmed = await openReadableProjectFile(project, requested, { secretReader: true, confirmSecret: true });
     assert.equal(confirmed.valid, true, requested);
     if (confirmed.valid) {
       assert.equal(confirmed.secretFile, true);

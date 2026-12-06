@@ -574,8 +574,9 @@ export function shouldHideToolResult(toolName: string, toolResult: any): boolean
   if (!config.result) return false;
 
   // Hidden/success-only configs suppress noisy successful output, but errors
-  // still need to be visible so failed tool calls are diagnosable.
-  if (toolResult?.isError) return false;
+  // still need to be visible so failed tool calls are diagnosable, and so does a
+  // non-zero exit that printed output (B-1857: classified, shown with its badge).
+  if (toolResult?.isError || typeof toolResult?.exitCode === 'number') return false;
 
   // Always hidden
   if (config.result.hidden) return true;

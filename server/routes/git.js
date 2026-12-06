@@ -29,6 +29,7 @@ import {
   containsServiceSecretValue,
   containsSqliteContent,
   isForbiddenProjectRoot,
+  isSecretByContent,
   isSqliteFileName,
 } from '../shared/secret-path-guard.js';
 import {
@@ -862,10 +863,17 @@ async function resolveRepositoryReadableFilePath(projectPath, filePath, scope = 
 /**
  * Throws when any client-bound text embeds an SQLite file (renamed database
  * copy) or the value of a secret the running service holds (a renamed copy of
- * its .env, B-1593 review).
+ * its .env, B-1593 review), or (B-1825) a live credential. These routes have
+ * no role or confirmation step, so such content is refused for every caller;
+ * an owner/admin opens the file through the confirmed file read instead.
+ *
+ * @param {import('../shared/secret-path-guard.js').LiveCredentialScope} scope
+ *   The file the texts come from (keeps the `assignment` rule out of source code).
+ * @param {...string} texts
  */
-function assertNoSqliteContent(...texts) {
-  if (texts.some((text) => containsSqliteContent(text) || containsServiceSecretValue(text))) {
+function assertNoProtectedContent(scope, ...texts) {
+  if (texts.some((text) => containsSqliteContent(text) || containsServiceSecretValue(text)
+    || isSecretByContent(text, scope))) {
     throw new Error('Invalid file path: protected content');
   }
 }
@@ -1090,7 +1098,7 @@ router.get('/diff', async (req, res) => {
 
     if (overlay) {
       const overlayDiff = await readGitWorkspaceDiff(overlay, repositoryRelativeFilePath);
-      assertNoSqliteContent(overlayDiff);
+      assertNoProtectedContent({ fileName: repositoryRelativeFilePath }, overlayDiff);
       return res.json({ diff: overlayDiff });
     }
 
@@ -1151,7 +1159,7 @@ router.get('/diff', async (req, res) => {
       }
     }
 
-    assertNoSqliteContent(diff);
+    assertNoProtectedContent({ fileName: repositoryRelativeFilePath }, diff);
     res.json({ diff });
   } catch (error) {
     console.error('Git diff error:', error);
@@ -1237,7 +1245,8 @@ router.get('/turn-checkpoints/diff', turnCheckpointReadLimiter, async (req, res)
     });
     if (!diff) return sendTurnCheckpointsNotFound(res);
     if (typeof diff.diff === 'string'
-        && (containsSqliteContent(diff.diff) || containsServiceSecretValue(diff.diff))) {
+        && (containsSqliteContent(diff.diff) || containsServiceSecretValue(diff.diff)
+          || isSecretByContent(diff.diff, { fileName: diff.path }))) {
       return res.set('Cache-Control', 'no-store').json({ path: diff.path, withheld: true, reason: 'protected_content' });
     }
     return res.set('Cache-Control', 'no-store').json(diff);
@@ -1316,7 +1325,7 @@ router.get('/file-with-diff', async (req, res) => {
       }
     }
 
-    assertNoSqliteContent(currentContent, oldContent);
+    assertNoProtectedContent({ fileName: repositoryRelativeFilePath }, currentContent, oldContent);
     res.json({
       currentContent,
       oldContent,
@@ -1909,7 +1918,8 @@ router.get('/commit-diff', async (req, res) => {
       repositoryRootPath,
       commitRef: `${commit}^{commit}`,
     });
-    assertNoSqliteContent(stdout);
+    // Sections were already judged per file (readCommitDiffWithoutSecrets).
+    assertNoProtectedContent({ assignments: false }, stdout);
 
     const isTruncated = stdout.length > COMMIT_DIFF_CHARACTER_LIMIT;
     const diff = isTruncated
@@ -1975,7 +1985,7 @@ router.post('/generate-commit-message', async (req, res) => {
           'git', ['diff', 'HEAD', '--', repositoryRelativeFilePath],
           { cwd: repositoryRootPath }
         );
-        assertNoSqliteContent(stdout);
+        assertNoProtectedContent({ fileName: repositoryRelativeFilePath }, stdout);
         if (stdout) {
           diffContext += `\n--- ${repositoryRelativeFilePath} ---\n${stdout}`;
         }
@@ -1995,7 +2005,7 @@ router.post('/generate-commit-message', async (req, res) => {
 
           if (!stats.isDirectory()) {
             const content = await fs.readFile(filePath, 'utf-8');
-            assertNoSqliteContent(content);
+            assertNoProtectedContent({ fileName: repositoryRelativeFilePath }, content);
             diffContext += `\n--- ${repositoryRelativeFilePath} (new file) ---\n${content.substring(0, 1000)}\n`;
           } else {
             diffContext += `\n--- ${repositoryRelativeFilePath} (new directory) ---\n`;

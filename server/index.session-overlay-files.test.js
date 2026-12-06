@@ -23,13 +23,19 @@ import { fileURLToPath } from 'node:url';
 import test, { after, before } from 'node:test';
 
 import { classifySecretPath, resetSecretPathGuardCache } from './shared/secret-path-guard.js';
-import { isResolvedPathInsideRootReal, openReadableProjectFile } from './utils/path-guard.js';
+import { isProjectSecretFileAt, isResolvedPathInsideRootReal, openReadableProjectFile } from './utils/path-guard.js';
+import { guardedFileText, sendNotARegularFile } from './utils/guarded-file-text.js';
+import { applyFileEtag } from './utils/file-etag.js';
 import {
   SECRET_FILE_AUDIT_ACTION,
+  SECRET_FILE_DENIED_AUDIT_ACTION,
   buildSecretFileAuditEntry,
+  shouldAuditSecretFileDenial,
   isSecretFileConfirmed,
+  sendSecretFileAdminOnly,
   sendSecretFileConfirmationRequired,
 } from './utils/secret-file-access.js';
+import { roleSatisfies } from './middleware/auth.js';
 import {
   OVERLAY_FILE_WRITE_AUDIT_ACTION,
   buildOverlayFileWriteAuditEntry,
@@ -187,6 +193,8 @@ function auditHelpers() {
     buildSecretFileAuditEntry,
     OVERLAY_FILE_WRITE_AUDIT_ACTION,
     buildOverlayFileWriteAuditEntry,
+    SECRET_FILE_DENIED_AUDIT_ACTION,
+    shouldAuditSecretFileDenial,
   };
   return {
     auditSecretFileAccess: extractFunction(
@@ -197,14 +205,25 @@ function auditHelpers() {
       'function auditOverlayFileWrite(req, projectId, scope, absolutePath) ',
       collaborators,
     ),
+    auditSecretFileDenied: extractFunction(
+      'function auditSecretFileDenied(req, projectId, projectRoot, absolutePath, access, overlayScope = null) ',
+      collaborators,
+    ),
   };
 }
+
+/** B-1825: reads model an admin, the only role that may open a project secret file. */
+const reader = { id: 7, role: 'admin' };
 
 const common = () => ({
   coerceUserId: (id) => id,
   console: quiet,
   isSecretFileConfirmed,
   sendSecretFileConfirmationRequired,
+  sendSecretFileAdminOnly,
+  roleSatisfies,
+  isProjectSecretFileAt,
+  path,
   ...auditHelpers(),
   resolveFileRootOrRespond: fileRootResolver(),
   rebaseRequestedPath,
@@ -220,9 +239,11 @@ async function read(query, root = project) {
     isProjectVisible: () => true,
     projectsDb: { getProjectPathById: async () => root },
     openReadableProjectFile,
+    guardedFileText,
+    sendNotARegularFile,
   });
   const { res, sent } = makeResponseDouble();
-  await handler({ params: { projectId: 'p' }, query, user: { id: 7 } }, res);
+  await handler({ params: { projectId: 'p' }, query, user: reader }, res);
   return sent[0];
 }
 
@@ -233,10 +254,12 @@ async function raw(query, root = project) {
     projectsDb: { getProjectPathById: async () => root },
     openReadableProjectFile,
     applyRawFileResponseHeaders: () => {},
+    sendNotARegularFile,
     mime: { lookup: () => 'text/plain' },
+    applyFileEtag,
   });
   const { res, sent, done } = makeResponseDouble();
-  await handler({ params: { projectId: 'p' }, query, user: { id: 7 } }, res);
+  await handler({ params: { projectId: 'p' }, query, user: reader }, res);
   await done;
   return sent[0];
 }
@@ -258,7 +281,7 @@ async function save(body, root = project) {
     path,
   });
   const { res, sent } = makeResponseDouble();
-  await handler({ params: { projectId: 'p' }, body, user: { id: 7 } }, res);
+  await handler({ params: { projectId: 'p' }, body, user: reader }, res);
   return sent[0];
 }
 

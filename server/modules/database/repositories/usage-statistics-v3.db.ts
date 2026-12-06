@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { getConnection } from '@/modules/database/connection.js';
+import { guardSchemaGroup, isSchemaGroupAvailable } from '@/modules/database/schema-catchup-registry.js';
 
 export type UsageStatisticsRunStatus = 'building' | 'ready' | 'superseded' | 'incomplete' | 'quarantined' | 'failed';
 export type UsageStatisticsTerminalRunStatus = Extract<UsageStatisticsRunStatus, 'incomplete' | 'quarantined' | 'failed'>;
@@ -21,12 +22,15 @@ export type UsageStatisticsV3ReaderMode = 'off' | 'compare' | 'on' | 'rollback';
 
 /** Resolves the fail-closed v3 writer flag; unknown values are treated as `off`. */
 export const usageStatisticsV3WriterMode = (): UsageStatisticsV3WriterMode => {
+  // ADR-242 D2 / ADR-184 (owner decision pending): a failed admitted usage_v3 group switches v3 off.
+  if (!isSchemaGroupAvailable('usage_v3')) return 'off';
   const value = process.env.USAGE_STATISTICS_V3_WRITER;
   return value === 'shadow' || value === 'on' ? value : 'off';
 };
 
 /** `rollback` is read-only: callers must select v1 and never mutate v3. */
 export const usageStatisticsV3ReaderMode = (): UsageStatisticsV3ReaderMode => {
+  if (!isSchemaGroupAvailable('usage_v3')) return 'off';
   const value = process.env.USAGE_STATISTICS_V3_READER;
   return value === 'compare' || value === 'on' || value === 'rollback' ? value : 'off';
 };
@@ -227,7 +231,7 @@ const evidenceJson = (evidence: Record<string, string | number | boolean | null>
   return serialized;
 };
 
-export const usageStatisticsV3Db = {
+const usageStatisticsV3DbUnguarded = {
   /** Minimal path/PII-free authority state needed by the recovery service. */
   getAuthorityRecoveryView(key: UsageV3AuthorityKey): UsageV3AuthorityRecoveryView | null {
     const row = getConnection().prepare(`SELECT a.status, a.active_preflight_id, a.active_run_id, a.token,
@@ -1242,3 +1246,6 @@ export const usageStatisticsV3Db = {
     }).immediate();
   },
 };
+
+/** ADR-242 C-1: every v3 table read or write refuses with 503 when the usage_v3 group failed. */
+export const usageStatisticsV3Db = guardSchemaGroup('usage_v3', usageStatisticsV3DbUnguarded);

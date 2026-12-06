@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/node @NASSAJ_CORE@/hooks/service-gate.js --harness codex # nassaj-service-gate",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

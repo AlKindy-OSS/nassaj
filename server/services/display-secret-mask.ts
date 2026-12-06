@@ -14,7 +14,7 @@
 import { createHash } from 'node:crypto';
 
 import { listServiceSecretValues } from '@/shared/secret-path-guard.js';
-import { collectDisplayHits, displayMarker } from '@/services/secret-patterns.js';
+import { ASSIGNMENT_BLANK, collectDisplayHits, displayMarker } from '@/services/secret-patterns.js';
 
 /** Bumped whenever the display rules change what a viewer sees (history revision folds it in). */
 export const DISPLAY_MASK_VERSION = 2;
@@ -341,8 +341,10 @@ const SWEEP_EVERY_MS = 60 * 1000;
  * A line holding one of these may carry a secret that contains blanks, so it
  * is not cut at blanks: a quote opening a VALUE (after `=` or `:`), a table
  * pipe, a cookie header or a PEM marker. A quote in prose ("don't") is not.
+ * The blanks after `=`/`:` are the assignment rule's own (NBSP, Unicode
+ * spaces …): a narrower set let `password =\u00a0"a b"` stream word by word (B-1659).
  */
-const RISKY_LINE = /[=:][ \t]{0,8}\\?["'`]|\||cookie|-----/i;
+const RISKY_LINE = new RegExp(`[=:]${ASSIGNMENT_BLANK}{0,8}\\\\?["'\`]|\\||cookie|-----`, 'i');
 const PEM_END = /-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----/;
 /** A complete `-----END …-----` line (a partial one keeps the block open). */
 const PEM_ANY_END = /-----END [A-Z0-9 ]{0,40}-----/;
@@ -546,6 +548,21 @@ export class DisplayStreamMasker {
     return { text: renderHits(source, hitsOf(source, ctx), state.ctx.length, source.length), template: state.template };
   }
 
+  /**
+   * Takes over stream `key` (its held tail and line context) from `source`
+   * unless this masker already holds that key; returns whether it did. The
+   * held tail is then released by this masker's own stream, masked with what
+   * follows, instead of being flushed on its own.
+   */
+  adopt(key: string, source: DisplayStreamMasker): boolean {
+    const state = source.streams.get(key);
+    if (!state || this.streams.has(key)) return false;
+    source.forget(key);
+    state.touchedAt = sources.now();
+    this.register(key, state);
+    return true;
+  }
+
   clear(): void {
     this.streams.clear();
     this.keysBySession.clear();
@@ -569,17 +586,22 @@ export class DisplayStreamMasker {
     this.sweep(now);
     let state = this.streams.get(key);
     if (!state) {
-      if (this.streams.size >= MAX_STREAMS) this.forget(this.leastRecentKey());
       state = {
         sessionId, ctx: '', quoteParity: 0, pending: '', lineStart: 0, risky: false, pemStart: -1, pemClosedEnd: 0,
         inPem: false, forcedAt: 0, template: null, touchedAt: now,
       };
-      if (!this.keysBySession.has(sessionId)) this.keysBySession.set(sessionId, new Set());
-      this.keysBySession.get(sessionId)!.add(key);
-      this.streams.set(key, state);
+      this.register(key, state);
     }
     state.touchedAt = now;
     return state;
+  }
+
+  /** Stores a new stream, evicting the least recent one at the cap. */
+  private register(key: string, state: StreamState): void {
+    if (this.streams.size >= MAX_STREAMS) this.forget(this.leastRecentKey());
+    if (!this.keysBySession.has(state.sessionId)) this.keysBySession.set(state.sessionId, new Set());
+    this.keysBySession.get(state.sessionId)!.add(key);
+    this.streams.set(key, state);
   }
 
   /** Key touched longest ago (an O(n) scan, only when the stream cap is reached). */
@@ -781,12 +803,17 @@ export type DisplayReplaySink = ((payload: unknown) => void) & { finish: () => v
  * chokepoint recorded is replayed exactly as live viewers saw it (same splits,
  * same held tails), so the live stream that follows continues without gap or
  * overlap. Anything unrecorded goes through ONE stateful masker for the whole
- * pass; `finish()` flushes its held tails. `keepRaw(frame)` keeps a replayed
- * permission prompt raw for a socket of the run owner (same rule as live).
+ * pass; `finish()` releases its held tails (see below). `keepRaw(frame)` keeps
+ * a replayed permission prompt raw for a socket of the run owner (same rule as
+ * live). `isRunActive()` tells whether the session's run is still streaming.
  */
 export function createDisplayReplaySink(
   send: (payload: unknown) => void,
-  options: { sessionId?: string | null; keepRaw?: (frame: Record<string, unknown>) => boolean } = {},
+  options: {
+    sessionId?: string | null;
+    keepRaw?: (frame: Record<string, unknown>) => boolean;
+    isRunActive?: () => boolean;
+  } = {},
 ): DisplayReplaySink {
   const pass = new DisplayStreamMasker();
   const deliver = (frames: DisplayFrames, payload: unknown) => {
@@ -819,15 +846,31 @@ export function createDisplayReplaySink(
     deliver(frames, payload);
   }) as DisplayReplaySink;
   sink.finish = () => {
-    if (!options.sessionId) return;
-    const ctx = { literals: knownValues().values };
-    // A stream still open live is released by the live stream itself (this
-    // socket is a mirror from now on): flushing it here would emit a tail the
-    // live masker still holds — a raw prefix of a key, and a duplicate.
-    const closed = pass.keysFor(options.sessionId).filter((key) => !liveStreamMasker.has(key));
-    for (const frame of flushKeys(pass, closed, options.sessionId, ctx)) send(frame);
+    if (options.sessionId) releaseReplayTails(pass, options.sessionId, options.isRunActive?.() === true, send);
   };
   return sink;
+}
+
+/**
+ * Releases what a replay pass still holds at its end. A stream still open live
+ * is released by the live stream itself (this socket is a mirror from now on):
+ * flushing it here would emit a tail the live masker still holds — a raw prefix
+ * of a key, and a duplicate. While the run is active (B-1660) a stream the live
+ * masker lost (idle sweep, stream cap, unsequenced frames) is handed to it: the
+ * tail may be a key prefix whose rest is still coming, so it is released to
+ * every viewer masked together with that rest, never on its own. Only an ended
+ * run's tails are flushed here.
+ */
+function releaseReplayTails(
+  pass: DisplayStreamMasker, sessionId: string, runActive: boolean, send: (payload: unknown) => void,
+): void {
+  const held = pass.keysFor(sessionId).filter((key) => !liveStreamMasker.has(key));
+  if (runActive) {
+    for (const key of held) liveStreamMasker.adopt(key, pass);
+    return;
+  }
+  const ctx = { literals: knownValues().values };
+  for (const frame of flushKeys(pass, held, sessionId, ctx)) send(frame);
 }
 
 /**

@@ -11,6 +11,7 @@
 import type { Database } from 'better-sqlite3';
 
 import { SSO_DRAFT_COLUMNS, type SsoDraftFields } from './sso-oidc-config.js';
+import { assertSchemaGroup } from '@/modules/database/schema-catchup-registry.js';
 
 const MAX_ISSUER_ROWS = 50;
 
@@ -50,6 +51,7 @@ export function orphanedNonOwnerIdsOn(db: Database, issuer: string): number[] {
 
 /** D9 mapping change: every linked non-owner must sign in again. Returns the account count. */
 export function clearLinkedNonOwnerAttestationOn(db: Database): number {
+  assertSchemaGroup('user_identities');
   const ids = linkedNonOwnerIdsOn(db);
   db.prepare(`UPDATE user_identities SET last_attested_at = NULL
     WHERE user_id IN (SELECT id FROM users WHERE role <> 'owner')`).run();

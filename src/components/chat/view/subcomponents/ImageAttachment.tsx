@@ -44,12 +44,19 @@ const ImageAttachment = ({ file, onRemove, onReplace, onCropStateChange, uploadP
     return () => URL.revokeObjectURL(url);
   }, [file]);
 
-  // تنظيف objectURL القص عند إزالة المكوّن — حماية من تسرّب الذاكرة
+  // آخر استدعاء معروف، يُقرأ وقت الإزالة لا وقت التركيب.
+  const onCropStateChangeRef = useRef(onCropStateChange);
+  onCropStateChangeRef.current = onCropStateChange;
+
+  // تنظيف objectURL القص عند إزالة المكوّن — حماية من تسرّب الذاكرة. وإن أُزيل
+  // والمودال مفتوح، يُبلَّغ المُستدعي بانتهاء القص؛ وإلا بقي زرّ الإرسال معطّلاً
+  // (isImageCropping عالقة) فيبدو الضغط عليه بلا أثر.
   useEffect(() => {
     return () => {
       if (cropObjectUrlRef.current) {
         URL.revokeObjectURL(cropObjectUrlRef.current);
         cropObjectUrlRef.current = null;
+        onCropStateChangeRef.current?.(false);
       }
     };
   }, []);

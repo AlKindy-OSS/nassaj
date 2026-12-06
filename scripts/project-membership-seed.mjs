@@ -25,15 +25,15 @@
  * in between is not seeded.
  */
 
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import Database from 'better-sqlite3';
 
-const ALL_PROJECTS_ROLES = new Set(['owner', 'admin']);
-const SEED_SOURCE = "session_participants (attribution='spawn') JOIN sessions ON project_path";
+import { computeSeedPlan, hashSeedPlan, normalizeProjectPath } from '../shared/project-membership-seed-plan.js';
+
+export { computeSeedPlan, hashSeedPlan, normalizeProjectPath };
 
 /** Parses argv into { apply, db, out }. */
 export function parseArgs(argv) {
@@ -58,122 +58,6 @@ export function resolveDatabasePath(explicit, env = process.env, cwd = process.c
   if (!fs.existsSync(envFile)) return null;
   const line = fs.readFileSync(envFile, 'utf8').split('\n').find((l) => /^\s*DATABASE_PATH\s*=/.test(l));
   return line ? line.split('=').slice(1).join('=').trim().replace(/^['"]|['"]$/g, '') : null;
-}
-
-function readState(db) {
-  const users = db.prepare(
-    "SELECT id, username, role FROM users WHERE is_active = 1 AND status = 'active' ORDER BY id",
-  ).all();
-  const projects = db.prepare(
-    'SELECT project_id, project_path, created_by, isArchived FROM projects ORDER BY project_path',
-  ).all();
-  const members = db.prepare('SELECT project_id, user_id FROM project_members').all();
-  // Joined in JS on the NORMALIZED path (qa #9c): a trailing slash or `.`
-  // segment in either column must not silently drop a launcher.
-  const idByPath = new Map(projects.map((p) => [normalizeProjectPath(p.project_path), p.project_id]));
-  const launchRows = db.prepare(`
-    SELECT DISTINCT s.project_path AS project_path, sp.user_id AS user_id
-    FROM session_participants sp
-    JOIN sessions s ON s.session_id = sp.session_id
-    WHERE sp.attribution = 'spawn' AND s.project_path IS NOT NULL
-  `).all();
-  const launchers = launchRows
-    .map((row) => ({ project_id: idByPath.get(normalizeProjectPath(row.project_path)), user_id: row.user_id }))
-    .filter((row) => row.project_id !== undefined);
-  return { users, projects, members, launchers };
-}
-
-/** Same rules as server/shared/utils.ts normalizeProjectPath (POSIX hosts). */
-export function normalizeProjectPath(input) {
-  const trimmed = typeof input === 'string' ? input.trim() : '';
-  if (!trimmed) return '';
-  const normalized = path.posix.normalize(trimmed);
-  return normalized === '/' ? normalized : normalized.replace(/\/+$/, '');
-}
-
-/** Stable hash of everything the plan decides (generatedAt excluded). */
-export function hashSeedPlan(plan) {
-  const { generatedAt: _ignored, planHash: _self, ...decided } = plan;
-  return createHash('sha256').update(JSON.stringify(decided)).digest('hex');
-}
-
-function groupByProject(rows) {
-  const map = new Map();
-  for (const row of rows) {
-    if (!map.has(row.project_id)) map.set(row.project_id, new Set());
-    map.get(row.project_id).add(row.user_id);
-  }
-  return map;
-}
-
-function describeUsers(ids, usersById) {
-  return [...ids].sort((a, b) => a - b).map((id) => ({ id, username: usersById.get(id)?.username ?? null }));
-}
-
-/**
- * Pure plan: for every project, who is seeded and how access changes when
- * PROJECT_MEMBERSHIP_ENFORCE is turned on after seeding.
- *  - today (ADR-089): every active user can READ every project; WRITE =
- *    creator | member | spawn participant.
- *  - enforced: owner/admin | creator | member (existing + seeded).
- */
-export function computeSeedPlan(db) {
-  const { users, projects, members, launchers } = readState(db);
-  const usersById = new Map(users.map((u) => [u.id, u]));
-  const activeIds = new Set(usersById.keys());
-  const membersByProject = groupByProject(members);
-  const launchersByProject = groupByProject(launchers);
-
-  const perProject = projects.map((project) => {
-    const existing = membersByProject.get(project.project_id) ?? new Set();
-    const launched = launchersByProject.get(project.project_id) ?? new Set();
-    const seed = new Set([...launched].filter((id) => activeIds.has(id)));
-    if (Number.isInteger(project.created_by) && activeIds.has(project.created_by)) seed.add(project.created_by);
-    const toInsert = [...seed].filter((id) => !existing.has(id));
-
-    const enforced = new Set();
-    const currentWrite = new Set();
-    for (const user of users) {
-      const isCreator = project.created_by === user.id;
-      const isMember = existing.has(user.id) || seed.has(user.id);
-      if (ALL_PROJECTS_ROLES.has(user.role) || isCreator || isMember) enforced.add(user.id);
-      if (isCreator || existing.has(user.id) || launched.has(user.id)) currentWrite.add(user.id);
-    }
-    const loseRead = [...activeIds].filter((id) => !enforced.has(id));
-    const gainWrite = [...enforced].filter((id) => !currentWrite.has(id));
-    const loseWrite = [...currentWrite].filter((id) => !enforced.has(id));
-
-    return {
-      projectId: project.project_id,
-      projectPath: project.project_path,
-      archived: project.isArchived === 1,
-      createdBy: project.created_by ?? null,
-      seedInserts: describeUsers(toInsert, usersById),
-      accessAfterEnforce: describeUsers(enforced, usersById),
-      loseReadAccess: describeUsers(loseRead, usersById),
-      gainWriteAccess: describeUsers(gainWrite, usersById),
-      loseWriteAccess: describeUsers(loseWrite, usersById),
-    };
-  });
-
-  const count = (key) => perProject.reduce((sum, p) => sum + p[key].length, 0);
-  const plan = {
-    generatedAt: new Date().toISOString(),
-    seedSource: SEED_SOURCE,
-    seedSourceCaveat: 'session_participants records SUCCESSFUL launches only; failed launches and '
-      + 'sessions predating participant tracking are not seeded.',
-    activeUsers: users.length,
-    projects: perProject.length,
-    totals: {
-      seedInserts: count('seedInserts'),
-      loseReadAccess: count('loseReadAccess'),
-      gainWriteAccess: count('gainWriteAccess'),
-      loseWriteAccess: count('loseWriteAccess'),
-      projectsWithoutCreator: perProject.filter((p) => p.createdBy === null).length,
-    },
-    perProject,
-  };
-  return { ...plan, planHash: hashSeedPlan(plan) };
 }
 
 /** Idempotent seeding (INSERT OR IGNORE) in one transaction. Returns rows inserted. */

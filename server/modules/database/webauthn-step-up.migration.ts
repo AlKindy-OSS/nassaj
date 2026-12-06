@@ -1,5 +1,12 @@
 import type { Database } from 'better-sqlite3';
 
+import { addColumnSql, type ColumnSpec } from './schema-statements.js';
+
+/** T-2144 step-up eligibility (ADR-242 group 4). */
+export const WEBAUTHN_STEP_UP_ELIGIBLE_COLUMN: ColumnSpec = Object.freeze({
+  table: 'webauthn_credentials', column: 'step_up_eligible', definition: 'INTEGER NOT NULL DEFAULT 0',
+});
+
 /**
  * Passkey step-up eligibility (T-1939 slice 6A, B-1407).
  *
@@ -14,8 +21,8 @@ import type { Database } from 'better-sqlite3';
 export function migrateWebAuthnStepUpEligible(db: Database): void {
   db.transaction(() => {
     const columns = db.prepare('PRAGMA table_info(webauthn_credentials)').all() as Array<{ name: string }>;
-    if (!columns.some((column) => column.name === 'step_up_eligible')) {
-      db.exec('ALTER TABLE webauthn_credentials ADD COLUMN step_up_eligible INTEGER NOT NULL DEFAULT 0');
+    if (!columns.some((column) => column.name === WEBAUTHN_STEP_UP_ELIGIBLE_COLUMN.column)) {
+      db.exec(addColumnSql(WEBAUTHN_STEP_UP_ELIGIBLE_COLUMN));
     }
   }).immediate();
 }

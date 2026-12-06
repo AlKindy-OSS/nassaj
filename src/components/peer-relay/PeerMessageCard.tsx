@@ -20,6 +20,19 @@ const STATE_ICON: Record<PeerDisplayState, LucideIcon> = {
 
 const PROBLEM_STATES = new Set<PeerDisplayState>(['refused', 'failed']);
 
+/** ADR-241 D3: the cause the purged-body line already says, so it is not repeated. */
+const PURGE_CAUSE = 'session_deleted';
+
+/** The neutral line shown in place of a body blanked with its session (B-1880). */
+export function PurgedBody({ className = '' }: { className?: string }) {
+  const { t } = useTranslation('chat');
+  return (
+    <p className={`text-xs italic text-[color:var(--session-peer-muted)] ${className}`} data-peer-body-purged>
+      {t('peerRelay.bodyPurged')}
+    </p>
+  );
+}
+
 export interface PeerMessageCardProps {
   message: PeerMessageView;
   /** The session this chat shows; decides inbound (bubble) vs outbound (status card). */
@@ -34,7 +47,9 @@ function useStateLabel(message: PeerMessageView) {
   const { t } = useTranslation('chat');
   const state = peerDisplayState(message);
   const label = t(`peerRelay.state.${state}`);
-  const cause = message.cause && !(state === 'delivered' && NEUTRAL_DELIVERED_CAUSES.has(message.cause))
+  const hidden = (state === 'delivered' && NEUTRAL_DELIVERED_CAUSES.has(message.cause ?? ''))
+    || (message.bodyPurged && message.cause === PURGE_CAUSE);
+  const cause = message.cause && !hidden
     ? t(`peerRelay.cause.${message.cause}`, { defaultValue: t('peerRelay.cause.unknown', { code: message.cause }) })
     : null;
   return { state, label, cause: state === 'queued' ? null : cause };
@@ -119,9 +134,11 @@ export default function PeerMessageCard({ message, currentSessionId, targetName,
             {time && <time dateTime={new Date(message.createdAt).toISOString()}>{time}</time>}
             <StatusChip state={state} label={label} />
           </header>
-          <div className="whitespace-pre-wrap break-words text-sm text-foreground" dir={dir} data-peer-body>
-            {message.body}
-          </div>
+          {message.bodyPurged ? <PurgedBody /> : (
+            <div className="whitespace-pre-wrap break-words text-sm text-foreground" dir={dir} data-peer-body>
+              {message.body}
+            </div>
+          )}
           {cause && <p className="mt-1 text-xs text-[color:var(--session-peer-muted)]">{cause}</p>}
         </article>
       </div>
@@ -156,9 +173,11 @@ export default function PeerMessageCard({ message, currentSessionId, targetName,
             <StatusChip state={state} label={label} />
           </span>
         </header>
-        <p className="mt-1 line-clamp-2 whitespace-pre-wrap break-words text-xs text-foreground" dir={previewDir} data-peer-body>
-          {preview}
-        </p>
+        {message.bodyPurged ? <PurgedBody className="mt-1" /> : (
+          <p className="mt-1 line-clamp-2 whitespace-pre-wrap break-words text-xs text-foreground" dir={previewDir} data-peer-body>
+            {preview}
+          </p>
+        )}
         {cause && (
           <p className={`mt-1 text-xs ${PROBLEM_STATES.has(state) ? 'text-[color:var(--session-peer-problem)]' : 'text-[color:var(--session-peer-muted)]'}`} data-peer-cause>
             {cause}

@@ -32,6 +32,7 @@ import type { PendingPermissionRequest, SessionNavigationOptions } from '../type
 import type { ProjectSession, LLMProvider } from '../../../types/app';
 import { canAutomaticallyReadHistory, type SessionStore, type NormalizedMessage } from '../../../stores/useSessionStore';
 import { confirmOutboxEntry, getOutboxSnapshot, removeOutboxEntry } from '../utils/messageOutbox';
+import { applyPermissionCancelled } from '../utils/permissionCancelled';
 
 import {
   consumePendingEngineStamp,
@@ -1099,8 +1100,9 @@ export function useChatRealtimeHandlers({
       case 'permission_cancelled': {
         // Pending prompts only ever belong to the active view, but gate anyway
         // so a background cancellation can never touch the on-screen list.
+        // T-2126: a starter-only retag keeps the prompt for the starter alone.
         if (isActiveViewSession && msg.requestId) {
-          setPendingPermissionRequests((prev) => prev.filter((r: PendingPermissionRequest) => r.requestId !== msg.requestId));
+          setPendingPermissionRequests((prev) => applyPermissionCancelled(prev, msg, currentUserId));
         }
         break;
       }

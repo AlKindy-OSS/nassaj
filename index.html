@@ -29,10 +29,13 @@
          engine resize the viewport atomically removes the loop. Chrome 108+ and
          Firefox 133+ on Android honour this; WebKit ignores it, so iOS still needs
          the script path. The key is inert unless a virtual keyboard is on screen. -->
-    <!-- B-560: maximum-scale / minimum-scale / user-scalable=no حُذفت لأنها تمنع
-         تكبير المستخدم على الجوال وتسقط WCAG 1.4.4. تكبير iOS التلقائي عند
-         تركيز حقل بخطّ <16px مُعالَج بـ CSS (src/index.css) لا بقفل viewport. -->
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <!-- B-560: maximum-scale و user-scalable=no ممنوعان لأنهما يمنعان تكبير
+         المستخدم على الجوال ويسقطان WCAG 1.4.4. تكبير iOS التلقائي عند تركيز حقل
+         بخطّ <16px مُعالَج بـ CSS (src/index.css). أما Gecko على أندرويد فلا يفحص
+         مقاس الخط: يرفع التكبير إلى 1 عند التركيز فقط إن كانت الصفحة بمقياس <1
+         (Bug 1250614). minimum-scale=1 يمنع التصغير دون العرض الطبيعي فلا تبدأ
+         الصفحة بمقياس <1، ويبقى التكبير بالقرص مسموحاً. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <!-- Initial static title; replaced at runtime by the custom branding title
          (BrandingContext) as soon as it is fetched from the server. -->
     <title>ـنسَّاجـ</title>

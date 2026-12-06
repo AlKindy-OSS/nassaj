@@ -79,6 +79,7 @@ test('T-1593: runtime reconciliation keeps every in-process unknown scope-fenced
   try {
     database.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY, password_hash TEXT,
       password_changed_at INTEGER, role TEXT, status TEXT, is_active INTEGER);
+      CREATE TABLE api_keys (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, is_active INTEGER);
       INSERT INTO users VALUES (1, 'hash', NULL, 'user', 'active', 1)`);
     migratePermissionExecution(database);
     const purposes = ['spawn', 'sdk_turn', 'catalog', 'external_agent_dispatch'] as const;
@@ -155,12 +156,17 @@ test('T-1593/B-1074: actual broker start records the validated wrapper kernel id
   const { readRuntimeProcessIdentity } = await import('./adapter.js');
   const identity = readRuntimeProcessIdentity(process.pid);
   assert.ok(identity, 'the fixture process must have a readable kernel identity');
-  const run = new Function('validate', 'pending', 'fail', 'readRuntimeProcessIdentity', javascript.slice(start, end) + '; return start;')(
-    () => process.pid, new Map([['launch', item]]), (code: string) => { throw new Error(code); }, readRuntimeProcessIdentity);
+  // B-1832: start admits the launch with the harness updater and arms the dead-wrapper sweep.
+  let admitted = 0;
+  const run = new Function('validate', 'pending', 'fail', 'readRuntimeProcessIdentity', 'beginHarnessLaunch', 'ensureDeadWrapperSweeper',
+    javascript.slice(start, end) + '; return start;')(
+    () => process.pid, new Map([['launch', item]]), (code: string) => { throw new Error(code); }, readRuntimeProcessIdentity,
+    (harness: string) => { assert.equal(harness, 'claude'); admitted++; return () => {}; }, () => {});
   assert.deepEqual(run(record, process.pid, 'wrapper-ticks', 'launch'), { ok: true });
   assert.deepEqual(recorded, [[identity]]);
   assert.deepEqual((item as typeof item & { identity: unknown }).identity, identity);
   assert.throws(() => run(record, process.pid, 'wrapper-ticks', 'launch'), /BROKER_LAUNCH_INVALID/);
   assert.equal(recorded.length, 1, 'a retry must not record another process');
   assert.equal(item.started, true);
+  assert.equal(admitted, 1, 'a refused retry must not admit another launch');
 });

@@ -34,6 +34,23 @@ describe('Codex CLI Turn Supervisor adapter', () => {
     assert.equal(await refused.probe({ provider: 'codex', userId: 4 }), false);
   });
 
+  it('B-1785: a prompt shaped like a flag or subcommand stays one positional after --', async () => {
+    for (const prompt of ['--help', '-c sandbox_mode="danger-full-access"', 'resume']) {
+      let args: readonly string[] = [];
+      const adapter = createCodexCliAdapter({
+        governanceProbe: () => true, executableProbe: async () => true,
+        acquireIdentity: machine.acquireIdentity, assertUnchanged: () => {},
+        resolveEnv: () => ({ PATH: '/usr/bin' }),
+        spawnCapture: async (launch) => { args = launch.args; return { code: 0, stdout: jsonl('ok'), stderr: '' }; },
+      });
+      await adapter.invoke({
+        provider: 'codex', userId: 9, model: 'gpt', prompt, persist: false, writer: { capture() {} },
+      });
+      assert.deepEqual(args.slice(-2), ['--', prompt]);
+      assert.equal(args.indexOf('--'), args.length - 2, 'no earlier end-of-options marker');
+    }
+  });
+
   it('launches the actual ephemeral/read-only/no-native-agent CLI contract and captures only', async () => {
     let launch: { binary: string; args: readonly string[]; env: NodeJS.ProcessEnv } | undefined;
     const events: unknown[] = [];
@@ -72,6 +89,7 @@ describe('Codex CLI Turn Supervisor adapter', () => {
     assert.ok(configs.includes('agents.max_concurrent_threads_per_session=1'));
     assert.ok(args.includes('approval_policy="never"'));
     assert.ok(args.some((value) => value.startsWith('developer_instructions=') && value.includes('Do not use tools')));
+    assert.deepEqual(args.slice(-2), ['--', 'task'], 'B-1785: the prompt follows end-of-options');
     assert.deepEqual(events, [
       { type: 'text', text: 'captured' },
       { type: 'usage', inputTokens: 11, outputTokens: 7 },

@@ -74,7 +74,7 @@ const { buildShellErrorFrame, sanitizeTerminalText, SHELL_ERROR_UNCLASSIFIED } =
 const WS_OPEN_STATE = 1;
 
 function makeFakeWs() {
-  const sent: { type?: string; data?: string; message?: string }[] = [];
+  const sent: { type?: string; data?: string; message?: string; errorCode?: string }[] = [];
   const listeners: Record<string, ((arg: unknown) => void)[]> = {};
   return {
     readyState: WS_OPEN_STATE,
@@ -160,6 +160,12 @@ test('a missing claude binary tells the pane WHAT is wrong and HOW to fix it', a
       assert.match(pane, /Claude executable not found/, 'the pane names the actual cause');
       assert.match(pane, /CLAUDE_CLI_PATH/, 'the pane names the remedy');
       assert.match(pane, /\[shell_claude_binary_missing\]/, 'the pane carries the reason code');
+      // B-1832: the structured code lets the client localise the line; `data`
+      // stays byte-identical as the fallback for older clients.
+      assert.equal(frames[0].errorCode, 'shell_claude_binary_missing', 'the frame carries errorCode');
+      assert.equal(pane, buildShellErrorFrame(
+        'Claude executable not found before installing the managed terminal launcher',
+      ).data, 'data is unchanged by the new field');
 
       // The leak half: the thrown message interpolates the probed candidate and
       // HOME. Neither may be published.

@@ -52,7 +52,7 @@ flowchart LR
   E --> J[WebSocketWriter]
   F --> K[ptySessionsMap]
 
-  I --> M[projects.service broadcastProgress]
+  I --> M[projects.service reportProgress]
   I --> N[sessions-watcher.service projects_updated]
 ```
 

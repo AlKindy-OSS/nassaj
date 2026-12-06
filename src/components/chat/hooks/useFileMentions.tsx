@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, KeyboardEvent, RefObject, SetStateAction } from 'react';
-import { api } from '../../../utils/api';
+import { api, authenticatedFetch } from '../../../utils/api';
+import { OPEN_MENTION_PATTERN } from '../../internal-session-chat/mentionToken';
 import { escapeRegExp } from '../utils/chatFormatting';
 import type { Project } from '../../../types/app';
 
@@ -17,12 +18,34 @@ export interface MentionableFile {
   relativePath?: string;
 }
 
+/** A person offered by the `@` list (ADR-239 §1): a session participant or project member. */
+export interface MentionablePerson {
+  userId: number;
+  username: string;
+}
+
+/**
+ * Where people come from. `enabled` is false in shell mode, for a `/steer`
+ * draft and without the `chatMentions` capability (M9): files only then.
+ */
+export interface MentionPeopleScope {
+  enabled: boolean;
+  sessionId?: string | null;
+  projectId?: string | null;
+}
+
 interface UseFileMentionsOptions {
   selectedProject: Project | null;
   input: string;
   setInput: Dispatch<SetStateAction<string>>;
   textareaRef: RefObject<HTMLTextAreaElement>;
+  people?: MentionPeopleScope;
 }
+
+const MAX_PEOPLE = 4;
+const MAX_FILES = 8;
+const PEOPLE_DEBOUNCE_MS = 120;
+const NO_PEOPLE: MentionablePerson[] = [];
 
 const flattenFileTree = (files: ProjectFileNode[], basePath = ''): MentionableFile[] => {
   let flattened: MentionableFile[] = [];
@@ -67,7 +90,75 @@ async function loadMentionableFiles(projectId: string, signal: AbortSignal): Pro
   }
 }
 
-export function useFileMentions({ selectedProject, input, setInput, textareaRef }: UseFileMentionsOptions) {
+/** The suggestion endpoint for the scope, or null when it has neither a session nor a project. */
+function mentionableUrl(scope: MentionPeopleScope, query: string): string | null {
+  const q = encodeURIComponent(query);
+  if (scope.sessionId) return `/api/sessions/${encodeURIComponent(scope.sessionId)}/mentionable?q=${q}`;
+  if (scope.projectId) return `/api/projects/${encodeURIComponent(scope.projectId)}/mentionable?q=${q}`;
+  return null;
+}
+
+/** Valid `{ userId, username }` rows of a suggestion answer; [] on any refusal. */
+async function loadMentionablePeople(url: string, signal: AbortSignal): Promise<MentionablePerson[]> {
+  try {
+    const response = await authenticatedFetch(url, { signal });
+    if (!response.ok) return [];
+    const payload = (await response.json()) as { items?: unknown };
+    return (Array.isArray(payload?.items) ? payload.items : []).filter((item): item is MentionablePerson =>
+      Number.isInteger((item as MentionablePerson)?.userId) && typeof (item as MentionablePerson)?.username === 'string');
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * People for the open `@query` (debounced); empty while disabled, with no open
+ * token, or until the answer for THIS query arrived (M-2: never the previous
+ * query's list).
+ */
+function useMentionablePeople(scope: MentionPeopleScope | undefined, query: string | null): MentionablePerson[] {
+  const [fetched, setFetched] = useState<{ url: string; people: MentionablePerson[] } | null>(null);
+  const url = scope?.enabled && query !== null ? mentionableUrl(scope, query) : null;
+  useEffect(() => {
+    if (!url) return undefined;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void loadMentionablePeople(url, controller.signal).then((list) => {
+        if (!controller.signal.aborted) setFetched({ url, people: list.slice(0, MAX_PEOPLE) });
+      });
+    }, PEOPLE_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [url]);
+  return url && fetched?.url === url ? fetched.people : NO_PEOPLE;
+}
+
+/**
+ * M-2: keeps the option the user arrowed to when the people list changes
+ * under it: a file keeps its file (its index shifts by the people count), a
+ * person keeps that person or nothing.
+ */
+export function remapMentionSelection(index: number, before: MentionablePerson[], after: MentionablePerson[]): number {
+  if (index < 0) return -1;
+  if (index >= before.length) return index - before.length + after.length;
+  const userId = before[index].userId;
+  return after.findIndex((person) => person.userId === userId);
+}
+
+/**
+ * M8: the person highlighted by default — only for a query of at least one
+ * character that prefix-matches a username (case-insensitive); else none, so
+ * an empty-query Enter still picks the first file as before.
+ */
+export function preselectedPersonIndex(people: MentionablePerson[], query: string | null): number {
+  if (!query) return -1;
+  const prefix = query.toLocaleLowerCase();
+  return people.findIndex((person) => person.username.toLocaleLowerCase().startsWith(prefix));
+}
+
+export function useFileMentions({ selectedProject, input, setInput, textareaRef, people: peopleScope }: UseFileMentionsOptions) {
   const [fileList, setFileList] = useState<MentionableFile[]>([]);
   const [fileMentions, setFileMentions] = useState<string[]>([]);
   const [filteredFiles, setFilteredFiles] = useState<MentionableFile[]>([]);
@@ -95,38 +186,45 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef 
     };
   }, [projectId, requestedProjectId]);
 
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const filteredPeople = useMentionablePeople(peopleScope, showFileDropdown ? mentionQuery : null);
+  // M-2: an arrow press makes the selection the user's; arriving people then never replace it.
+  const userNavigatedRef = useRef(false);
+  const shownPeopleRef = useRef<MentionablePerson[]>(NO_PEOPLE);
+
   useEffect(() => {
-    const textBeforeCursor = input.slice(0, cursorPosition);
-    const lastAtIndex = textBeforeCursor.lastIndexOf('@');
-
-    if (lastAtIndex === -1) {
+    // ADR-239 §1: the shared ADR-238 rule (`mail@host` opens nothing).
+    const open = OPEN_MENTION_PATTERN.exec(input.slice(0, cursorPosition));
+    if (!open) {
       setShowFileDropdown(false);
       setAtSymbolPosition(-1);
+      setMentionQuery(null);
       return;
     }
-
-    const textAfterAt = textBeforeCursor.slice(lastAtIndex + 1);
-    if (textAfterAt.includes(' ')) {
-      setShowFileDropdown(false);
-      setAtSymbolPosition(-1);
-      return;
-    }
-
+    const query = open[1];
     setRequestedProjectId(projectId);
-    setAtSymbolPosition(lastAtIndex);
+    setAtSymbolPosition(open.index);
+    setMentionQuery(query);
     setShowFileDropdown(true);
     setSelectedFileIndex(-1);
-
-    const matchingFiles = fileList
-      .filter(
-        (file) =>
-          file.name.toLowerCase().includes(textAfterAt.toLowerCase()) ||
-          file.path.toLowerCase().includes(textAfterAt.toLowerCase()),
-      )
-      .slice(0, 10);
-
-    setFilteredFiles(matchingFiles);
+    userNavigatedRef.current = false;
+    const needle = query.toLowerCase();
+    setFilteredFiles(fileList
+      .filter((file) => file.name.toLowerCase().includes(needle) || file.path.toLowerCase().includes(needle))
+      .slice(0, MAX_FILES));
   }, [input, cursorPosition, fileList, projectId]);
+
+  // M8: re-derive the default highlight when the people for the query arrive,
+  // unless the user already moved it (M-2: then keep the option they chose).
+  useEffect(() => {
+    const before = shownPeopleRef.current;
+    shownPeopleRef.current = filteredPeople;
+    if (userNavigatedRef.current) {
+      setSelectedFileIndex((index) => remapMentionSelection(index, before, filteredPeople));
+      return;
+    }
+    setSelectedFileIndex(preselectedPersonIndex(filteredPeople, mentionQuery));
+  }, [filteredPeople, mentionQuery]);
 
   const activeFileMentions = useMemo(() => {
     if (!input || fileMentions.length === 0) {
@@ -179,95 +277,94 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef 
     [fileMentionRegex, fileMentionSet],
   );
 
-  const selectFile = useCallback(
-    (file: MentionableFile) => {
+  /** Replaces the open `@query` with `text` and a space, then restores focus and the caret. */
+  const insertMention = useCallback(
+    (text: string) => {
       const textBeforeAt = input.slice(0, atSymbolPosition);
       const textAfterAtQuery = input.slice(atSymbolPosition);
       const spaceIndex = textAfterAtQuery.indexOf(' ');
       const textAfterQuery = spaceIndex !== -1 ? textAfterAtQuery.slice(spaceIndex) : '';
-
-      const newInput = `${textBeforeAt}${file.path} ${textAfterQuery}`;
-      const newCursorPosition = textBeforeAt.length + file.path.length + 1;
-
+      const newCursorPosition = textBeforeAt.length + text.length + 1;
       if (textareaRef.current && !textareaRef.current.matches(':focus')) {
         textareaRef.current.focus();
       }
-
-      setInput(newInput);
+      setInput(`${textBeforeAt}${text} ${textAfterQuery}`);
       setCursorPosition(newCursorPosition);
-      setFileMentions((previousMentions) =>
-        previousMentions.includes(file.path) ? previousMentions : [...previousMentions, file.path],
-      );
-
       setShowFileDropdown(false);
       setAtSymbolPosition(-1);
-
-      if (!textareaRef.current) {
-        return;
-      }
-
       requestAnimationFrame(() => {
-        if (!textareaRef.current) {
-          return;
-        }
+        if (!textareaRef.current) return;
         textareaRef.current.setSelectionRange(newCursorPosition, newCursorPosition);
-        if (!textareaRef.current.matches(':focus')) {
-          textareaRef.current.focus();
-        }
+        if (!textareaRef.current.matches(':focus')) textareaRef.current.focus();
       });
     },
     [input, atSymbolPosition, textareaRef, setInput],
   );
 
+  /** A file inserts its bare path (no `@` left), as before. */
+  const selectFile = useCallback(
+    (file: MentionableFile) => {
+      insertMention(file.path);
+      setFileMentions((previousMentions) =>
+        previousMentions.includes(file.path) ? previousMentions : [...previousMentions, file.path],
+      );
+    },
+    [insertMention],
+  );
+
+  /** A person inserts `@username ` (the `@` stays; the server resolves it at send). */
+  const selectPerson = useCallback((person: MentionablePerson) => insertMention(`@${person.username}`), [insertMention]);
+
+  /** Picks the option at `index` over people then files. */
+  const pickMention = useCallback(
+    (index: number) => {
+      if (index < filteredPeople.length) selectPerson(filteredPeople[index]);
+      else selectFile(filteredFiles[index - filteredPeople.length]);
+    },
+    [filteredPeople, filteredFiles, selectPerson, selectFile],
+  );
+
   const handleFileMentionsKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
-      if (!showFileDropdown || filteredFiles.length === 0) {
+      const total = filteredPeople.length + filteredFiles.length;
+      if (!showFileDropdown || total === 0) {
         return false;
       }
-
-      if (event.key === 'ArrowDown') {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
-        setSelectedFileIndex((previousIndex) =>
-          previousIndex < filteredFiles.length - 1 ? previousIndex + 1 : 0,
-        );
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        userNavigatedRef.current = true;
+        setSelectedFileIndex((index) => (index < 0 && step < 0 ? total - 1 : (index + step + total) % total));
         return true;
       }
-
-      if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        setSelectedFileIndex((previousIndex) =>
-          previousIndex > 0 ? previousIndex - 1 : filteredFiles.length - 1,
-        );
-        return true;
-      }
-
       if (event.key === 'Tab' || event.key === 'Enter') {
+        // M8: with nothing highlighted Enter picks the first FILE; people need an arrow or a prefix.
+        if (selectedFileIndex < 0 && filteredFiles.length === 0) return false;
         event.preventDefault();
-        if (selectedFileIndex >= 0) {
-          selectFile(filteredFiles[selectedFileIndex]);
-        } else if (filteredFiles.length > 0) {
-          selectFile(filteredFiles[0]);
-        }
+        pickMention(selectedFileIndex >= 0 ? selectedFileIndex : filteredPeople.length);
         return true;
       }
-
       if (event.key === 'Escape') {
         event.preventDefault();
         setShowFileDropdown(false);
         return true;
       }
-
       return false;
     },
-    [showFileDropdown, filteredFiles, selectedFileIndex, selectFile],
+    [showFileDropdown, filteredPeople.length, filteredFiles.length, selectedFileIndex, pickMention],
   );
 
   return {
     showFileDropdown,
     filteredFiles,
-    selectedFileIndex,
+    filteredPeople,
+    /** Index over people then files (-1: none). */
+    selectedMentionIndex: selectedFileIndex,
+    /** The highlighted file's index within `filteredFiles` (-1 when a person or nothing is highlighted). */
+    selectedFileIndex: selectedFileIndex >= filteredPeople.length ? selectedFileIndex - filteredPeople.length : -1,
     renderInputWithMentions,
     selectFile,
+    selectPerson,
     setCursorPosition,
     handleFileMentionsKeyDown,
   };

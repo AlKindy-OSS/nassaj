@@ -19,6 +19,7 @@ vi.mock('../../../utils/office/parseOfficeFile', () => ({
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../../../../document-sharing/DocumentShareButton', () => ({ default: () => null }));
 
+import { FILE_CHANGE_POLL_MS } from '../../../hooks/useFileChangeRevision';
 import { OFFICE_PREVIEW_MAX_BYTES, type OfficeFormat } from '../../../utils/officeDocument';
 import { sanitizeDocument } from '../../../utils/office/sanitizeDocumentHtml';
 import type { SheetData } from '../../../utils/office/sheetGrid';
@@ -225,6 +226,59 @@ describe('CodeEditorOfficePreview', () => {
     parseOfficeFile.mockResolvedValueOnce({ kind: 'slides', presentation: { slides: [], truncated: false } });
     render(<CodeEditorOfficePreview {...props('theme.potx', 'pptx')} />);
     expect(await screen.findByText('officePreview.noSlides')).toBeTruthy();
+  });
+
+  it('live refresh: reloads in the background on an ETag change, keeping the view and sheet tab', async () => {
+    vi.useFakeTimers();
+    const etagged = (etag: string) => okResponse(10, { etag });
+    const queue = [etagged('W/"1-1"'), new Response(null, { status: 304 }), etagged('W/"2-2"'), etagged('W/"2-2"')];
+    readFileBlob.mockImplementation(async () => queue.shift() ?? new Response(null, { status: 304 }));
+    let finishReparse: (value: unknown) => void = () => {};
+    parseOfficeFile
+      .mockResolvedValueOnce({ kind: 'spreadsheet', workbook: { sheets: [sheetOf('One', 'alpha'), sheetOf('Two', 'beta')] } })
+      .mockImplementationOnce(() => new Promise((resolve) => { finishReparse = resolve; }));
+    const flush = () => act(() => vi.advanceTimersByTimeAsync(0));
+    const poll = () => act(() => vi.advanceTimersByTimeAsync(FILE_CHANGE_POLL_MS));
+    try {
+      render(<CodeEditorOfficePreview {...props('live.xlsx', 'xlsx')} />);
+      for (let i = 0; i < 5 && !screen.queryByText('alpha'); i += 1) await flush();
+      fireEvent.click(screen.getByRole('tab', { name: 'Two' }));
+      await poll();
+      expect(readFileBlob).toHaveBeenCalledTimes(2);
+      expect(readFileBlob).toHaveBeenLastCalledWith('proj-1', '/p/live.xlsx', expect.objectContaining({
+        headers: { 'If-None-Match': 'W/"1-1"' },
+      }));
+      await poll();
+      await flush();
+      expect(readFileBlob).toHaveBeenCalledTimes(4);
+      expect(parseOfficeFile).toHaveBeenCalledTimes(2);
+      // Still showing the old result while the new one parses: no loading flash.
+      expect(screen.queryByText('officePreview.loading')).toBeNull();
+      expect(screen.getByText('beta')).toBeTruthy();
+      await act(async () => finishReparse({
+        kind: 'spreadsheet', workbook: { sheets: [sheetOf('One', 'alpha2'), sheetOf('Two', 'beta2')] },
+      }));
+      expect(screen.getByText('beta2')).toBeTruthy();
+      expect(screen.getByRole('tab', { name: 'Two' }).getAttribute('aria-selected')).toBe('true');
+      await poll();
+      expect(parseOfficeFile).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('live refresh: never polls when the server sends no ETag', async () => {
+    vi.useFakeTimers();
+    readFileBlob.mockImplementation(async () => okResponse());
+    parseOfficeFile.mockResolvedValue({ kind: 'text', text: { blocks: [{ text: 'once', heading: null }], truncated: false } });
+    try {
+      render(<CodeEditorOfficePreview {...props('old.odt', 'odt')} />);
+      for (let i = 0; i < 5 && !screen.queryByText('once'); i += 1) await act(() => vi.advanceTimersByTimeAsync(0));
+      await act(() => vi.advanceTimersByTimeAsync(FILE_CHANGE_POLL_MS * 3));
+      expect(readFileBlob).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renders OpenDocument text with headings', async () => {

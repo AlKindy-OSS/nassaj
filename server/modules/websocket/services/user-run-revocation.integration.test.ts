@@ -49,6 +49,8 @@ const {
 } = await import('@/modules/database/index.js');
 const { __resetProjectFenceStateForTests } = await import('@/modules/database/repositories/project-access.js');
 const { bindUserRealtimeRevocation, connectionRevocationRegistry } = await import('@/modules/account-wallet/index.js');
+const { IDENTITY_UNLINK_REVOCATION } = await import('@/modules/account-wallet/user-realtime-revocation.js');
+const { revokeUserIdentity } = await import('@/modules/account-wallet/user-identity-revocation.js');
 const { handleChatConnection } = await import('@/modules/websocket/services/chat-websocket.service.js');
 const { closeWebSocketForIdentityRevocation } = await import('@/modules/websocket/services/websocket-server.service.js');
 const { abortLateRevokedRun, revokeUserRunsAndSockets } =
@@ -58,7 +60,13 @@ const { __registerShellSessionForTests, terminateShellSessionsForUser } =
 const { addSessionMirror, removeSessionMirrorsForSocket } =
   await import('@/modules/websocket/services/websocket-writer.service.js');
 const { trackUserSocket } = await import('@/modules/websocket/services/websocket-state.service.js');
-const { bindLateRevokedRunHandler } = await import('@/shared/user-revocation-epoch.js');
+const { bindLateProjectAccessCheck, bindLateRevokedRunHandler } = await import('@/shared/user-revocation-epoch.js');
+const { isLateRunProjectAccessLost, sweepLiveAccessForVisibilityMode } =
+  await import('@/modules/websocket/services/project-membership-revocation.service.js');
+const { __resetProjectVisibilityServiceForTests } =
+  await import('@/modules/projects/services/project-visibility.service.js');
+const { setProjectVisibilityRuntimeMode } = await import('@/modules/database/index.js');
+const { withTurnCheckpoint } = await import('@/modules/turn-checkpoints/index.js');
 // eslint-disable-next-line boundaries/no-unknown -- the real POST /api/agent non-streaming writer.
 const { ResponseCollector } = await import('@/routes/agent-response-collector.js');
 // eslint-disable-next-line boundaries/no-unknown -- production password seam.
@@ -119,7 +127,10 @@ function abortBridge(sessionId: string): boolean {
   return true;
 }
 
-type RunOptions = { testSessionId: string; holdRegistration?: boolean };
+/** `registerCwd` (when present) is the working directory the provider registers with, null = none. */
+type RunOptions = { testSessionId: string; holdRegistration?: boolean; cwd?: string; registerCwd?: string | null };
+const registeredCwd = (options: RunOptions): string | null =>
+  ('registerCwd' in options ? options.registerCwd : options.cwd) ?? null;
 
 /**
  * qa M2: a launch that has started but not yet captured its session id. The
@@ -135,7 +146,10 @@ function holdUntilSessionId(options: RunOptions): Promise<void> {
 async function claudeLike(_command: string, options: RunOptions, writer: WebSocketWriterType): Promise<void> {
   const sessionId = options.testSessionId;
   await holdUntilSessionId(options);
-  monitor.registerSessionProcess(sessionId, { provider: 'claude', writer, runTag: `tag-${sessionId}` });
+  // Like claude-sdk.js: the working directory is registered with the run.
+  monitor.registerSessionProcess(sessionId, {
+    provider: 'claude', writer, runTag: `tag-${sessionId}`, projectPath: registeredCwd(options),
+  });
   try { await blockUntilAborted(sessionId); } finally { monitor.unregisterSessionProcess(sessionId); }
 }
 
@@ -146,7 +160,9 @@ const cliLike = (provider: string) => async (
   const sessionId = options.testSessionId;
   if (provider === 'qwen') qwenSessions.add(sessionId);
   // Production pre-id path: begin without an id, rekey once it is captured.
-  const presence = beginProviderRun({ provider, writer, sessionId: options.holdRegistration ? null : sessionId });
+  const presence = beginProviderRun({
+    provider, writer, sessionId: options.holdRegistration ? null : sessionId, projectPath: registeredCwd(options),
+  });
   await holdUntilSessionId(options);
   presence.rekey(sessionId);
   try { await blockUntilAborted(sessionId); } finally { presence.end(); }
@@ -185,7 +201,17 @@ const PROVIDER_COMMANDS: Record<string, string> = {
   // that bypasses the disable wall is carried by deepseek, which is not retired.
 };
 
+/** ADR-233 qa HIGH-2: holds turns in the pre-turn checkpoint window while set. */
+let checkpointGate: Promise<void> | null = null;
+const checkpointEntered: string[] = [];
+
 const chatDependencies = {
+  turnCheckpoint: (async (input: { clientMsgId?: string | null }, body: () => Promise<unknown>) => {
+    if (!checkpointGate) return withTurnCheckpoint(input as never, body as never);
+    checkpointEntered.push(String(input.clientMsgId ?? ''));
+    await checkpointGate;
+    return body();
+  }) as never,
   getSessionProvider: () => null, admitCredentialTurn: () => ({ principalId: 1, grantedBy: null }),
   getActiveClaudeSDKSessions: () => [],
   authorizeProviderExecution: () => ({
@@ -262,7 +288,8 @@ before(async () => {
     }),
   );
   const unbindLate = bindLateRevokedRunHandler((run) => abortLateRevokedRun(run as never, chatDependencies as never));
-  unbindRevocation = () => { unbindUser(); unbindLate(); };
+  const unbindAccess = bindLateProjectAccessCheck(isLateRunProjectAccessLost);
+  unbindRevocation = () => { unbindUser(); unbindLate(); unbindAccess(); };
 });
 
 after(async () => {
@@ -285,6 +312,7 @@ const terminalTerminations: number[] = [];
 
 beforeEach(() => {
   delete process.env.PROJECT_MEMBERSHIP_ENFORCE;
+  __resetProjectVisibilityServiceForTests();
   __resetProjectFenceStateForTests();
   aborted.length = 0;
   supervisorCancels.length = 0;
@@ -344,12 +372,12 @@ function releaseHeld(sessionId: string): void {
   release?.();
 }
 
-async function launchHosted(socket: FakeSocket, held = false): Promise<string> {
+async function launchHosted(socket: FakeSocket, held = false, cwd = projectPath): Promise<string> {
   runSequence += 1;
   const clientMsgId = `b1327-hosted-${held ? 'held-' : ''}${runSequence}`;
   hostedLaunchPending = true;
   socket.emit('message', Buffer.from(JSON.stringify({
-    type: 'deepseek-command', command: 'hello', options: { cwd: projectPath, clientMsgId },
+    type: 'deepseek-command', command: 'hello', options: { cwd, clientMsgId },
   })));
   const sessionId = `hosted-${clientMsgId}`;
   try {
@@ -425,6 +453,25 @@ test('delete: running turns of the deleted user are aborted', async () => {
   assert.deepEqual([...aborted].sort(), [...runs].sort());
   assert.equal(revocationFrames(socket, 'account_deleted').length, 2);
   assert.deepEqual(socket.closes, [[4401, 'identity_revoked']]);
+});
+
+test('T-1942: identity unlink aborts the turns launched under that identity, typed identity_unlinked', async () => {
+  const bob = createUser('user');
+  const carol = createUser('user');
+  const bobSocket = connect(bob);
+  const runs = [await launch(bobSocket, 'claude'), await launch(bobSocket, 'codex')];
+  const carolRun = await launch(connect(carol), 'opencode');
+  // The route (oidc.js) is mocked here; this is the exact call it makes after the unlink commits.
+  const result = revokeUserIdentity(bob.id, IDENTITY_UNLINK_REVOCATION);
+  assert.equal(result.abortedRuns, 2);
+  await waitFor(() => aborted.length === 2, 'unlink aborts');
+  assert.deepEqual([...aborted].sort(), [...runs].sort());
+  const frames = revocationFrames(bobSocket, 'identity_unlinked');
+  assert.equal(frames.length, 2);
+  assert.match(String(frames[0].error), /sign-in link was removed/);
+  assert.deepEqual(bobSocket.closes, [[4401, 'identity_revoked']]);
+  assert.equal(gates.has(carolRun), true, "another user's run is untouched");
+  abortBridge(carolRun);
 });
 
 test('re-enabling a disabled account stops nothing', async () => {
@@ -647,4 +694,210 @@ test('POST /api/agent (stream=false): a collector run registered after disable i
     monitor.unregisterSessionProcess(claudeRun);
     cliPresence.end();
   }
+});
+
+// ---- ADR-233 (T-2123, qa HIGH-2 / MEDIUM-4): admitted under 'all', registered after the switch ----
+
+/** A project the test users are NOT members of (only the owner created it). */
+function foreignProject(): string {
+  const dir = fs.mkdtempSync(path.join(process.env.WORKSPACES_ROOT as string, 'foreign-'));
+  projectsDb.createProjectPath(dir, 'Foreign', owner.id);
+  return dir;
+}
+
+async function launchHeldIn(
+  socket: FakeSocket, provider: string, cwd: string, extra: { registerCwd?: string | null } = {},
+): Promise<string> {
+  runSequence += 1;
+  const sessionId = `t2123-held-${provider}-${runSequence}`;
+  socket.emit('message', Buffer.from(JSON.stringify({
+    type: PROVIDER_COMMANDS[provider],
+    command: 'hello',
+    options: { cwd, testSessionId: sessionId, holdRegistration: true, ...extra },
+  })));
+  await waitFor(() => heldLaunches.has(sessionId), `held ${provider} launch ${sessionId}`);
+  return sessionId;
+}
+
+test('ADR-233: turns admitted under all that register after the switch to members are stopped', async () => {
+  const bob = createUser('user');
+  const foreign = foreignProject();
+  const socket = connect(bob);
+  const held = [await launchHeldIn(socket, 'claude', foreign), await launchHeldIn(socket, 'codex', foreign)];
+  const own = await launchHeldIn(socket, 'opencode', projectPath);
+
+  setProjectVisibilityRuntimeMode('members');
+  for (const sessionId of [...held, own]) releaseHeld(sessionId);
+  await waitFor(() => aborted.length === 2, 'late registrations in the lost project aborted');
+  assert.deepEqual([...aborted].sort(), [...held].sort());
+  assert.equal(revocationFrames(socket, 'project_access_revoked').length, 2, 'typed reason on the own socket');
+  await tick();
+  assert.equal(gates.has(own), true, 'a turn in a project bob is a member of keeps running');
+  abortBridge(own);
+});
+
+test('ADR-233: under all a late registration is never stopped by the access check', async () => {
+  const bob = createUser('user');
+  const foreign = foreignProject();
+  const sessionId = await launchHeldIn(connect(bob), 'codex', foreign);
+  releaseHeld(sessionId);
+  await waitFor(() => gates.has(sessionId), 'run registered');
+  await tick();
+  await tick();
+  assert.deepEqual(aborted, []);
+  abortBridge(sessionId);
+});
+
+test('ADR-233: POST /api/agent collector runs that register after the switch are stopped (real path)', async () => {
+  const bob = createUser('user');
+  const foreign = foreignProject();
+  const claudeCollector = new ResponseCollector(bob.id);
+  const cliCollector = new ResponseCollector(bob.id);
+  const cliPresence = beginProviderRun({ provider: 'codex', writer: cliCollector, sessionId: null, projectPath: foreign });
+  setProjectVisibilityRuntimeMode('members');
+
+  const claudeRun = 't2123-agent-claude';
+  const cliRun = 't2123-agent-codex';
+  const claudeDone = blockUntilAborted(claudeRun);
+  monitor.registerSessionProcess(claudeRun, {
+    provider: 'claude', writer: claudeCollector, runTag: 'tag-t2123', projectPath: foreign,
+  });
+  const cliDone = blockUntilAborted(cliRun);
+  cliPresence.rekey(cliRun);
+  try {
+    await waitFor(() => aborted.length === 2, 'late /api/agent registrations aborted');
+    assert.deepEqual([...aborted].sort(), [claudeRun, cliRun].sort());
+    await Promise.all([claudeDone, cliDone]);
+    const terminal = claudeCollector.getMessages().find((frame: Frame) => frame.kind === 'complete');
+    assert.equal(terminal?.aborted, true, 'the collector reply records the stop');
+  } finally {
+    monitor.unregisterSessionProcess(claudeRun);
+    cliPresence.end();
+  }
+});
+
+test('ADR-233: the sweep stops a turn waiting in the pre-turn checkpoint; its provider never starts', async () => {
+  const bob = createUser('user');
+  const foreign = foreignProject();
+  const socket = connect(bob);
+  let release: () => void = () => undefined;
+  checkpointGate = new Promise<void>((resolve) => { release = resolve; });
+  checkpointEntered.length = 0;
+  try {
+    runSequence += 1;
+    const sessionId = `t2123-pending-${runSequence}`;
+    socket.emit('message', Buffer.from(JSON.stringify({
+      type: PROVIDER_COMMANDS.codex, command: 'hello',
+      options: { cwd: foreign, testSessionId: sessionId, clientMsgId: `t2123-pending-msg-${runSequence}` },
+    })));
+    await waitFor(() => checkpointEntered.length === 1, 'turn waiting in the checkpoint');
+
+    setProjectVisibilityRuntimeMode('members');
+    const counts = sweepLiveAccessForVisibilityMode('members', { abortTurn: () => undefined, clients: [] });
+    assert.equal(counts.pendingStartsStopped, 1);
+    assert.equal(counts.stageFailures, 0);
+
+    release();
+    await waitFor(() => socket.frames.some((frame) => frame.code === 'stopped_before_start'), 'stopped-before-start');
+    await tick();
+    assert.equal(gates.has(sessionId), false, 'the provider was never called');
+  } finally {
+    checkpointGate = null;
+    release();
+  }
+});
+
+// ---- ADR-233 backlog: late-registration negatives and fallbacks (B-1826a/b/c) ----
+
+/** Releases held turns after the switch and proves none of them was stopped. */
+async function releaseAndExpectRunning(socket: FakeSocket, sessionIds: string[]): Promise<void> {
+  setProjectVisibilityRuntimeMode('members');
+  for (const sessionId of sessionIds) releaseHeld(sessionId);
+  await waitFor(() => sessionIds.every((sessionId) => gates.has(sessionId)), 'runs registered');
+  await tick();
+  await tick();
+  assert.deepEqual(aborted, [], 'no late-registration stop');
+  assert.equal(revocationFrames(socket, 'project_access_revoked').length, 0);
+  for (const sessionId of sessionIds) abortBridge(sessionId);
+}
+
+test('B-1826a(i): a member\'s run registered from a session overlay of their project is not stopped', async () => {
+  const bob = createUser('user');
+  const overlay = path.join(projectPath, '.git', 'nassaj-session-overlays', 'instances', `i${runSequence}`, 'workspace');
+  fs.mkdirSync(overlay, { recursive: true });
+  const socket = connect(bob);
+  const held = [
+    await launchHeldIn(socket, 'claude', projectPath, { registerCwd: overlay }),
+    await launchHeldIn(socket, 'codex', projectPath, { registerCwd: overlay }),
+  ];
+  await releaseAndExpectRunning(socket, held);
+});
+
+test('B-1826a(ii): owner and admin late registrations in a project they are not members of are not stopped', async () => {
+  const alice = createUser('admin');
+  const bob = createUser('user');
+  const bobsDir = fs.mkdtempSync(path.join(process.env.WORKSPACES_ROOT as string, 'bobs-'));
+  projectsDb.createProjectPath(bobsDir, 'Bobs', bob.id);
+  const adminSocket = connect(alice);
+  const ownerSocket = connect(owner);
+  const adminRun = await launchHeldIn(adminSocket, 'codex', foreignProject());
+  const ownerRun = await launchHeldIn(ownerSocket, 'claude', bobsDir);
+  await releaseAndExpectRunning(adminSocket, [adminRun, ownerRun]);
+  assert.equal(revocationFrames(ownerSocket, 'project_access_revoked').length, 0);
+});
+
+test('B-1826b: a late registration with no session row and no cwd is judged by the admitted project', async () => {
+  const bob = createUser('user');
+  const foreign = foreignProject();
+  const socket = connect(bob);
+  const held = [
+    await launchHeldIn(socket, 'claude', foreign, { registerCwd: null }),
+    await launchHeldIn(socket, 'codex', foreign, { registerCwd: null }),
+  ];
+  const own = await launchHeldIn(socket, 'opencode', projectPath, { registerCwd: null });
+  setProjectVisibilityRuntimeMode('members');
+  for (const sessionId of [...held, own]) releaseHeld(sessionId);
+  await waitFor(() => aborted.length === 2, 'late registrations in the admitted lost project aborted');
+  assert.deepEqual([...aborted].sort(), [...held].sort());
+  await tick();
+  assert.equal(gates.has(own), true, 'admitted in a project bob is a member of: keeps running');
+  abortBridge(own);
+});
+
+test('B-1826c: setPid re-registering after a scheduled stop sends one stop frame', async () => {
+  const bob = createUser('user');
+  const foreign = foreignProject();
+  const collector = new ResponseCollector(bob.id);
+  setProjectVisibilityRuntimeMode('members');
+  const sessionId = 't2123-setpid-run';
+  const done = blockUntilAborted(sessionId);
+  const presence = beginProviderRun({ provider: 'codex', writer: collector, sessionId, projectPath: foreign });
+  presence.setPid(2_000_000_001);
+  try {
+    await waitFor(() => aborted.length === 1, 'the late run aborted');
+    await done;
+    await tick();
+    await tick();
+    const stops = collector.getMessages().filter((frame: Frame) => frame.kind === 'complete' && frame.aborted === true);
+    assert.equal(stops.length, 1, 'exactly one stop frame for the run');
+  } finally {
+    presence.end();
+  }
+});
+
+test('B-1826b: a supervised run bound (onSession) after the switch is judged by the admitted project', async () => {
+  const bob = createUser('user');
+  const foreign = foreignProject();
+  const socket = connect(bob);
+  const lost = await launchHosted(socket, true, foreign);
+  const own = await launchHosted(socket, true, projectPath);
+  setProjectVisibilityRuntimeMode('members');
+  releaseHeld(lost);
+  releaseHeld(own);
+  await waitFor(() => aborted.length === 1, 'the supervised run in the lost project aborted');
+  assert.deepEqual(aborted, [lost]);
+  assert.equal(revocationFrames(socket, 'project_access_revoked').length, 1);
+  await tick();
+  assert.equal(gates.has(own), true, 'a supervised run in bob\'s own project keeps running');
+  abortBridge(own);
 });

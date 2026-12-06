@@ -121,7 +121,7 @@ describe('composer team mode (ADR-187)', () => {
     expect(textarea(container).value).toBe('ملاحظة للفريق');
   });
 
-  it('Enter sends to the room endpoint only, with mentions picked from room members', async () => {
+  it('Enter sends to the room endpoint only; the server resolves mentions (ADR-238)', async () => {
     const created = { id: 'm1', sequence: 1, body: '@sara مرحباً', authorUserId: 1, createdAt: '2026-01-01' };
     authenticatedFetch.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url.endsWith('/internal-room')) return response(roomWith(owner, sara));
@@ -141,7 +141,10 @@ describe('composer team mode (ADR-187)', () => {
     fireEvent.keyDown(input, { key: 'Enter' });
     await waitFor(() => expect(posts('/internal-messages')).toHaveLength(1));
     const request = posts('/internal-messages')[0][1] as RequestInit;
-    expect(JSON.parse(String(request.body))).toMatchObject({ body: '@sara مرحباً', mentionUserIds: [7] });
+    const sent = JSON.parse(String(request.body));
+    expect(sent).toMatchObject({ body: '@sara مرحباً' });
+    expect(typeof sent.clientMessageId).toBe('string');
+    expect('mentionUserIds' in sent).toBe(false);
     await waitFor(() => expect(input.value).toBe(''));
     expect(onSubmit).not.toHaveBeenCalled();
     expect(onTextareaKeyDown).not.toHaveBeenCalled();

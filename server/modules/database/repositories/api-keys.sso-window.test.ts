@@ -30,6 +30,7 @@ import { digestApiKey } from '@/modules/database/api-key-digest.js';
 import { apiKeysDb } from '@/modules/database/repositories/api-keys.js';
 import { userIdentitiesDb } from '@/modules/database/repositories/user-identities.js';
 import { userDb } from '@/modules/database/repositories/users.js';
+import { currentApiKeyFence } from '@/modules/database/repositories/api-key-fence.fixture.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const ISSUER = 'https://idp.example';
@@ -63,7 +64,7 @@ function linkedMemberWithKey(name: string, attestedAt: number | null, role: 'use
   const user = userDb.createUser(name, 'hash', role);
   const linkId = userIdentitiesDb.link(user.id, ISSUER, `sub-${name}`);
   if (attestedAt !== null) userIdentitiesDb.markAttested(linkId, user.id, attestedAt);
-  const key = apiKeysDb.createApiKey(user.id, 'automation');
+  const key = apiKeysDb.createApiKey(user.id, 'automation', currentApiKeyFence(user.id));
   return { user, linkId, key };
 }
 
@@ -122,7 +123,7 @@ test('changing N takes effect on the very next check', async () => {
 test('unlinked members and the owner are not governed', async () => {
   await withIsolatedDatabase(() => {
     const local = userDb.createUser('local-member', 'hash', 'admin');
-    const localKey = apiKeysDb.createApiKey(local.id, 'local');
+    const localKey = apiKeysDb.createApiKey(local.id, 'local', currentApiKeyFence(local.id));
     const owner = linkedMemberWithKey('owner', null, 'owner');
     apiKeySsoWindowDb.setDays(1);
     assert.equal(reason(localKey.apiKey, NOW + 400 * DAY_MS), 'ok', 'unlinked member');
@@ -184,10 +185,10 @@ test('suspending a member deletes all their API keys; re-enabling restores none'
   await withIsolatedDatabase(() => {
     const member = userDb.createUser('suspended', 'hash', 'admin');
     const other = userDb.createUser('bystander', 'hash', 'admin');
-    const key = apiKeysDb.createApiKey(member.id, 'one');
-    const disabled = apiKeysDb.createApiKey(member.id, 'two');
-    apiKeysDb.toggleApiKey(member.id, Number(disabled.id), false);
-    apiKeysDb.createApiKey(other.id, 'kept');
+    const key = apiKeysDb.createApiKey(member.id, 'one', currentApiKeyFence(member.id));
+    const disabled = apiKeysDb.createApiKey(member.id, 'two', currentApiKeyFence(member.id));
+    apiKeysDb.toggleApiKey(member.id, Number(disabled.id), false, currentApiKeyFence(member.id));
+    apiKeysDb.createApiKey(other.id, 'kept', currentApiKeyFence(other.id));
 
     assert.equal(userDb.setStatus(member.id, 'disabled'), 2, 'returns the deleted count');
     assert.equal(apiKeysDb.getApiKeys(member.id).length, 0, 'active and inactive keys are gone');
@@ -207,8 +208,8 @@ test('suspending a member deletes all their API keys; re-enabling restores none'
 test('deleting a member deletes all their API keys', async () => {
   await withIsolatedDatabase(() => {
     const member = userDb.createUser('deleted', 'hash', 'admin');
-    const key = apiKeysDb.createApiKey(member.id, 'one');
-    apiKeysDb.createApiKey(member.id, 'two');
+    const key = apiKeysDb.createApiKey(member.id, 'one', currentApiKeyFence(member.id));
+    apiKeysDb.createApiKey(member.id, 'two', currentApiKeyFence(member.id));
     assert.equal(userDb.deleteUser(member.id), true);
     const remaining = getConnection().prepare('SELECT COUNT(*) AS n FROM api_keys WHERE user_id = ?')
       .get(member.id) as { n: number };
@@ -265,7 +266,7 @@ test('admins are governed and the newest of several links decides', async () => 
 test('suspension is atomic: a failed key purge leaves status, keys and audit unchanged', async () => {
   await withIsolatedDatabase(() => {
     const member = userDb.createUser('atomic', 'hash', 'admin');
-    const key = apiKeysDb.createApiKey(member.id, 'kept');
+    const key = apiKeysDb.createApiKey(member.id, 'kept', currentApiKeyFence(member.id));
     getConnection().exec(`CREATE TRIGGER t1946_block_purge BEFORE DELETE ON api_keys
       BEGIN SELECT RAISE(ABORT, 'purge blocked'); END`);
     assert.throws(() => userDb.setStatus(member.id, 'disabled'), /purge blocked/);
@@ -299,7 +300,7 @@ test('parity: authentication, revalidation, launch predicate and review agree (T
     const local = userDb.createUser('parity-local', 'hash', 'admin');
     const cases = {
       owner: linkedMemberWithKey('parity-owner', null, 'owner').key.apiKey,
-      local: apiKeysDb.createApiKey(local.id, 'local').apiKey,
+      local: apiKeysDb.createApiKey(local.id, 'local', currentApiKeyFence(local.id)).apiKey,
       fresh: linkedMemberWithKey('parity-fresh', now - DAY_MS).key.apiKey,
       stale: linkedMemberWithKey('parity-stale', now - 8 * DAY_MS).key.apiKey,
       never: linkedMemberWithKey('parity-never', null).key.apiKey,
@@ -324,6 +325,10 @@ test('parity guard: no server module checks API key activity outside the shared 
     'modules/database/repositories/api-keys.ts',
     'modules/database/repositories/api-key-sso-window.ts',
     'modules/database/repositories/agent-review-readonly-auth.db.ts',
+    // ADR-240 D2: the lease claim keeps its exact-row check inside its one CAS
+    // UPDATE; role and SSO window are applied by the gateway check before it,
+    // and admission itself goes through apiKeyCredentialState.
+    'modules/database/repositories/permission-execution.ts',
   ]);
   const offenders: string[] = [];
   const walk = (directory: string): void => {
@@ -343,7 +348,8 @@ test('parity guard: no server module checks API key activity outside the shared 
   walk(serverRoot);
   assert.deepEqual(offenders, [], 'route the check through apiKeyCredentialState');
   for (const file of ['modules/execution-permissions/execution-gateway.service.ts',
-    'modules/database/repositories/engine-restamp-authority.ts']) {
+    'modules/database/repositories/engine-restamp-authority.ts',
+    'modules/database/repositories/permission-execution.ts']) {
     assert.match(readFileSync(path.join(serverRoot, file), 'utf8'), /apiKeyCredentialState\(/, file);
   }
 });
@@ -353,7 +359,7 @@ test('a schema without last_attested_at never throws; linked members fail closed
     getConnection().prepare("INSERT INTO app_config (key, value) VALUES ('external_api.enabled', '1')").run();
     const owner = linkedMemberWithKey('nocol-owner', null, 'owner');
     const local = userDb.createUser('nocol-local', 'hash', 'admin');
-    const localKey = apiKeysDb.createApiKey(local.id, 'local');
+    const localKey = apiKeysDb.createApiKey(local.id, 'local', currentApiKeyFence(local.id));
     const member = linkedMemberWithKey('nocol-member', NOW - DAY_MS);
     assert.equal(reason(member.key.apiKey), 'ok', 'detected with the column first');
 

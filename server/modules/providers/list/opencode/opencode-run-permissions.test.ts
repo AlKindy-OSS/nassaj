@@ -135,6 +135,13 @@ describe('resolveOpenCodePermissionParity — Claude mode → OpenCode args, L1 
 describe('applyOpenCodeParityEnv / plugin dir (ADR-226)', () => {
   const parity = { l1Text: '{"*":"allow","bash":{"x":"deny"}}', pluginFile: '/p/nassaj-claude-parity.js' };
 
+  it('T-1801 M3: the title agent is disabled (it bypasses messages.transform); other agent settings are kept', () => {
+    const env = applyOpenCodeParityEnv({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ agent: { build: { model: 'x/y' }, title: { model: 'a/b' } } }) }, parity);
+    const inline = JSON.parse(env.OPENCODE_CONFIG_CONTENT!);
+    assert.deepEqual(inline.agent, { build: { model: 'x/y' }, title: { model: 'a/b', disable: true } });
+    assert.equal(JSON.parse(applyOpenCodeParityEnv({}, parity).OPENCODE_CONFIG_CONTENT!).agent.title.disable, true);
+  });
+
   it('sets L1, puts the plugin FIRST, turns lsp/formatter off, strips pure/experimental/enable flags', () => {
     const inherited = { PATH: '/bin', OPENCODE_PERMISSION: '{"*":"deny"}', OPENCODE_PURE: '1',
       OPENCODE_EXPERIMENTAL: '1', OPENCODE_EXPERIMENTAL_CODE_MODE: '1', OPENCODE_ENABLE_EXA: '1',
@@ -149,7 +156,7 @@ describe('applyOpenCodeParityEnv / plugin dir (ADR-226)', () => {
     assert.equal(env.OPENCODE_DISABLE_AUTOUPDATE, '1');
     assert.equal(env.OPENCODE_DISABLE_LSP_DOWNLOAD, '1');
     assert.deepEqual(JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? ''),
-      { provider: { q: {} }, plugin: ['file:///p/nassaj-claude-parity.js', 'a'], lsp: false, formatter: false });
+      { provider: { q: {} }, plugin: ['file:///p/nassaj-claude-parity.js', 'a'], lsp: false, formatter: false, agent: { title: { disable: true } } });
     assert.equal(inherited.OPENCODE_PERMISSION, '{"*":"deny"}', 'input not mutated');
   });
 

@@ -50,20 +50,33 @@ function displayNames(claims, segments) {
   return names.status === 'ok' ? names.names : null;
 }
 
-function authTimeFacts(claims, nowMs) {
+/**
+ * auth_time facts for the display result and the apply proof's shape flags.
+ * T-2124: with a start instant, fresh means the IdP sign-in happened no earlier
+ * than the test started (minus clock skew), however long the owner took at the
+ * IdP. An entry without a start instant (built before T-2124) keeps the older
+ * wall-clock rule: at most 5 minutes plus skew before now.
+ */
+function authTimeFacts(claims, nowMs, requestedAtMs) {
   const authTime = claims?.auth_time;
   const present = Number.isInteger(authTime) && authTime > 0;
-  const fresh = present && nowMs - authTime * 1000 <= AUTH_TIME_FRESH_MS + AUTH_TIME_SKEW_MS;
-  return { authTimePresent: present, authTimeFresh: fresh };
+  if (!present) return { authTimePresent: false, authTimeFresh: false };
+  const authTimeMs = authTime * 1000;
+  const fresh = Number.isFinite(requestedAtMs)
+    ? authTimeMs >= requestedAtMs - AUTH_TIME_SKEW_MS
+    : nowMs - authTimeMs <= AUTH_TIME_FRESH_MS + AUTH_TIME_SKEW_MS;
+  return { authTimePresent: true, authTimeFresh: fresh };
 }
 
 /**
  * The D8 display result for the owner's own claims against the draft mapping.
  * `passed` is true only when a role maps AND the tenant restriction holds.
+ * `requestedAtMs` is the test's start instant (T-2124); omit it for the legacy
+ * wall-clock freshness window.
  */
-export function evaluateTestClaims(claims, draftRow, nowMs) {
+export function evaluateTestClaims(claims, draftRow, nowMs, requestedAtMs) {
   const mapping = buildSsoMapping(draftRow);
-  const facts = authTimeFacts(claims, nowMs);
+  const facts = authTimeFacts(claims, nowMs, requestedAtMs);
   const claimKeys = Object.keys(claims ?? {}).slice(0, MAX_CLAIM_NAMES);
   if (mapping === null) {
     return {
@@ -119,14 +132,15 @@ function writeEvidence(entry, { result, proof, nowMs }) {
  * D2 step 6, `test` purpose: a completed sign-in against the draft. Writes the
  * display row and a `sign_in` apply proof (passed only when a role mapped and
  * the tenant restriction held). Terminal: returns the display id only.
- * @param {{ purpose: 'test', ownerUserId: number, configHash: string, draftVersion: number }} entry
+ * @param {{ purpose: 'test', ownerUserId: number, configHash: string, draftVersion: number,
+ *   requestedAtMs?: number }} entry
  * @param {Record<string, unknown>} claims verified id_token claims (owner's own)
  * @param {{ draftRow: object, nowMs?: number }} context
  * @returns {{ resultId: string, passed: boolean }}
  */
 export function completeTestSignIn(entry, claims, { draftRow, nowMs = Date.now() }) {
   if (entry?.purpose !== 'test') throw new Error('sso_test_entry_required');
-  const evaluated = evaluateTestClaims(claims, draftRow, nowMs);
+  const evaluated = evaluateTestClaims(claims, draftRow, nowMs, entry.requestedAtMs);
   const resultId = writeEvidence(entry, {
     result: evaluated.result, proof: { passed: evaluated.passed, shapeFlags: evaluated.shapeFlags }, nowMs,
   });

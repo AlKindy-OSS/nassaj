@@ -30,7 +30,9 @@ import {
 } from '@/modules/projects/services/project-delete.service.js';
 import { updateProjectLink } from '@/modules/projects/services/project-link.service.js';
 import { applyLegacyStarredProjectIds, setProjectStar, toggleProjectStar } from '@/modules/projects/services/project-star.service.js';
-import { notifySessionMetadataChanged, participantsService, sessionSynchronizerService } from '@/modules/providers/index.js';
+import {
+  buildProjectDeletePreview, notifySessionMetadataChanged, participantsService, readDeleteConfirm, sessionSynchronizerService,
+} from '@/modules/providers/index.js';
 import { assertProjectVisible } from '@/modules/projects/services/project-visibility-guard.service.js';
 import {
   addMember,
@@ -112,6 +114,14 @@ type AuthenticatedUser = {
  * administrative capabilities (manage-visibility flag, orphan recovery) but NEVER
  * bypasses the private-project visibility filter — privacy is absolute (B-PRIV).
  */
+/** `{ confirms: { [projectId]: phrase } }` of a bulk project delete; anything else is empty. */
+function readBulkProjectConfirms(body: unknown): Record<string, string> {
+  const raw = (body as { confirms?: unknown } | null)?.confirms;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  return Object.fromEntries(Object.entries(raw as Record<string, unknown>)
+    .filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+}
+
 function isPlatformOwner(req: express.Request): boolean {
   const authenticatedUser = (req as express.Request & { user?: AuthenticatedUser }).user;
   return authenticatedUser?.role === 'owner';
@@ -680,6 +690,8 @@ router.post(
     }
 
     const results: BulkProjectResult[] = [];
+    // ADR-241 D10: one phrase per project (each name typed): { confirms: { [projectId]: phrase } }.
+    const confirms = readBulkProjectConfirms(req.body);
     for (const id of ids) {
       try {
         let transcripts: TranscriptRemovalSummary | undefined;
@@ -688,7 +700,9 @@ router.post(
         const projectPath = projectsDb.getProjectById(id)?.project_path;
         if (action === 'delete_permanently') {
           assertProjectManageable(req, id);
-          ({ transcripts } = await deleteOrArchiveProject(id, true));
+          ({ transcripts } = await deleteOrArchiveProject(id, true, {
+            actorUserId: readAuthenticatedUserId(req), reason: 'user_project', confirm: confirms[id] ?? null,
+          }));
         } else if (action === 'archive') {
           assertProjectWritable(req, id);
           await deleteOrArchiveProject(id, false);
@@ -703,6 +717,21 @@ router.post(
       }
     }
     res.json(createApiSuccessResponse({ action, results }));
+  }),
+);
+
+/**
+ * ADR-241 D10: what a project hard delete removes and its confirmation phrase. Same
+ * authorization as the hard delete (project manage right).
+ */
+router.get(
+  '/:projectId/delete-preview',
+  asyncHandler(async (req, res) => {
+    const projectId = typeof req.params.projectId === 'string' ? req.params.projectId : '';
+    assertProjectManageable(req, projectId);
+    const project = projectsDb.getProjectById(projectId);
+    if (!project) throw new AppError('Project not found', { code: 'PROJECT_NOT_FOUND', statusCode: 404 });
+    res.json(createApiSuccessResponse(buildProjectDeletePreview(project)));
   }),
 );
 
@@ -784,7 +813,9 @@ router.delete(
     } else {
       assertProjectWritable(req, projectId);
     }
-    const { transcripts } = await deleteOrArchiveProject(projectId, force);
+    const { transcripts } = await deleteOrArchiveProject(projectId, force, {
+      actorUserId: readAuthenticatedUserId(req), reason: 'user_project', confirm: readDeleteConfirm(req),
+    });
     res.json(transcripts ? { success: true, transcripts } : { success: true });
   }),
 );
@@ -990,7 +1021,9 @@ router.delete(
       });
     }
     const force = req.query.force === 'true';
-    const { transcripts } = await deleteOrArchiveProject(projectId, force);
+    const { transcripts } = await deleteOrArchiveProject(projectId, force, {
+      actorUserId: readAuthenticatedUserId(req), reason: 'project_recover', confirm: readDeleteConfirm(req),
+    });
     res.json(createApiSuccessResponse({ projectId, deleted: true, ...(transcripts ? { transcripts } : {}) }));
   }),
 );

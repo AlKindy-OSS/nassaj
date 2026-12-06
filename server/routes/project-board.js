@@ -28,6 +28,7 @@ import chokidar from 'chokidar';
 import {
     assertProjectVisible,
     coerceUserId,
+    isProjectVisible,
 } from '../modules/projects/services/project-visibility-guard.service.js';
 import { AppError } from '../shared/utils.js';
 import {
@@ -61,7 +62,13 @@ const STATE_LIMIT_MB = STATE_MAX_BYTES / (1024 * 1024);
  */
 const boards = new Map();
 
-/** Fan a JSON message out to every connected board client. */
+/**
+ * Send the update to every open socket whose user may see the project (B-1824).
+ * The frame names the project id, so a socket the visibility predicate refuses
+ * (or one with no authenticated user) never learns the project exists. Same
+ * predicate as the board read: ADR-089 under 'all', ADR-172 under 'members'
+ * (owner and admin always pass). Evaluated once per distinct user.
+ */
 function broadcastBoardUpdate(wss, projectId) {
     if (!wss || !projectId) {
         return;
@@ -72,9 +79,26 @@ function broadcastBoardUpdate(wss, projectId) {
         projectId,
         timestamp: new Date().toISOString(),
     });
+    const visibleByUser = new Map();
+    const mayReceive = (rawUserId) => {
+        const userId = coerceUserId(rawUserId ?? null);
+        if (userId === null) {
+            return false;
+        }
+        if (!visibleByUser.has(userId)) {
+            let visible = false;
+            try {
+                visible = isProjectVisible(projectId, userId);
+            } catch {
+                visible = false;
+            }
+            visibleByUser.set(userId, visible);
+        }
+        return visibleByUser.get(userId);
+    };
 
     wss.clients.forEach((client) => {
-        if (client.readyState === 1) { // WebSocket.OPEN
+        if (client.readyState === 1 && mayReceive(client.userId)) { // WebSocket.OPEN
             try {
                 client.send(message);
             } catch (error) {

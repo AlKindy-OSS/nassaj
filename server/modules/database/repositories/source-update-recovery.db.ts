@@ -8,6 +8,7 @@ import { insertPendingServerAction, getPendingServerActionById } from '@/modules
 import { inspectManualRecoveryRollbackState as inspectManualRecoveryRollbackStateCore,
   manualRecoveryRegistrationIdentity, reconcileManualRecoveryRollback as reconcileManualRecoveryRollbackCore,
 } from '../../../../scripts/lib/source-update-manual-rollback-db.mjs';
+import { assertSchemaGroup } from '@/modules/database/schema-catchup-registry.js';
 
 type TreeIdentity = { sha256: string; files: number };
 export type LocalRecoveryOperationBinding = {
@@ -61,6 +62,8 @@ function replay(db: Database.Database, input: PreparedRecoveryRegistration, iden
 
 /** Register job, receipt and bound pending action atomically; never expose a worker-consumable state or grant activation consent. */
 export function registerPreparedRecoveryCandidate(db: Database.Database, input: PreparedRecoveryRegistration, activeStates: readonly string[], assertStillCurrent: () => void = () => {}) {
+  assertSchemaGroup('update_jobs');
+  assertSchemaGroup('command_board');
   const identity = registrationIdentity(input);
   return db.transaction(() => {
     assertStillCurrent();
@@ -120,6 +123,8 @@ export function reconcileManualRecoveryRollback(db: Database.Database, input: Ma
 /** Settle only the previously registered recovery job after a separately verified PRE_CANDIDATE rollback. */
 export function reconcilePreparedRecoveryRollback(db: Database.Database, input: RecoveryRollbackReconciliation,
   activeStates: readonly string[], assertStillCurrent: () => void) {
+  assertSchemaGroup('update_jobs');
+  assertSchemaGroup('command_board');
   const original = registrationIdentity(input.registration);
   if (![input.reconciliationPacketSha256, input.evidenceSha256].every(value => SHA.test(value))
     || !input.restoredProcess || Object.keys(input.restoredProcess).sort().join(',') !== 'pid,startTicks'

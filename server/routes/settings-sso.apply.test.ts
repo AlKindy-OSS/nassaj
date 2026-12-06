@@ -11,6 +11,7 @@ import {
   api, db, draftBody, liveRevocations, owner, proveDraft, resetSsoFixture, STEP_UP, stamp, useProvider,
 } from './__tests__/settings-sso-harness.js';
 import { connectionRevocationRegistry } from '../modules/account-wallet/connection-revocation-registry.js';
+import { currentApiKeyFence } from '../modules/database/repositories/api-key-fence.fixture.js';
 import { apiKeysDb } from '../modules/database/repositories/api-keys.js';
 import { deviceAccountSessionsDb } from '../modules/database/repositories/device-account-sessions.js';
 import { userIdentitiesDb } from '../modules/database/repositories/user-identities.js';
@@ -47,8 +48,8 @@ function issuerChangeFixture() {
   link(both.id, FIXTURE_ISSUER, 'sub-both-old');
   link(both.id, NEW_ISSUER, 'sub-both-new');
   link(owner.id, FIXTURE_ISSUER, 'sub-owner');
-  apiKeysDb.createApiKey(orphan.id, 'orphan-key');
-  apiKeysDb.createApiKey(owner.id, 'owner-key');
+  apiKeysDb.createApiKey(orphan.id, 'orphan-key', currentApiKeyFence(orphan.id));
+  apiKeysDb.createApiKey(owner.id, 'owner-key', currentApiKeyFence(owner.id));
   useProvider(createMockOpenIdProvider({ issuer: NEW_ISSUER }));
 }
 

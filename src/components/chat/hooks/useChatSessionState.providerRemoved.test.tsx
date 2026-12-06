@@ -89,11 +89,13 @@ describe('removed-harness conversation in an open tab (ADR-229 S5)', () => {
     expect(shouldShowResyncArrow({ hasHistoryError: true, isStuck: false })).toBe(true);
   });
 
-  it('a generic readFailed without the removed reason stays an ordinary history', async () => {
+  it('a generic readFailed is a retryable read failure, never the removed-tool message', async () => {
     authenticatedFetch.mockImplementation(() => Promise.resolve({ ok: true, status: 200,
       json: async () => ({ messages: [], total: 0, hasMore: false, readFailed: true }) }));
     const { result } = mount();
     await waitFor(() => expect(result.current.isLoadingSessionMessages).toBe(false));
-    expect(result.current.historyError).toBeNull();
+    expect(result.current.historyError).toMatchObject({ code: 'HISTORY_SOURCE_UNAVAILABLE' });
+    expect(isProviderRemovedHistory(result.current.historyError)).toBe(false);
+    expect(classifyHistoryFailure(result.current.historyError)).toBe('unavailable');
   });
 });

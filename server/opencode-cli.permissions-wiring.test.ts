@@ -57,7 +57,7 @@ function assertNassajPermission(env: Record<string, string | null>): Record<stri
 function assertCarrierEnv(env: Record<string, string | null>): void {
   assert.equal(env.OPENCODE_CONFIG, null);
   assert.equal(env.OPENCODE_CONFIG_DIR, null);
-  assert.deepEqual(Object.keys(JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? '{}')).sort(), ['formatter', 'lsp', 'plugin']);
+  assert.deepEqual(Object.keys(JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? '{}')).sort(), ['agent', 'formatter', 'lsp', 'plugin']);
   assertNassajPermission(env);
 }
 const REJECT = (name: string, pattern: string) =>

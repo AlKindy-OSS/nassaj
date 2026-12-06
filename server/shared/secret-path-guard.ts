@@ -31,7 +31,15 @@
  *     or SQLite file under a service root: the install root, the deploy/
  *     release/update-control roots and NASSAJ_SERVICE_SECRET_ROOTS), which are
  *     never served, from PROJECT secret files (dotenv/SQLite files elsewhere),
- *     which a member may open after an explicit per-request confirmation.
+ *     which a platform owner/admin may open after an explicit per-request
+ *     confirmation (B-1825: ordinary members are refused; see
+ *     server/utils/secret-file-access.js).
+ *
+ *   - Live credentials by content (B-1825): `containsLiveCredential` spots
+ *     cloud/API tokens, credential URLs, high-entropy secret assignments and
+ *     PEM private keys while ignoring placeholders. The read guard makes ANY
+ *     inspected file carrying one a project secret file. Names are normalized
+ *     (normalizeSecretFileName) before every name rule.
  *
  * Synchronous on purpose: it is called from both the async read guard and the
  * synchronous mutate guard. Depends only on node built-ins.
@@ -77,12 +85,47 @@ export const PUBLIC_ENV_TEMPLATE_NAMES: readonly string[] = Object.freeze([
   '.env.template',
 ]);
 
+/** Backup and environment suffixes that make `app.env.<x>` / `env.<x>` a dotenv copy. */
+const ENV_VARIANT = '(?:local|dev|development|prod|production|stage|staging|test|testing|ci|bak|backup|old'
+  + '|orig|save|saved|swp|tmp|temp|copy|prev|previous|\\d+)';
+
 /**
- * Dotenv names (case-insensitive): `.env`, `.envrc`, any `.env`/`.envrc`
- * followed by `.`, `_`, `~` or `-` (`.env.local`, `.env~`, `.env-backup`,
- * `.env_old`), and anything ending in `.env` (`app.env`, `secrets.env`).
+ * Dotenv names (case-insensitive, judged on the normalized basename):
+ *   - `.env`, `.envrc`, and either followed by `.`, `_`, `~` or `-`
+ *     (`.env.local`, `.env~`, `.env-backup`, `.env_old`, `.env.bak-2026…`);
+ *   - anything ending in `.env` or `.env~` (`app.env`, `secrets.ENV`).
  */
-const DOTENV_NAMES: readonly RegExp[] = Object.freeze([/^\.env(?:rc)?(?:[._~-].*)?$/i, /\.env$/i]);
+const DOTENV_NAMES: readonly RegExp[] = Object.freeze([/^\.env(?:rc)?(?:[._~-].*)?$/i, /\.env(?:rc)?~?$/i]);
+
+/**
+ * B-1825 backup variants without the leading dot: `app.env.bak`,
+ * `prod.env.old`, `env.local`, `env.bak-1`. They count unless the name ends in
+ * a source-code extension (`env.test.ts` is code, not a dotenv copy).
+ */
+const DOTENV_VARIANT_NAMES: readonly RegExp[] = Object.freeze([
+  new RegExp(`\\.env(?:rc)?[._~-]${ENV_VARIANT}(?:[._~-].*)?$`, 'i'),
+  new RegExp(`^env(?:rc)?[._-]${ENV_VARIANT}(?:[._~-].*)?$`, 'i'),
+]);
+
+/**
+ * Source-code extensions: they keep a DOTENV_VARIANT_NAMES match out of the
+ * dotenv class, and the `assignment` credential rule out of the file.
+ */
+const SOURCE_CODE_EXTENSION = /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|php|cs|swift|vue|svelte|d\.ts)$/i;
+
+/** Characters that render as nothing (zero-width, word joiner, BOM). */
+const INVISIBLE_CHARACTERS = /[​-‍⁠﻿]/g;
+
+/**
+ * Canonical spelling of a basename for secret classification (B-1825):
+ * NFKC-normalized (full-width letters fold to ASCII), invisible characters
+ * removed, leading whitespace and trailing whitespace/dots trimmed, so
+ * `.env ` / `.env.` / `.env​` classify like `.env`.
+ */
+export function normalizeSecretFileName(fileName: string): string {
+  if (typeof fileName !== 'string') return '';
+  return fileName.normalize('NFKC').replace(INVISIBLE_CHARACTERS, '').replace(/^\s+/u, '').replace(/[\s.]+$/u, '');
+}
 
 /** SQLite files by name: main file plus WAL/SHM/journal sidecars. */
 const SQLITE_FILE_NAME = /\.(?:sqlite3?|db3?)(?:-(?:wal|shm|journal))?$/i;
@@ -162,17 +205,190 @@ const HARNESS_SECRET_ENTRY_SUFFIX = /(?:auth|credentials)\.json$/i;
 const DATABASE_SIDE_SUFFIXES: readonly string[] = Object.freeze(['', '-wal', '-shm', '-journal']);
 
 /**
+ * True when `fileName` (a basename) has any dotenv spelling, templates
+ * included, after normalizeSecretFileName.
+ */
+export function isDotenvLikeFileName(fileName: string): boolean {
+  const name = normalizeSecretFileName(fileName);
+  if (name.length === 0) return false;
+  if (DOTENV_NAMES.some((pattern) => pattern.test(name))) return true;
+  return DOTENV_VARIANT_NAMES.some((pattern) => pattern.test(name)) && !SOURCE_CODE_EXTENSION.test(name);
+}
+
+/**
  * True when `fileName` (a basename) is a dotenv file that may hold secrets.
  * Templates listed in PUBLIC_ENV_TEMPLATE_NAMES are not secret.
  */
 export function isSecretFileName(fileName: string): boolean {
-  if (typeof fileName !== 'string' || !DOTENV_NAMES.some((pattern) => pattern.test(fileName))) return false;
-  return !PUBLIC_ENV_TEMPLATE_NAMES.includes(fileName.toLowerCase());
+  if (!isDotenvLikeFileName(fileName)) return false;
+  return !PUBLIC_ENV_TEMPLATE_NAMES.includes(normalizeSecretFileName(fileName).toLowerCase());
+}
+
+/** How a captured credential body is judged before it counts. */
+type CredentialBodyKind = 'token' | 'password' | 'assignment';
+
+/** Boundary for distinctive prefixes: not inside a longer word. */
+const WORD_START = '(?<![A-Za-z0-9])';
+/**
+ * Boundary for short generic prefixes (`sk-`, `hf_`, `npm_` …): also not after
+ * `.`, `_`, `/` or `-`, so a CSS class `.sk-Abc123…` or a URL path
+ * `/sk-1234…-page` is not a key.
+ */
+const TOKEN_START = '(?<![A-Za-z0-9._/-])';
+
+/**
+ * Live-credential shapes (B-1825). Group 1 is the part the body filter judges.
+ * Every repetition is bounded so a multi-megabyte file cannot backtrack
+ * quadratically.
+ */
+const LIVE_CREDENTIAL_PATTERNS: ReadonlyArray<readonly [RegExp, CredentialBodyKind]> = Object.freeze([
+  [new RegExp(`${WORD_START}gh[pousr]_([A-Za-z0-9]{36,255})`, 'g'), 'token'],
+  [new RegExp(`${WORD_START}github_pat_([A-Za-z0-9_]{50,255})`, 'g'), 'token'],
+  [new RegExp(`${TOKEN_START}sk-(?:ant-|proj-)?([A-Za-z0-9_-]{20,255})`, 'g'), 'token'],
+  [new RegExp(`${TOKEN_START}[sr]k_live_([A-Za-z0-9]{20,255})`, 'g'), 'token'],
+  [new RegExp(`${TOKEN_START}xox[abposr]-([A-Za-z0-9-]{20,255})`, 'g'), 'token'],
+  [new RegExp(`${WORD_START}(?:AKIA|ASIA)([A-Z0-9]{16})(?![A-Za-z0-9])`, 'g'), 'token'],
+  [new RegExp(`(?<![A-Za-z0-9_-])AIza([0-9A-Za-z_-]{35})(?![0-9A-Za-z_-])`, 'g'), 'token'],
+  [new RegExp(`(?<![A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{10,2048}\\.[A-Za-z0-9_-]{10,4096}\\.[A-Za-z0-9_-]{10,2048})`, 'g'),
+    'token'],
+  [new RegExp(`${TOKEN_START}npm_([A-Za-z0-9]{36})(?![A-Za-z0-9])`, 'g'), 'token'],
+  [new RegExp(`${WORD_START}glpat-([A-Za-z0-9_-]{20,255})`, 'g'), 'token'],
+  [new RegExp(`${TOKEN_START}hf_([A-Za-z0-9]{30,255})`, 'g'), 'token'],
+  [/https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]{1,32}\/B[A-Z0-9]{1,32}\/([A-Za-z0-9]{20,64})/g, 'token'],
+  [/(?<![A-Za-z0-9])[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@'"]{1,128}:([^\s/@'"]{8,128})@/gi, 'password'],
+  [/(?<![A-Za-z0-9_])[A-Z0-9_]{0,64}(?:SECRET|PASSWORD|PASSWD|TOKEN|KEY|PRIVATE)[A-Z0-9_]{0,64}[ \t]{0,8}[=:][ \t]{0,8}["']?([A-Za-z0-9+/_.~-]{20,512}={0,2})/g,
+    'assignment'],
+]);
+
+/** A PEM private-key block with a real base64 body after the armour line. */
+const PRIVATE_KEY_BLOCK = /-----BEGIN (?:[A-Z0-9]+ ){0,4}PRIVATE KEY-----[\s\S]{0,256}?[A-Za-z0-9+/]{40,}/;
+
+/** Words that mark a documentation placeholder rather than a credential. */
+const PLACEHOLDER_WORDS = /example|placeholder|your|xxxx|changeme|replace|redacted|dummy|sample|password/i;
+
+/** Least number of distinct characters in a real token body. */
+const MIN_DISTINCT_BODY_CHARS = 8;
+
+/** Least Shannon entropy (bits per character) of an assigned secret value. */
+const MIN_ASSIGNMENT_ENTROPY = 3.5;
+
+/** Shannon entropy of `text` in bits per character. */
+function shannonEntropy(text: string): number {
+  const counts = new Map<string, number>();
+  for (const char of text) counts.set(char, (counts.get(char) ?? 0) + 1);
+  let entropy = 0;
+  for (const count of counts.values()) {
+    const share = count / text.length;
+    entropy -= share * Math.log2(share);
+  }
+  return entropy;
+}
+
+/** True when `body` looks random enough to be a real token. */
+function isCredentialLikeBody(body: string): boolean {
+  if (PLACEHOLDER_WORDS.test(body) || !/[0-9]/.test(body) || !/[A-Za-z]/.test(body)) return false;
+  return new Set(body.replace(/[^A-Za-z0-9]/g, '')).size >= MIN_DISTINCT_BODY_CHARS;
+}
+
+/** True when a URL password is a real value, not `${VAR}`, `<pass>` or a placeholder word. */
+function isPasswordLikeBody(body: string): boolean {
+  if (PLACEHOLDER_WORDS.test(body) || /^[$<{%*]/.test(body) || body.includes('${')) return false;
+  return /[A-Za-z]/.test(body) && /[^A-Za-z]/.test(body) && new Set(body).size >= 6;
+}
+
+/** Values that read another variable instead of holding a secret. */
+const ENVIRONMENT_REFERENCE = /^(?:process\.env|import\.meta\.env|os\.environ|ENV|env)\b/;
+
+/** One word, optionally followed by a version or counter (`barrier`, `v1`, `agents2`). */
+const WORD_SEGMENT = /^[A-Za-z]+[0-9]*$/;
+
+/**
+ * True when an assigned value is an identifier built from words joined by
+ * `.`, `_`, `-` or `/` (`nassaj_identity_barrier_v1`,
+ * `features.multi_agent_v2.max_concurrent_threads_per_session`): a key name,
+ * not a secret.
+ */
+function isWordIdentifier(body: string): boolean {
+  const segments = body.replace(/=+$/, '').split(/[._/~-]+/).filter((segment) => segment.length > 0);
+  return segments.length > 1 && segments.every((segment) => WORD_SEGMENT.test(segment));
+}
+
+/** True when an assigned value is a real secret, not a reference or a key name. */
+function isAssignedSecretBody(body: string): boolean {
+  if (ENVIRONMENT_REFERENCE.test(body) || isWordIdentifier(body)) return false;
+  return isCredentialLikeBody(body) && shannonEntropy(body) >= MIN_ASSIGNMENT_ENTROPY;
+}
+
+/** True when `body` passes the filter for its pattern kind. */
+function isLiveBody(body: string, kind: CredentialBodyKind): boolean {
+  if (kind === 'password') return isPasswordLikeBody(body);
+  if (kind === 'assignment') return isAssignedSecretBody(body);
+  return isCredentialLikeBody(body);
+}
+
+/**
+ * Where scanned text came from. `fileName` (any path; the basename counts)
+ * turns the `assignment` rule off for source code, where `FOO_KEY = '…'`
+ * names constants; vendor-prefixed tokens and private keys still count there.
+ * `assignments: false` turns that rule off outright (text already judged per
+ * file, such as a redacted commit view).
+ */
+export type LiveCredentialScope = { fileName?: string | null; assignments?: boolean };
+
+/** True when the `assignment` rule applies to text from `scope`. */
+function assignmentsApply(scope: LiveCredentialScope): boolean {
+  if (scope.assignments === false) return false;
+  if (typeof scope.fileName !== 'string' || scope.fileName.length === 0) return true;
+  return !SOURCE_CODE_EXTENSION.test(normalizeSecretFileName(path.basename(scope.fileName)));
+}
+
+/** Text form of `content` for pattern matching; null for unsupported input. */
+function contentText(content: Uint8Array | string): string | null {
+  if (typeof content === 'string') return content;
+  if (!(content instanceof Uint8Array)) return null;
+  return Buffer.from(content.buffer, content.byteOffset, content.length).toString('latin1');
+}
+
+/** True when `content` holds a PEM private-key block. */
+export function containsPrivateKeyBlock(content: Uint8Array | string): boolean {
+  const text = contentText(content);
+  return text !== null && PRIVATE_KEY_BLOCK.test(text);
+}
+
+/**
+ * True when `content` holds a live credential: GitHub (gh[pousr]_,
+ * github_pat_), Anthropic/OpenAI (sk-ant-, sk-proj-, sk-), Stripe (sk_live_,
+ * rk_live_), Slack (xox?- tokens, hooks.slack.com webhooks), AWS (AKIA/ASIA),
+ * Google (AIza), npm (npm_), GitLab (glpat-), Hugging Face (hf_), a JWT, a
+ * URL with `user:password@`, a `…SECRET|PASSWORD|TOKEN|KEY|PRIVATE…=` value of
+ * high entropy, or a PEM private key. Placeholder-looking values (no digit,
+ * too few distinct characters, words such as "example" or "your") do not
+ * count. Content is only matched, never logged or returned.
+ */
+export function containsLiveCredential(content: Uint8Array | string, scope: LiveCredentialScope = {}): boolean {
+  const text = contentText(content);
+  if (text === null || text.length === 0) return false;
+  if (PRIVATE_KEY_BLOCK.test(text)) return true;
+  const withAssignments = assignmentsApply(scope);
+  return LIVE_CREDENTIAL_PATTERNS.some(([pattern, kind]) => {
+    if (kind === 'assignment' && !withAssignments) return false;
+    for (const match of text.matchAll(pattern)) if (isLiveBody(match[1], kind)) return true;
+    return false;
+  });
+}
+
+/**
+ * True when `content` makes its file a project secret by content (B-1825):
+ * any file name, any live credential (see containsLiveCredential and its
+ * `scope`, which keeps the `assignment` rule out of source code).
+ */
+export function isSecretByContent(content: Uint8Array | string, scope: LiveCredentialScope = {}): boolean {
+  return containsLiveCredential(content, scope);
 }
 
 /** True when `fileName` (a basename) names an SQLite database or sidecar. */
 export function isSqliteFileName(fileName: string): boolean {
-  return typeof fileName === 'string' && SQLITE_FILE_NAME.test(fileName);
+  return typeof fileName === 'string' && SQLITE_FILE_NAME.test(normalizeSecretFileName(fileName));
 }
 
 /** True when `bytes` starts with the SQLite 3 file header. */

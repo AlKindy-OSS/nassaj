@@ -170,6 +170,7 @@
   },
   "tools": {
     "settings": "Werkzeugeinstellungen",
+    "exitCodeBadge": "Exit-Code {{code}}",
     "error": "Werkzeugfehler",
     "result": "Werkzeugergebnis",
     "viewParams": "Eingabeparameter anzeigen",
@@ -727,6 +728,7 @@
     "loadError": "Dieses Bild konnte nicht zum Bearbeiten geladen werden.",
     "exportError": "Die Zeichnung konnte nicht gespeichert werden. Bitte erneut versuchen.",
     "tooLarge": "Das bearbeitete Bild ist größer als {{maxMb}} MB und kann nicht angehängt werden. Lade es stattdessen herunter.",
+    "attachLimit": "Diese Nachricht enthält bereits {{max}} Bilder, das Maximum. Entferne eines oder lade das Bild stattdessen herunter.",
     "penColor": "Stiftfarbe",
     "penWidth": "Stiftstärke",
     "undo": "Rückgängig",

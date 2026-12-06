@@ -333,6 +333,7 @@ export function classifyHistoryFailure(
   error: Pick<HistoryFailure, 'status' | 'code'> | null | undefined,
 ): HistoryBannerKey {
   if (isProviderRemovedHistory(error)) return 'removed';
+  if (error?.code === HISTORY_SOURCE_UNAVAILABLE_CODE) return 'unavailable';
   if (isHistoryRebaseFailure(error)) return 'revision';
   if (error?.code === 'HISTORY_SOURCE_INCOMPLETE') return 'incomplete';
   if (error?.status === 413) return 'budget';
@@ -349,6 +350,13 @@ export function classifyHistoryFailure(
  * ever repeats it.
  */
 export const PROVIDER_REMOVED_HISTORY_CODE = 'PROVIDER_REMOVED';
+
+/**
+ * ADR-205: the server could not read the transcript and answered 200 with
+ * `readFailed: true` and no rows. That is a failed read, never an empty
+ * conversation: a retryable failure (503) that keeps every loaded row.
+ */
+export const HISTORY_SOURCE_UNAVAILABLE_CODE = 'HISTORY_SOURCE_UNAVAILABLE';
 
 /** True when a history failure means "this conversation's tool was removed". */
 export function isProviderRemovedHistory(error: Pick<HistoryFailure, 'code'> | null | undefined): boolean {
@@ -439,6 +447,55 @@ export interface SessionSlot {
 }
 
 const EMPTY: NormalizedMessage[] = [];
+
+type HistorySnapshot = {
+  messages: NormalizedMessage[];
+  total: number;
+  hasMore: boolean;
+  nextCursor: string | null;
+  tokenUsage: unknown;
+  responseTurnDurationTotalMs: number | null;
+  historySchema: number | null;
+  payloadMode: 'light' | 'full';
+  revision: string | null;
+};
+
+/**
+ * Merge a `full` snapshot's rows into `slot.serverMessages` by id, in place —
+ * shared by `applyHistoryEnrichment` (exact-revision merge) and
+ * `applyHistoryRebase` (post-conflict rebase). Existing rows outside the
+ * snapshot's own range (an already-widened light400/load-older window)
+ * survive untouched; matching ids are replaced with the fresher full row.
+ */
+function mergeFullRowsIntoSlot(slot: SessionSlot, snapshot: HistorySnapshot): void {
+  const fullById = new Map(snapshot.messages.map((message) => [message.id, message]));
+  slot.serverMessages = slot.serverMessages.map((message) => fullById.get(message.id) ?? message);
+  const heldIds = new Set(slot.serverMessages.map((message) => message.id));
+  for (const message of snapshot.messages) {
+    if (!heldIds.has(message.id)) slot.serverMessages.push(message);
+  }
+  slot.serverMessages.sort(compareMessagesByTimestamp);
+}
+
+/**
+ * A whole-transcript refresh replaces the held rows only when it covers every
+ * one of them. A smaller read (a transcript caught mid-compaction) merges by
+ * id instead, so a refresh never shrinks loaded history, its total, or the
+ * "load older" reach.
+ */
+function adoptRefreshSnapshot(slot: SessionSlot, snapshot: HistorySnapshot): void {
+  const incomingIds = new Set(snapshot.messages.map((message) => message.id));
+  if (slot.serverMessages.every((message) => incomingIds.has(message.id))) {
+    slot.serverMessages = snapshot.messages;
+    slot.total = snapshot.total;
+    slot.hasMore = snapshot.hasMore;
+  } else {
+    mergeFullRowsIntoSlot(slot, snapshot);
+    slot.total = Math.max(slot.total, snapshot.total);
+    slot.hasMore = slot.hasMore || snapshot.hasMore;
+  }
+  slot.offset = Math.max(slot.offset, slot.serverMessages.length);
+}
 
 /**
  * B-1666 #7: one monotonic clock for every slot's history generation. A
@@ -1045,18 +1102,6 @@ export function useSessionStore() {
     storeRef.current.get(resolveSessionId(sessionId) ?? sessionId)?.historyGeneration === generation
   ), [resolveSessionId]);
 
-  type HistorySnapshot = {
-    messages: NormalizedMessage[];
-    total: number;
-    hasMore: boolean;
-    nextCursor: string | null;
-    tokenUsage: unknown;
-    responseTurnDurationTotalMs: number | null;
-    historySchema: number | null;
-    payloadMode: 'light' | 'full';
-    revision: string | null;
-  };
-
   /** Read a history snapshot without mutating the store; callers own race guards. */
   const requestHistorySnapshot = useCallback(async (
     sessionId: string,
@@ -1108,6 +1153,9 @@ export function useSessionStore() {
         const data = await response.json();
         if (data?.readFailed === true && data.unavailableReason === 'provider_removed') {
           return { ok: false, status: 410, code: PROVIDER_REMOVED_HISTORY_CODE, retryAfterMs: null };
+        }
+        if (data?.readFailed === true) {
+          return { ok: false, status: 503, code: HISTORY_SOURCE_UNAVAILABLE_CODE, retryAfterMs: null };
         }
         if (!data || !Array.isArray(data.messages)
           || !data.messages.every((row: unknown) => row && typeof row === 'object'
@@ -1238,23 +1286,6 @@ export function useSessionStore() {
     notify(resolvedSessionId);
     return slot;
   }, [getSlot, notify, resolveSessionId]);
-
-  /**
-   * Merge a `full` snapshot's rows into `slot.serverMessages` by id, in place —
-   * shared by `applyHistoryEnrichment` (exact-revision merge) and
-   * `applyHistoryRebase` (post-conflict rebase). Existing rows outside the
-   * snapshot's own range (an already-widened light400/load-older window)
-   * survive untouched; matching ids are replaced with the fresher full row.
-   */
-  function mergeFullRowsIntoSlot(slot: SessionSlot, snapshot: HistorySnapshot): void {
-    const fullById = new Map(snapshot.messages.map((message) => [message.id, message]));
-    slot.serverMessages = slot.serverMessages.map((message) => fullById.get(message.id) ?? message);
-    const heldIds = new Set(slot.serverMessages.map((message) => message.id));
-    for (const message of snapshot.messages) {
-      if (!heldIds.has(message.id)) slot.serverMessages.push(message);
-    }
-    slot.serverMessages.sort(compareMessagesByTimestamp);
-  }
 
   /** Replace equal-id light rows with their full forms without shrinking a wider light window. */
   const applyHistoryEnrichment = useCallback((sessionId: string, snapshot: HistorySnapshot): SessionSlot => {
@@ -1539,9 +1570,7 @@ export function useSessionStore() {
       const data = result.snapshot;
       slot.historyError = null;
       if (slot.status === 'error' || slot.status === 'loading') slot.status = 'idle';
-      slot.serverMessages = data.messages || [];
-      slot.total = data.total ?? slot.serverMessages.length;
-      slot.hasMore = Boolean(data.hasMore);
+      adoptRefreshSnapshot(slot, data);
       slot.responseTurnDurationTotalMs = validResponseDurationTotal(data.responseTurnDurationTotalMs);
       // B-1666: a whole-transcript read is the new baseline for revisioned reads.
       slot.historyRevision = data.revision;

@@ -1,13 +1,16 @@
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AtSign, LockKeyhole, UserCog, Users } from 'lucide-react';
+import { AtSign, Info, LockKeyhole, UserCog, Users } from 'lucide-react';
 
 import { cn } from '../../lib/utils';
 
 import type { InternalMember } from './internalSessionChatApi';
 import InternalRoomMembers from './InternalRoomMembers';
+import { mentionsOutsideRoom } from './mentionToken';
 import type { InternalSessionChatController } from './useInternalSessionChat';
 
 const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+const MAX_HINTS = 3;
 const ACCENT_BUTTON = 'border-[color:var(--session-internal-accent)]/40 bg-[color:var(--session-internal-accent)]/15';
 
 type PanelProps = {
@@ -126,5 +129,33 @@ export function TeamMentionList({ id, suggestions, highlighted, onSelect }: Ment
         </li>
       ))}
     </ul>
+  );
+}
+
+type MentionHintProps = { draft: string; members: InternalMember[] };
+
+/**
+ * B-1878: under the team composer, one line per `@name` that is not a room
+ * member («… ليس عضواً … ولن يُبلَّغ»). Client-side only, against the members
+ * the composer already holds; the server stays the authority on mentions.
+ */
+export function TeamMentionHint({ draft, members }: MentionHintProps) {
+  const { t } = useTranslation('chat');
+  const outside = useMemo(() => mentionsOutsideRoom(draft, members).slice(0, MAX_HINTS), [draft, members]);
+  // Keep the translator's word order while isolating the name in its own <bdi>.
+  const [before, after = ''] = t('internalChat.mentionNotMember', { name: '\u0000' }).split('\u0000');
+  return (
+    <div role="status" aria-live="polite">
+      {outside.length > 0 && (
+        <ul className="mt-1 space-y-0.5 px-1 text-xs text-muted-foreground">
+          {outside.map((name) => (
+            <li key={name} className="flex items-start gap-1">
+              <Info className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
+              <span>{before}<bdi>{name}</bdi>{after}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }

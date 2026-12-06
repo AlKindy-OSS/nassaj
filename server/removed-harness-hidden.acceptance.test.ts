@@ -45,6 +45,7 @@ import {
   userDb,
 } from '@/modules/database/index.js';
 import { deleteOrArchiveProject } from '@/modules/projects/services/project-delete.service.js';
+import { buildProjectDeletePreview } from '@/modules/providers/index.js';
 import {
   getArchivedProjectsWithSessions,
   getProjectSessionsPage,
@@ -366,7 +367,11 @@ describe('(c) [guard] project force-delete still sees the hidden rows', () => {
       getConnection().prepare('UPDATE sessions SET jsonl_path = ? WHERE session_id = ?').run(file, ids[provider]);
     }
 
-    const outcome = await deleteOrArchiveProject(base.projectId, true);
+    const project = projectsDb.getProjectById(base.projectId)!;
+    // ADR-241 D10: a hard delete needs the typed project phrase.
+    const outcome = await deleteOrArchiveProject(base.projectId, true, {
+      actorUserId: null, reason: 'user_project', confirm: buildProjectDeletePreview(project).confirmPhrase,
+    });
     const summary = outcome.transcripts ?? { removed: 0, keptForSafety: 0, failed: 0 };
     assert.equal(summary.removed + summary.keptForSafety + summary.failed, HIDDEN.length,
       `each hidden transcript reached the removal step: ${JSON.stringify(summary)}`);

@@ -263,6 +263,24 @@ test('test sign-in: OAuth error and cancel are display-only, consuming the entry
   assertNoPrivilegedWrite('oauth error');
 });
 
+test('T-2124: starting the test sign-in forces a fresh IdP login; a reused old session reads as stale', async () => {
+  draftRow();
+  const started = await startTest(owner.id) as Started;
+  const authorize = new URL(started.authorizationUrl);
+  assert.equal(authorize.searchParams.get('prompt'), 'login');
+  assert.equal(authorize.searchParams.get('max_age'), '0');
+  const fresh = realTestSignIn.readTestResult(testResultId(await complete(started, MEMBER_CLAIMS)), owner.id);
+  assert.equal(fresh.authTimePresent, true);
+  assert.equal(fresh.authTimeFresh, true, 'an IdP sign-in after the test started is fresh');
+
+  const daysAgo = Math.floor(Date.now() / 1000) - 13 * 24 * 3600;
+  const reused = await complete(await startTest(owner.id) as Started, { ...MEMBER_CLAIMS, auth_time: daysAgo });
+  const stale = realTestSignIn.readTestResult(testResultId(reused), owner.id);
+  assert.equal(stale.authTimePresent, true);
+  assert.equal(stale.authTimeFresh, false, 'an IdP session older than the test start is stale');
+  assertNoPrivilegedWrite('forced login');
+});
+
 test('test sign-in: a draft edited after start refuses sso_test_config_changed', async () => {
   const draft = draftRow();
   const started = await startTest(owner.id) as Started;

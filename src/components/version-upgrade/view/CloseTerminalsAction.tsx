@@ -1,9 +1,18 @@
 /**
- * B-1448 slice 2 — the owner's "close N terminals and update".
+ * B-1448 slice 2 — the terminal wait and the owner's "close N terminals and update".
  *
- * Shown under the terminal-wait message while `autoActivation.state` is
- * `waiting_terminals`, and only to the owner (the endpoint is owner-only; a
- * member sees the wait message alone). The click never closes anything by
+ * Shown while `autoActivation.state` is `waiting_terminals`. Everyone sees the
+ * wait message; only the owner gets the action (the endpoint is owner-only).
+ *
+ * One reading at a time (owner, 2026-11-24): the status poll can lag behind a
+ * close, because the activator keeps its last `waiting_terminals` reading until
+ * its next check settles. While the poll still carries the set that was closed,
+ * the close response is the newer server reading, so the result replaces the
+ * wait message instead of sitting under a "waiting for N terminals" line. A
+ * partial-close result stays beside a later wait only while both name the same
+ * count of open terminals.
+ *
+ * The click never closes anything by
  * itself: it opens a confirmation that names the count and the holders and
  * warns that unsaved terminal work is lost. The confirm echoes the snapshot of
  * exactly that set; a changed set comes back for a fresh confirmation.
@@ -21,6 +30,8 @@ interface CloseTerminalsActionProps {
   jobId: string | null;
   /** The set the status poll shows now. */
   openTerminals: OpenTerminals | null;
+  /** The poll's wait message for that set. */
+  waitMessage: string;
 }
 
 const BASE = 'versionUpdate.closeTerminals';
@@ -101,7 +112,34 @@ function Confirmation({ terminals, changed, busy, onConfirm, onCancel }: Confirm
   );
 }
 
-export function CloseTerminalsAction({ jobId, openTerminals }: CloseTerminalsActionProps) {
+type Translate = ReturnType<typeof useTranslation>['t'];
+
+/**
+ * The close outcome. B-1843: a stopped activator comes first: with it nothing
+ * starts by itself, so "the update keeps waiting for them" would be false.
+ */
+function closeResultText(
+  t: Translate,
+  state: { closedCount: number; remainingCount: number; activationStarted: boolean },
+): string {
+  const closedLabel = t(`${BASE}.terminalsUnit`, { count: state.closedCount });
+  if (!state.activationStarted) return t(`${BASE}.doneNotRunning`, { closedLabel });
+  if (state.remainingCount > 0) return t(`${BASE}.doneRemaining`, { count: state.remainingCount, closedLabel });
+  return t(`${BASE}.done`, { count: state.closedCount });
+}
+
+function WaitMessage({ text }: { text: string }) {
+  return (
+    <div
+      role="status"
+      className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900 dark:border-blue-800/50 dark:bg-blue-950/30 dark:text-blue-200"
+    >
+      {text}
+    </div>
+  );
+}
+
+export function CloseTerminalsAction({ jobId, openTerminals, waitMessage }: CloseTerminalsActionProps) {
   const { t } = useTranslation('common');
   const auth = useOptionalAuth();
   const state = useCloseTerminals(jobId, openTerminals);
@@ -114,27 +152,22 @@ export function CloseTerminalsAction({ jobId, openTerminals }: CloseTerminalsAct
     wasConfirming.current = state.phase === 'confirming' || state.phase === 'closing';
   }, [state.phase]);
 
-  if (auth?.user?.role !== 'owner' || !jobId) return null;
+  if (auth?.user?.role !== 'owner' || !jobId) return <WaitMessage text={waitMessage} />;
 
   const result = (
     <p role="status" className="flex items-center gap-2 text-xs font-medium text-foreground">
       <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-      <span>
-        {state.remainingCount > 0
-          ? t(`${BASE}.doneRemaining`, {
-            count: state.remainingCount,
-            closedLabel: t(`${BASE}.terminalsUnit`, { count: state.closedCount }),
-          })
-          : t(`${BASE}.done`, { count: state.closedCount })}
-      </span>
+      <span>{closeResultText(t, state)}</span>
     </p>
   );
 
+  // `done` lasts only while the poll still shows the closed set: it predates the close.
   if (state.phase === 'done') return result;
 
   if (state.phase === 'confirming' || state.phase === 'closing') {
     return (
       <div className="space-y-2">
+        <WaitMessage text={waitMessage} />
         <Confirmation
           terminals={state.confirmSet}
           changed={state.changed}
@@ -147,21 +180,24 @@ export function CloseTerminalsAction({ jobId, openTerminals }: CloseTerminalsAct
     );
   }
 
-  if (!openTerminals) return null;
+  // A partial close stays in view only while the poll agrees on how many are still open.
+  const resultAgrees = state.remainingCount > 0 && state.remainingCount === openTerminals?.count;
   return (
     <div className="space-y-2">
-      {/* Terminals still (or again) open after a close: keep its outcome in view. */}
-      {state.remainingCount > 0 && result}
+      <WaitMessage text={waitMessage} />
+      {resultAgrees && result}
       {state.error && <ErrorNotice error={state.error} />}
-      <button
-        ref={triggerRef}
-        type="button"
-        onClick={state.open}
-        className="flex items-center gap-2 rounded-md border border-border bg-muted px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
-      >
-        <SquareTerminal aria-hidden="true" className="h-3.5 w-3.5" />
-        <span>{t(`${BASE}.button`, { count: openTerminals.count })}</span>
-      </button>
+      {openTerminals && (
+        <button
+          ref={triggerRef}
+          type="button"
+          onClick={state.open}
+          className="flex items-center gap-2 rounded-md border border-border bg-muted px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+        >
+          <SquareTerminal aria-hidden="true" className="h-3.5 w-3.5" />
+          <span>{t(`${BASE}.button`, { count: openTerminals.count })}</span>
+        </button>
+      )}
     </div>
   );
 }

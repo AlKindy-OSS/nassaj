@@ -16,6 +16,9 @@ export type ServerBackgroundLifecycleDeps = {
   /** B-1771: read-only observer of member credential files; a failure is logged, never fatal. */
   startCredentialFileWatcher?: () => Promise<void>;
   stopCredentialFileWatcher?: () => Promise<void>;
+  /** T-1801: keeps the model-redaction known-value set current; a failure is logged, never fatal. */
+  startModelRedactionKnownValues?: () => Promise<void>;
+  stopModelRedactionKnownValues?: () => Promise<void>;
   logger?: Pick<Console, 'error'>;
 };
 
@@ -60,6 +63,12 @@ export function createServerBackgroundLifecycle(
           error instanceof Error ? error.message : String(error),
         );
       });
+      void deps.startModelRedactionKnownValues?.().catch((error: unknown) => {
+        logger.error(
+          '[model-redaction] Error starting known-value service:',
+          error instanceof Error ? error.name : 'unknown',
+        );
+      });
       watcherStart = deps.initializeSessionsWatcher().catch((error: unknown) => {
         logger.error(
           '[Sessions] Error initializing watcher:',
@@ -86,10 +95,12 @@ export function createServerBackgroundLifecycle(
       deps.stopCostLedgerScheduler();
       const scheduledStop = deps.stopScheduledMessages?.() ?? Promise.resolve();
       const credentialWatchStop = deps.stopCredentialFileWatcher?.() ?? Promise.resolve();
+      const knownValuesStop = deps.stopModelRedactionKnownValues?.() ?? Promise.resolve();
       stopping = (async () => {
         await watchdogStop;
         await scheduledStop;
         await credentialWatchStop;
+        await knownValuesStop;
         await watcherStart;
         await deps.closeSessionsWatcher();
       })().finally(() => {

@@ -374,7 +374,8 @@ test('B-1448 T6: an invalid detached deadline never throws while formatting the 
 
 test('B-1448 slice 2: activateNow clears the contention backoff and ticks at once', async () => {
     const { activator, calls, state } = harness({ reply: CONTENDED });
-    await activator.tick();
+    activator.start(); // the boot started it (activateNow is a no-op before, B-1841); first tick
+    await turns();
     state.now += 30_000;
     await activator.tick(); // streak 2: the next attempt would wait 60 s
     state.reply = { status: 200, body: { status: 'restarting' } };
@@ -386,6 +387,7 @@ test('B-1448 slice 2: activateNow clears the contention backoff and ticks at onc
     assert.equal(calls.executed.length, 3, 'the scheduled tick attempted immediately');
     assert.equal(activator.statusFor('job-1').state, 'restarting');
     assert.equal(activator.activateNow(''), false);
+    activator.stop();
 });
 
 test('B-1448 slice 2: the terminal snapshot reaches the owner\'s status so the close can be confirmed', async () => {
@@ -444,15 +446,15 @@ test('B-1448 slice 2 T2: activateNow during a running tick re-runs the tick afte
         getUser: () => ({ id: 1, role: 'owner' }),
         now: () => QUEUED_AT + 1_000,
     });
-    const first = activator.tick();
+    activator.start(); // the boot started it (B-1841); its first tick is the held one
     await new Promise((resolve) => setImmediate(resolve));
     block = false;
     activator.activateNow('job-1'); // lands while the first tick is running
     await new Promise((resolve) => setImmediate(resolve)); // its own tick finds one running: dropped
     release();
-    await first;
-    for (let i = 0; i < 4; i++) await new Promise((resolve) => setImmediate(resolve));
+    for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
     assert.equal(executed.length, 2, 'the first tick attempted, then the re-run attempted again');
+    activator.stop();
 });
 
 // ---------------------------------------------------------------------------
@@ -569,4 +571,16 @@ test('T-2024 S0: a wake keeps the lock-contention backoff (unlike activateNow)',
     assert.equal(state.ticks, 3);
     assert.equal(state.executed.length, 1, 'still inside the backoff window');
     activator.stop();
+});
+
+test('B-1841: a never-started activator does not act on activateNow (writers refused)', async () => {
+    const { activator, calls } = harness();
+    assert.equal(activator.activateNow('job-1'), false);
+    await turns();
+    assert.deepEqual(calls.executed, [], 'no safe-restart row executed');
+    assert.equal(activator.statusFor('job-1'), null, 'no tick ran');
+    activator.start();
+    await turns();
+    activator.stop();
+    assert.equal(activator.activateNow('job-1'), false, 'a stopped activator is inert too');
 });

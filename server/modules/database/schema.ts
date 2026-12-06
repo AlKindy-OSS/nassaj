@@ -297,6 +297,11 @@ CREATE TABLE IF NOT EXISTS session_participants (
  * ADR-187: deliberately separate human-only session chat substrate.
  * Actor columns are nullable ON DELETE SET NULL so userDb.deleteUser (FKs ON)
  * is never blocked; the deleted account's own membership and mentions cascade.
+ * ADR-238: session_internal_notifications stores ids only (never body, excerpt,
+ * title or username); `kind` is validated in code. Its session column is named
+ * `room_session_id` (not `session_id`) so a rolled-back release, whose deletion
+ * manifest rejects any unclassified `session_id` column, still deletes sessions.
+ * Rows cascade with the room, which cascades with the session.
  */
 export const INTERNAL_SESSION_CHAT_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS session_internal_rooms (
@@ -341,6 +346,54 @@ CREATE TABLE IF NOT EXISTS session_internal_message_mentions (
 CREATE INDEX IF NOT EXISTS idx_internal_messages_session_sequence ON session_internal_messages(session_id, sequence DESC);
 CREATE INDEX IF NOT EXISTS idx_internal_members_user_session ON session_internal_room_members(user_id, session_id);
 CREATE INDEX IF NOT EXISTS idx_internal_mentions_user_message ON session_internal_message_mentions(mentioned_user_id, message_id DESC);
+CREATE TABLE IF NOT EXISTS session_internal_notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  room_session_id TEXT NOT NULL REFERENCES session_internal_rooms(session_id) ON DELETE CASCADE,
+  message_id TEXT NOT NULL REFERENCES session_internal_messages(id) ON DELETE CASCADE,
+  actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  read_at TEXT,
+  UNIQUE(user_id, kind, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_internal_notifications_user_id ON session_internal_notifications(user_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_internal_notifications_unread ON session_internal_notifications(user_id, room_session_id) WHERE read_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_internal_notifications_message ON session_internal_notifications(message_id);
+CREATE INDEX IF NOT EXISTS idx_internal_notifications_sender_cap ON session_internal_notifications(user_id, actor_user_id, created_at);
+`;
+
+/**
+ * ADR-239 §5: the rebuild target of session_internal_notifications. A row is a
+ * room mention (room + message) or a main-chat mention (the started turn's
+ * ingress row); the CHECK names both kinds (a new kind needs another rebuild).
+ * A chat row stores no session column: its session is ingress.session_id.
+ */
+export const INTERNAL_NOTIFICATIONS_CHAT_SHAPE_SQL = `
+CREATE TABLE session_internal_notifications__new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  room_session_id TEXT REFERENCES session_internal_rooms(session_id) ON DELETE CASCADE,
+  message_id TEXT REFERENCES session_internal_messages(id) ON DELETE CASCADE,
+  ingress_id INTEGER REFERENCES message_coordination_ingress(id) ON DELETE CASCADE,
+  actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  read_at TEXT,
+  UNIQUE(user_id, kind, message_id),
+  CHECK ((kind='internal_mention' AND message_id IS NOT NULL AND room_session_id IS NOT NULL AND ingress_id IS NULL)
+      OR (kind='chat_mention' AND message_id IS NULL AND room_session_id IS NULL AND ingress_id IS NOT NULL))
+);
+`;
+
+/** ADR-238 indexes plus the ADR-239 ingress pair (exactly-once per recipient; M4 cascade lookup). */
+export const INTERNAL_NOTIFICATIONS_INDEXES_SQL = `
+CREATE INDEX IF NOT EXISTS idx_internal_notifications_user_id ON session_internal_notifications(user_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_internal_notifications_unread ON session_internal_notifications(user_id, room_session_id) WHERE read_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_internal_notifications_message ON session_internal_notifications(message_id);
+CREATE INDEX IF NOT EXISTS idx_internal_notifications_sender_cap ON session_internal_notifications(user_id, actor_user_id, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_internal_notifications_ingress_user ON session_internal_notifications(user_id, ingress_id) WHERE ingress_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_internal_notifications_ingress ON session_internal_notifications(ingress_id) WHERE ingress_id IS NOT NULL;
 `;
 
 /**
@@ -396,6 +449,9 @@ CREATE TABLE IF NOT EXISTS message_coordination_ingress (
     claude_user_uuid TEXT CHECK (claude_user_uuid IS NULL OR (provider = 'claude' AND length(claude_user_uuid) = 36)),
     claude_payload_sha256 TEXT CHECK (claude_payload_sha256 IS NULL OR (length(claude_payload_sha256) = 64 AND claude_payload_sha256 NOT GLOB '*[^0-9a-f]*')),
     created_at TEXT NOT NULL,
+    -- ADR-239: 'interactive' only for a person's interactive send; NULL never notifies.
+    mention_origin TEXT,
+    mention_resolved_at TEXT,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 `;
@@ -1279,7 +1335,7 @@ CREATE TABLE IF NOT EXISTS user_identities (
  * not cover that lookup. Created by migrateUserIdentities.
  */
 export const USER_IDENTITIES_USER_ID_INDEX_SQL =
-  'CREATE INDEX IF NOT EXISTS idx_user_identities_user_id ON user_identities(user_id);';
+  'CREATE INDEX IF NOT EXISTS idx_user_identities_user_id ON user_identities(user_id)';
 
 /**
  * One link per (user, issuer) (T-1939 slice 5): a member self-links at most one
@@ -1288,7 +1344,7 @@ export const USER_IDENTITIES_USER_ID_INDEX_SQL =
  * users are refused at SSO login until the owner removes the extra links.
  */
 export const USER_IDENTITIES_USER_ISSUER_UNIQUE_INDEX_SQL =
-  'CREATE UNIQUE INDEX IF NOT EXISTS idx_user_identities_user_issuer ON user_identities(user_id, issuer);';
+  'CREATE UNIQUE INDEX IF NOT EXISTS idx_user_identities_user_issuer ON user_identities(user_id, issuer)';
 
 /**
  * governance_exemptions — the per-user, per-engine EXCEPTION list for nassaj
@@ -1363,7 +1419,12 @@ CREATE TABLE IF NOT EXISTS provider_credential_grants (
     CHECK (owner_user_id <> grantee_user_id),
     FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (grantee_user_id) REFERENCES users(id) ON DELETE CASCADE
-);`;
+)`;
+
+/** Grantee lookup at spawn (T-1675); one statement (ADR-242 group 10). */
+export const PROVIDER_CREDENTIAL_GRANTS_GRANTEE_INDEX_SQL =
+  'CREATE INDEX IF NOT EXISTS idx_provider_credential_grants_grantee '
+    + 'ON provider_credential_grants(grantee_user_id, provider)';
 
 /**
  * External platform connectors (T-1226, ADR-098).

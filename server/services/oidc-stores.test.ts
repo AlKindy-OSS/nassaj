@@ -119,8 +119,13 @@ test('ADR-194 D2: a test entry binds owner, config hash and draft version, and n
   assert.equal(store.consume('test-state', transaction('B')), null, 'another browser transaction cannot use it');
   assert.equal(store.store('test-state', { ...secrets, ...binding }), true);
   assert.deepEqual(store.consume('test-state', browser), { nonce: 'n', codeVerifier: 'v', ...binding });
+  const timed = { ...binding, requestedAtMs: 1_700_000_000_000 };
+  assert.equal(store.store('timed-state', { ...secrets, ...timed }), true, 'T-2124: the start time is bound');
+  assert.deepEqual(store.consume('timed-state', browser), { nonce: 'n', codeVerifier: 'v', ...timed });
 
   const invalid: Array<Record<string, unknown>> = [
+    { ...binding, requestedAtMs: Number.NaN },
+    { ...binding, requestedAtMs: '1700000000000' },
     { ...binding, ownerUserId: 0 },
     { ...binding, configHash: 'short' },
     { ...binding, draftVersion: -1 },
@@ -160,5 +165,19 @@ test('A1 withdrawn: no entry may carry the old ownerStepUp loop guard', () => {
     { purpose: 'link', userId: 12, requestedAtMs: 1, ownerStepUp: true },
   ]) {
     assert.equal(store.store('bad', { ...secrets, ...binding } as never), false, JSON.stringify(binding));
+  }
+});
+
+test('ADR-240 D6: a step_up entry binds an allow-listed audience and refuses any other', () => {
+  const store = createOidcPkceStore();
+  const browser = transaction('A');
+  const secrets = { nonce: 'n', codeVerifier: 'v', browserTransaction: browser };
+  const stepUp = { purpose: 'step_up', userId: 7, requestedAtMs: 1, ...V } as const;
+  for (const audience of ['connector_owner', 'api_key_mint']) {
+    assert.equal(store.store(`ok-${audience}`, { ...secrets, ...stepUp, audience } as never), true, audience);
+    assert.deepEqual(store.consume(`ok-${audience}`, browser), { nonce: 'n', codeVerifier: 'v', ...stepUp, audience });
+  }
+  for (const audience of ['sso_config', 'passkey_registration', 'anything', undefined]) {
+    assert.equal(store.store('bad', { ...secrets, ...stepUp, audience } as never), false, String(audience));
   }
 });

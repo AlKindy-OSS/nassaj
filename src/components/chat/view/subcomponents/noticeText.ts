@@ -34,6 +34,7 @@ export function noticeText(
     return t(`chatNotice.hookNoVerdict.${message.noticeReason === 'timed_out' ? 'timed_out' : 'no_answer'}`);
   }
   if (message.noticeCode === 'hook_failed') return t('chatNotice.hookFailed');
+  if (message.noticeCode === 'redaction_hook_drift') return t('chatNotice.redactionHookDrift');
   if (message.noticeCode === 'session_writes_lost') return writesLostText(message, t);
   if (message.noticeCode === 'scheduled_wakeup_closed' && WAKEUP_CLOSED_REASONS.has(message.noticeReason ?? '')) {
     return t(`chatNotice.wakeupClosed.${message.noticeReason}`);

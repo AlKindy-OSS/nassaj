@@ -23,6 +23,7 @@ import {
     safeStatusPath,
     storeUpdateAttempt,
     updateJobPercent,
+    updateJobRefusalCode,
     type BlockedStorageFigures,
     type StoredUpdateAttempt,
     type ManifestDrift,
@@ -86,6 +87,16 @@ function autoActivationMessage(job: UpdateJobSnapshot, t: Translate): string {
  */
 function hasSpecificWait(status: UpdateJobSnapshot['autoActivation']): boolean {
     return status != null && status.state !== 'waiting_row' && status.state !== 'waiting_scheduled';
+}
+
+/**
+ * Whether the queued restart still runs by itself. An expired consent or a
+ * terminal refusal needs the owner again, so the step must not say "automatic".
+ */
+function activatesAutomatically(job: UpdateJobSnapshot): boolean {
+    const status = job.autoActivation;
+    return Boolean(job.autoActivate) && status?.state !== 'expired'
+        && !(status?.state === 'refused' && status.terminal);
 }
 
 interface VersionUpgradeModalProps {
@@ -284,7 +295,7 @@ function PhaseStepper({ job, jobId, onScheduledOverridden }: PhaseStepperProps) 
                     const isFailedPhase = isFailed && idx === failedIdx;
                     const isFuture = !isCompleted && !isCurrent && !isFailedPhase;
                     const isRestartQueued = isCurrent && phase === 'restart_queued';
-                    const phaseKey = phase === 'restart_queued' && job.autoActivate ? 'restart_queued_auto' : phase;
+                    const phaseKey = phase === 'restart_queued' && activatesAutomatically(job) ? 'restart_queued_auto' : phase;
 
                     return (
                         <li
@@ -388,19 +399,23 @@ function PhaseStepper({ job, jobId, onScheduledOverridden }: PhaseStepperProps) 
             ) : job.state === 'restart_queued' && (job.autoActivate
                 && job.autoActivation?.state !== 'expired' && job.autoActivation?.state !== 'refused' ? (
                 <>
-                    {/* The plain "will activate automatically" case is already the
-                        stage description above; only a specific wait adds news. */}
-                    {hasSpecificWait(job.autoActivation) && (
+                    {/* B-1448: the terminal wait and its owner-only "close N terminals and
+                        update" decide together which reading is current. */}
+                    {job.autoActivation?.state === 'waiting_terminals' ? (
+                        <CloseTerminalsAction
+                            jobId={jobId}
+                            openTerminals={job.autoActivation.openTerminals}
+                            waitMessage={autoActivationMessage(job, t)}
+                        />
+                    ) : hasSpecificWait(job.autoActivation) && (
+                        /* The plain "will activate automatically" case is already the
+                           stage description above; only a specific wait adds news. */
                         <div
                             role="status"
                             className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900 dark:border-blue-800/50 dark:bg-blue-950/30 dark:text-blue-200"
                         >
                             {autoActivationMessage(job, t)}
                         </div>
-                    )}
-                    {/* B-1448 slice 2: owner-only "close N terminals and update". */}
-                    {job.autoActivation?.state === 'waiting_terminals' && (
-                        <CloseTerminalsAction jobId={jobId} openTerminals={job.autoActivation.openTerminals} />
                     )}
                 </>
             ) : (
@@ -821,12 +836,9 @@ export function VersionUpgradeModal({
                 // General blocker (dirty tree, wrong branch, capability lost, etc.) —
                 // this attempt never became a real job; nothing left to complete (T2).
                 clearStoredUpdateAttempt();
-                const reason = typeof data.blockedReasonCode === 'string'
-                    ? data.blockedReasonCode
-                    : typeof data.code === 'string' ? data.code : 'failed';
                 setUpdateError(blockedReasonText(
                     t,
-                    reason,
+                    updateJobRefusalCode(data),
                     capability.blockedStorage,
                     typeof data.error === 'string' ? data.error : t('versionUpdate.errors.failed'),
                 ));

@@ -12,8 +12,21 @@ import { createContext, useContext } from 'react';
 /** Per-image size limit of the composer (the paste/drop validation uses it too). */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
-/** `too-large` = the file exceeds the composer's per-image limit and was not added. */
-export type AttachOutcome = 'attached' | 'too-large';
+/** Images one message may carry; matches the server's `upload.array('images', 15)`. */
+export const MAX_ATTACHED_IMAGES = 15;
+
+/**
+ * `too-large` = the file exceeds the per-image limit; `limit` = the composer
+ * already holds MAX_ATTACHED_IMAGES. In both cases nothing was added.
+ */
+export type AttachOutcome = 'attached' | 'too-large' | 'limit';
+
+/** Whether `file` may join a composer that already holds `attachedCount` images. */
+export function attachOutcomeFor(file: File, attachedCount: number): AttachOutcome {
+  if (file.size > MAX_IMAGE_BYTES) return 'too-large';
+  if (attachedCount >= MAX_ATTACHED_IMAGES) return 'limit';
+  return 'attached';
+}
 
 export interface ComposerAttach {
   attachImage: (file: File) => AttachOutcome;

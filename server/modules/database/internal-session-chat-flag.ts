@@ -14,6 +14,32 @@ export function isInternalSessionChatFlagOn(env: NodeJS.ProcessEnv = process.env
 }
 
 /**
+ * ADR-238 kill switch for mention notifications only. ON by default;
+ * NASSAJ_MENTION_NOTIFICATIONS_ENABLED set to '0' or 'false' (case-insensitive,
+ * trimmed) turns it off while the team chat keeps working: no notification row
+ * is written, /api/notifications answers 404, no count frame is sent and the
+ * capability omits `notifications`. Read per call, like the chat flag.
+ */
+export function isMentionNotificationsFlagOn(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env.NASSAJ_MENTION_NOTIFICATIONS_ENABLED;
+  if (raw === undefined) return true;
+  return !INTERNAL_SESSION_CHAT_OFF_VALUES.has(raw.trim().toLowerCase());
+}
+
+/**
+ * ADR-239 kill switch for mentions in the MAIN session chat, independent of
+ * NASSAJ_MENTION_NOTIFICATIONS_ENABLED. ON by default; '0' or 'false'
+ * (case-insensitive, trimmed) turns it off: nothing resolves, no chat row is
+ * written or served, the mentionable routes answer 404 and the capability omits
+ * `chatMentions`. `mention_origin` is still recorded. Read per call.
+ */
+export function isMainChatMentionsFlagOn(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env.NASSAJ_MAIN_CHAT_MENTIONS_ENABLED;
+  if (raw === undefined) return true;
+  return !INTERNAL_SESSION_CHAT_OFF_VALUES.has(raw.trim().toLowerCase());
+}
+
+/**
  * Set by the startup migration when a populated legacy-shaped chat schema was
  * found and left untouched; the feature then stays unavailable for the process.
  */

@@ -172,3 +172,24 @@ test('redactSecretDiffSections falls back to the known secret list on unparseabl
   const { text } = redactSecretDiffSections(patch, () => false, ['y b/z']);
   assert.equal(text.includes('leak'), false);
 });
+
+test('B-1825 IMP-3: a file whose content holds a private key or token is hidden, whatever its name', async (t) => {
+  const repo = scratchRepo(t);
+  // Built at run time so no credential-shaped literal lives in the repository.
+  const privateKey = ['-----BEGIN OPENSSH ', 'PRIVATE KEY-----\n',
+    'b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW', '\n-----END OPENSSH PRIVATE KEY-----\n']
+    .join('');
+  const liveToken = ['gh', 'o_', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('');
+  repo.write('deploy/key.txt', privateKey);
+  repo.write('src/config.ts', `export const token = '${liveToken}';\n`);
+  repo.write('src/plain.ts', 'export const plain = 1;\n');
+  const added = repo.commit('add deploy key');
+
+  const diff = await render(repo.root, added);
+  assert.equal(diff.includes('PRIVATE KEY'), false, diff);
+  assert.equal(diff.includes(liveToken), false, diff);
+  assert.match(diff, /export const plain = 1;/);
+  for (const hidden of ['deploy/key.txt', 'src/config.ts']) {
+    assert.ok(diff.includes(`diff --git a/${hidden} b/${hidden}\n${HIDDEN_SECRET_FILE_MARKER}`), hidden);
+  }
+});

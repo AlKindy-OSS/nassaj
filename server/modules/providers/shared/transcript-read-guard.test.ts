@@ -304,10 +304,14 @@ const SHARED_MODULE = new Set([
 
 /**
  * By-name readers that cannot use the pinned reader yet, each with its reason.
- * Empty since B-1597 migrated the session fork. A new entry needs a documented
+ * The session fork was migrated by B-1597. A new entry needs a documented
  * reason; a listed file that stops matching fails.
  */
-const KNOWN_UNMIGRATED: Readonly<Record<string, string>> = Object.freeze({});
+const KNOWN_UNMIGRATED: Readonly<Record<string, string>> = Object.freeze({
+  'assets/claude-hooks/model-secret-redact/claude-version.js':
+    'T-1801 hook bundle runs outside the server under env -i with Node built-ins only, so it cannot import '
+    + 'the pinned reader; it opens the transcript O_RDONLY|O_NOFOLLOW|O_NONBLOCK and reads a bounded tail.',
+});
 
 const SKIPPED_DIRS = new Set(['node_modules', '__tests__', '__fixtures__', 'dist']);
 const SOURCE_FILE = /\.(?:ts|js|mjs|cjs)$/;

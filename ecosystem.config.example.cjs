@@ -47,6 +47,7 @@ module.exports = {
       args: `--port ${port}`,
       interpreter: 'node',
       exec_mode: 'fork',
+      // ADR-237 D6: one process — the steer hook listener and its run tokens live in it.
       instances: 1,
       autorestart: true,
       max_restarts: 10,

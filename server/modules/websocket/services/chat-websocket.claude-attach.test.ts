@@ -13,6 +13,7 @@ import test, { after } from 'node:test';
 import { initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 
 import { handleChatConnection } from './chat-websocket.service.js';
+import { WebSocketWriter } from './websocket-writer.service.js';
 
 // 5ec5556c5: realtime session paths fail closed on unknown ids, so every session a
 // test reconnects to is persisted first (unregistered project, membership enforcement off).
@@ -167,6 +168,9 @@ function sendCheckStatus(
   );
 }
 
+// B-1660: the deltas end their line, so the replay masker holds nothing back. The
+// held tail of a still-active run is never flushed by replay on its own (it may be
+// a key prefix); the live masker releases it with what follows.
 // (1) Disconnect mid text-stream → reconnect with lastSeq → only the delta is
 // replayed, no duplication; the run is never swapped or aborted.
 test('ADR-041: mid text-stream reconnect replays only seq>lastSeq, no swap/abort/dup', () => {
@@ -174,7 +178,7 @@ test('ADR-041: mid text-stream reconnect replays only seq>lastSeq, no swap/abort
   const sid = 'claude-live-text';
   reg.open();
   for (let i = 1; i <= 5; i += 1) {
-    reg.record({ kind: 'stream_delta', content: `t${i}`, provider: 'claude', sequence: i });
+    reg.record({ kind: 'stream_delta', content: `t${i}\n`, provider: 'claude', sequence: i });
   }
 
   const ws = makeFakeWs();
@@ -187,7 +191,7 @@ test('ADR-041: mid text-stream reconnect replays only seq>lastSeq, no swap/abort
   assert.deepEqual(
     replayed.map((m: any) => m.content).join(''),
     // ADR-210: replay passes a display masker that may regroup deltas; the replayed TEXT is the contract.
-    ['t4', 't5'].join(''),
+    ['t4\n', 't5\n'].join(''),
     'only seq>lastSeq replayed — no duplicate (t1..t3 withheld), no gap',
   );
 
@@ -243,7 +247,7 @@ test('ADR-041: multiple mirrors each receive their own differential slice', () =
   const sid = 'claude-live-multi';
   reg.open();
   for (let i = 1; i <= 4; i += 1) {
-    reg.record({ kind: 'stream_delta', content: `m${i}`, provider: 'claude', sequence: i });
+    reg.record({ kind: 'stream_delta', content: `m${i}\n`, provider: 'claude', sequence: i });
   }
 
   // Mirror A reconnects having seen seq 1.
@@ -259,13 +263,13 @@ test('ADR-041: multiple mirrors each receive their own differential slice', () =
   assert.deepEqual(
     wsA.sent.filter((m: any) => m.kind === 'stream_delta').map((m: any) => m.content).join(''),
     // ADR-210: replay passes a display masker that may regroup deltas; the replayed TEXT is the contract.
-    ['m2', 'm3', 'm4'].join(''),
+    ['m2\n', 'm3\n', 'm4\n'].join(''),
     'mirror A gets seq>1',
   );
   assert.deepEqual(
     wsB.sent.filter((m: any) => m.kind === 'stream_delta').map((m: any) => m.content).join(''),
     // ADR-210: replay passes a display masker that may regroup deltas; the replayed TEXT is the contract.
-    ['m4'].join(''),
+    ['m4\n'].join(''),
     'mirror B gets seq>3',
   );
   assert.equal(reg.isActive(), true, 'shared live session untouched by either mirror');
@@ -348,8 +352,8 @@ test('B-736: orphaned active claude writer replays delta before one reclaim and 
   let reconnects = 0;
   reg.open();
   reg.record({ kind: 'stream_delta', content: 'seen', provider: 'claude', sequence: 1 });
-  reg.record({ kind: 'stream_delta', content: 'missing-2', provider: 'claude', sequence: 2 });
-  reg.record({ kind: 'stream_delta', content: 'missing-3', provider: 'claude', sequence: 3 });
+  reg.record({ kind: 'stream_delta', content: 'missing-2\n', provider: 'claude', sequence: 2 });
+  reg.record({ kind: 'stream_delta', content: 'missing-3\n', provider: 'claude', sequence: 3 });
 
   const ws = makeFakeWs();
   const deps = depsForRegistry(reg, {
@@ -375,12 +379,12 @@ test('B-736: orphaned active claude writer replays delta before one reclaim and 
   handleChatConnection(ws as any, { user: { id: 1 } } as any, deps);
   sendCheckStatus(ws, sid, 1);
 
-  assert.deepEqual(events, ['replay:missing-2', 'replay:missing-3', 'reconnect']);
+  assert.deepEqual(events, ['replay:missing-2\n', 'replay:missing-3\n', 'reconnect']);
   assert.equal(reconnects, 1, 'orphaned writer is reclaimed exactly once');
   assert.deepEqual(
     ws.sent.filter((m: any) => m.kind === 'stream_delta').map((m: any) => m.content).join(''),
     // ADR-210: replay passes a display masker that may regroup deltas; the replayed TEXT is the contract.
-    ['missing-2', 'missing-3'].join(''),
+    ['missing-2\n', 'missing-3\n'].join(''),
     'new socket receives only seq > lastSeq before the reclaim',
   );
   const status = ws.sent.find((m: any) => m.type === 'session-status');
@@ -396,7 +400,7 @@ test('B-736: failed orphaned-writer reclaim preserves replay and active status',
   let reconnects = 0;
   reg.open();
   reg.record({ kind: 'stream_delta', content: 'old', provider: 'claude', sequence: 1 });
-  reg.record({ kind: 'stream_delta', content: 'replayed', provider: 'claude', sequence: 2 });
+  reg.record({ kind: 'stream_delta', content: 'replayed\n', provider: 'claude', sequence: 2 });
 
   const ws = makeFakeWs();
   const deps = depsForRegistry(reg, {
@@ -414,7 +418,7 @@ test('B-736: failed orphaned-writer reclaim preserves replay and active status',
   assert.deepEqual(
     ws.sent.filter((m: any) => m.kind === 'stream_delta').map((m: any) => m.content).join(''),
     // ADR-210: replay passes a display masker that may regroup deltas; the replayed TEXT is the contract.
-    ['replayed'].join(''),
+    ['replayed\n'].join(''),
     'differential replay remains valid even when reclaim returns false',
   );
   const status = ws.sent.find((m: any) => m.type === 'session-status');
@@ -429,7 +433,7 @@ test('B-736: active claude session with live primary socket never swaps writer',
   const sid = 'claude-live-primary';
   let reconnects = 0;
   reg.open();
-  reg.record({ kind: 'stream_delta', content: 'delta', provider: 'claude', sequence: 1 });
+  reg.record({ kind: 'stream_delta', content: 'delta\n', provider: 'claude', sequence: 1 });
 
   const ws = makeFakeWs();
   const deps = depsForRegistry(reg, {
@@ -447,9 +451,60 @@ test('B-736: active claude session with live primary socket never swaps writer',
   assert.deepEqual(
     ws.sent.filter((m: any) => m.kind === 'stream_delta').map((m: any) => m.content).join(''),
     // ADR-210: replay passes a display masker that may regroup deltas; the replayed TEXT is the contract.
-    ['delta'].join(''),
+    ['delta\n'].join(''),
     'live-primary guard does not suppress differential replay',
   );
   const status = ws.sent.find((m: any) => m.type === 'session-status');
   assert.equal(status.isProcessing, true);
+});
+
+// B-1660 (review round 1): an unterminated tail held during an active run, joined mid-stream,
+// then a live delta and `complete`. The ring is sequence-stamped (as bufferThenSend): the joiner replays the
+// views the live chokepoint recorded. The tail reaches the
+// joiner exactly once, masked with the rest of the key; the run's own viewer sees it once.
+test('B-1660: an active claude run\'s unterminated tail reaches a joiner once, masked', async () => {
+  const reg = makeReplayDouble();
+  const sid = 'claude-b1660-unterminated-tail';
+  sessionsDb.createSession(sid, 'claude', PROJECT_PATH);
+  reg.open();
+  const runSocket = makeFakeWs();
+  const writer = new WebSocketWriter(runSocket as never, 1);
+  let counter = 0;
+  const live = (kind: string, content?: string) => {
+    const payload: Record<string, unknown> = {
+      id: `${sid}-${counter += 1}`, kind, sessionId: sid, provider: 'claude',
+    };
+    if (content !== undefined) payload.content = content;
+    const seq = reg.record(payload);
+    if (typeof seq === 'number') payload.sequence = seq;
+    writer.send(payload);
+  };
+  // Fake token (github-token shape); its first 14 chars are held back, unterminated.
+  live('stream_delta', 'the token is ghp_' + 'Ab1Ab1');
+  live('stream_delta', 'Ab1A');
+
+  const joiner = makeFakeWs();
+  handleChatConnection(joiner as any, { user: { id: 2 } } as any, makeDeps({
+    isClaudeSDKSessionActive: () => reg.isActive(),
+    attachClaudeSDKSession: (_s: string, lastSeq: number, send: (p: unknown) => void) =>
+      reg.attach(lastSeq, send),
+    isPrimarySocketAlive: () => true,
+  }));
+  joiner.emit('message', JSON.stringify({
+    type: 'check-session-status', provider: 'claude', sessionId: sid, lastSeq: 0,
+  }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(!JSON.stringify(joiner.sent).includes('ghp_'), 'replay never flushes the held prefix');
+
+  live('stream_delta', 'b1Ab1Ab1Ab1Ab1Ab1Ab1Ab1Ab1Ab1 ok');
+  live('complete');
+
+  const textOf = (ws: ReturnType<typeof makeFakeWs>) =>
+    ws.sent.filter((m: any) => m.kind === 'stream_delta').map((m: any) => m.content).join('');
+  const expected = 'the token is [masked:github-token] ok';
+  assert.equal(textOf(joiner), expected, 'joiner: tail once, masked, no gap');
+  assert.equal(textOf(runSocket), expected, 'existing viewer: tail once, not twice');
+  for (const ws of [joiner, runSocket]) {
+    assert.ok(!/ghp_Ab1|b1Ab1Ab1Ab1/.test(JSON.stringify(ws.sent)), 'no raw prefix or suffix');
+  }
 });

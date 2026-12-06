@@ -33,7 +33,7 @@ import {
   sessionsDb,
   userDb,
 } from '@/modules/database/index.js';
-import launchRouter from '@/modules/workflow-supervisor/launch.route.js';
+import launchRouter, { configureLaunchRunAudit } from '@/modules/workflow-supervisor/launch.route.js';
 import { assertOutsideRealCredentials } from '@/shared/__tests__/real-credential-guard.js';
 
 type Ctx = {
@@ -254,6 +254,37 @@ test('ADR-227: a local-pinned conversation or a local model => 409 + ZERO intent
     }
     assert.equal(await intentCount(ctx.stateDir, ctx.ownerId), 0);
   } finally {
+    await ctx.close();
+  }
+});
+
+test('launch route: an admitted launch reports to the injected run audit; a refused one does not (T-1801 M5)', async () => {
+  const ctx = await setup();
+  const calls: unknown[] = [];
+  configureLaunchRunAudit((input) => calls.push(input));
+  try {
+    process.env.WORKFLOW_SUPERVISOR = '1';
+    ctx.setActingUser(ctx.strangerId);
+    assert.equal((await post(ctx, goodBody(ctx.projectPath))).status, 403);
+    assert.equal(calls.length, 0, 'a refused launch is not audited');
+    ctx.setActingUser(ctx.ownerId);
+    assert.equal((await post(ctx, goodBody(ctx.projectPath))).status, 202);
+    assert.deepEqual(calls, [{ userId: ctx.ownerId, provider: 'claude', sessionId: null }]);
+  } finally {
+    configureLaunchRunAudit(null);
+    await ctx.close();
+  }
+});
+
+test('launch route: a throwing run audit never refuses the launch', async () => {
+  const ctx = await setup();
+  configureLaunchRunAudit(() => { throw new Error('audit down'); });
+  try {
+    process.env.WORKFLOW_SUPERVISOR = '1';
+    ctx.setActingUser(ctx.ownerId);
+    assert.equal((await post(ctx, goodBody(ctx.projectPath))).status, 202);
+  } finally {
+    configureLaunchRunAudit(null);
     await ctx.close();
   }
 });

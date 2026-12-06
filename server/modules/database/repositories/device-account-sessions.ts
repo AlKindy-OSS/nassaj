@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 
 import { getConnection } from '@/modules/database/connection.js';
+import { recordApiKeysKeptOn, revokeApiKeysForCredentialChangeOn } from '@/modules/database/repositories/api-keys.js';
 
 type DatabaseHandle = ReturnType<typeof getConnection>;
 
@@ -459,14 +460,21 @@ export const deviceAccountSessionsDb = {
     });
   },
 
-  /** Changes a password and atomically rotates or revokes every linked slot. */
+  /**
+   * Changes a password, deletes every API key of the user (ADR-240 D4) and
+   * atomically rotates or revokes every linked slot. `revokeApiKeys: false`
+   * (T-2146, self-service change only) keeps the keys and audits that choice in
+   * the same transaction; an admin reset (`forceChange`) always revokes.
+   * Returns the affected device sessions and how many keys were deleted.
+   */
   rotatePassword(
     userId: number,
     passwordHash: string,
     changedAt: number,
     preserveSlotId: string | null,
     forceChange: boolean,
-  ): Array<{ deviceSessionId: string; generation: number }> {
+    revokeApiKeys = true,
+  ): { affected: Array<{ deviceSessionId: string; generation: number }>; revokedApiKeys: number } {
     return inImmediateTransaction(() => {
       const db = getConnection();
       const affected = db.prepare(`
@@ -486,6 +494,11 @@ export const deviceAccountSessionsDb = {
         SET password_hash = ?, password_changed_at = ?, must_change_password = ?
         WHERE id = ?
       `).run(passwordHash, changedAt, forceChange ? 1 : 0, userId);
+      // ADR-240 D4: a credential change deletes every API key in this transaction;
+      // T-2146: a self-service change may keep them (audited), a reset never does.
+      const revokedApiKeys = forceChange || revokeApiKeys
+        ? revokeApiKeysForCredentialChangeOn(db, userId, forceChange ? 'password_reset_by_admin' : 'password_changed')
+        : recordApiKeysKeptOn(db, userId);
       db.prepare(`
         UPDATE device_account_slots SET revoked_at = ?
         WHERE user_id = ? AND revoked_at IS NULL AND (? IS NULL OR id != ?)
@@ -519,11 +532,12 @@ export const deviceAccountSessionsDb = {
         db.prepare('UPDATE device_sessions SET generation = generation + 1 WHERE id = ?')
           .run(deviceSessionId);
       }
-      return affected.map(({ deviceSessionId }) => {
+      const rotated = affected.map(({ deviceSessionId }) => {
         const row = db.prepare('SELECT generation FROM device_sessions WHERE id = ?')
           .get(deviceSessionId) as { generation: number };
         return { deviceSessionId, generation: row.generation };
       });
+      return { affected: rotated, revokedApiKeys };
     });
   },
 };

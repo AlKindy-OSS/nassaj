@@ -35,6 +35,7 @@ mock.module('@/services/isolation/credential-gate.js', {
 const {
   apiKeysDb, closeConnection, getConnection, initializeDatabase, projectsDb, userDb,
 } = await import('@/modules/database/index.js');
+const { currentApiKeyFence } = await import('@/modules/database/repositories/api-key-fence.fixture.js');
 const { writeDisabledRecordOn } = await import('@/modules/database/repositories/sso-oidc-config.js');
 const { setExternalApiEnabled } = await import('@/services/external-api-config.js');
 const { default: agentRouter } = await import('./agent.js');
@@ -54,7 +55,7 @@ before(async () => {
   writeDisabledRecordOn(getConnection(), 'owner', Date.now());
   setExternalApiEnabled(true);
   const owner = userDb.createUser('agent-root-owner', 'hash', 'owner');
-  ownerKey = apiKeysDb.createApiKey(owner.id, 'owner').apiKey;
+  ownerKey = apiKeysDb.createApiKey(owner.id, 'owner', currentApiKeyFence(owner.id)).apiKey;
 
   const app = express();
   app.use(express.json());

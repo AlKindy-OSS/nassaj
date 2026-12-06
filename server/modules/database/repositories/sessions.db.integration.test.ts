@@ -128,6 +128,8 @@ test('session archive queries hide archived rows from active project views', asy
   });
 });
 
+const UNLINKED = { reason: 'transcript_unlinked', actorUserId: null, projectId: null } as const;
+
 test('deleteSessionsByJsonlPath removes only the rows indexed from that transcript file', async () => {
   await withIsolatedDatabase(() => {
     sessionsDb.createSession(
@@ -150,8 +152,8 @@ test('deleteSessionsByJsonlPath removes only the rows indexed from that transcri
     );
     sessionsDb.createSession('session-no-path', 'opencode', '/workspace/demo-project', 'No Path Session');
 
-    const removed = sessionsDb.deleteSessionsByJsonlPath('/home/user/.claude/projects/demo/session-ghost.jsonl');
-    const removedForUnknownPath = sessionsDb.deleteSessionsByJsonlPath('/home/user/.claude/projects/demo/unknown.jsonl');
+    const removed = sessionsDb.deleteSessionsByJsonlPath('/home/user/.claude/projects/demo/session-ghost.jsonl', UNLINKED);
+    const removedForUnknownPath = sessionsDb.deleteSessionsByJsonlPath('/home/user/.claude/projects/demo/unknown.jsonl', UNLINKED);
 
     assert.deepEqual(removed, ['session-ghost']);
     assert.deepEqual(removedForUnknownPath, []);

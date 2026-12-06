@@ -85,13 +85,20 @@ test('parity: bootstrap loader yields the same result as the shared parser', (t)
   assert.deepEqual(env, EXPECTED);
 });
 
-test('parity: load-env.js and cli.js delegate to the shared parser (no private grammar)', () => {
-  for (const file of ['load-env.js', 'cli.js', 'bootstrap.js']) {
+test('parity: app-env.js and cli.js delegate to the shared parser (no private grammar)', () => {
+  for (const file of ['app-env.js', 'cli.js', 'bootstrap.js']) {
     const source = fs.readFileSync(path.join(SERVER_DIR, file), 'utf8');
     assert.match(source, /import \{[^}]*applyEnvContent[^}]*\} from '\.\/utils\/env-file\.js'/, file);
     assert.match(source, /applyEnvContent\(/, file);
     assert.doesNotMatch(source, /(?:envFile|content)\.split\('\\n'\)/, `${file} must not parse lines itself`);
   }
+});
+
+test('parity: load-env.js delegates to the shared app-env loader (B-1838)', () => {
+  const source = fs.readFileSync(path.join(SERVER_DIR, 'load-env.js'), 'utf8');
+  assert.match(source, /import \{ loadAppEnv \} from '\.\/app-env\.js'/);
+  assert.match(source, /^loadAppEnv\(\);$/m);
+  assert.doesNotMatch(source, /readFileSync|split\('\\n'\)/, 'load-env.js must not read .env');
 });
 
 test('cli.js reuses the canonical default database path', () => {
