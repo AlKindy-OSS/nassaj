@@ -44,6 +44,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
+// T-2147 (ADR-236 U3): the single rule for swapping the tagged redaction pair (built-ins only).
+// eslint-disable-next-line boundaries/no-unknown
+import { withoutDeployedHooks, withRedactionEntries } from '../model-redaction/redaction-entries.js';
+
 // ---------- Policy key registry ----------
 
 /**
@@ -139,16 +143,56 @@ function toCanonical(obj) {
   return JSON.stringify(sorted, null, 2) + '\n';
 }
 
+// ---------- Redaction bundle entries (T-2147) ----------
+
+/**
+ * T-2147 (ADR-236 Addendum U3): what the server's redaction bundle deploy returned for this call,
+ * provided by redaction-bundle-deploy.js once the server has started it (null before, and in any
+ * process that never starts it, where the policy passes through unchanged).
+ * @type {null | (() => {verified: boolean, entries: object[]|null})}
+ */
+let redactionBundleSource = null;
+
+/** Sets (or clears with null) the provider of the verified redaction bundle. */
+export function setRedactionBundleSource(source) {
+  redactionBundleSource = typeof source === 'function' ? source : null;
+}
+
+/** True when the server's deploy ran in this call and did NOT verify: its earlier pair must go (qa H1). */
+const withdrawsDeployed = (redaction) => redaction?.verified === false;
+
+/** `settings` without the tagged hooks that name a server-deployed bundle (operator-owned ones stay). */
+function withoutDeployedPair(settings) {
+  if (!settings.hooks || typeof settings.hooks !== 'object') return settings;
+  return { ...settings, hooks: withoutDeployedHooks(settings.hooks) };
+}
+
+/** `explicit` when the caller passed one (null included), else a fresh result from the provider. */
+function redactionFor(explicit) {
+  if (explicit !== undefined) return explicit;
+  try {
+    return redactionBundleSource?.() ?? null;
+  } catch {
+    return null;
+  }
+}
+
 // ---------- Public API ----------
 
 /**
  * Read the operator's settings.json from `claudeDir` and return only the
  * POLICY_KEYS sections. Keys absent in settings.json are absent in the result.
  *
+ * T-2147: with a VERIFIED redaction bundle result, the tagged redaction hooks are dropped from the
+ * policy (in memory only) and the bundle's rendered pair is added, each in its own group; a policy
+ * that was empty becomes `{hooks: <pair>}`. Without one (null, or unverified) the operator's policy
+ * passes through unchanged, its own tagged entries included. Pure: the deploy runs elsewhere.
+ *
  * @param {string} claudeDir  absolute path to a .claude/ directory (operator's)
+ * @param {{verified: boolean, entries: object[]|null}|null} [redaction] ensureRedactionBundle's result
  * @returns {object}          subset of settings containing only policy keys
  */
-export function readOperatorPolicySettings(claudeDir) {
+export function readOperatorPolicySettings(claudeDir, redaction = null) {
   const settings = safeReadJson(path.join(claudeDir, 'settings.json'));
   const policy = /** @type {object} */ ({});
   for (const key of POLICY_KEYS) {
@@ -156,7 +200,8 @@ export function readOperatorPolicySettings(claudeDir) {
       policy[key] = settings[key];
     }
   }
-  return policy;
+  if (!redaction?.verified || !Array.isArray(redaction.entries)) return policy;
+  return { ...policy, hooks: withRedactionEntries(policy.hooks, redaction.entries) };
 }
 
 /**
@@ -219,23 +264,29 @@ export function setOperatorPolicyKey(key, value, operatorHome = os.homedir()) {
  * content is already current (idempotent, cheap on repeated spawns).
  *
  * @param {string} claudeDir  absolute path to the operator's .claude/ directory
+ * @param {object|null} [redaction] the redaction bundle result (default: the registered provider's)
  */
-export function syncManagedSettingsFile(claudeDir) {
+export function syncManagedSettingsFile(claudeDir, redaction) {
   try {
-    const policy = readOperatorPolicySettings(claudeDir);
-    if (Object.keys(policy).length === 0) {
+    const bundle = redactionFor(redaction);
+    const policy = readOperatorPolicySettings(claudeDir, bundle);
+    const withdraw = withdrawsDeployed(bundle);
+    if (Object.keys(policy).length === 0 && !withdraw) {
       // settings.json missing or has no policy keys — nothing to write.
       return;
     }
 
     const managedPath = path.join(claudeDir, 'managed-settings.json');
     const current = safeReadJson(managedPath);
+    // T-2147 qa H1: with no operator policy, an unverified bundle still takes back the pair the
+    // server rendered earlier; nothing else in the managed file is touched.
+    const target = Object.keys(policy).length > 0 ? policy : withoutDeployedPair(current);
 
-    if (toCanonical(current) === toCanonical(policy)) {
+    if (toCanonical(current) === toCanonical(target)) {
       return; // Already current — skip the write.
     }
 
-    atomicWriteJson(managedPath, policy);
+    atomicWriteJson(managedPath, target);
   } catch (err) {
     console.error('[managed-settings] syncManagedSettingsFile failed (non-blocking)', {
       claudeDir,
@@ -255,18 +306,17 @@ export function syncManagedSettingsFile(claudeDir) {
  *   - Idempotent: no write when the merged result equals the existing content.
  *   - Non-blocking: errors are caught, logged, and never thrown to the spawn path.
  *
+ * T-2147 qa H1: with `withdrawDeployed` (the server's bundle did not verify), a member file whose
+ * hooks the policy does not replace loses the tagged pair the server rendered earlier, even when
+ * the policy is empty.
+ *
  * @param {string} userClaudeDir  absolute path to the user's isolated .claude/ dir
  * @param {object} policySettings  extracted by readOperatorPolicySettings()
+ * @param {{withdrawDeployed?: boolean}} [options]
  */
-export function mergePolicyIntoUserSettings(userClaudeDir, policySettings) {
-  if (
-    !policySettings ||
-    typeof policySettings !== 'object' ||
-    Array.isArray(policySettings) ||
-    Object.keys(policySettings).length === 0
-  ) {
-    return;
-  }
+export function mergePolicyIntoUserSettings(userClaudeDir, policySettings, { withdrawDeployed = false } = {}) {
+  if (!policySettings || typeof policySettings !== 'object' || Array.isArray(policySettings)) return;
+  if (Object.keys(policySettings).length === 0 && !withdrawDeployed) return;
 
   try {
     const settingsPath = path.join(userClaudeDir, 'settings.json');
@@ -274,9 +324,12 @@ export function mergePolicyIntoUserSettings(userClaudeDir, policySettings) {
 
     // Build merged result: start from user settings (preserves every personal key),
     // then overwrite each policy key with the operator-imposed value.
-    const merged = { ...userSettings };
+    let merged = { ...userSettings };
     for (const [key, value] of Object.entries(policySettings)) {
       merged[key] = value;
+    }
+    if (withdrawDeployed && !Object.prototype.hasOwnProperty.call(policySettings, 'hooks')) {
+      merged = withoutDeployedPair(merged);
     }
 
     // Skip write if nothing changed.
@@ -307,15 +360,19 @@ export function mergePolicyIntoUserSettings(userClaudeDir, policySettings) {
  * Call this in resolveProviderEnv's claude case, after provisionUserDirs(), before
  * setting CLAUDE_CONFIG_DIR.
  *
+ * T-2147: one redaction bundle result (ensured once, before both tiers) feeds both writes.
+ *
  * @param {string} userClaudeDir  absolute path to the user's isolated .claude/ dir
  * @param {string} [operatorHome] operator home directory (default: os.homedir())
+ * @param {{redaction?: object|null}} [options] the redaction bundle result (default: the registered provider's)
  */
-export function applyOperatorPolicy(userClaudeDir, operatorHome = os.homedir()) {
+export function applyOperatorPolicy(userClaudeDir, operatorHome = os.homedir(), { redaction } = {}) {
   try {
     const operatorClaudeDir = path.join(operatorHome, '.claude');
-    const policy = readOperatorPolicySettings(operatorClaudeDir);
-    syncManagedSettingsFile(operatorClaudeDir);
-    mergePolicyIntoUserSettings(userClaudeDir, policy);
+    const bundle = redactionFor(redaction);
+    const policy = readOperatorPolicySettings(operatorClaudeDir, bundle);
+    syncManagedSettingsFile(operatorClaudeDir, bundle);
+    mergePolicyIntoUserSettings(userClaudeDir, policy, { withdrawDeployed: withdrawsDeployed(bundle) });
   } catch (err) {
     // Outer safety net: individual functions already catch; this guards against
     // unexpected failures (e.g. operatorHome missing) without blocking spawn.

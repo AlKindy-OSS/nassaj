@@ -3,7 +3,7 @@ import type { MutableRefObject } from 'react';
 
 import { authenticatedFetch } from '../../../utils/api';
 import type { Project, ProjectSession, LLMProvider } from '../../../types/app';
-import { canAutomaticallyReadHistory, isHistoryRebaseFailure, historyTransportFailure, type SessionStore, type SessionSlot, type NormalizedMessage } from '../../../stores/useSessionStore';
+import { canAutomaticallyReadHistory, HISTORY_SOURCE_UNAVAILABLE_CODE, isHistoryRebaseFailure, historyTransportFailure, type SessionStore, type SessionSlot, type NormalizedMessage } from '../../../stores/useSessionStore';
 import { useLightHistoryCapability } from '../../../stores/serverCapabilitiesStore';
 import type { ChatMessage, Provider } from '../types/types';
 import { createCachedDiffCalculator, type DiffCalculator } from '../utils/messageTransforms';
@@ -96,6 +96,16 @@ function pendingViewHoldsFor(pending: PendingViewSession, selectedId: string | n
   if (pending.originSessionId && selectedId === pending.originSessionId) return true;
   if (pending.sessionId) return selectedId === null || selectedId === pending.sessionId;
   return selectedId === null && !pending.originSessionId;
+}
+
+/**
+ * B-1897: the first read of a conversation this tab just minted can reach the
+ * server before Claude writes the transcript, which ADR-205 answers as an
+ * unreadable source. Only for that first read of a session started here is it
+ * deferred; every other session keeps the ADR-205 failure.
+ */
+function isUnwrittenNewTranscript(code: string | null | undefined, startedHere: boolean): boolean {
+  return startedHere && code === HISTORY_SOURCE_UNAVAILABLE_CODE;
 }
 
 interface UseChatSessionStateArgs {
@@ -1014,6 +1024,7 @@ export function useChatSessionState({
     // screen (conversation_not_found restart, outbox retry) keeps it while that
     // session stays selected, so its session_created can move this view.
     const pendingView = pendingViewSessionRef.current;
+    const startedHere = pendingView?.sessionId === selectedSession.id;
     if (pendingView && (pendingView.sessionId === selectedSession.id
       || !pendingViewHoldsFor(pendingView, selectedSession.id))) {
       pendingViewSessionRef.current = null;
@@ -1152,6 +1163,16 @@ export function useChatSessionState({
           }
         } else {
           historyQueueRef.current.fullDone = true;
+        }
+      } else if (isUnwrittenNewTranscript(result.code, startedHere)) {
+        // B-1897: re-read once with no revision pin, after the first turn ends
+        // (B-1386 deferral) or now if it already has; that read's failure stands.
+        historyQueueRef.current.fullSkipRevision = true;
+        sessionStore.setStatus?.(requestSessionId, 'idle');
+        if (processingSessionsRef.current?.has(requestSessionId)) {
+          deferredEnrichmentSessionRef.current = requestSessionId;
+        } else {
+          scheduleHistoryEnrichment();
         }
       } else {
         sessionStore.setHistoryError(requestSessionId, result, 'initial');

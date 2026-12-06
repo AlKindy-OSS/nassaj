@@ -5,5 +5,5 @@
  * The Claude Code versions the hook's shape adapters were verified on live (the recorded shape
  * fixture); a hook under another version logs `redaction_claude_unverified`.
  */
-export const CLAUDE_HOOK_LIB_DIGEST = 'cc46f97fdf1f3ed7e61cfc69eefc2775b8eaaf1210bf48ca56edcffc02deab8b';
+export const CLAUDE_HOOK_LIB_DIGEST = '1705cb477df8d9916998acab1f90c1860db9766667910bf592839bde37761e1a';
 export const CLAUDE_REDACTION_VERIFIED_VERSIONS = Object.freeze(["2.1.325"]);

@@ -5,36 +5,37 @@
  * or a person could drop or change the tagged entries. Problems:
  *   redact_entry_missing | redact_entry_changed   the PostToolUse redaction entry (M4)
  *   guard_entry_missing  | guard_entry_changed    the PreToolUse write-guard entry (M6)
- *   bundle_missing | bundle_outdated | bundle_tampered   `$HOME/nassaj-core/hooks/model-secret-redact`
- *     (outdated: consistent with its own MANIFEST.json but not this build's; tampered: not even that)
+ *     (T-2147: compared with the pair rendered for the server's verified deployed bundle)
+ *   bundle_missing | bundle_tampered   the deployed bundle directory (T-2147:
+ *     `<nassajDataDir()>/model-secret-redact/<bundleId>`) against this build's pin (`bundle_outdated`
+ *     named a stale nassaj-core copy, which no Claude session runs any more)
+ *   bundle_source_mismatch   the server could not verify or deploy its bundle (ADR-236 U3), so no
+ *     session is pointed at it and the operator's own entries pass through
  *   binary_missing:<node|env|timeout>   the K5 wrapper's fixed binaries
  *   hooks_disabled       `disableAllHooks: true` in a loaded settings source
  *   foreign_output_hook  another PostToolUse hook that names `updatedToolOutput` (last write wins, C-1l)
- * State: `ok`; `not_installed` (both entries and the bundle absent, the state before the owner
- * deploys); otherwise `drift`. A warning, not a refusal (owner decision 3): the spawn goes on, the
+ * State: `ok`; `not_installed` (both entries and the bundle absent: the server has not deployed in
+ * this process); otherwise `drift`. A warning, not a refusal (owner decision 3): the spawn goes on, the
  * result is kept per member, logged when it changes and served by the model-redaction status
  * endpoints: the owner sees the worst state, a member their own (M5 shows it).
  * Reads only; never throws (a failed check is state `unknown`).
  */
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
-import path from 'node:path';
 
 import { readClaudeSpawnSettings } from '../isolation/claude-spawn-settings.js';
 
-import { readRegularFile, readRegularText } from './bounded-read.js';
-import { CLAUDE_HOOK_BUNDLE_FILES, CLAUDE_HOOK_ENTRIES, NATIVE_ONLY_BUNDLE_FILES } from './claude-hook-bundle-pin.js';
+import { readRegularText } from './bounded-read.js';
+import { hashTree, sameFileMap } from './bundle-file-set.js';
+import { CLAUDE_HOOK_ENTRIES, REDACTION_BUNDLE_FILES } from './claude-hook-bundle-pin.js';
+import { lastRedactionBundle } from './redaction-bundle-deploy.js';
+import { REDACTION_TAG as TAG } from './redaction-entries.js';
 
-const TAG = '# nassaj-service-gate:secret-redact';
-const BUNDLE_REL = 'nassaj-core/hooks/model-secret-redact';
-const MANIFEST_FILE = 'MANIFEST.json';
 const MANAGED_LABEL = 'managed policy settings';
 const BINARIES = Object.freeze({ node: '/usr/bin/node', env: '/usr/bin/env', timeout: '/usr/bin/timeout' });
 const NOT_INSTALLED = new Set(['redact_entry_missing', 'guard_entry_missing', 'bundle_missing']);
 const SCRIPT_RE = /(?:~|\$HOME|\$\{HOME\}|\/)[^\s'";|&<>]*\.(?:c?m?js|sh|py)\b/g;
 const SCRIPT_CAP = 1024 * 1024;
-const BUNDLE_FILE_CAP = 4 * 1024 * 1024;
 const MAX_USERS = 1000;
 const RANK = Object.freeze({ ok: 0, not_installed: 1, unknown: 2, drift: 3 });
 const LOG_TAG = '[model-redaction]';
@@ -66,61 +67,26 @@ function hooksOf(sources, event) {
   });
 }
 
-/** Missing or changed tagged entries. */
-function entryProblems(sources, entries) {
-  return entries.flatMap((pin) => {
-    const tagged = hooksOf(sources, pin.event).filter((hook) => hook.command.includes(TAG));
-    if (tagged.length === 0) return [`${pin.name}_entry_missing`];
-    const exact = tagged.some((hook) => hook.matcher === pin.matcher && hook.command === pin.command && hook.timeout === pin.timeout);
-    return exact ? [] : [`${pin.name}_entry_changed`];
+/**
+ * Missing or changed tagged entries. `pins` null (no verified deployed bundle, so no rendered pair
+ * to compare with): only a missing entry is reported; bundle_source_mismatch says the rest.
+ */
+function entryProblems(sources, pins) {
+  return CLAUDE_HOOK_ENTRIES.flatMap(({ name, event }, i) => {
+    const tagged = hooksOf(sources, event).filter((hook) => hook.command.includes(TAG));
+    if (tagged.length === 0) return [`${name}_entry_missing`];
+    const pin = pins?.[i];
+    if (!pin) return [];
+    const exact = tagged.some((hook) => hook.matcher === pin.matcher && hook.command === pin.hook.command
+      && hook.timeout === pin.hook.timeout);
+    return exact ? [] : [`${name}_entry_changed`];
   });
 }
 
-/**
- * sha256 of every file under `dir` (relative posix paths), MANIFEST.json excluded. A link, FIFO,
- * device or oversized entry is never opened for a blocking read: it hashes as `non-regular` (qa I7).
- */
-function hashTree(dir, rel = '', out = {}) {
-  for (const entry of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
-    const name = path.posix.join(rel, entry.name);
-    if (entry.isDirectory()) hashTree(dir, name, out);
-    else if (name !== MANIFEST_FILE) {
-      const data = entry.isFile() ? readRegularFile(path.join(dir, name), BUNDLE_FILE_CAP) : null;
-      out[name] = data ? crypto.createHash('sha256').update(data).digest('hex') : 'non-regular';
-    }
-  }
-  return out;
-}
-
-const sameMap = (a, b) => {
-  const keys = Object.keys(a);
-  return keys.length === Object.keys(b ?? {}).length && keys.every((key) => a[key] === b[key]);
-};
-
-/** Bundle problems: [] when it matches this build. */
-/**
- * True when the bundle under `dir` holds exactly the `pinned` files with their digests (MANIFEST.json
- * aside). Bounded, non-blocking reads (qa I7). Used for the Codex/agy hook (T-1801 M7 qa M2).
- * @param {string} dir
- * @param {Record<string, string>} pinned
- */
-export function bundleMatchesPin(dir, pinned) {
-  try {
-    return fs.existsSync(dir) && sameMap(hashTree(dir), pinned);
-  } catch {
-    return false;
-  }
-}
-
+/** Bundle problems: [] when `dir` holds exactly this build's files (a deployed dir has no manifest). */
 function bundleProblems(dir, pinnedFiles) {
   if (!fs.existsSync(dir)) return ['bundle_missing'];
-  const actual = hashTree(dir);
-  // T-1801 M7 qa M6: the Codex/agy-only files are not the Claude hook's; present or not, changed or not.
-  const claudeOnly = Object.fromEntries(Object.entries(actual).filter(([name]) => !NATIVE_ONLY_BUNDLE_FILES.includes(name)));
-  if (sameMap(claudeOnly, pinnedFiles)) return [];
-  let recorded = null;
-  try { recorded = JSON.parse(readRegularText(path.join(dir, MANIFEST_FILE), BUNDLE_FILE_CAP) ?? '').files; } catch { /* unreadable */ }
-  return [sameMap(actual, recorded) ? 'bundle_outdated' : 'bundle_tampered'];
+  return sameFileMap(hashTree(dir), pinnedFiles) ? [] : ['bundle_tampered'];
 }
 
 /** True when an untagged PostToolUse hook names updatedToolOutput, inline or in a script it runs. */
@@ -140,17 +106,19 @@ function hasForeignOutputHook(sources, home) {
  * The drift state of the Claude redaction hook for one spawn's settings.
  * @param {{sources: Array<{label: string, status: string, settings: object|null}>, home: string,
  *   isExecutable?: (file: string) => boolean, pinnedFiles?: Record<string, string>,
- *   pinnedEntries?: ReadonlyArray<{name: string, event: string, matcher: string, command: string, timeout: number}>,
- *   now?: number}} input `sources` as readClaudeSpawnSettings returns them; `home` the spawn's HOME
+ *   redaction?: {verified: boolean, dir: string|null, entries: object[]|null, problem: string|null}|null,
+ *   now?: number}} input `sources` as readClaudeSpawnSettings returns them; `home` the spawn's HOME;
+ *   `redaction` the server's latest bundle deploy result (default: this process's last one)
  * @returns {{state: 'ok'|'not_installed'|'drift', problems: string[], checkedAt: string}}
  */
-export function checkClaudeHookDrift({ sources, home, isExecutable = isExecutableFile, pinnedFiles = CLAUDE_HOOK_BUNDLE_FILES,
-  pinnedEntries = CLAUDE_HOOK_ENTRIES, now = Date.now() }) {
+export function checkClaudeHookDrift({ sources, home, isExecutable = isExecutableFile, pinnedFiles = REDACTION_BUNDLE_FILES,
+  redaction = lastRedactionBundle(), now = Date.now() }) {
   const active = hookSources(sources);
+  const deployed = redaction?.verified ? redaction : null;
   const problems = [
     ...(active.some((source) => source.settings.disableAllHooks === true) ? ['hooks_disabled'] : []),
-    ...entryProblems(active, pinnedEntries),
-    ...bundleProblems(path.join(home, BUNDLE_REL), pinnedFiles),
+    ...entryProblems(active, deployed?.entries ?? null),
+    ...(deployed ? bundleProblems(deployed.dir, pinnedFiles) : [redaction?.problem ?? 'bundle_missing']),
     ...Object.entries(BINARIES).filter(([, file]) => !isExecutable(file)).map(([name]) => `binary_missing:${name}`),
     ...(hasForeignOutputHook(active, home) ? ['foreign_output_hook'] : []),
   ];
@@ -265,11 +233,12 @@ function safeCheck(env, cwd, ctx) {
  * only). `changed` is true when the member's state or problems differ from their previous spawn.
  * @param {NodeJS.ProcessEnv} env the final spawn env
  * @param {string|null} cwd
- * @param {{userId?: string|number|null, logger?: {warn: (line: string) => void}}} [ctx]
+ * @param {{userId?: string|number|null, logger?: {warn: (line: string) => void}, managedSettingsDir?: string}} [ctx]
+ *   `managedSettingsDir` replaces /etc/claude-code (test seam)
  * @returns {{result: {state: string, problems: string[], checkedAt: string}, changed: boolean}}
  */
-export function checkClaudeHookDriftForSpawn(env, cwd, { userId = null, logger = console } = {}) {
-  const result = safeCheck(env, cwd || env.HOME || os.homedir(), { userId });
+export function checkClaudeHookDriftForSpawn(env, cwd, { userId = null, logger = console, managedSettingsDir } = {}) {
+  const result = safeCheck(env, cwd || env.HOME || os.homedir(), { userId, managedSettingsDir });
   const changed = recordClaudeHookDrift(userId, result);
   if (result.state !== 'ok' && changed) {
     try {

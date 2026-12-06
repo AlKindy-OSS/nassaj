@@ -417,7 +417,10 @@ export type AuditAction =
   | 'model_redaction_session_warning'
   // T-2128 item 3 (ADR-236 decision 3): a Codex or agy session started while some of its tool
   // input runs with no nassaj guard check. Metadata { provider, sessionId, gaps }; once per session.
-  | 'harness_guard_gap';
+  | 'harness_guard_gap'
+  // T-2147 (ADR-236 Addendum U3): the server found its deployed redaction bundle changed and
+  // replaced it. Metadata { bundleId }.
+  | 'redaction_bundle_restored';
 
 /**
  * Hard cap on the stored User-Agent string (T-182). UA headers can be long and

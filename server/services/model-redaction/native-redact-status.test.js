@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 
-import { NATIVE_HOOK_BUNDLE_FILES, NATIVE_REDACT_ENTRIES } from './claude-hook-bundle-pin.js';
+import { NATIVE_HOOK_FILES, NATIVE_REDACT_ENTRIES, REDACTION_BUNDLE_FILES } from './claude-hook-bundle-pin.js';
 import { nativeHarnessUnverified, nativeRedactHookShipped, resetNativeVersionCacheForTests } from './native-redact-status.js';
 
 const repo = path.resolve(import.meta.dirname, '..', '..', '..');
@@ -41,19 +41,38 @@ function agyHome(coreDir, post) {
   return home;
 }
 
-test('pin: the native pin covers the whole bundle, native files included', () => {
-  for (const name of ['native-engine.js', 'native-hook.js', 'native-entries.json', 'redact-engine.js']) {
-    assert.ok(Object.hasOwn(NATIVE_HOOK_BUNDLE_FILES, name), name);
+const GUARD_LIB = 'lib/services/model-redaction/model-write-guard.js';
+
+test('pin: the native pin is the hook\'s own files; the agy check still covers the whole bundle', () => {
+  for (const name of ['native-engine.js', 'native-hook.js', 'redact-engine.js', 'package.json']) {
+    assert.ok(Object.hasOwn(NATIVE_HOOK_FILES, name), name);
+  }
+  for (const name of [GUARD_LIB, 'pre-hook.js', 'fallback.js', 'settings-entry.json']) {
+    assert.ok(!Object.hasOwn(NATIVE_HOOK_FILES, name), name);
+    assert.ok(Object.hasOwn(REDACTION_BUNDLE_FILES, name), name);
   }
 });
 
-test('Codex: shipped only with the pinned dist entry AND an unchanged bundle (M2)', () => {
+test('Codex: shipped only with the pinned dist entry AND a released native bundle (M2, T-2147 U4)', () => {
   assert.equal(nativeRedactHookShipped('codex', { coreRoot: core() }), true);
   assert.equal(nativeRedactHookShipped('codex', { coreRoot: core({ codexPost: false }) }), false);
   assert.equal(nativeRedactHookShipped('codex', { coreRoot: core({ bundle: false }) }), false);
   const drifted = core();
   fs.appendFileSync(path.join(drifted, 'hooks', 'model-secret-redact', 'native-engine.js'), '\n// x\n');
-  assert.equal(nativeRedactHookShipped('codex', { coreRoot: drifted }), false);
+  assert.equal(nativeRedactHookShipped('codex', { coreRoot: drifted }), false, 'an unknown native digest is unenforced');
+});
+
+test('T-2147 test 12: a core that differs from this build only outside the Codex hook files reads shipped for Codex', () => {
+  // This host's nassaj-core on 2026-12-07: an older model-write-guard.js and MANIFEST.json, nothing else.
+  const lagging = core();
+  const bundle = path.join(lagging, 'hooks', 'model-secret-redact');
+  fs.appendFileSync(path.join(bundle, GUARD_LIB), '\n// the copy nassaj-core shipped before f9bf47a4e\n');
+  fs.writeFileSync(path.join(bundle, 'MANIFEST.json'), '{}\n');
+  fs.rmSync(path.join(bundle, 'pre-hook.js'));
+  assert.equal(nativeRedactHookShipped('codex', { coreRoot: lagging }), true);
+  // agy (deferred by the owner, 2026-12-07): its check is unchanged, so its badge stays.
+  const ok = agyHome(lagging, [group(NATIVE_REDACT_ENTRIES.agy)]);
+  assert.equal(nativeRedactHookShipped('antigravity', { coreRoot: lagging, userId: 5, agyHomeFor: () => ok }), false);
 });
 
 test('agy: shipped only when the member\'s installed plugin holds the entry (M1) and the bundle is unchanged', () => {

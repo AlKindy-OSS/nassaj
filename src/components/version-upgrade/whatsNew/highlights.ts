@@ -12,6 +12,20 @@ export interface WhatsNewEntry {
 }
 
 export const WHATS_NEW: Readonly<Record<string, WhatsNewEntry>> = {
+  '2.3.3.6': {
+    ar: [
+      'اختفت شارة «حماية الأسرار ناقصة» من جلسات Claude وCodex.',
+      'الخادم يثبّت حماية الأسرار بنفسه ويتحقق منها باستمرار؛ زرّ التحديث يكفي.',
+      'في agy تبقى الشارة ظاهرة لأن الحماية فيه ما زالت ناقصة، وإكمالها مؤجَّل.',
+      'الجلسة الجديدة تعرض محادثتها دون خطأ في القراءة الأولى.',
+    ],
+    en: [
+      'The "secret protection incomplete" badge is gone from Claude and Codex sessions.',
+      'The server installs secret protection itself and keeps checking it; the update button is enough.',
+      'In agy the badge stays, because its protection is still incomplete; finishing it is deferred.',
+      'A new session shows its conversation without an error on the first read.',
+    ],
+  },
   '2.3.3.5': {
     ar: [
       'تُحجب الأسرار من نتائج الأدوات قبل أن يقرأها النموذج.',

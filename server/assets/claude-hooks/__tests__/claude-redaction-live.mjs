@@ -1,14 +1,16 @@
 /**
- * claude-redaction-live (T-1801 M4, ADR-236 acceptance 1 and 9): runs the REAL `claude` CLI
- * against a local mock model (claude-mock-llm.mjs) with the bundled redaction hook installed
- * exactly as production runs it (the settings-entry wrapper under $HOME/nassaj-core), and reads
- * the verdict from the wire: every request body the CLI sent, i.e. the text the model receives.
+ * claude-redaction-live (T-1801 M4, ADR-236 acceptance 1 and 9; T-2147 U6 tests 2 and 11): runs
+ * the REAL `claude` CLI against a local mock model (claude-mock-llm.mjs) with the redaction hook
+ * deployed exactly as the server deploys it since T-2147 (the bundle under a data root whose path
+ * holds `'` and a space, the rendered settings-entry wrapper), on a node that never installed
+ * anything into nassaj-core, and reads the verdict from the wire: every request body the CLI sent,
+ * i.e. the text the model receives.
  *
  * Isolation (as the S0 spike): a throwaway HOME, CLAUDE_CONFIG_DIR and cwd under /var/tmp, a fake
  * API key, ANTHROPIC_BASE_URL on 127.0.0.1. The host's /etc managed settings still apply and call
  * `$HOME/nassaj-core/hooks/*`; the throwaway HOME gets exit-0 stubs for those (key-path-guard's
- * stub prints its allow token), never the real files. Fake secrets only, made at runtime. The run
- * dir is deleted unless `keep` is set.
+ * stub prints its allow token), never the real files, and no redaction bundle (so /etc's old tagged
+ * pair is inert there). Fake secrets only, made at runtime. The run dir is deleted unless `keep` is set.
  *
  * CLI: TMPDIR=/var/tmp node claude-redaction-live.mjs [--record <fixture.json>] [--keep]
  */
@@ -22,6 +24,8 @@ import { startMockLlm } from './claude-mock-llm.mjs';
 import {
   buildHostSetDocument, ensureHostKey, writeHostSet, writeProvisionedMarker,
 } from '../model-secret-redact/lib/services/model-redaction/host-fingerprint-set.js';
+import { REDACTION_BUNDLE_ID } from '../../../services/model-redaction/claude-hook-bundle-pin.js';
+import { renderDeployedEntries } from '../../../services/model-redaction/redaction-entries.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLE = path.resolve(HERE, '..', 'model-secret-redact');
@@ -29,6 +33,8 @@ const MANAGED = '/etc/claude-code/managed-settings.json';
 const STUB = "process.stdin.resume();process.stdin.on('end',()=>process.exit(0));";
 /** A line of plain.js (a copy of claude-shapes.js) the false-positive case must show verbatim. */
 const PLAIN_LINE = 'exact-shape adapters for Claude Code PostToolUse';
+/** HOME variants: on, switch off, unprovisioned, engine broken. */
+const VARIANTS = Object.freeze(['on', 'off', 'bare', 'broken']);
 const KEY_GUARD_STUB = `process.stdout.write('nassaj-key-path-guard:allow:v1');${STUB}`;
 
 /** Fake secrets for one run (prefix-shaped token and a known value with no shape). */
@@ -56,7 +62,10 @@ export function liveCases(ws) {
   ];
 }
 
-/** A throwaway HOME: managed-settings stubs, the bundle, and the redaction set per variant. */
+/** The variant's deployed bundle dir, as the server lays it out under a data root with `'` and a space. */
+const deployedDir = (run, variant) => path.join(run, "data o'k", variant, 'model-secret-redact', REDACTION_BUNDLE_ID);
+
+/** A throwaway HOME (managed-settings stubs, no bundle in nassaj-core), the deployed bundle and the redaction set per variant. */
 function makeHome(run, variant, secrets) {
   const home = path.join(run, `home-${variant}`);
   const hooks = path.join(home, 'nassaj-core', 'hooks');
@@ -66,8 +75,9 @@ function makeHome(run, variant, secrets) {
     const file = path.basename(name);
     fs.writeFileSync(path.join(hooks, file), file === 'key-path-guard.js' ? KEY_GUARD_STUB : STUB);
   }
-  fs.cpSync(BUNDLE, path.join(hooks, 'model-secret-redact'), { recursive: true });
-  if (variant === 'broken') fs.writeFileSync(path.join(hooks, 'model-secret-redact', 'hook.js'), 'throw new Error("engine down");\n');
+  const deployed = deployedDir(run, variant);
+  fs.cpSync(BUNDLE, deployed, { recursive: true });
+  if (variant === 'broken') fs.writeFileSync(path.join(deployed, 'hook.js'), 'throw new Error("engine down");\n');
   if (variant !== 'bare') {
     const dir = path.join(home, '.config', 'nassaj', 'redaction');
     writeHostSet(dir, buildHostSetDocument({ key: ensureHostKey(dir), values: [secrets.known], enabled: variant !== 'off' }));
@@ -87,10 +97,15 @@ function makeWorkspace(run, secrets) {
   const logger = path.join(run, 'log-hook.mjs');
   fs.writeFileSync(logger, `import fs from 'node:fs';let s='';process.stdin.on('data',(c)=>{s+=c;});`
     + `process.stdin.on('end',()=>{fs.appendFileSync(${JSON.stringify(log)},s.trim()+'\\n');});\n`);
-  const entry = JSON.parse(fs.readFileSync(path.join(BUNDLE, 'settings-entry.json'), 'utf8'));
-  const settings = path.join(run, 'extra-settings.json');
-  fs.writeFileSync(settings, JSON.stringify({ hooks: { PostToolUse: [{ matcher: entry.matcher, hooks: [entry.hook] },
-    { matcher: '', hooks: [{ type: 'command', command: `${process.execPath} ${logger}` }] }] } }));
+  const template = JSON.parse(fs.readFileSync(path.join(BUNDLE, 'settings-entry.json'), 'utf8'));
+  // One settings file per HOME variant: the entry rendered for that variant's deployed dir (T-2147).
+  const settings = Object.fromEntries(VARIANTS.map((variant) => {
+    const [entry] = renderDeployedEntries([template], deployedDir(run, variant));
+    const file = path.join(run, `extra-settings-${variant}.json`);
+    fs.writeFileSync(file, JSON.stringify({ hooks: { PostToolUse: [{ matcher: entry.matcher, hooks: [entry.hook] },
+      { matcher: '', hooks: [{ type: 'command', command: `${process.execPath} ${logger}` }] }] } }));
+    return [variant, file];
+  }));
   const mcp = path.join(run, 'mcp.json');
   fs.writeFileSync(mcp, JSON.stringify({ mcpServers: { fake: { command: process.execPath,
     args: [path.join(HERE, 'fake-mcp-server.mjs'), `mcp says ${secrets.gh} and ${secrets.known}`] } } }));
@@ -161,7 +176,7 @@ export async function runClaudeRedactionLive({ claudeBin = 'claude', keep = fals
   try {
     const { ws, settings, mcp, log } = makeWorkspace(run, secrets);
     const cases = liveCases(ws);
-    const homes = Object.fromEntries(['on', 'off', 'bare', 'broken'].map((v) => [v, makeHome(run, v, secrets)]));
+    const homes = Object.fromEntries(VARIANTS.map((v) => [v, makeHome(run, v, secrets)]));
     const scripts = Object.fromEntries(cases.map((c) => [c.id, c.steps]));
     scripts.sub = [{ tool: 'Bash', input: { command: 'cat fixture.env', description: 'sub env' } }, { text: `sub found ${secrets.known}` }];
     const mock = await startMockLlm(scripts);
@@ -186,7 +201,7 @@ async function runCase(c, ctx) {
   const cfg = path.join(ctx.run, `cfg-${c.id}`);
   fs.mkdirSync(cfg, { recursive: true });
   const r = await runClaude(ctx.claudeBin, ['-p', `[[case:${c.id}]] go`, '--model', 'claude-sonnet-4-5', '--permission-mode', 'bypassPermissions',
-    '--settings', ctx.settings, '--mcp-config', ctx.mcp, '--output-format', 'stream-json', '--verbose', '--max-turns', '4'],
+    '--settings', ctx.settings[c.home], '--mcp-config', ctx.mcp, '--output-format', 'stream-json', '--verbose', '--max-turns', '4'],
   { cwd: ctx.ws, env: claudeEnv(ctx.homes[c.home], cfg, ctx.mock.url), timeoutMs: ctx.timeoutMs });
   const requests = ctx.mock.requests.slice(from).map((req) => ({ caseId: caseTag(req.body), body: req.body }));
   const wire = wireVerdict(requests, [c.id, 'sub'], ctx.secrets);

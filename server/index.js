@@ -258,7 +258,7 @@ import { startVendorKeyMigrationSweep } from './modules/providers/services/vendo
 import { logUnresolvedHarnessBinaries, resolveHarnessBinary } from './shared/harness-binaries.js';
 import governancePreferencesRoutes from './modules/providers/governance-preferences.routes.js';
 import { harnessFilesRoutes } from './modules/harness-files/index.js';
-import { getKnownValueService } from './services/model-redaction/known-value-runtime.js';
+import { getKnownValueService, startModelRedactionBundle } from './services/model-redaction/known-value-runtime.js';
 import modelRedactionRoutes from './routes/model-redaction.js';
 import { createModelRedactionWarningRouter } from './routes/model-redaction-warning.js';
 import { auditRunRedactionWarning } from './services/model-redaction/session-warning.js';
@@ -4667,6 +4667,8 @@ async function startServer() {
                 listProjectPaths: () => projectsDb.getProjectPaths().map((row) => row.project_path),
             }),
         });
+        // T-2147 (ADR-236 U3): deploy/verify the Claude redaction hook bundle; no node install step.
+        startModelRedactionBundle();
         const credentialFileWatcher = createCredentialFileWatcher();
         const backgroundLifecycle = createServerBackgroundLifecycle({
             prepareTurnSupervisor: () => turnSupervisorLifecycle.prepare(),

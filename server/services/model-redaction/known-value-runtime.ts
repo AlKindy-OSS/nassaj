@@ -31,6 +31,7 @@ import {
   type KnownValueStatus,
 } from './known-value.service.js';
 import { readStoredSwitch } from './model-redaction-switch.js';
+import { refreshRedactionBundle, startRedactionBundleDeploy } from './redaction-bundle-deploy.js';
 
 const SHARED_VENDORS = ['kimi', 'deepseek', 'glm'] as const;
 
@@ -81,8 +82,25 @@ export function getKnownValueService(): KnownValueService {
       record: (atMs) => modelRedactionDb.setProvisionedAt(atMs),
     },
     audit: (action, metadata) => auditLogDb.record(action, { metadata }),
+    // T-2147: the 60 s sweep re-verifies the deployed hook bundle (restores a removed one); idempotent.
+    onSweep: () => { refreshRedactionBundle(); },
   });
   return service;
+}
+
+/**
+ * T-2147 (ADR-236 Addendum U3), at server start: deploy or verify the Claude redaction hook bundle
+ * and put its entries into the managed tier; every later Claude spawn re-verifies it. Never throws.
+ */
+export function startModelRedactionBundle(): void {
+  try {
+    startRedactionBundleDeploy({
+      audit: (action, metadata) => auditLogDb.record(action as 'redaction_bundle_restored',
+        { metadata: metadata as Record<string, unknown> }),
+    });
+  } catch (error) {
+    console.warn('[model-redaction] redaction_bundle_start_failed', { error: (error as Error)?.name ?? 'unknown' });
+  }
 }
 
 /** `{has(token)}` for redactForModel's `knownFingerprints`. */

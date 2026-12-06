@@ -3,8 +3,10 @@
  * (a) writing a redaction marker `«redacted:<rule>»` / `«redacted:<rule>#<n>»` into a file or
  * a command that writes, which would overwrite a real secret with the marker it saw, and
  * (b) changing the DEPLOYED redaction copies (R3): the host set dir `~/.config/nassaj/redaction/`,
- * the installed bundle `~/nassaj-core/hooks/model-secret-redact/`, `~/.codex/hooks.json`, and the
- * tagged hook entries (or `disableAllHooks`) in deployed Claude settings and managed settings.
+ * the installed bundle `~/nassaj-core/hooks/model-secret-redact/`, the server-deployed bundles
+ * `~/.local/share/nassaj/model-secret-redact/` (T-2147; also the root this file runs from when it is
+ * such a deployed copy), `~/.codex/hooks.json`, and the tagged hook entries (or `disableAllHooks`)
+ * in deployed Claude settings and managed settings.
  * Repo sources are not guarded: review and digest pinning protect them (§3c).
  *
  * One source for both paths: the Claude bundle carries a byte-identical copy under lib/ (run by
@@ -18,6 +20,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { readRegularText } from './bounded-read.js';
 
@@ -80,11 +83,27 @@ function realResolve(p) {
 const forms = (abs) => [...new Set([path.resolve(abs), realResolve(path.resolve(abs))])];
 const within = (file, root) => file === root || file.startsWith(`${root}/`);
 
+/** Where the server deploys the Claude bundle under a data home (T-2147, `nassajDataDir()`). */
+const DEPLOYED_BUNDLES_REL = '.local/share/nassaj/model-secret-redact';
+/** This file inside a deployed copy: `<root>/<bundleId>/lib/services/model-redaction/model-write-guard.js`. */
+const DEPLOYED_SELF_RE = /^(.+\/model-secret-redact)\/[0-9a-f]{64}\/lib\/services\/model-redaction\/model-write-guard\.js$/;
+
+/**
+ * The deployed bundle roots (T-2147): under each home and the relocated data home, and the root this
+ * file runs from when it is a deployed copy (the hook runs under `env -i`, so its own location is
+ * what names a relocated root there).
+ */
+function deployedBundleRoots(homes) {
+  const dataHome = process.env.NASSAJ_HARNESS_DATA_HOME?.trim();
+  const self = DEPLOYED_SELF_RE.exec(fileURLToPath(import.meta.url))?.[1];
+  return [...homes, ...(dataHome ? [dataHome] : [])].map((h) => path.join(h, DEPLOYED_BUNDLES_REL)).concat(self ? [self] : []);
+}
+
 /** Deployed roots that no agent tool may write into, for each home (and its resolved form). */
 function protectedRoots(homes) {
   const roots = homes.flatMap((h) => [path.join(h, '.config/nassaj/redaction'), path.join(h, 'nassaj-core/hooks/model-secret-redact'),
     path.join(h, '.codex/hooks.json')]);
-  return [...new Set(roots.flatMap(forms))];
+  return [...new Set([...roots, ...deployedBundleRoots(homes)].flatMap(forms))];
 }
 
 /** 'deployed' | 'settings' | null for an absolute path. */

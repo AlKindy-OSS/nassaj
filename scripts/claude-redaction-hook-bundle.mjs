@@ -1,25 +1,28 @@
 #!/usr/bin/env node
 /**
- * claude-redaction-hook-bundle (T-1801 M4, ADR-236 §3c): keeps the Claude redaction hook bundle
- * in step with the canonical detector and installs it into nassaj-core. Since M6 the bundle carries
- * two tagged settings entries (PostToolUse redaction, PreToolUse write guard); install and
- * uninstall always move both.
+ * claude-redaction-hook-bundle (T-1801 M4, ADR-236 §3c; T-2147): keeps the Claude redaction hook
+ * bundle in step with the canonical detector and pins it for the server. Since M6 the bundle carries
+ * two tagged settings entries (PostToolUse redaction, PreToolUse write guard) with `@BUNDLE_DIR@`
+ * for the bundle directory. Since T-2147 the SERVER deploys the bundle on every node and renders the
+ * entries (redaction-bundle-deploy.js); no install command is run on a node.
  *
  *   --check                 exit 1 when a library copy, MANIFEST.json or the server's pinned
  *                           digest (claude-hook-lib-digest.js) differs from what --write makes
  *   --write                 copy the library sources byte for byte, rewrite MANIFEST.json, the
- *                           server's pinned digest and the drift-check pin (claude-hook-bundle-pin.js)
- *   --install --core <dir>  show what installing into <dir> would change (dry run; writes
- *                           nothing); add --apply to write (separate owner permission:
- *                           nassaj-core is outside this repository)
+ *                           server's pinned digest and the bundle pin (claude-hook-bundle-pin.js)
+ *   --install --core <dir>  MAINTAINER TOOL for the nassaj-core source repo only (its tracked copy
+ *                           that Codex and agy run, ADR-236 U4): show what refreshing <dir> would
+ *                           change (dry run); --apply writes, and refuses a dirty nassaj-core tree.
+ *                           Never a node step.
  *   --uninstall --core <dir> show what removing the tagged entry and the bundle dir would change;
  *                           --apply writes
  *   --help                  usage and the emergency procedure
- * <dir> must be $HOME/nassaj-core (the wrapper runs from there).
+ * <dir> must be $HOME/nassaj-core (the wrapper there runs from it).
  *
  * Library files keep their nassaj-dev layout under lib/ so their relative imports resolve
  * unchanged (no rewrite, so "byte-identical" is the whole parity rule).
  */
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,6 +32,10 @@ import { LIB_FILES, computeLibDigest } from '../server/assets/claude-hooks/model
 import {
   MANIFEST_FILE, buildManifest, bundleFiles, verifyManifest,
 } from '../server/assets/claude-hooks/model-secret-redact/verify-manifest.js';
+import { fileSetDigest } from '../server/services/model-redaction/bundle-file-set.js';
+import {
+  CORE_BUNDLE_DIR_WORD, REDACTION_TAG, renderEntry, withoutTaggedHooks,
+} from '../server/services/model-redaction/redaction-entries.js';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const BUNDLE_REL = 'server/assets/claude-hooks/model-secret-redact';
@@ -41,11 +48,11 @@ export const CORE_SETTINGS_REL = 'settings.json';
 export const ENTRY_FILES = Object.freeze(['settings-entry.json', 'write-guard-entry.json']);
 /** The Codex and agy PostToolUse entries nassaj-core ships (M7); pinned for the Codex trust check. */
 export const NATIVE_ENTRIES_FILE = 'native-entries.json';
-/** Bundle files only the Codex/agy hook uses; left out of the Claude drift pin (qa round 1 M6). */
-export const NATIVE_ONLY_FILES = Object.freeze(['native-engine.js', 'native-entries.json', 'native-hook.js']);
+/** The script the Codex/agy wrapper runs; its import closure is what those harnesses execute (U4). */
+export const NATIVE_HOOK_ENTRY = 'native-hook.js';
 /** The live-recorded shape fixture; its claudeVersion is the version the adapters were verified on. */
 export const SHAPE_FIXTURE_REL = 'server/assets/claude-hooks/__tests__/fixtures/claude-hook-shapes.json';
-const TAG = '# nassaj-service-gate:secret-redact';
+const TAG = REDACTION_TAG;
 
 const HELP = `claude-redaction-hook-bundle (T-1801 M4, ADR-236)
   --check | --write | --install --core $HOME/nassaj-core [--apply] | --uninstall --core $HOME/nassaj-core [--apply]
@@ -84,33 +91,75 @@ export function digestModuleText(digest, versions) {
 
 const pinnedModuleText = (repoRoot, bundle) => digestModuleText(computeLibDigest(bundle), verifiedClaudeVersions(repoRoot));
 
-/** The pin module: every bundle file's sha256 (MANIFEST.json excluded) and the tagged entries, for the drift check. */
-export function pinModuleText(bundle) {
-  const files = buildManifest(bundle).files;
-  const entries = ENTRY_FILES.map((name) => {
+/** Relative module specifiers a JS file imports: static `import`/`export … from` and `import('…')`. */
+const SPECIFIER_RE = /\b(?:import|export)\s[^'"`;]*?\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)|^\s*import\s*['"]([^'"]+)['"]/gm;
+
+/**
+ * The bundle files `entry` loads: its static and literal dynamic import closure (relative imports
+ * only; built-ins are not files of the bundle), sorted.
+ * @param {string} bundle
+ * @param {string} entry bundle-relative
+ */
+export function importClosure(bundle, entry) {
+  const seen = new Set();
+  const visit = (rel) => {
+    if (seen.has(rel)) return;
+    seen.add(rel);
+    const text = fs.readFileSync(path.join(bundle, rel), 'utf8');
+    for (const match of text.matchAll(SPECIFIER_RE)) {
+      const spec = match[1] ?? match[2] ?? match[3];
+      if (spec.startsWith('.')) visit(path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec)));
+    }
+  };
+  visit(entry);
+  return [...seen].sort();
+}
+
+/** What the Codex/agy hook executes (U4): the closure of native-hook.js plus package.json (`type: module`). */
+export function nativeHookFiles(bundle) {
+  return [...importClosure(bundle, NATIVE_HOOK_ENTRY), 'package.json'].sort();
+}
+
+/** The tagged entry templates, named for the drift check (`@BUNDLE_DIR@` unrendered). */
+function entryTemplates(bundle) {
+  return ENTRY_FILES.map((name) => {
     const { event, matcher, hook } = JSON.parse(fs.readFileSync(path.join(bundle, name), 'utf8'));
     return { name: name === 'settings-entry.json' ? 'redact' : 'guard', event, matcher, command: hook.command, timeout: hook.timeout };
   });
-  const claudeFiles = Object.fromEntries(Object.entries(files).filter(([name]) => !NATIVE_ONLY_FILES.includes(name)));
+}
+
+/** The Codex and agy entries of native-entries.json, without the comment. */
+function nativeEntries(bundle) {
   const native = JSON.parse(fs.readFileSync(path.join(bundle, NATIVE_ENTRIES_FILE), 'utf8'));
-  const nativeEntries = Object.fromEntries(['codex', 'agy'].map((harness) => {
+  const entries = Object.fromEntries(['codex', 'agy'].map((harness) => {
     const { event, matcher, command, timeout } = native[harness];
     return [harness, { event, matcher, command, timeout }];
   }));
-  return `/**\n * Generated by scripts/claude-redaction-hook-bundle.mjs --write (T-1801 M6, ADR-236 §6). Do not edit.\n`
-    + ` * What the installed Claude redaction bundle and its two tagged settings entries must be; the spawn\n`
-    + ` * drift check (claude-hook-drift.js) compares the deployed copies with these values.\n`
-    + ` * The Claude list leaves out the Codex/agy-only files (NATIVE_ONLY_BUNDLE_FILES), so a core that predates\n`
-    + ` * M7 does not read as Claude drift (qa round 1 M6). NATIVE_HOOK_BUNDLE_FILES: every file the Codex/agy\n`
-    + ` * hook runs (the whole bundle). NATIVE_REDACT_ENTRIES (M7): the Codex and agy PostToolUse entries\n`
-    + ` * nassaj-core ships (native-entries.json, \`@NASSAJ_CORE@\` unrendered); the Codex trust check accepts the\n`
-    + ` * Codex one byte for byte. NATIVE_REDACT_VERIFIED_VERSIONS: the CLI versions the channels were measured on.\n */\n`
-    + `export const CLAUDE_HOOK_BUNDLE_FILES = Object.freeze(${JSON.stringify(claudeFiles, null, 2)});\n`
-    + `export const CLAUDE_HOOK_ENTRIES = Object.freeze(${JSON.stringify(entries, null, 2)});\n`
-    + `export const NATIVE_ONLY_BUNDLE_FILES = Object.freeze(${JSON.stringify(NATIVE_ONLY_FILES)});\n`
-    + `export const NATIVE_HOOK_BUNDLE_FILES = Object.freeze(${JSON.stringify(files, null, 2)});\n`
-    + `export const NATIVE_REDACT_ENTRIES = Object.freeze(${JSON.stringify(nativeEntries, null, 2)});\n`
-    + `export const NATIVE_REDACT_VERIFIED_VERSIONS = Object.freeze(${JSON.stringify(native.verifiedVersions)});\n`;
+  return { entries, versions: native.verifiedVersions };
+}
+
+/** The pin module: the bundle's file digests and id, the entry templates and the Codex/agy native pin. */
+export function pinModuleText(bundle) {
+  const files = buildManifest(bundle).files;
+  const nativeFiles = Object.fromEntries(nativeHookFiles(bundle).map((rel) => [rel, files[rel]]));
+  const native = nativeEntries(bundle);
+  const json = (value) => JSON.stringify(value, null, 2);
+  return `/**\n * Generated by scripts/claude-redaction-hook-bundle.mjs --write (T-1801 M6, ADR-236 §6; T-2147). Do not edit.\n`
+    + ` * REDACTION_BUNDLE_FILES: every bundle file's sha256 (MANIFEST.json aside); the server deploys exactly\n`
+    + ` * these under <nassajDataDir()>/model-secret-redact/REDACTION_BUNDLE_ID (their fileSetDigest).\n`
+    + ` * CLAUDE_HOOK_ENTRIES: the two tagged entries, \`@BUNDLE_DIR@\` unrendered.\n`
+    + ` * NATIVE_HOOK_FILES: what the Codex/agy hook runs (the import closure of native-hook.js plus package.json);\n`
+    + ` * NATIVE_HOOK_BUNDLE_SHA256 is their digest, which must be in KNOWN_NATIVE_BUNDLE_SHA256 (RELEASING inv. 6).\n`
+    + ` * NATIVE_REDACT_ENTRIES (M7): the Codex and agy PostToolUse entries nassaj-core ships (native-entries.json,\n`
+    + ` * \`@NASSAJ_CORE@\` unrendered); the Codex trust check accepts the Codex one byte for byte.\n`
+    + ` * NATIVE_REDACT_VERIFIED_VERSIONS: the CLI versions the channels were measured on.\n */\n`
+    + `export const REDACTION_BUNDLE_FILES = Object.freeze(${json(files)});\n`
+    + `export const REDACTION_BUNDLE_ID = '${fileSetDigest(files)}';\n`
+    + `export const CLAUDE_HOOK_ENTRIES = Object.freeze(${json(entryTemplates(bundle))});\n`
+    + `export const NATIVE_HOOK_FILES = Object.freeze(${json(nativeFiles)});\n`
+    + `export const NATIVE_HOOK_BUNDLE_SHA256 = '${fileSetDigest(nativeFiles)}';\n`
+    + `export const NATIVE_REDACT_ENTRIES = Object.freeze(${json(native.entries)});\n`
+    + `export const NATIVE_REDACT_VERIFIED_VERSIONS = Object.freeze(${JSON.stringify(native.versions)});\n`;
 }
 
 /** Drift lines (empty when the bundle is in step with its sources). */
@@ -150,13 +199,7 @@ export function writeBundle(repoRoot = REPO_ROOT) {
 /** The settings without any hook carrying the tag; groups left empty are dropped, siblings untouched. */
 export function withoutTagged(settings) {
   const next = structuredClone(settings);
-  for (const [event, groups] of Object.entries(next.hooks ?? {})) {
-    if (!Array.isArray(groups)) continue;
-    next.hooks[event] = groups.map((group) => {
-      const hooks = (group.hooks ?? []).filter((hook) => !String(hook.command ?? '').includes(TAG));
-      return hooks.length === (group.hooks ?? []).length ? group : { ...group, hooks };
-    }).filter((group) => (group.hooks ?? []).length > 0);
-  }
+  if (next.hooks !== undefined) next.hooks = withoutTaggedHooks(next.hooks);
   return next;
 }
 
@@ -168,9 +211,14 @@ export function mergeSettings(settings, entries) {
   return next;
 }
 
-/** The tagged entries of the bundle at `bundleDir`, in ENTRY_FILES order. */
+/** The tagged entry templates of the bundle at `bundleDir` (`@BUNDLE_DIR@` unrendered), in ENTRY_FILES order. */
 export function bundleEntries(bundleDir) {
   return ENTRY_FILES.map((name) => JSON.parse(fs.readFileSync(path.join(bundleDir, name), 'utf8')));
+}
+
+/** The entries as nassaj-core's own settings.json holds them (the wrapper runs `$HOME/nassaj-core`). */
+export function coreEntries(bundleDir) {
+  return bundleEntries(bundleDir).map((template) => renderEntry(template, CORE_BUNDLE_DIR_WORD));
 }
 
 const jsonText = (value) => `${JSON.stringify(value, null, 2)}\n`;
@@ -203,7 +251,7 @@ export function planInstall(coreDir, repoRoot = REPO_ROOT) {
   const extra = fs.existsSync(dst) ? [...bundleFiles(dst), MANIFEST_FILE].filter((rel) => !names.includes(rel)) : [];
   const settingsFile = path.join(coreDir, CORE_SETTINGS_REL);
   const before = fs.readFileSync(settingsFile, 'utf8');
-  const text = jsonText(mergeSettings(JSON.parse(before), bundleEntries(src)));
+  const text = jsonText(mergeSettings(JSON.parse(before), coreEntries(src)));
   const action = text === before ? 'same' : before.includes(TAG) ? 'update' : 'add';
   return { repoRoot, bundleDir: dst, files, extra, settings: { file: settingsFile, action, text } };
 }
@@ -286,6 +334,17 @@ function coreArg(argv) {
   return path.resolve(core);
 }
 
+/**
+ * Throws when `core` is a git tree with uncommitted changes: the maintainer refresh writes tracked
+ * files of the nassaj-core repo, which must then be committed there on their own (T-2147).
+ */
+export function refuseDirtyCore(core) {
+  const status = spawnSync('git', ['-C', core, 'status', '--porcelain'], { encoding: 'utf8' });
+  if (status.status === 0 && status.stdout.trim() !== '') {
+    throw new Error(`${core} has uncommitted changes; commit or set them aside first (git -C ${core} status)`);
+  }
+}
+
 function runPlan(argv, plan, apply) {
   process.stdout.write(`${describePlan(plan)}\n`);
   if (!argv.includes('--apply')) {
@@ -307,7 +366,13 @@ function main(argv) {
     process.stdout.write(changed.length ? `${changed.join('\n')}\n` : 'bundle already in step\n');
     return 0;
   }
-  if (argv.includes('--install')) return runPlan(argv, planInstall(coreArg(argv)), (plan) => applyInstall(plan));
+  if (argv.includes('--install')) {
+    const core = coreArg(argv);
+    return runPlan(argv, planInstall(core), (plan) => {
+      refuseDirtyCore(core);
+      applyInstall(plan);
+    });
+  }
   if (argv.includes('--uninstall')) return runPlan(argv, planUninstall(coreArg(argv)), applyUninstall);
   const problems = checkBundle();
   for (const line of problems) process.stdout.write(`${line}\n`);

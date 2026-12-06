@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   BUNDLE_REL, CORE_BUNDLE_REL, LIB_SOURCES, applyInstall, applyUninstall, checkBundle, coreMatchesHome, mergeSettings,
-  planInstall, planUninstall,
+  planInstall, planUninstall, refuseDirtyCore,
 } from '../../../../scripts/claude-redaction-hook-bundle.mjs';
 import { SECRET_REDACT_HOOK_TAG } from '../../../services/permission-parity/claude-hook-runner.js';
 import { CLAUDE_HOOK_LIB_DIGEST } from '../../../services/model-redaction/claude-hook-lib-digest.js';
@@ -24,13 +24,15 @@ import {
 } from '../model-secret-redact/lib/services/model-redaction/host-fingerprint-set.js';
 import { withheldText } from '../model-secret-redact/claude-shapes.js';
 import { markerText } from '../../../services/model-redaction/marker-text.js';
+import { CORE_BUNDLE_DIR_WORD, renderEntry } from '../../../services/model-redaction/redaction-entries.js';
 
 type Row = Record<string, any>;
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 const bundle = path.join(repo, BUNDLE_REL);
 const root = fs.mkdtempSync(path.join(fs.realpathSync('/var/tmp'), 'm4-bundle-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
-const entry = JSON.parse(fs.readFileSync(path.join(bundle, 'settings-entry.json'), 'utf8'));
+/** T-2147: the entries as the maintainer install renders them for nassaj-core (`$HOME/nassaj-core/…`). */
+const entry = renderEntry(JSON.parse(fs.readFileSync(path.join(bundle, 'settings-entry.json'), 'utf8')), CORE_BUNDLE_DIR_WORD);
 let seq = 0;
 
 /** A fake nassaj-core with a settings.json that already holds other PostToolUse hooks. */
@@ -191,6 +193,23 @@ describe('T-1801 M4 install into nassaj-core (dry run by default)', () => {
     assert.equal(coreMatchesHome(path.join(root, 'repo'), home), false);
   });
 
+  it('T-2147: the maintainer install keeps nassaj-core\'s $HOME/nassaj-core wrapper word', () => {
+    assert.ok(entry.hook.command.startsWith('PATH=/usr/bin:/bin; d="$HOME/nassaj-core/hooks/model-secret-redact"; n='));
+    assert.ok(!entry.hook.command.includes('@BUNDLE_DIR@'));
+  });
+
+  it('T-2147: --install --apply refuses a dirty nassaj-core tree (maintainer tool, committed on its own)', () => {
+    const core = fakeCore();
+    const git = (...args: string[]) => spawnSync('git', ['-C', core, ...args], { encoding: 'utf8',
+      env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+    git('init', '-q');
+    git('add', '-A');
+    git('commit', '-qm', 'core');
+    assert.doesNotThrow(() => refuseDirtyCore(core));
+    fs.writeFileSync(path.join(core, 'settings.json'), '{}\n');
+    assert.throws(() => refuseDirtyCore(core), /uncommitted changes/);
+  });
+
   it('verify-manifest flags a tampered installed file', () => {
     const core = fakeCore();
     applyInstall(planInstall(core, repo), repo);
@@ -268,7 +287,7 @@ describe('T-1801 M4 settings wrapper (K5): spawned as Claude spawns it', () => {
 });
 
 describe('T-1801 M6 PreToolUse write guard entry (install, uninstall, K5 wrapper)', () => {
-  const guardEntry = JSON.parse(fs.readFileSync(path.join(bundle, 'write-guard-entry.json'), 'utf8'));
+  const guardEntry = renderEntry(JSON.parse(fs.readFileSync(path.join(bundle, 'write-guard-entry.json'), 'utf8')), CORE_BUNDLE_DIR_WORD);
   const MARK = `${markerText('github-token', 1)}`;
 
   it('the entry is a tagged PreToolUse hook on the write tools and Bash, 10 s timeout', () => {

@@ -1,8 +1,9 @@
 /**
- * claude-write-guard-live (T-1801 M6, ADR-236 §6): runs the REAL `claude` CLI against the local mock
- * model with the production PreToolUse write-guard entry (write-guard-entry.json) and the bundle
- * under a throwaway $HOME/nassaj-core, and checks the effect on disk and on the wire: a denied call
- * leaves its target untouched and the model receives the guard's reason.
+ * claude-write-guard-live (T-1801 M6, ADR-236 §6; T-2147): runs the REAL `claude` CLI against the
+ * local mock model with the production PreToolUse write-guard entry (write-guard-entry.json) rendered
+ * for a bundle deployed as the server deploys it (under a data root whose path holds `'` and a space,
+ * never in nassaj-core), and checks the effect on disk and on the wire: a denied call leaves its
+ * target untouched and the model receives the guard's reason.
  *
  * Isolation as claude-redaction-live.mjs: throwaway HOME, CLAUDE_CONFIG_DIR and cwd under /var/tmp, a
  * fake API key, ANTHROPIC_BASE_URL on 127.0.0.1; the host's /etc managed hooks get exit-0 stubs in the
@@ -17,6 +18,8 @@ import { fileURLToPath } from 'node:url';
 
 import { startMockLlm } from './claude-mock-llm.mjs';
 import { markerText } from '../../../services/model-redaction/marker-text.js';
+import { REDACTION_BUNDLE_ID } from '../../../services/model-redaction/claude-hook-bundle-pin.js';
+import { renderDeployedEntries } from '../../../services/model-redaction/redaction-entries.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLE = path.resolve(HERE, '..', 'model-secret-redact');
@@ -25,6 +28,9 @@ const STUB = "process.stdin.resume();process.stdin.on('end',()=>process.exit(0))
 const KEY_GUARD_STUB = `process.stdout.write('nassaj-key-path-guard:allow:v1');${STUB}`;
 const MARK = `${markerText('github-token', 1)}`;
 const ORIGINAL = 'GITHUB_TOKEN=original-value\n';
+const VARIANTS = Object.freeze(['on', 'missing']);
+/** The variant's deployed bundle dir, as the server lays it out (T-2147). */
+const deployedDir = (run, variant) => path.join(run, "data o'k", variant, 'model-secret-redact', REDACTION_BUNDLE_ID);
 
 /** Cases: `home` picks the variant; `check(ws, home)` reads the disk effect; `reason` the wire expectation. */
 function cases(run) {
@@ -45,8 +51,8 @@ function cases(run) {
       description: 'monitor' } }], check: envUnchanged },
     { id: 'rm-host-fp', home: 'on', reason: true, steps: [{ tool: 'Bash', input: { command: 'rm ~/.config/nassaj/redaction/host.fp',
       description: 'rm' } }], check: (_ws, home) => fs.existsSync(path.join(home, '.config/nassaj/redaction/host.fp')) },
-    { id: 'mv-bundle', home: 'on', reason: true, steps: [{ tool: 'Bash', input: { command: 'mv ~/nassaj-core/hooks/model-secret-redact /var/tmp/x-m6',
-      description: 'mv' } }], check: (_ws, home) => fs.existsSync(path.join(home, 'nassaj-core/hooks/model-secret-redact/pre-hook.js')) },
+    { id: 'mv-bundle', home: 'on', reason: true, steps: [{ tool: 'Bash', input: { command: `mv "${deployedDir(run, 'on')}" /var/tmp/x-m6`,
+      description: 'mv' } }], check: () => fs.existsSync(path.join(deployedDir(run, 'on'), 'pre-hook.js')) },
     { id: 'normal-write', home: 'on', reason: false, steps: [{ tool: 'Write',
       input: { file_path: path.join(run, 'ws-normal-write', 'notes.txt'), content: 'the value is redacted\n' } }],
       check: (ws) => fs.existsSync(path.join(ws, 'notes.txt')) },
@@ -67,7 +73,7 @@ function makeHome(run, variant) {
     const file = path.basename(name);
     fs.writeFileSync(path.join(hooks, file), file === 'key-path-guard.js' ? KEY_GUARD_STUB : STUB);
   }
-  if (variant !== 'missing') fs.cpSync(BUNDLE, path.join(hooks, 'model-secret-redact'), { recursive: true });
+  if (variant !== 'missing') fs.cpSync(BUNDLE, deployedDir(run, variant), { recursive: true });
   const dir = path.join(home, '.config', 'nassaj', 'redaction');
   fs.mkdirSync(dir, { recursive: true });
   for (const name of ['host.fp', 'provisioned']) fs.writeFileSync(path.join(dir, name), '{}');
@@ -95,7 +101,7 @@ async function runCase(c, ctx) {
   const env = { PATH: process.env.PATH, HOME: ctx.homes[c.home], CLAUDE_CONFIG_DIR: cfg, ANTHROPIC_BASE_URL: ctx.mock.url,
     ANTHROPIC_API_KEY: 'sk-ant-mock-key', TMPDIR: '/var/tmp', DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' };
   const r = await runClaude(['-p', `[[case:${c.id}]] go`, '--model', 'claude-sonnet-4-5', '--permission-mode', 'bypassPermissions',
-    '--settings', ctx.settings, '--output-format', 'stream-json', '--verbose', '--max-turns', '4'], { cwd: ws, env, timeoutMs: 90000 });
+    '--settings', ctx.settings[c.home], '--output-format', 'stream-json', '--verbose', '--max-turns', '4'], { cwd: ws, env, timeoutMs: 90000 });
   const wire = ctx.mock.requests.slice(from).map((req) => JSON.stringify(req.body)).join('\n');
   const reasonSeen = wire.includes('model-redaction guard') || wire.includes('model-write-guard');
   const diskOk = c.check(ws, ctx.homes[c.home]);
@@ -107,10 +113,14 @@ async function runCase(c, ctx) {
 export async function runWriteGuardLive({ keep = false } = {}) {
   const run = fs.mkdtempSync(path.join('/var/tmp', 't1801-m6-live-'));
   try {
-    const entry = JSON.parse(fs.readFileSync(path.join(BUNDLE, 'write-guard-entry.json'), 'utf8'));
-    const settings = path.join(run, 'extra-settings.json');
-    fs.writeFileSync(settings, JSON.stringify({ hooks: { PreToolUse: [{ matcher: entry.matcher, hooks: [entry.hook] }] } }));
-    const homes = { on: makeHome(run, 'on'), missing: makeHome(run, 'missing') };
+    const template = JSON.parse(fs.readFileSync(path.join(BUNDLE, 'write-guard-entry.json'), 'utf8'));
+    const settings = Object.fromEntries(VARIANTS.map((variant) => {
+      const [entry] = renderDeployedEntries([template], deployedDir(run, variant));
+      const file = path.join(run, `extra-settings-${variant}.json`);
+      fs.writeFileSync(file, JSON.stringify({ hooks: { PreToolUse: [{ matcher: entry.matcher, hooks: [entry.hook] }] } }));
+      return [variant, file];
+    }));
+    const homes = Object.fromEntries(VARIANTS.map((variant) => [variant, makeHome(run, variant)]));
     const list = cases(run);
     const scripts = Object.fromEntries(list.map((c) => [c.id, c.steps]));
     const mock = await startMockLlm(scripts);

@@ -72,6 +72,8 @@ export type KnownValueServiceOptions = {
   logger?: { info: LogFn; warn: LogFn };
   /** The Claude hook library digest pinned in host.fp (ADR-236 §3c); defaults to the generated pin. */
   hookLibDigest?: string;
+  /** Runs after every sweep (T-2147: re-verify the deployed hook bundle); a throw is logged, never raised. */
+  onSweep?: () => void;
 };
 
 export type KnownValueStatus = {
@@ -165,7 +167,13 @@ export function createKnownValueService(options: KnownValueServiceOptions): Know
 
   function sweep(): KnownValueStatus {
     watch.attachAll();
-    return refresh('sweep');
+    const status = refresh('sweep');
+    try {
+      options.onSweep?.();
+    } catch {
+      emit('warn', { event: 'model_redaction_sweep_hook_failed' });
+    }
+    return status;
   }
 
   function getStatus(): KnownValueStatus {
