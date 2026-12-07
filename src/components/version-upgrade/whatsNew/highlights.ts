@@ -12,6 +12,18 @@ export interface WhatsNewEntry {
 }
 
 export const WHATS_NEW: Readonly<Record<string, WhatsNewEntry>> = {
+  '2.3.3.7': {
+    ar: [
+      'زرّا «تنزيل الصورة» و«قصّ الصورة» في عارض الصور ومعاينة اللوحة الجانبية.',
+      'القصّ بالسحب أو بنسبة جاهزة، ويُنزَّل بالدقّة الكاملة دون تغيير الأصل.',
+      'مسار الصورة في المحادثة يُفتح في اللوحة الجانبية بضغطة، مع زرّ نسخ.',
+    ],
+    en: [
+      '"Download image" and "Crop image" in the image viewer and the side-panel preview.',
+      'Crop by dragging or with a preset ratio; it downloads at full resolution and the original stays.',
+      'An image path in chat opens in the side panel with one click, with a copy button.',
+    ],
+  },
   '2.3.3.6': {
     ar: [
       'اختفت شارة «حماية الأسرار ناقصة» من جلسات Claude وCodex.',

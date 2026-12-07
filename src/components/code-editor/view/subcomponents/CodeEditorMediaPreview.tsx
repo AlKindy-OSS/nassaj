@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import DocumentShareButton from '../../../document-sharing/DocumentShareButton';
 
+import DocumentShareButton from '../../../document-sharing/DocumentShareButton';
+import ImageCropStage from '../../../image-tools/ImageCropStage';
+import ImageToolsButtons from '../../../image-tools/ImageToolsButtons';
+import { useImageTools } from '../../../image-tools/useImageTools';
 import { authenticatedFetch, fileContentUrl } from '../../../../utils/api';
 import { useFileChangeRevision } from '../../hooks/useFileChangeRevision';
 import type { CodeEditorFile } from '../../types/types';
@@ -171,16 +174,20 @@ export default function CodeEditorMediaPreview({
   // as same-origin script. Withhold the new-tab action for SVGs.
   const isSvg = getPreviewMimeType(file.name) === 'image/svg+xml';
   const canOpenInNewTab = Boolean(currentUrl) && !isSvg;
+  const imageTools = useImageTools(kind === 'image' ? currentUrl : null, file.name);
 
   const renderMedia = () => {
     if (!currentUrl) return null;
     switch (kind) {
       case 'image':
         return (
-          <img
+          <ImageCropStage
+            tools={imageTools}
             src={currentUrl}
             alt={file.name}
-            className="max-h-full max-w-full object-contain"
+            className="h-full min-h-0 w-full"
+            imageAreaClassName="min-h-0 w-full flex-1"
+            imgClassName="max-h-full max-w-full object-contain"
           />
         );
       case 'pdf':
@@ -228,6 +235,7 @@ export default function CodeEditorMediaPreview({
 
   const headerActions = (
     <div className="flex shrink-0 items-center gap-0.5">
+      {kind === 'image' && <ImageToolsButtons tools={imageTools} />}
       <DocumentShareButton projectId={projectId} filePath={file.path} />
       {canOpenInNewTab && currentUrl && (
         <a

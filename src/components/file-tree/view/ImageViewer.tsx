@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
+
 import { Button } from '../../../shared/view/ui';
+import ImageCropStage from '../../image-tools/ImageCropStage';
+import ImageToolsButtons from '../../image-tools/ImageToolsButtons';
+import { useImageTools } from '../../image-tools/useImageTools';
 import { authenticatedFetch } from '../../../utils/api';
 import type { FileTreeImageSelection } from '../types/types';
 
@@ -16,6 +20,7 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const tools = useImageTools(imageUrl, file.name);
 
   useEffect(() => {
     let objectUrl: string | null = null;
@@ -63,10 +68,13 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
       <div className="mx-4 max-h-[90vh] w-full max-w-4xl overflow-hidden rounded-lg bg-card shadow-xl">
         <div className="flex items-center justify-between border-b p-4">
-          <h3 className="text-lg font-semibold text-foreground">{file.name}</h3>
-          <Button variant="ghost" size="sm" onClick={onClose} className="h-8 w-8 p-0">
-            <X className="h-4 w-4" />
-          </Button>
+          <h3 className="min-w-0 truncate text-lg font-semibold text-foreground">{file.name}</h3>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <ImageToolsButtons tools={tools} />
+            <Button variant="ghost" size="sm" onClick={onClose} className="h-8 w-8 p-0" aria-label={t('imageTools.close')}>
+              <X className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </div>
         </div>
 
         <div className="flex min-h-[400px] items-center justify-center bg-muted p-4">
@@ -76,10 +84,13 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
             </div>
           )}
           {!loading && imageUrl && (
-            <img
+            <ImageCropStage
+              tools={tools}
               src={imageUrl}
               alt={file.name}
-              className="max-h-[70vh] max-w-full rounded-lg object-contain shadow-md"
+              className="w-full gap-3"
+              imageAreaClassName="max-w-full"
+              imgClassName="max-h-[60vh] max-w-full rounded-lg object-contain shadow-md"
             />
           )}
           {!loading && !imageUrl && (

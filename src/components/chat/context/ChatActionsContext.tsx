@@ -40,6 +40,8 @@ export type ChatActionsContextValue = {
   /** Trusted project context supplied by the UI, never by the model's link. */
   shareProjectId?: string;
   onShareFileOpen?: (relativePath: string) => void;
+  /** Absolute root of the selected project; turns chat image paths project-relative. */
+  projectRoot?: string;
 };
 
 const _defaultRunAction = async (): Promise<ExecuteOutcome> => ({

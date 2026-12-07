@@ -27,7 +27,7 @@ export const FILE_TREE_TOO_LARGE = 'FILE_TREE_TOO_LARGE';
 // (NFS / SMB). Skipped entries do not count against the entry budget.
 const IGNORED_DIRS = new Set([
     // JS / TS toolchains
-    'node_modules', 'dist', 'build', '.next', '.nuxt', '.cache', '.parcel-cache',
+    'node_modules', 'dist', 'dist-server', 'build', '.next', '.nuxt', '.cache', '.parcel-cache',
     // VCS
     '.git', '.svn', '.hg',
     // Python
@@ -35,14 +35,43 @@ const IGNORED_DIRS = new Set([
     // Rust / Go / Java / Ruby
     'target', 'vendor',
     // Build output / IDE
-    '.gradle', '.idea', 'coverage', '.nyc_output'
+    '.gradle', '.idea', 'coverage', '.nyc_output',
+    // Release artifact copies (whole duplicates of the project)
+    '.releases',
+    // Tool output, local previews, alternate worktree roots and backups
+    '.artifacts', '.nassaj-local-preview', '.worktrees', '.backups', '.codex-tasks', 'graphify-out'
+]);
+
+// Name prefixes skipped anywhere: custom-named Python virtualenvs (`.venv-test`,
+// `venv-py312`), Next.js backup builds (`.next.old.*`, `.next.bak.*`) and
+// rollback/backup copies of build output (`dist.rollback-*`, `dist-server.bak-*`).
+// Matched by name, not by probing for pyvenv.cfg, so no directory costs an
+// extra stat.
+const IGNORED_DIR_PREFIXES = ['.venv-', 'venv-', '.next.', 'dist.', 'dist-server.'];
+
+// Directories skipped only under a specific parent name: `.claude/worktrees`
+// holds agent git worktrees, each a full checkout of the repo (tens of
+// thousands of entries apiece). A `worktrees` directory anywhere else, and the
+// rest of `.claude`, are listed as usual.
+const IGNORED_CHILD_DIRS_BY_PARENT = new Map([
+    ['.claude', new Set(['worktrees'])],
 ]);
 
 const FORBIDDEN_DESCENT_PATHS = new Set(FORBIDDEN_WORKSPACE_PATHS.map((entry) => normalizeProjectPath(entry)));
 
-/** Whether a directory with this name is skipped (never listed nor descended). */
-export function isIgnoredDirectoryName(name) {
-    return IGNORED_DIRS.has(name);
+/**
+ * Whether the directory `name` inside `parentPath` is skipped (never listed nor
+ * descended): an ignored name or name prefix anywhere, or an ignored child of a
+ * specific parent.
+ *
+ * @param {string} parentPath Directory that contains the entry.
+ * @param {string} name Entry name.
+ * @returns {boolean}
+ */
+export function isIgnoredDirectory(parentPath, name) {
+    if (IGNORED_DIRS.has(name)) return true;
+    if (IGNORED_DIR_PREFIXES.some((prefix) => name.startsWith(prefix))) return true;
+    return IGNORED_CHILD_DIRS_BY_PARENT.get(path.basename(parentPath))?.has(name) ?? false;
 }
 
 /** Whether an absolute directory path is a system-critical one never descended into. */
@@ -122,7 +151,7 @@ async function readDirectoryEntries(dirPath, budget) {
     try {
         const dir = await fsPromises.opendir(dirPath);
         for await (const entry of dir) {
-            if (entry.isDirectory() && isIgnoredDirectoryName(entry.name)) continue;
+            if (entry.isDirectory() && isIgnoredDirectory(dirPath, entry.name)) continue;
             consumeBudget(budget);
             entries.push(entry);
         }

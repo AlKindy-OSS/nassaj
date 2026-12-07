@@ -55,6 +55,22 @@
   "imageViewer": {
     "loading": "Loading image…"
   },
+  "imageTools": {
+    "download": "Download image",
+    "crop": "Crop image",
+    "downloadCropped": "Download cropped",
+    "cancel": "Cancel",
+    "close": "Close",
+    "aspectLabel": "Aspect ratio",
+    "aspect": {
+      "free": "Free",
+      "square": "1:1",
+      "fourThree": "4:3",
+      "sixteenNine": "16:9"
+    },
+    "selection": "Crop area — arrows move it, Shift+arrows resize it, Escape cancels",
+    "cropError": "Could not crop the image. Try again."
+  },
   "unsavedChanges": {
     "title": "Unsaved changes",
     "message": "You have unsaved changes in",

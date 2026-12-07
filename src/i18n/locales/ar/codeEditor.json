@@ -55,6 +55,22 @@
   "imageViewer": {
     "loading": "جارٍ تحميل الصورة…"
   },
+  "imageTools": {
+    "download": "تنزيل الصورة",
+    "crop": "قصّ الصورة",
+    "downloadCropped": "تنزيل المقصوص",
+    "cancel": "إلغاء",
+    "close": "إغلاق",
+    "aspectLabel": "نسبة الأبعاد",
+    "aspect": {
+      "free": "حرّ",
+      "square": "1:1",
+      "fourThree": "4:3",
+      "sixteenNine": "16:9"
+    },
+    "selection": "منطقة القصّ — الأسهم تحرّكها، وShift مع الأسهم يغيّر حجمها، وEscape يلغي",
+    "cropError": "تعذّر قصّ الصورة. حاول مرة أخرى."
+  },
   "unsavedChanges": {
     "title": "تعديلات غير محفوظة",
     "message": "لديك تعديلات لم تُحفظ في الملف",

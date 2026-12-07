@@ -5,7 +5,7 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import type { PluggableList } from 'unified';
 import { useTranslation } from 'react-i18next';
-import { Copy, ExternalLink } from 'lucide-react';
+import { Copy, ExternalLink, Image as ImageIcon } from 'lucide-react';
 // ملاحظة: ورقة `katex/dist/katex.min.css` محمَّلة على مستوى التطبيق في
 // `src/main.jsx`، فلا تُستورَد هنا ثانيةً.
 
@@ -16,6 +16,7 @@ import { PlainCodeBlock } from '../../../../syntax/PlainCodeBlock';
 import { ProseFenceBlock } from '../../../../syntax/ProseFenceBlock';
 import { isProseFenceLanguage } from '../../../../syntax/proseFence';
 import { normalizeInlineCodeFences } from '../../utils/chatFormatting';
+import { resolveChatImagePath } from '../../utils/chatImagePath';
 import { copyTextToClipboard } from '../../../../utils/clipboard';
 import {
   resolveBlockDirection,
@@ -401,6 +402,9 @@ function useCopyFeedback(text: string) {
   return { copied, copy };
 }
 
+/** زرّ النسخ الصغير بجانب شارة رابط/مسار: محجوز المكان، ظاهر عند التمرير أو التركيز أو اللمس. */
+const CHIP_COPY_BUTTON_CLASS = "relative ms-1 inline-flex h-4 w-4 items-center justify-center align-middle text-muted-foreground opacity-0 transition-opacity before:absolute before:-inset-1 before:content-[''] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-focus-within/chip:opacity-100 group-hover/chip:opacity-100 [@media(hover:none)]:opacity-100";
+
 const CopiedBadge = ({ label }: { label: string }) => (
   <span
     role="status"
@@ -444,13 +448,58 @@ const LinkChip = (
         type="button"
         onClick={copy}
         aria-label={t('inlineCode.copyLink', { defaultValue: 'نسخ الرابط' })}
-        className="relative ms-1 inline-flex h-4 w-4 items-center justify-center align-middle text-muted-foreground opacity-0 transition-opacity before:absolute before:-inset-1 before:content-[''] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/chip:opacity-100 group-focus-within/chip:opacity-100 [@media(hover:none)]:opacity-100"
+        className={CHIP_COPY_BUTTON_CLASS}
       >
         <Copy aria-hidden="true" className="h-3.5 w-3.5" />
       </button>
       {copied && <CopiedBadge label={t('codeBlock.copied')} />}
     </span>
   );
+};
+
+/**
+ * شارة مسار صورة داخل المشروع: النقر يفتحها في اللوحة الجانبية بالمسار نفسه الذي
+ * تستعمله روابط المستندات (`onShareFileOpen`)، وبجانبها زرّ نسخ كما في `LinkChip`.
+ */
+const ImagePathChip = (
+  { path, raw, className, children, ...props }: CodeBlockProps & { path: string; raw: string },
+) => {
+  const { t } = useTranslation('chat');
+  const { onShareFileOpen } = useChatActions();
+  const { copied, copy } = useCopyFeedback(raw.trim());
+
+  return (
+    <span dir="ltr" className="group/chip relative inline">
+      <button
+        type="button"
+        onClick={() => onShareFileOpen?.(path)}
+        title={t('inlineCode.openImage')}
+        className={`inline border-0 bg-transparent p-0 text-start ${FOCUS_RING_CLASS}`}
+      >
+        <code className={`${INLINE_CODE_CLASS} cursor-pointer ${className || ''}`} {...props}>
+          {children}
+          <ImageIcon aria-hidden="true" className="ms-1 inline h-3 w-3 align-baseline opacity-60" />
+        </code>
+      </button>
+      <button
+        type="button"
+        onClick={copy}
+        aria-label={t('inlineCode.copyPath')}
+        className={CHIP_COPY_BUTTON_CLASS}
+      >
+        <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+      </button>
+      {copied && <CopiedBadge label={t('codeBlock.copied')} />}
+    </span>
+  );
+};
+
+/** مسار صورة يُفتح من هذه الرسالة، أو null حين يبقى النصّ للنسخ فقط. */
+const useOpenableImagePath = (raw: string | undefined): string | null => {
+  const { inlineExecEnabled, onShareFileOpen, projectRoot } = useChatActions();
+  const streaming = useContext(StreamingContext);
+  if (!raw || !inlineExecEnabled || streaming || !onShareFileOpen) return null;
+  return resolveChatImagePath(raw, projectRoot);
 };
 
 /** شارة نصّ عادي: النقر الأيسر (أو Enter/Space) ينسخ النصّ. */
@@ -503,18 +552,21 @@ const CopyChip = ({ raw, className, children, ...props }: CodeBlockProps & { raw
 
 /**
  * شارة الكود السطري (backtick واحد): رابط (http(s) صريح أو نطاق عارٍ صارم) يصير
- * `LinkChip`، وغيره `CopyChip`. لا اعتراض للنقر الأيمن في الحالتين.
+ * `LinkChip`، ومسار صورة داخل المشروع `ImagePathChip`، وغيره `CopyChip`. لا اعتراض
+ * للنقر الأيمن في أيٍّ منها.
  */
 const InlineCode = (props: CodeBlockProps) => {
   const { children, className } = props;
   const insideLink = useContext(InsideLinkContext);
   const raw = Array.isArray(children) ? children.join('') : String(children ?? '');
   const href = insideLink ? null : resolveLinkHref(raw);
+  const imagePath = useOpenableImagePath(insideLink || href ? undefined : raw);
   if (insideLink) {
     return <code dir="ltr" className={`${INLINE_CODE_CLASS} ${className || ''}`}>{children}</code>;
   }
-  return href
-    ? <LinkChip {...props} href={href} raw={raw} />
+  if (href) return <LinkChip {...props} href={href} raw={raw} />;
+  return imagePath
+    ? <ImagePathChip {...props} path={imagePath} raw={raw} />
     : <CopyChip {...props} raw={raw} />;
 };
 
@@ -1206,14 +1258,26 @@ const ListItem = ({ node, children }: BlockProps) => {
 };
 ListItem.displayName = 'MarkdownBlock_li';
 
+const decodedHref = (href: string | undefined): string | undefined => {
+  if (!href) return undefined;
+  try { return decodeURIComponent(href); } catch { return undefined; }
+};
+
 /** A file reference requests a user action; rendering never creates a public link. */
 function ProjectFileLink({ href, children }: { href?: string; children?: React.ReactNode }) {
+  const { t } = useTranslation('chat');
   const { inlineExecEnabled, shareProjectId, onShareFileOpen } = useChatActions();
   const streaming = useContext(StreamingContext);
   const relativePath = shareableReference(href);
+  const imagePath = useOpenableImagePath(relativePath ? undefined : decodedHref(href));
   const inside = (node: React.ReactNode) => (
     <InsideLinkContext.Provider value>{node}</InsideLinkContext.Provider>
   );
+  // Images are not part of the share contract: open only, no share button.
+  if (imagePath && onShareFileOpen) {
+    return <button type="button" className="min-h-11 break-all text-start text-primary underline focus-visible:outline focus-visible:outline-ring"
+      title={t('inlineCode.openImage')} onClick={() => onShareFileOpen(imagePath)}>{inside(children)}</button>;
+  }
   if (inlineExecEnabled && !streaming && shareProjectId && relativePath) {
     return <span className="not-prose inline-flex max-w-full flex-wrap items-center gap-2 align-middle">
       {onShareFileOpen ? <button type="button" className="min-h-11 break-all text-primary underline focus-visible:outline focus-visible:outline-ring"

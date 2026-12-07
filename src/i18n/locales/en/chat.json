@@ -1524,7 +1524,9 @@
   },
   "inlineCode": {
     "copyLink": "Copy link",
-    "copyHint": "Copy"
+    "copyHint": "Copy",
+    "copyPath": "Copy path",
+    "openImage": "Open image in the side panel"
   },
   "sessionShare": {
     "button": "Share conversation",

@@ -1,3 +1,9 @@
+## 2.3.3.7 — 2026-12-07
+
+صار في عارض الصور ومعاينة الصور في اللوحة الجانبية زرّا «تنزيل الصورة» و«قصّ الصورة». ترسم إطار القصّ بالسحب أو تختار نسبة جاهزة، وتنزّل الجزء المقصوص بدقّته الكاملة دون تغيير الأصل. ومسار الصورة الذي يذكره الوكيل في المحادثة يُفتح الآن في اللوحة الجانبية بضغطة، مع زرّ لنسخه. شاشة الملفات تتخطى نسخ العمل والإصدارات ونسخ البناء القديمة فلا تتوقف عند حدّ 10,000 عنصر.
+
+The image viewer and the side-panel image preview gain "Download image" and "Crop image". Draw the crop frame by dragging or pick a preset ratio, and download the cropped part at full resolution without changing the original. An image path the agent mentions in chat now opens in the side panel with one click, with a button to copy it. The Files screen skips worktrees, releases and old build copies, so it no longer stops at the 10,000-item limit.
+
 ## 2.3.3.6 — 2026-12-07
 
 اختفت شارة «حماية الأسرار ناقصة» التي ظهرت في جلسات Claude وCodex بعد التحديث السابق. صار الخادم يثبّت حماية الأسرار بنفسه ويتحقق منها باستمرار، فيكفي زرّ التحديث دون أي خطوة يدوية. في agy تبقى الشارة ظاهرة، لأن الحماية فيه ما زالت ناقصة فعلاً، وإكمالها مؤجَّل بقرار المالك. وصارت الجلسة الجديدة تعرض محادثتها دون خطأ في القراءة الأولى.

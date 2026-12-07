@@ -359,8 +359,10 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
       messageTimestamp: message.timestamp ?? null,
       shareProjectId: isPrimaryAssistantText && !message.isStreaming ? selectedProject?.projectId : undefined,
       onShareFileOpen: onFileOpen,
+      projectRoot: selectedProject?.fullPath,
     }),
-    [catalog, runAction, user?.role, liveStatusOf, sessionId, isPrimaryAssistantText, message.isStreaming, message.timestamp, selectedProject?.projectId, onFileOpen],
+    [catalog, runAction, user?.role, liveStatusOf, sessionId, isPrimaryAssistantText, message.isStreaming,
+      message.timestamp, selectedProject?.projectId, selectedProject?.fullPath, onFileOpen],
   );
 
   useEffect(() => {

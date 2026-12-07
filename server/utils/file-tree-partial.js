@@ -26,7 +26,7 @@ import {
     PROJECT_FILE_TREE_DEPTH,
     compareTreeItems,
     isForbiddenDescentPath,
-    isIgnoredDirectoryName,
+    isIgnoredDirectory,
 } from './file-tree.js';
 
 /** Path segments an entry may have: the full tree lists PROJECT_FILE_TREE_DEPTH + 1 levels. */
@@ -41,7 +41,7 @@ async function readSortedChildren(dirPath, cap) {
         const dir = await fsPromises.opendir(dirPath);
         for await (const entry of dir) {
             const isDirectory = entry.isDirectory();
-            if (isDirectory && isIgnoredDirectoryName(entry.name)) continue;
+            if (isDirectory && isIgnoredDirectory(dirPath, entry.name)) continue;
             children.push({ name: entry.name, type: isDirectory ? 'directory' : 'file' });
             if (children.length >= cap) break;
         }

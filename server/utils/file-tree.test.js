@@ -97,3 +97,76 @@ test('folder suggestions (no budget) are not capped', async () => {
     const items = await getFileTree(overDir, 1, 0, false);
     assert.equal(items.length, MAX_FILE_TREE_ENTRIES + 1);
 });
+
+// Agent worktree checkouts under .claude/worktrees and release copies under
+// .releases are whole duplicates of the repo; they must not eat the budget.
+const duplicatesDir = path.join(fixtureRoot, 'duplicates');
+makeFiles(path.join(duplicatesDir, '.claude', 'worktrees', 'agent-a'), MAX_FILE_TREE_ENTRIES);
+makeFiles(path.join(duplicatesDir, '.releases', 'v1'), MAX_FILE_TREE_ENTRIES);
+fs.writeFileSync(path.join(duplicatesDir, '.claude', 'settings.json'), '{}');
+makeFiles(path.join(duplicatesDir, '.claude', 'agents'), 1, 'agent');
+makeFiles(path.join(duplicatesDir, 'docs', 'worktrees'), 2, 'note');
+makeFiles(path.join(duplicatesDir, 'src'), 3);
+
+test('.claude/worktrees and .releases are skipped; the rest of .claude and other worktrees dirs stay', async () => {
+    const { status, body } = await buildProjectFileTreeResponse(duplicatesDir);
+    assert.equal(status, 200);
+    assert.ok(!body.some((item) => item.name === '.releases'), '.releases must be skipped');
+    const claude = body.find((item) => item.name === '.claude');
+    assert.deepEqual(claude?.children?.map((item) => item.name), ['agents', 'settings.json']);
+    const docs = body.find((item) => item.name === 'docs');
+    assert.equal(docs?.children?.[0]?.name, 'worktrees');
+    assert.equal(docs.children[0].children.length, 2);
+    // .claude+agents+agent0+settings.json, docs+worktrees+2 notes, src+3 files.
+    assert.equal(countItems(body), 12);
+});
+
+test('the partial listing skips .claude/worktrees and .releases too', async () => {
+    const { buildPartialProjectFileTreeResponse } = await import('./file-tree-partial.js');
+    const { body } = await buildPartialProjectFileTreeResponse(duplicatesDir);
+    const names = JSON.stringify(body);
+    assert.ok(!names.includes('.releases'));
+    assert.ok(!names.includes('agent-a'));
+    assert.ok(names.includes('settings.json'));
+    assert.ok(names.includes(path.join('docs', 'worktrees', 'note1')));
+});
+
+// Tool output, local backups, alternate worktree roots, venvs with custom
+// names and Next.js backup builds are skipped by name; look-alikes stay.
+const toolOutputDir = path.join(fixtureRoot, 'tool-output');
+const skippedNames = [
+    '.artifacts', '.nassaj-local-preview', '.worktrees', '.backups', '.codex-tasks', 'graphify-out',
+    '.venv-test', 'venv-py312', '.next.old.1', '.next.bak.2026',
+];
+for (const name of skippedNames) makeFiles(path.join(toolOutputDir, name), 5);
+makeFiles(path.join(toolOutputDir, 'docs', 'artifacts'), 1, 'a');
+makeFiles(path.join(toolOutputDir, 'src'), 1, 'graphify.ts');
+makeFiles(path.join(toolOutputDir, 'nextjs'), 1, 'n');
+
+test('tool output, backups, custom-named venvs and .next.* builds are skipped', async () => {
+    const { status, body } = await buildProjectFileTreeResponse(toolOutputDir);
+    assert.equal(status, 200);
+    const names = body.map((item) => item.name);
+    for (const name of skippedNames) assert.ok(!names.includes(name), `${name} must be skipped`);
+    assert.deepEqual(names, ['docs', 'nextjs', 'src']);
+    const docs = body.find((item) => item.name === 'docs');
+    assert.equal(docs.children[0].name, 'artifacts');
+    assert.equal(docs.children[0].children.length, 1);
+    assert.equal(body.find((item) => item.name === 'src').children[0].name, 'graphify.ts0');
+});
+
+// Server build output and dated/backup build copies are skipped like `dist`.
+const buildCopiesDir = path.join(fixtureRoot, 'build-copies');
+const buildCopyNames = ['dist-server', 'dist-server.rollback-2.3.0.8', 'dist-server.bak-previous',
+    'dist.rollback-2.3.0.8', 'dist.atomic.predeploy-previous-1-abc'];
+for (const name of buildCopyNames) makeFiles(path.join(buildCopiesDir, name), 5);
+makeFiles(path.join(buildCopiesDir, 'distribution'), 1, 'd');
+makeFiles(path.join(buildCopiesDir, 'src'), 1, 'dist-utils.ts');
+
+test('dist-server and dist./dist-server. build copies are skipped; look-alikes stay', async () => {
+    const { status, body } = await buildProjectFileTreeResponse(buildCopiesDir);
+    assert.equal(status, 200);
+    assert.deepEqual(body.map((item) => item.name), ['distribution', 'src']);
+    assert.equal(body[0].children.length, 1);
+    assert.equal(body[1].children[0].name, 'dist-utils.ts0');
+});

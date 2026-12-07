@@ -1607,7 +1607,9 @@
   },
   "inlineCode": {
     "copyLink": "نسخ الرابط",
-    "copyHint": "نسخ"
+    "copyHint": "نسخ",
+    "copyPath": "نسخ المسار",
+    "openImage": "فتح الصورة في اللوحة الجانبية"
   },
   "sessionShare": {
     "button": "مشاركة المحادثة",
