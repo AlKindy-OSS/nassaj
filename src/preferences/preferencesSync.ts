@@ -40,6 +40,7 @@
 
 import { api, authenticatedFetch, hasAuthenticatedSession } from '../utils/api';
 import { identityRequestSignal } from '../components/auth/accountIdentityBarrier';
+import { compareVersions } from '../utils/versionCompare';
 
 /* ─────────────────────────── Registry ─────────────────────────── */
 
@@ -97,11 +98,33 @@ const SYNCED_STORAGE_KEYS: string[] = [
   'codex-model',
   'opencode-model',
   'antigravity-model',
+  // "What's new" seen marker (whatsNew/useWhatsNew.ts). Its own top-level key so
+  // a whole-blob uiPreferences write from a stale tab can never reset it.
+  'nassaj:whatsNew:lastSeenVersion',
 ];
+
+/**
+ * Keys holding a release version that only moves forward: hydration keeps the
+ * newer of the local and account values, so an older account record (or one a
+ * stale device wrote) never lowers what this browser already recorded.
+ */
+const MONOTONIC_VERSION_KEYS = new Set(['nassaj:whatsNew:lastSeenVersion']);
+
+/** Hydration writer for a monotonic version key: keep whichever is newer. */
+const keepNewerVersion = (storageKey: string) => (value: unknown): void => {
+  const incoming = typeof value === 'string' ? value : String(value ?? '');
+  const local = localStorage.getItem(storageKey);
+  if (local && incoming && compareVersions(local, incoming) >= 0) return;
+  if (incoming) localStorage.setItem(storageKey, incoming);
+};
 
 /** serverKey === storageKey for every synced key (kept 1:1 for transparency). */
 const REGISTRY = new Map<string, SyncedPreference>(
-  SYNCED_STORAGE_KEYS.map((key) => [key, { serverKey: key, storageKey: key }]),
+  SYNCED_STORAGE_KEYS.map((key) => [key, {
+    serverKey: key,
+    storageKey: key,
+    ...(MONOTONIC_VERSION_KEYS.has(key) ? { write: keepNewerVersion(key) } : {}),
+  }]),
 );
 
 const SYNCED_STORAGE_KEY_SET = new Set(SYNCED_STORAGE_KEYS);
@@ -147,6 +170,13 @@ let preferenceWritesReady = true;
  */
 let preferencesHydrated = false;
 const hydratedListeners = new Set<() => void>();
+/*
+ * The account payload exactly as the last successful hydration GET returned it
+ * (null before that, or when it failed). Unlike localStorage it is not subject
+ * to the `hasUnsyncedWrite` skip, so a consumer can trust what the account
+ * holds even when a queued local write kept a key from being applied.
+ */
+let serverPreferencesSnapshot: Readonly<Record<string, unknown>> | null = null;
 
 function setPreferencesHydrated(next: boolean): void {
   if (preferencesHydrated === next) return;
@@ -157,6 +187,15 @@ function setPreferencesHydrated(next: boolean): void {
 /** Snapshot for `useSyncExternalStore`: true once account preferences settled. */
 export function getPreferencesHydratedSnapshot(): boolean {
   return preferencesHydrated;
+}
+
+/**
+ * The account preferences as fetched by the last hydration of this identity, or
+ * null if it has not succeeded. Set before the hydrated flag flips, so readers
+ * subscribed to `subscribePreferencesHydrated` see it on that change.
+ */
+export function getServerPreferencesSnapshot(): Readonly<Record<string, unknown>> | null {
+  return serverPreferencesSnapshot;
 }
 
 /** Subscribe to changes of `getPreferencesHydratedSnapshot()`. Returns an unsubscribe. */
@@ -171,6 +210,7 @@ export function subscribePreferencesHydrated(listener: () => void): () => void {
 export function setPreferenceIdentityAuthenticated(authenticated: boolean): void {
   if (!authenticated) {
     preferenceWritesReady = false;
+    serverPreferencesSnapshot = null;
     setPreferencesHydrated(false);
     neutralizePreferenceWork();
     neutralizeSyncedPreferences();
@@ -443,6 +483,16 @@ function queueMirror(storageKey: string, rawValue: string | null): void {
   scheduleFlush();
 }
 
+/**
+ * Mirror a synced key's current local value to the account even when the last
+ * local write was a no-op (the patched setItem skips unchanged values) — e.g. a
+ * value the browser holds but the account lacks or holds older.
+ */
+export function queuePreferenceSync(storageKey: string): void {
+  if (!hasStorage) return;
+  queueMirror(storageKey, localStorage.getItem(storageKey));
+}
+
 let writeMirrorInstalled = false;
 
 /**
@@ -577,10 +627,18 @@ export function applyServerPreferences(preferences: Record<string, unknown>): vo
     // would undo the change in front of the user and then re-publish the old
     // value, so the account can never learn the new one.
     // (وتشمل الدفعة قيد الإرسال أو التي فشلت وتنتظر إعادة المحاولة — B-444.)
+    // A monotonic key is exempt: its merge keeps the newer value, and a queued
+    // older one must not be flushed over a newer account record.
+    const storageKey = entry.storageKey ?? serverKey;
+    if (MONOTONIC_VERSION_KEYS.has(serverKey)) {
+      applyServerValue(storageKey, value);
+      if (pendingWrites.has(serverKey)) pendingWrites.set(serverKey, localStorage.getItem(storageKey));
+      continue;
+    }
     if (hasUnsyncedWrite(serverKey)) {
       continue;
     }
-    applyServerValue(entry.storageKey ?? serverKey, value);
+    applyServerValue(storageKey, value);
   }
 }
 
@@ -649,6 +707,7 @@ export async function hydratePreferencesFromServer(): Promise<
 
   const preferences = payload?.preferences;
   const isObject = preferences && typeof preferences === 'object' && !Array.isArray(preferences);
+  serverPreferencesSnapshot = isObject ? { ...preferences } : {};
 
   if (isObject && Object.keys(preferences).length > 0) {
     applyServerPreferences(preferences);
@@ -706,6 +765,7 @@ export function __resetPreferenceSyncForTests(): void {
   authenticatedIdentity = false;
   identityEpoch += 1;
   preferenceWritesReady = true;
+  serverPreferencesSnapshot = null;
   setPreferencesHydrated(false);
   // Each test installs fresh window/localStorage stubs; the patch closes over
   // the previous ones, so the mirror must be re-installable.

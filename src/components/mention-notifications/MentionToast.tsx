@@ -6,7 +6,7 @@ import { Bell, X } from 'lucide-react';
 import { cn } from '../../lib/utils';
 
 import { notificationHref, type MentionNotification } from './notificationsApi';
-import { toastNames, type MentionToastState } from './useMentionToasts';
+import { toastNames, toastSingleKey, type MentionToastState } from './useMentionToasts';
 
 const VISIBLE_MS = 5000;
 const FOCUS_CLASS = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
@@ -20,11 +20,14 @@ type Props = {
   onOpenPanel: () => void;
 };
 
-/** «{name} أشار إليك في {session}», name and title each isolated in its own <bdi>. */
+/**
+ * «{name} أشار إليك في {session}» (ADR-243: «ترك لك ملاحظة في» for a chat_note),
+ * name and title each isolated in its own <bdi>.
+ */
 function SingleText({ item }: { item: MentionNotification }) {
   const { t } = useTranslation('chat');
   const { name, title } = toastNames(item, t);
-  const [before, middle = '', after = ''] = t('mentionNotifications.toast.single', { name: '\u0000', title: '\u0001' })
+  const [before, middle = '', after = ''] = t(toastSingleKey(item), { name: '\u0000', title: '\u0001' })
     .split(/\u0000|\u0001/);
   return <>{before}<bdi>{name}</bdi>{middle}<bdi>{title}</bdi>{after}</>;
 }

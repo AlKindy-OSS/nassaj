@@ -121,7 +121,7 @@ export {
 } from '@/modules/database/repositories/chat-mention-ingress.db.js';
 export type { ChatMentionTurn } from '@/modules/database/repositories/chat-mention-ingress.db.js';
 export {
-  isChatMentionsSchemaReady, resetChatMentionsSchemaProbe,
+  hasSessionChatNotesTable, isChatMentionsSchemaReady, isNoteNotifySchemaReady, resetChatMentionsSchemaProbe,
 } from '@/modules/database/internal-notifications-chat.migration.js';
 export { responseTurnMetricsDb } from '@/modules/database/repositories/response-turn-metrics.db.js';
 export type { ResponseTurnMetric } from '@/modules/database/repositories/response-turn-metrics.db.js';
@@ -228,6 +228,7 @@ export {
   rotateWorkspaceTopology,
   revalidateUserProjectAccess,
   userCanSeeAllProjects,
+  userIsActivePlatformOwner,
 } from '@/modules/database/repositories/project-access.js';
 export type {
   FencedRun,
@@ -259,6 +260,7 @@ export { EMPTY_BODY_SHA256, SESSION_DELETED_CAUSE } from '@/modules/database/ses
 export { assertDeletionDependencies, findUnclassifiedDependencies } from '@/modules/database/deletion-dependency-manifest.js';
 export { onSessionProjectTransfer } from '@/modules/database/repositories/session-project-transfer-events.js';
 export {
+  isChatPersonNotesFlagOn,
   isInternalSessionChatFlagOn,
   isInternalSessionChatSchemaBlocked,
   isMainChatMentionsFlagOn,

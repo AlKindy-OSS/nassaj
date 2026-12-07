@@ -41,7 +41,9 @@ function NotificationRow({ item, onActivate }: { item: MentionNotification; onAc
   const createdAt = serverTimeIso(item.createdAt);
   const title = item.sessionTitle || t('mentionNotifications.untitledSession');
   // Keep the translator's word order while isolating the title in its own <bdi>.
-  const [before, after = ''] = t('mentionNotifications.mentionedYouIn', { title: '\u0000' }).split('\u0000');
+  // ADR-243: a chat_note row is a note left for the reader, not a mention.
+  const labelKey = item.kind === 'chat_note' ? 'mentionNotifications.notedYouIn' : 'mentionNotifications.mentionedYouIn';
+  const [before, after = ''] = t(labelKey, { title: '\u0000' }).split('\u0000');
   return (
     <li>
       <Link

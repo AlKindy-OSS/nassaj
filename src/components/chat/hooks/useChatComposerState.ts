@@ -98,6 +98,10 @@ import type { EngineProvider } from './engineProviderSession';
 import { writePendingModelStamp } from './pendingModelStamp';
 import { dshTurnModel } from './dshTurnModel';
 import { peopleGroupEnabled } from './peopleGroupEnabled';
+import { postSessionNote } from '../../chat-notes/notesApi';
+import { noteErrorMessage } from '../../chat-notes/noteErrorMessage';
+import { applySessionNotes } from '../../chat-notes/sessionNoteStore';
+import { useNoteAddressees } from '../../chat-notes/useNoteAddressees';
 import { useFileMentions } from './useFileMentions';
 import { usePromptRecall } from './usePromptRecall';
 import {
@@ -904,7 +908,7 @@ export function useChatComposerState({
   });
 
   // ADR-239 §1 (M9, T-5): people only with the capability, outside shell mode and slash drafts.
-  const { chatMentions } = useInternalSessionChatCapability();
+  const { chatMentions, chatNotes } = useInternalSessionChatCapability();
   const {
     showFileDropdown,
     filteredFiles,
@@ -927,6 +931,16 @@ export function useChatComposerState({
       projectId: selectedProject?.projectId ?? null,
     },
   });
+
+  // ADR-243 §1: a draft led by readable @people is a note (strip + notes route), never a prompt.
+  const noteAddressees = useNoteAddressees(
+    input,
+    currentSessionId ?? selectedSession?.id ?? null,
+    chatNotes && !isComposerShellModeActive(),
+  );
+  const noteAddresseesRef = useRef(noteAddressees);
+  noteAddresseesRef.current = noteAddressees;
+  const noteSendingRef = useRef(false);
 
   const syncInputOverlayScroll = useCallback((target: HTMLTextAreaElement) => {
     if (!inputHighlightRef.current || !target) {
@@ -1814,6 +1828,42 @@ export function useChatComposerState({
         setIsTextareaExpanded(false);
         if (textareaRef.current) {
           textareaRef.current.style.height = 'auto';
+        }
+        return;
+      }
+
+      // ADR-243 §1: a person note goes to the notes route, checked before the
+      // B-1469 guard so it works while the agent runs. It never reaches the model;
+      // a refused note keeps its text and is never resent as a prompt.
+      const noteSessionId = currentSessionId ?? selectedSession?.id ?? null;
+      if (noteAddresseesRef.current && noteSessionId) {
+        const showNoteError = (message: string) => {
+          setSendError(message);
+          if (sendErrorTimerRef.current) clearTimeout(sendErrorTimerRef.current);
+          sendErrorTimerRef.current = setTimeout(() => setSendError(null), 6000);
+        };
+        if (hasAttachments) {
+          showNoteError(t('chatNotes.errors.textOnly'));
+          return;
+        }
+        if (noteSendingRef.current || !currentInput.trim()) return;
+        noteSendingRef.current = true;
+        try {
+          const result = await postSessionNote(noteSessionId, { body: currentInput, clientMsgId: createClientMsgId() });
+          if (!result.ok) {
+            showNoteError(noteErrorMessage(t, result.code, result.names, result.message));
+            return;
+          }
+          applySessionNotes([result.note]);
+          setSendError(null);
+          setInput('');
+          inputValueRef.current = '';
+          resetCommandMenuState();
+          setIsTextareaExpanded(false);
+          if (textareaRef.current) textareaRef.current.style.height = 'auto';
+          if (selectedProject) safeLocalStorage.removeItem(`draft_input_${selectedProject.projectId}`);
+        } finally {
+          noteSendingRef.current = false;
         }
         return;
       }
@@ -3175,6 +3225,8 @@ export function useChatComposerState({
     selectedMentionIndex,
     selectedFileIndex,
     renderInputWithMentions,
+    /** ADR-243: the addressees when the draft is a person note (strip shown), else null. */
+    noteAddressees,
     selectFile,
     selectPerson,
     attachedImages,

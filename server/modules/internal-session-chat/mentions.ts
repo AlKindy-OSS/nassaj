@@ -97,6 +97,41 @@ export function matchActiveUsers(authorId: number, names: string[]): number[] {
 }
 
 /**
+ * ADR-243 §1 (N4): the active account named `name`, with the same lower() fold
+ * as matchRoomMembers/matchActiveUsers (usernameMatchSql), or null.
+ */
+export function findActiveUserByName(name: string): { id: number; username: string } | null {
+  const db = getConnection();
+  const row = db.prepare(`SELECT u.id, u.username FROM users u WHERE ${ACTIVE_USER_SQL}
+    AND ${usernameMatchSql(db, [name])} ORDER BY u.id LIMIT 1`).get(name) as { id: number; username: string } | undefined;
+  return row ?? null;
+}
+
+/** SQLite lower(): folds ASCII A–Z only (never toLowerCase, which is Unicode-wide; B-1873). */
+const sqliteLower = (value: string): string => value.replace(/[A-Z]/g, letter => letter.toLowerCase());
+const NAME_CHUNK = 500;
+
+/**
+ * ADR-243 qa M2: batch form of findActiveUserByName — one IN query per 500
+ * distinct names, same fold (usernameMatchSql). Returns a lookup by name as
+ * written; the key fold mirrors the SQL side exactly (SQLite lower() or exact).
+ */
+export function findActiveUsersByNames(names: readonly string[]): (name: string) => { id: number; username: string } | null {
+  const db = getConnection();
+  const folded = hasUsernameLowerIndex(db);
+  const key = (value: string) => (folded ? sqliteLower(value) : value);
+  const byKey = new Map<string, { id: number; username: string }>();
+  const distinct = [...new Set(names)];
+  for (let start = 0; start < distinct.length; start += NAME_CHUNK) {
+    const chunk = distinct.slice(start, start + NAME_CHUNK);
+    const rows = db.prepare(`SELECT u.id, u.username FROM users u WHERE ${ACTIVE_USER_SQL}
+      AND ${usernameMatchSql(db, chunk)} ORDER BY u.id DESC`).all(...chunk) as Array<{ id: number; username: string }>;
+    for (const row of rows) byKey.set(key(row.username), row);
+  }
+  return name => byKey.get(key(name)) ?? null;
+}
+
+/**
  * The mentioned user ids for a body sent by `authorId` in `sessionId`: tokens
  * first (no query when there are none), one IN query on the room members, then
  * `canRead` (the room + platform read gate) only on those matches.

@@ -104,8 +104,9 @@ import { guardedFileText, sendNotARegularFile } from './utils/guarded-file-text.
 import { createSessionShareManagementMount } from './routes/session-shares.js';
 import {
     cancelChatMentionRetries, configureInternalChatSessionAccess, configureNotificationSockets,
-    createInternalSessionChatRouter, createMentionableRouter, createNotificationsRouter, installChatMentionHooks,
-    isInternalChatReady, isMainChatMentionsReady, isMentionNotificationsReady, notificationRealtime,
+    configurePersonNoteBroadcast, createInternalSessionChatRouter, createMentionableRouter, createNotificationsRouter,
+    createPersonNotesRouter, installChatMentionHooks, isInternalChatReady, isMainChatMentionsReady,
+    isMentionNotificationsReady, isPersonNotesReady, notificationRealtime, personNotePromptRefusal,
     sweepUnresolvedChatMentions,
 } from './modules/internal-session-chat/index.js';
 import { createDocumentSharesStore } from './modules/database/document-shares.js';
@@ -988,6 +989,8 @@ const wss = createWebSocketServer(server, {
     },
     chat: (chatDependencies = {
         acquireWriterLease: (kind) => acquireApplicationWriterLease(kind, { waitMs: 100 }),
+        // ADR-243 §4: person-addressed sends are notes, refused before any provider check.
+        personNoteGuard: personNotePromptRefusal,
         authorizeProviderExecution: authorizeRuntimeProviderExecution,
         universalConversationShadow: universalConversationShadowHook,
         authorizeUniversalConversationShadow: universalConversationShadowCoreResolver.authorize,
@@ -1091,6 +1094,8 @@ const scheduledMessagesService = createScheduledMessagesService({
     getActiveUser: (userId) => userDb.getUserById(userId),
     sessionExists: (sessionId) => Boolean(sessionsDb.getSessionById(sessionId)),
     canWriteSession: (sessionId, userId) => isSessionWritableByUser(sessionId, userId),
+    // ADR-243 §4 (M1): person-addressed texts are rejected at create/edit and failed at dispatch.
+    personNoteCheck: personNotePromptRefusal,
     audit: (action, metadata, userId) => auditLogDb.record(action, { userId, metadata }),
     // B-1390: resolves at provider acceptance, not at the end of the turn, so a
     // long turn in one session no longer blocks every other due message.
@@ -1535,6 +1540,8 @@ app.get('/health', sourceVersionHealthMiddleware, async (req, res) => {
                 ...(isMentionNotificationsReady() ? { notifications: 1 } : {}),
                 // ADR-239: main-chat mentions (composer people group); absent means files only.
                 ...(isMainChatMentionsReady() ? { chatMentions: 1 } : {}),
+                // ADR-243 §7: person notes (flag on and notes table present).
+                ...(isPersonNotesReady() ? { chatNotes: 1 } : {}),
             },
             lightHistory: {
                 supported: true,
@@ -1637,6 +1644,25 @@ app.use(createMentionableRouter({
         windowMs: 60_000,
         max: 120,
         key: (req) => `user:${req.user?.id ?? 'anonymous'}`,
+        message: 'Too many requests, please slow down',
+    }),
+}));
+
+// ADR-243 §3/§5: person notes in the session chat. POST 30/min per user; GET 120/min.
+// Realtime goes to every live mirror of the session (B-137 gate at registration).
+configurePersonNoteBroadcast((sessionId, serialized) => { broadcastToSessionMirrors(sessionId, serialized); });
+app.use(createPersonNotesRouter({
+    authenticate: authenticateToken,
+    writeLimiter: createRateLimiter({
+        windowMs: 60_000,
+        max: 30,
+        key: (req) => `note:${req.user?.id ?? 'anonymous'}`,
+        message: 'Too many requests, please slow down',
+    }),
+    readLimiter: createRateLimiter({
+        windowMs: 60_000,
+        max: 120,
+        key: (req) => `note-read:${req.user?.id ?? 'anonymous'}`,
         message: 'Too many requests, please slow down',
     }),
 }));

@@ -864,6 +864,7 @@ function ChatInterface({
     selectedMentionIndex,
     selectedFileIndex,
     renderInputWithMentions,
+    noteAddressees,
     selectFile,
     selectPerson,
     attachedImages,
@@ -1743,6 +1744,7 @@ function ChatInterface({
           openImagePicker={openImagePicker}
           inputHighlightRef={inputHighlightRef}
           renderInputWithMentions={renderInputWithMentions}
+          noteAddressees={noteAddressees}
           textareaRef={textareaRef}
           input={input}
           onVoiceInsert={insertTextAtCursor}

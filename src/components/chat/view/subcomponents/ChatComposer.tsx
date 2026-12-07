@@ -108,6 +108,7 @@ import {
   ScheduledMessagesPanel,
 } from './ScheduledMessages';
 import ComposerMentionMenu from './ComposerMentionMenu';
+import NoteBanner from '../../../chat-notes/NoteBanner';
 
 interface MentionableFile {
   name: string;
@@ -248,6 +249,8 @@ interface ChatComposerProps {
   openImagePicker: () => void;
   inputHighlightRef: RefObject<HTMLDivElement>;
   renderInputWithMentions: (text: string) => ReactNode;
+  /** ADR-243: addressees of a person-note draft (the note strip), else null. */
+  noteAddressees?: string[] | null;
   textareaRef: RefObject<HTMLTextAreaElement>;
   input: string;
   /**
@@ -1160,6 +1163,7 @@ export default function ChatComposer({
   openImagePicker,
   inputHighlightRef,
   renderInputWithMentions,
+  noteAddressees = null,
   textareaRef,
   input,
   onVoiceInsert,
@@ -1838,6 +1842,8 @@ export default function ChatComposer({
           {sendError}
         </div>
       )}
+
+      {!teamMode.active && !shellMode.active && <NoteBanner addressees={noteAddressees} />}
 
       <AttachmentSendStatus
         status={attachmentSendStatus}

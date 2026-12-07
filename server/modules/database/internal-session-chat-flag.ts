@@ -40,6 +40,18 @@ export function isMainChatMentionsFlagOn(env: NodeJS.ProcessEnv = process.env): 
 }
 
 /**
+ * ADR-243 §7 lever for person notes. ON by default; '0' or 'false'
+ * (case-insensitive, trimmed) turns it off: the notes routes answer 404, the
+ * dispatch guard is inert and person-addressed text reaches the model as in
+ * ADR-239 Slice 1. Read per call.
+ */
+export function isChatPersonNotesFlagOn(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env.NASSAJ_CHAT_PERSON_NOTES_ENABLED;
+  if (raw === undefined) return true;
+  return !INTERNAL_SESSION_CHAT_OFF_VALUES.has(raw.trim().toLowerCase());
+}
+
+/**
  * Set by the startup migration when a populated legacy-shaped chat schema was
  * found and left untouched; the feature then stays unavailable for the process.
  */

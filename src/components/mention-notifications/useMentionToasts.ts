@@ -74,7 +74,7 @@ export function useMentionToasts({ announce, say }: Speech) {
     setToast(next);
     say(next.count > 1
       ? t('mentionNotifications.toast.many', { count: next.count })
-      : t('mentionNotifications.toast.single', toastNames(next.item, t)));
+      : t(toastSingleKey(next.item), toastNames(next.item, t)));
   }, [announce, noteSeen, say, t]);
 
   const push = useCallback((delta: number) => {
@@ -99,6 +99,11 @@ export function useMentionToasts({ announce, say }: Speech) {
 }
 
 /** Interpolation values for one row: actor and masked session title, with fallbacks. */
+/** The one-item sentence: a mention, or (ADR-243) a note left for the reader. */
+export const toastSingleKey = (item: Pick<MentionNotification, 'kind'>): string => (
+  item.kind === 'chat_note' ? 'mentionNotifications.toast.singleNote' : 'mentionNotifications.toast.single'
+);
+
 export function toastNames(item: MentionNotification, t: (key: string) => string) {
   return {
     name: item.actor?.username ?? t('mentionNotifications.unknownActor'),

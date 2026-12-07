@@ -23,6 +23,7 @@ import { migrateInternalSessionChat, migrateMessageCoordination } from '@/module
 import { stopReconcileScheduler } from '@/modules/database/project-reconcile.service.js';
 import {
   INTERNAL_NOTIFICATIONS_CHAT_SHAPE_SQL, INTERNAL_NOTIFICATIONS_INDEXES_SQL, INTERNAL_SESSION_CHAT_SCHEMA_SQL,
+  SESSION_CHAT_NOTES_SQL,
 } from '@/modules/database/schema.js';
 
 const ON = { NASSAJ_INTERNAL_SESSION_CHAT_ENABLED: '1' } as NodeJS.ProcessEnv;
@@ -235,10 +236,11 @@ test('I2: a stray __new notification table is classified for deletion', () => {
     && row.column === 'room_session_id' && row.disposition === 'transactional_delete'));
 });
 
-test('B-1891: splitStatements pins the three reviewed constants and refuses text a naive split could cut', () => {
+test('B-1891: splitStatements pins the four reviewed constants and refuses text a naive split could cut', () => {
   assert.equal(splitStatements(INTERNAL_SESSION_CHAT_SCHEMA_SQL).length, 12);
   assert.equal(splitStatements(INTERNAL_NOTIFICATIONS_CHAT_SHAPE_SQL).length, 1);
-  assert.equal(splitStatements(INTERNAL_NOTIFICATIONS_INDEXES_SQL).length, 6);
+  assert.equal(splitStatements(INTERNAL_NOTIFICATIONS_INDEXES_SQL).length, 8);
+  assert.equal(splitStatements(SESSION_CHAT_NOTES_SQL).length, 2);
   for (const unsafe of [
     'CREATE TABLE a (x TEXT); -- note; here',
     'CREATE TABLE a (x TEXT); /* c; d */',

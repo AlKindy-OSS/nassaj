@@ -4,6 +4,7 @@ import type {
   ScheduledMessageStatus,
 } from '@/modules/database/index.js';
 
+import { startsWithPersonHandle } from '../../../shared/person-note-address.js';
 import { runLocalUpdateBackground, withLocalUpdateWriterLease } from '../../services/update-writer-lease.js';
 
 export const MAX_SCHEDULED_CONTENT_BYTES = 32 * 1024;
@@ -84,9 +85,31 @@ type AuditAction = 'scheduled_message_created' | 'scheduled_message_updated' | '
 export const ACCEPTANCE_UNOBSERVED = 'acceptance_unobserved';
 
 export class ScheduledMessageError extends Error {
-  constructor(public readonly code: string, public readonly statusCode: number) {
+  /** `hint`: a user-facing sentence for the client (ADR-243 refusals); never row content. */
+  constructor(public readonly code: string, public readonly statusCode: number, public readonly hint?: string) {
     super(code);
     this.name = 'ScheduledMessageError';
+  }
+}
+
+/** ADR-243 §4 (M1): the notes module's classifier port (null: an ordinary prompt). */
+export type PersonNoteCheck = (input: { command: string; userId: number; sessionId: string | null }) =>
+  { code: string; error: string } | null;
+
+const NOTES_UNAVAILABLE = { code: 'notes_unavailable', error: 'الملاحظات غير متاحة الآن' };
+
+/**
+ * The refusal for a person-addressed scheduled text, or null. Only a text that
+ * starts with a person handle is classified; a missing or failing port refuses.
+ */
+export function scheduledNoteRefusal(check: PersonNoteCheck | undefined, content: string, userId: number,
+  sessionId: string): { code: string; error: string } | null {
+  if (typeof content !== 'string' || !startsWithPersonHandle(content)) return null;
+  if (!check) return NOTES_UNAVAILABLE;
+  try {
+    return check({ command: content, userId, sessionId });
+  } catch {
+    return NOTES_UNAVAILABLE;
   }
 }
 
@@ -160,6 +183,8 @@ export function createScheduledMessagesService(deps: {
   sessionExists(sessionId: string): boolean;
   canWriteSession(sessionId: string, userId: number): boolean;
   dispatch(message: ScheduledMessage, user: ActiveUser): Promise<ScheduledDispatchAcceptance>;
+  /** ADR-243 §4 (M1): classifier port; absent = person-addressed texts are refused. */
+  personNoteCheck?: PersonNoteCheck;
   audit(action: AuditAction, metadata: Record<string, unknown>, userId: number): void;
   now?: () => number;
   leaseMs?: number;
@@ -200,6 +225,12 @@ export function createScheduledMessagesService(deps: {
       throw new ScheduledMessageError('session_not_found', 404);
     }
     return (sessionId as string).trim();
+  };
+  /** ADR-243 (M1, j): a person-addressed text is refused at create and edit (422 with the hint). */
+  const assertNotANote = (content: string, userId: number, sessionId: string): string => {
+    const refusal = scheduledNoteRefusal(deps.personNoteCheck, content, userId, sessionId);
+    if (refusal) throw new ScheduledMessageError(refusal.code, 422, refusal.error);
+    return content;
   };
 
   const startLeaseHeartbeat = (message: ScheduledMessage): (() => void) => {
@@ -277,6 +308,9 @@ export function createScheduledMessagesService(deps: {
     if (!deps.canWriteSession(message.sessionId, message.userId)) {
       return { success: false, retryable: false, errorCode: 'session_write_revoked' };
     }
+    // ADR-243 (M1): re-checked at dispatch with the author; a note is never sent to a provider.
+    const note = scheduledNoteRefusal(deps.personNoteCheck, message.content, message.userId, message.sessionId);
+    if (note) return { success: false, retryable: false, errorCode: note.code };
     const stopHeartbeat = startLeaseHeartbeat(message);
     try {
       let dispatched: Promise<ScheduledDispatchAcceptance>;
@@ -500,10 +534,11 @@ export function createScheduledMessagesService(deps: {
       if (deps.repository.countOpenForUser(userId) >= MAX_OPEN_SCHEDULED_PER_USER) {
         throw new ScheduledMessageError('scheduled_message_limit_reached', 409);
       }
+      const sessionId = assertWritable(input.sessionId, userId);
       const row = deps.repository.create({
         userId,
-        sessionId: assertWritable(input.sessionId, userId),
-        content: normalizeContent(input.content),
+        sessionId,
+        content: assertNotANote(normalizeContent(input.content), userId, sessionId),
         options: normalizeScheduledOptions(input.options),
         scheduledFor: normalizeScheduledFor(input.scheduledFor, now()),
       });
@@ -518,7 +553,8 @@ export function createScheduledMessagesService(deps: {
       }
       assertWritable(existing.sessionId, userId);
       const row = deps.repository.updateOwned(id, userId, {
-        content: input.content === undefined ? existing.content : normalizeContent(input.content),
+        content: input.content === undefined ? existing.content
+          : assertNotANote(normalizeContent(input.content), userId, existing.sessionId),
         options: input.options === undefined ? existing.options : normalizeScheduledOptions(input.options),
         scheduledFor: input.scheduledFor === undefined
           ? existing.scheduledFor

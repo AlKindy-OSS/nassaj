@@ -6,31 +6,41 @@
  * the update button, and also right after an update job activates and the
  * version poll catches up.
  *
- * "Seen" lives in the user's account-synced UI preferences
- * (`uiPreferences.whatsNewLastSeenVersion`, see `useUiPreferences` and
- * `preferencesSync`), so a new device or browser does not show it again.
+ * "Seen" is the localStorage key `WHATS_NEW_SEEN_KEY`, synced to the account as
+ * its own top-level preference (`preferencesSync`), so no unrelated preference
+ * write can reset it and a new device or browser does not show it again.
  * Rules:
  *  - Nothing shows until this tab has settled the account preferences
  *    (`getPreferencesHydratedSnapshot`), so a fresh device never flashes the
  *    popup before sync confirms it was already seen.
- *  - Dismissing records the version in the account preferences (mirrored to
- *    the server) and in a per-browser localStorage key.
- *  - The localStorage key is a fallback: if the server sync is offline or
- *    fails, the popup still shows at most once in that browser. It also
- *    migrates the old per-browser record — a version found there counts as seen
- *    and is pushed to the account when the account lacks it.
+ *  - The marker only moves forward: "seen" is the newest of every record
+ *    (browser key, account key, and the legacy `uiPreferences` field written by
+ *    2.3.3.x clients), and a version at or below it counts as seen.
+ *  - The account copy is read from the hydration payload itself, so a queued
+ *    local write that kept the server value out of localStorage cannot make an
+ *    already-seen version look unseen.
+ *  - When the newest record is ahead of the account key (legacy field, or a
+ *    dismissal whose sync was lost offline), it is pushed to the account.
  */
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+
 import { useUiPreferences } from '../../../hooks/useUiPreferences';
 import {
   getPreferencesHydratedSnapshot,
+  getServerPreferencesSnapshot,
+  onApplyServerPreference,
+  queuePreferenceSync,
   subscribePreferencesHydrated,
 } from '../../../preferences/preferencesSync';
+import { compareVersions } from '../../../utils/versionCompare';
+
 import { getWhatsNew } from './highlights';
 
-/** Per-browser record (legacy store and offline fallback). */
+/** Seen marker: per-browser value, mirrored to the account as a top-level key. */
 export const WHATS_NEW_SEEN_KEY = 'nassaj:whatsNew:lastSeenVersion';
+
+type VersionRecord = string | null | undefined;
 
 function readLastSeen(): string | null {
   try {
@@ -40,40 +50,65 @@ function readLastSeen(): string | null {
   }
 }
 
-function writeLastSeen(version: string): void {
-  try {
-    window.localStorage.setItem(WHATS_NEW_SEEN_KEY, version);
-  } catch {
-    // Storage unavailable (private mode, quota): the account record still holds it.
+/** Newest non-empty version among the records, or null when none exists. */
+export function newestVersion(records: readonly VersionRecord[]): string | null {
+  let newest: string | null = null;
+  for (const record of records) {
+    if (record && (!newest || compareVersions(record, newest) > 0)) newest = record;
   }
+  return newest;
 }
 
 /**
  * Pure decision: which version's highlights to show now, or null for none.
- * `seenVersions` holds every record that may mark it seen (account, browser).
+ * `seenVersions` holds every record that may mark it seen; the running version
+ * is seen when the newest record is at or above it.
  */
 export function resolveWhatsNewVersion(
   currentVersion: string | null | undefined,
-  seenVersions: readonly (string | null | undefined)[],
+  seenVersions: readonly VersionRecord[],
   language: string,
 ): string | null {
-  if (!currentVersion || seenVersions.includes(currentVersion)) return null;
+  if (!currentVersion) return null;
+  const seen = newestVersion(seenVersions);
+  if (seen && compareVersions(seen, currentVersion) >= 0) return null;
   return getWhatsNew(currentVersion, language) ? currentVersion : null;
 }
 
-/**
- * Whether the browser record should be pushed to the account: the account has
- * no record yet (legacy migration), or the browser saw the running version
- * while the account did not (a dismissal whose sync was lost offline). An
- * account record newer than the browser's is never overwritten.
- */
-export function shouldPushBrowserSeen(
-  browserSeen: string | null,
-  accountSeen: string | null,
-  currentVersion: string | null | undefined,
-): browserSeen is string {
-  if (!browserSeen || browserSeen === accountSeen) return false;
-  return !accountSeen || browserSeen === currentVersion;
+/** String field of an untyped record, or null. */
+function stringField(record: unknown, key: string): string | null {
+  if (!record || typeof record !== 'object') return null;
+  const value = (record as Record<string, unknown>)[key];
+  return typeof value === 'string' || typeof value === 'number' ? String(value) : null;
+}
+
+/** Records the account holds: its own key and the legacy uiPreferences field. */
+function accountRecords(): { own: string | null; legacy: string | null } {
+  const server = getServerPreferencesSnapshot();
+  return {
+    own: stringField(server, WHATS_NEW_SEEN_KEY),
+    legacy: stringField(server?.uiPreferences, 'whatsNewLastSeenVersion'),
+  };
+}
+
+/** Raise the browser record to `version` (never lower it) and mirror it to the account. */
+function recordSeen(version: string): void {
+  try {
+    const local = window.localStorage.getItem(WHATS_NEW_SEEN_KEY);
+    if (!local || compareVersions(version, local) > 0) {
+      window.localStorage.setItem(WHATS_NEW_SEEN_KEY, version);
+    }
+  } catch {
+    return; // Storage unavailable (private mode, quota): nothing to mirror.
+  }
+  queuePreferenceSync(WHATS_NEW_SEEN_KEY);
+}
+
+/** The browser record, kept current when hydration or sign-out rewrites it. */
+function useBrowserSeen(): [string | null, (value: string | null) => void] {
+  const [browserSeen, setBrowserSeen] = useState<string | null>(readLastSeen);
+  useEffect(() => onApplyServerPreference(WHATS_NEW_SEEN_KEY, setBrowserSeen), []);
+  return [browserSeen, setBrowserSeen];
 }
 
 export function useWhatsNew(currentVersion: string | null | undefined, language: string): {
@@ -86,27 +121,25 @@ export function useWhatsNew(currentVersion: string | null | undefined, language:
     getPreferencesHydratedSnapshot,
     getPreferencesHydratedSnapshot,
   );
-  const { preferences, setPreference } = useUiPreferences();
-  const accountSeen = preferences.whatsNewLastSeenVersion || null;
-  const [browserSeen, setBrowserSeen] = useState<string | null>(readLastSeen);
+  const legacyLocal = useUiPreferences().preferences.whatsNewLastSeenVersion || null;
+  const [browserSeen, setBrowserSeen] = useBrowserSeen();
+  const account = useMemo(() => (hydrated ? accountRecords() : null), [hydrated]);
+  const seen = newestVersion([browserSeen, legacyLocal, account?.own, account?.legacy]);
 
   useEffect(() => {
-    if (hydrated && shouldPushBrowserSeen(browserSeen, accountSeen, currentVersion)) {
-      setPreference('whatsNewLastSeenVersion', browserSeen);
-    }
-  }, [hydrated, browserSeen, accountSeen, currentVersion, setPreference]);
+    if (!hydrated || !seen) return;
+    if (account?.own && compareVersions(account.own, seen) >= 0) return;
+    recordSeen(seen);
+    setBrowserSeen(readLastSeen());
+  }, [hydrated, seen, account, setBrowserSeen]);
 
-  const version = useMemo(
-    () => (hydrated ? resolveWhatsNewVersion(currentVersion, [accountSeen, browserSeen], language) : null),
-    [hydrated, currentVersion, accountSeen, browserSeen, language],
-  );
+  const version = hydrated ? resolveWhatsNewVersion(currentVersion, [seen], language) : null;
 
   const dismiss = useCallback(() => {
     if (!version) return;
-    writeLastSeen(version);
-    setBrowserSeen(version);
-    setPreference('whatsNewLastSeenVersion', version);
-  }, [version, setPreference]);
+    recordSeen(version);
+    setBrowserSeen(readLastSeen());
+  }, [version, setBrowserSeen]);
 
   return { version, items: version ? getWhatsNew(version, language) : null, dismiss };
 }

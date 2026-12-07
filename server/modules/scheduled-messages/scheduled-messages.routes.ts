@@ -36,7 +36,9 @@ function userId(req: express.Request): number {
 
 function sendError(res: express.Response, error: unknown): express.Response {
   if (error instanceof ScheduledMessageError) {
-    return res.status(error.statusCode).json({ error: error.code, code: error.code });
+    return res.status(error.statusCode).json({
+      error: error.code, code: error.code, ...(error.hint ? { message: error.hint } : {}),
+    });
   }
   console.error('[scheduled-messages] request failed', {
     error: error instanceof Error ? error.message : String(error),

@@ -8,6 +8,8 @@ import { getConnection } from '@/modules/database/index.js';
 export const MENTION_NOTIFICATION_KIND = 'internal_mention';
 /** A main-chat mention (ADR-239); the row references the started turn's ingress row. */
 export const CHAT_MENTION_NOTIFICATION_KIND = 'chat_mention';
+/** A person note in the main chat (ADR-243); the row references session_chat_notes only. */
+export const CHAT_NOTE_NOTIFICATION_KIND = 'chat_note';
 /** Sender→recipient caps over rolling windows (M9). */
 const HOURLY_CAP = 20;
 const DAILY_CAP = 50;
@@ -80,6 +82,21 @@ export function recordChatMentionNotifications(
     actor_user_id) VALUES(?,?,?,?) ON CONFLICT(user_id, ingress_id) WHERE ingress_id IS NOT NULL DO NOTHING`);
   return recordEach(actor, recipients,
     userId => insert.run(userId, CHAT_MENTION_NOTIFICATION_KIND, ingressId, actor).changes);
+}
+
+/**
+ * ADR-243 §3: one `chat_note` row per recipient under the shared caps,
+ * referencing the note only. Runs inside the note's transaction.
+ */
+export function recordNoteNotifications(
+  noteId: number,
+  actor: number,
+  recipients: number[],
+): { notified: number[]; suppressed: number } {
+  const insert = getConnection().prepare(`INSERT INTO session_internal_notifications(user_id,kind,note_id,
+    actor_user_id) VALUES(?,?,?,?) ON CONFLICT(user_id, note_id) WHERE note_id IS NOT NULL DO NOTHING`);
+  return recordEach(actor, recipients,
+    userId => insert.run(userId, CHAT_NOTE_NOTIFICATION_KIND, noteId, actor).changes);
 }
 
 /** Inserts for each recipient under the caps, then prunes each one written. */

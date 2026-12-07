@@ -7,9 +7,10 @@ export type LightHistoryCapability = Readonly<{
 /**
  * `notifications` (ADR-238 §4): mention notifications; only with `enabled` and `notifications: 1`.
  * `chatMentions` (ADR-239): people in the main composer's `@` list; only with `notifications` too.
+ * `chatNotes` (ADR-243): person notes (strip, notes route, timeline); only with `enabled` and `chatNotes: 1`.
  */
 export type InternalSessionChatCapability = Readonly<{
-  resolved: boolean; enabled: boolean; notifications: boolean; chatMentions: boolean;
+  resolved: boolean; enabled: boolean; notifications: boolean; chatMentions: boolean; chatNotes: boolean;
 }>;
 
 // Existing hook tests mount the chat without the application shell that owns
@@ -20,11 +21,11 @@ let lightHistory: LightHistoryCapability = {
   enabled: false,
 };
 let internalSessionChat: InternalSessionChatCapability = {
-  resolved: import.meta.env.MODE === 'test', enabled: false, notifications: false, chatMentions: false,
+  resolved: import.meta.env.MODE === 'test', enabled: false, notifications: false, chatMentions: false, chatNotes: false,
 };
 const listeners = new Set<() => void>();
 const SERVER_SNAPSHOT: InternalSessionChatCapability = {
-  resolved: true, enabled: false, notifications: false, chatMentions: false,
+  resolved: true, enabled: false, notifications: false, chatMentions: false, chatNotes: false,
 };
 
 function emit(next: LightHistoryCapability) {
@@ -45,10 +46,15 @@ export function publishServerCapabilities(health: unknown): void {
     ?.capabilities?.internalSessionChat as Record<string, unknown> | undefined;
   const enabled = internal?.supported === true && internal?.enabled === true && internal?.schema === 1;
   const notifications = enabled && internal?.notifications === 1;
-  const next = { resolved: true, enabled, notifications, chatMentions: notifications && internal?.chatMentions === 1 };
+  const next = {
+    resolved: true, enabled, notifications,
+    chatMentions: notifications && internal?.chatMentions === 1,
+    chatNotes: enabled && internal?.chatNotes === 1,
+  };
   if (next.resolved !== internalSessionChat.resolved || next.enabled !== internalSessionChat.enabled
     || next.notifications !== internalSessionChat.notifications
-    || next.chatMentions !== internalSessionChat.chatMentions) {
+    || next.chatMentions !== internalSessionChat.chatMentions
+    || next.chatNotes !== internalSessionChat.chatNotes) {
     internalSessionChat = next;
     listeners.forEach((listener) => listener());
   }
@@ -58,7 +64,7 @@ export function publishServerCapabilities(health: unknown): void {
 export function resolveServerCapabilitiesUnavailable(): void {
   if (!lightHistory.resolved) emit({ resolved: true, enabled: false });
   if (!internalSessionChat.resolved) {
-    internalSessionChat = { resolved: true, enabled: false, notifications: false, chatMentions: false };
+    internalSessionChat = { resolved: true, enabled: false, notifications: false, chatMentions: false, chatNotes: false };
     listeners.forEach((listener) => listener());
   }
 }
@@ -90,6 +96,6 @@ export function useLightHistoryCapability(): LightHistoryCapability {
 /** Test-only reset; production never needs to forget an advertised capability. */
 export function resetServerCapabilitiesForTests(): void {
   lightHistory = { resolved: false, enabled: false };
-  internalSessionChat = { resolved: false, enabled: false, notifications: false, chatMentions: false };
+  internalSessionChat = { resolved: false, enabled: false, notifications: false, chatMentions: false, chatNotes: false };
   listeners.forEach((listener) => listener());
 }

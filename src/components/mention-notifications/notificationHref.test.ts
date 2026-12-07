@@ -13,6 +13,9 @@ describe('notificationHref by kind', () => {
   it('chat_mention opens the session only', () => {
     expect(notificationHref({ kind: 'chat_mention', sessionId: 's 1', messageId: null })).toBe('/session/s%201');
   });
+  it('chat_note (ADR-243 Slice 1) opens the session only', () => {
+    expect(notificationHref({ kind: 'chat_note', sessionId: 's1', messageId: null })).toBe('/session/s1');
+  });
   it('internal_mention keeps ?im=', () => {
     expect(notificationHref({ kind: 'internal_mention', sessionId: 's1', messageId: 'm1' })).toBe('/session/s1?im=m1');
   });

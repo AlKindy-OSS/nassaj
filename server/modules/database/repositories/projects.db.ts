@@ -9,6 +9,7 @@ import {
     listAccessibleProjectPaths,
     rotateProjectStructureForPath,
     rotateProjectSubjectAccess,
+    userIsActivePlatformOwner,
 } from '@/modules/database/repositories/project-access.js';
 import type { CreateProjectPathResult, ProjectRepositoryRow, ProjectVisibility } from '@/shared/types.js';
 import { normalizeProjectPath } from '@/shared/utils.js';
@@ -488,7 +489,8 @@ const projectsDbUnguarded = {
      * therefore membership-based, NOT visibility-based:
      *   - created_by === userId  (the creator), OR
      *   - an explicit project_members row (any role), OR
-     *   - an active session participant on the project.
+     *   - an active session participant on the project, OR
+     *   - the ACTIVE platform owner (B-1902). Admin gains nothing here (ADR-089).
      * The public bypass is intentionally ABSENT — 'public' confers read, never
      * write. The participant arm counts attribution='spawn' rows ONLY (ADR-104):
      * an inferred row means the server associated a conversation with someone,
@@ -545,7 +547,12 @@ const projectsDbUnguarded = {
         if (!row) {
             return false;
         }
-        return row.created_by === userId || row.isMember === 1 || row.isParticipant === 1;
+        if (row.created_by === userId || row.isMember === 1 || row.isParticipant === 1) {
+            return true;
+        }
+        // B-1902: the ACTIVE platform owner writes every project in both modes
+        // (members mode grants it through canAccessProject above).
+        return userIsActivePlatformOwner(userId);
     },
 
     /**

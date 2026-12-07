@@ -80,7 +80,8 @@ import {
 } from '@/modules/database/internal-session-chat-flag.js';
 
 import {
-  addChatMentionIngressColumns, execStatements, rebuildNotificationsForChatMentions, type ChatMentionMigrationOptions,
+  addChatMentionIngressColumns, createSessionChatNotesTable, execStatements, rebuildNotificationsForChatMentions,
+  type ChatMentionMigrationOptions,
 } from './internal-notifications-chat.migration.js';
 import { migrateLocalModelServers } from './local-model-servers.migration.js';
 import { retireProviderSharing } from './provider-sharing-retirement.migration.js';
@@ -185,7 +186,11 @@ export const migrateInternalSessionChat = (
 ): void => {
   setInternalSessionChatSchemaBlocked(false);
   if (!isInternalSessionChatFlagOn(env)) {
-    db.transaction(() => renamePreReleaseNotificationColumn(db)).immediate();
+    db.transaction(() => {
+      renamePreReleaseNotificationColumn(db);
+      // ADR-243 §2: the notes table does not depend on the team chat.
+      createSessionChatNotesTable(db);
+    }).immediate();
     return;
   }
   db.transaction(() => {
@@ -195,6 +200,8 @@ export const migrateInternalSessionChat = (
     }
     renamePreReleaseNotificationColumn(db);
     execStatements(db, INTERNAL_SESSION_CHAT_SCHEMA_SQL);
+    // ADR-243 §2 (N3): before the rebuild, whose note_id references it (both boot paths).
+    createSessionChatNotesTable(db);
     // ADR-239 §5: its own savepoint; a failure keeps the ADR-238 shape and boot continues.
     rebuildNotificationsForChatMentions(db, options.integrity ?? {
       snapshot: () => summarizeForeignKeyViolations(readForeignKeyViolations(db)),

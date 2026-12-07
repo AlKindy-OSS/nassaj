@@ -364,10 +364,33 @@ CREATE INDEX IF NOT EXISTS idx_internal_notifications_sender_cap ON session_inte
 `;
 
 /**
- * ADR-239 §5: the rebuild target of session_internal_notifications. A row is a
- * room mention (room + message) or a main-chat mention (the started turn's
- * ingress row); the CHECK names both kinds (a new kind needs another rebuild).
- * A chat row stores no session column: its session is ingress.session_id.
+ * ADR-243 §2: person notes in the session chat. Never read by any provider
+ * path; rows go with the session (cascade) and the author is nulled with the
+ * account. Plain additive DDL, created before the notification rebuild (N3).
+ * The session column is `note_session`: no name ending in `session_id`. Released
+ * deletion manifests (v2.3.3.7: `column.endsWith('session_id')`) fail closed on any
+ * unclassified such column, so a rollback would halt hard delete and purge. The FK
+ * cascade still removes notes with their session.
+ */
+export const SESSION_CHAT_NOTES_SQL = `
+CREATE TABLE IF NOT EXISTS session_chat_notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  note_session TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+  author_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  body TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 8000),
+  client_msg_id TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(author_user_id, client_msg_id)
+);
+CREATE INDEX IF NOT EXISTS idx_chat_notes_session_id ON session_chat_notes(note_session, id)
+`;
+
+/**
+ * ADR-239 §5 / ADR-243 §2: the rebuild target of session_internal_notifications.
+ * A row is a room mention (room + message), a main-chat mention (the started
+ * turn's ingress row) or a person note (ADR-243); the CHECK names the three
+ * kinds (a new kind needs another rebuild). Chat and note rows store no session
+ * column: their session is ingress.session_id / session_chat_notes.note_session.
  */
 export const INTERNAL_NOTIFICATIONS_CHAT_SHAPE_SQL = `
 CREATE TABLE session_internal_notifications__new (
@@ -380,13 +403,18 @@ CREATE TABLE session_internal_notifications__new (
   actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   read_at TEXT,
+  note_id INTEGER REFERENCES session_chat_notes(id) ON DELETE CASCADE,
   UNIQUE(user_id, kind, message_id),
-  CHECK ((kind='internal_mention' AND message_id IS NOT NULL AND room_session_id IS NOT NULL AND ingress_id IS NULL)
-      OR (kind='chat_mention' AND message_id IS NULL AND room_session_id IS NULL AND ingress_id IS NOT NULL))
+  CHECK ((kind='internal_mention' AND message_id IS NOT NULL AND room_session_id IS NOT NULL AND ingress_id IS NULL
+        AND note_id IS NULL)
+      OR (kind='chat_mention' AND message_id IS NULL AND room_session_id IS NULL AND ingress_id IS NOT NULL
+        AND note_id IS NULL)
+      OR (kind='chat_note' AND message_id IS NULL AND room_session_id IS NULL AND ingress_id IS NULL
+        AND note_id IS NOT NULL))
 );
 `;
 
-/** ADR-238 indexes plus the ADR-239 ingress pair (exactly-once per recipient; M4 cascade lookup). */
+/** ADR-238 indexes plus the ADR-239 ingress pair and the ADR-243 note pair (exactly-once; cascade lookup). */
 export const INTERNAL_NOTIFICATIONS_INDEXES_SQL = `
 CREATE INDEX IF NOT EXISTS idx_internal_notifications_user_id ON session_internal_notifications(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_internal_notifications_unread ON session_internal_notifications(user_id, room_session_id) WHERE read_at IS NULL;
@@ -394,6 +422,8 @@ CREATE INDEX IF NOT EXISTS idx_internal_notifications_message ON session_interna
 CREATE INDEX IF NOT EXISTS idx_internal_notifications_sender_cap ON session_internal_notifications(user_id, actor_user_id, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_internal_notifications_ingress_user ON session_internal_notifications(user_id, ingress_id) WHERE ingress_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_internal_notifications_ingress ON session_internal_notifications(ingress_id) WHERE ingress_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_internal_notifications_note_user ON session_internal_notifications(user_id, note_id) WHERE note_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_internal_notifications_note ON session_internal_notifications(note_id) WHERE note_id IS NOT NULL;
 `;
 
 /**

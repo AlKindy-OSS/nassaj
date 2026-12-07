@@ -166,7 +166,7 @@ test('(a) B mentions A in room X: A gets a count frame on /ws within 2 s and the
       assert.equal(listed.nextCursor, null);
       const [item] = listed.items;
       assert.deepEqual(Object.keys(item).sort(), ['actor', 'createdAt', 'excerpt', 'id', 'kind', 'messageId',
-        'readAt', 'sequence', 'sessionId', 'sessionTitle'].sort());
+        'noteId', 'readAt', 'sequence', 'sessionId', 'sessionTitle'].sort());
       assert.equal(item.kind, 'internal_mention');
       assert.equal(item.sessionId, 'room');
       assert.equal(item.sequence, 1);

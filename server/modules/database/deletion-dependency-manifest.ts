@@ -77,6 +77,9 @@ export const DELETION_DEPENDENCIES: readonly DeletionDependency[] = Object.freez
   { table: 'session_actor_model_observations_v2', column: 'session_id', disposition: 'transactional_delete' },
   { table: 'session_actors_meta_v2', column: 'session_id', disposition: 'transactional_delete' },
   { table: 'session_actors_v2', column: 'session_id', disposition: 'transactional_delete' },
+  // ADR-243 §2: person notes, FK ON DELETE CASCADE to sessions (ADR-241 purge removes them with the session).
+  // Named note_session (not *session_id) so a rolled-back release's endsWith('session_id') scan never sees it.
+  { table: 'session_chat_notes', column: 'note_session', disposition: 'cascade' },
   { table: 'session_delete_batch_members', column: 'project_id', disposition: 'retained_ledger' },
   { table: 'session_delete_batch_members', column: 'session_id', disposition: 'retained_ledger' },
   { table: 'session_delete_intents', column: 'session_id', disposition: 'transactional_delete' },

@@ -7,14 +7,18 @@
  * ADR-239 §6: a `chat_mention` row is visible while its turn has a session and
  * the caller can read that session; its excerpt is masked before the cut.
  */
-import { CHAT_MENTION_INGRESS_SQL, getConnection } from '@/modules/database/index.js';
+import {
+  CHAT_MENTION_INGRESS_SQL, getConnection, isChatPersonNotesFlagOn, isNoteNotifySchemaReady,
+} from '@/modules/database/index.js';
 // eslint-disable-next-line boundaries/no-unknown -- ADR-239 M11: the history read's masking, applied before the cut.
 import { maskSessionText } from '@/services/display-secret-mask.js';
 // eslint-disable-next-line boundaries/no-unknown -- ADR-238/ADR-210: the one masked display-title pipeline (same as the sidebar).
 import { displaySessionTitle } from '@/services/session-title-text.js';
 
 import { canUseSession, isMainChatMentionsReady } from './access.js';
-import { CHAT_MENTION_NOTIFICATION_KIND, MENTION_NOTIFICATION_KIND, pruneNotifications } from './notification-store.js';
+import {
+  CHAT_MENTION_NOTIFICATION_KIND, CHAT_NOTE_NOTIFICATION_KIND, MENTION_NOTIFICATION_KIND, pruneNotifications,
+} from './notification-store.js';
 import { internalSessionChatDb, isoUtcSql } from './repository.js';
 
 export type NotificationItem = {
@@ -24,6 +28,8 @@ export type NotificationItem = {
   /** Null for a `chat_mention` row (ADR-239): the main chat has no message id here. */
   messageId: string | null;
   sequence: number | null;
+  /** The person note of a `chat_note` row (ADR-243); null for other kinds. */
+  noteId: number | null;
   sessionTitle: string | null;
   actor: { userId: number; username: string | null } | null;
   excerpt: string;
@@ -34,7 +40,7 @@ export type NotificationPage = { items: NotificationItem[]; nextCursor: number |
 
 type Row = {
   id: number; kind: string; sessionId: string; messageId: string | null; sequence: number | null;
-  actorUserId: number | null; actorName: string | null; body: string; customName: string | null;
+  noteId: number | null; actorUserId: number | null; actorName: string | null; body: string; customName: string | null;
   createdAt: string; readAt: string | null;
 };
 
@@ -49,13 +55,14 @@ const RECENT = "n.created_at >= datetime('now','-90 days')";
  * chat rows (ADR-239, only while main-chat mentions are ready) join their turn.
  * `sessionId`, `body`, `messageId` and `sequence` are selected per kind.
  */
-type Visible = { from: string; where: string; session: string; body: string };
+type Visible = { from: string; where: string; session: string; body: string; noteId: string };
 const ROOM_ONLY: Visible = {
   from: `FROM session_internal_notifications n
   JOIN session_internal_messages x ON x.id=n.message_id AND x.session_id=n.room_session_id`,
   where: `n.user_id=? AND n.kind='${MENTION_NOTIFICATION_KIND}' AND x.deleted_at IS NULL AND ${RECENT}`,
   session: 'n.room_session_id',
   body: 'x.body',
+  noteId: 'NULL',
 };
 const WITH_CHAT: Visible = {
   from: `FROM session_internal_notifications n
@@ -66,8 +73,37 @@ const WITH_CHAT: Visible = {
     AND x.deleted_at IS NULL) OR (n.kind='${CHAT_MENTION_NOTIFICATION_KIND}' AND ${CHAT_MENTION_INGRESS_SQL.sessionId} IS NOT NULL))`,
   session: `COALESCE(n.room_session_id, ${CHAT_MENTION_INGRESS_SQL.sessionId})`,
   body: `COALESCE(x.body, ${CHAT_MENTION_INGRESS_SQL.body})`,
+  noteId: 'NULL',
 };
-const visible = (): Visible => (isMainChatMentionsReady() ? WITH_CHAT : ROOM_ONLY);
+
+/** ADR-243 §5: `chat_note` rows, visible while their note exists (the read gate follows in code). */
+const ROOM_ROW = `(n.kind='${MENTION_NOTIFICATION_KIND}' AND x.id IS NOT NULL AND x.deleted_at IS NULL)`;
+const CHAT_ROW = `(n.kind='${CHAT_MENTION_NOTIFICATION_KIND}' AND ${CHAT_MENTION_INGRESS_SQL.sessionId} IS NOT NULL)`;
+const NOTE_ROW = `(n.kind='${CHAT_NOTE_NOTIFICATION_KIND}' AND nt.id IS NOT NULL)`;
+const ROOM_JOIN = `FROM session_internal_notifications n
+  LEFT JOIN session_internal_messages x ON n.kind='${MENTION_NOTIFICATION_KIND}' AND x.id=n.message_id
+    AND x.session_id=n.room_session_id`;
+const NOTE_JOIN = `LEFT JOIN session_chat_notes nt ON n.kind='${CHAT_NOTE_NOTIFICATION_KIND}' AND nt.id=n.note_id`;
+const ROOM_WITH_NOTES: Visible = {
+  from: `${ROOM_JOIN}\n  ${NOTE_JOIN}`,
+  where: `n.user_id=? AND ${RECENT} AND (${ROOM_ROW} OR ${NOTE_ROW})`,
+  session: 'COALESCE(n.room_session_id, nt.note_session)',
+  body: 'COALESCE(x.body, nt.body)',
+  noteId: 'n.note_id',
+};
+const WITH_NOTES: Visible = {
+  from: `${ROOM_JOIN}\n  ${CHAT_MENTION_INGRESS_SQL.join}\n  ${NOTE_JOIN}`,
+  where: `n.user_id=? AND ${RECENT} AND (${ROOM_ROW} OR ${CHAT_ROW} OR ${NOTE_ROW})`,
+  session: `COALESCE(n.room_session_id, ${CHAT_MENTION_INGRESS_SQL.sessionId}, nt.note_session)`,
+  body: `COALESCE(x.body, ${CHAT_MENTION_INGRESS_SQL.body}, nt.body)`,
+  noteId: 'n.note_id',
+};
+const notesVisible = (): boolean => isChatPersonNotesFlagOn() && isNoteNotifySchemaReady();
+const visible = (): Visible => {
+  const chat = isMainChatMentionsReady();
+  if (notesVisible()) return chat ? WITH_NOTES : ROOM_WITH_NOTES;
+  return chat ? WITH_CHAT : ROOM_ONLY;
+};
 
 /**
  * Predicate half of `visibleTo`, memoised per kind and session for one request:
@@ -79,7 +115,7 @@ function readerOf(userId: number): (kind: string, sessionId: string) => boolean 
     const key = `${kind}\u0000${sessionId}`;
     let allowed = verdicts.get(key);
     if (allowed === undefined) {
-      allowed = kind === CHAT_MENTION_NOTIFICATION_KIND
+      allowed = kind === CHAT_MENTION_NOTIFICATION_KIND || kind === CHAT_NOTE_NOTIFICATION_KIND
         ? canUseSession(sessionId, userId, 'read')
         : Boolean(internalSessionChatDb.activeMember(sessionId, userId));
       verdicts.set(key, allowed);
@@ -97,7 +133,7 @@ export function notificationExcerpt(body: string): string {
 }
 
 /** A chat row's full turn text is masked (M11) before the excerpt cut, so no secret prefix survives. */
-const excerptOf = (row: Row): string => notificationExcerpt(row.kind === CHAT_MENTION_NOTIFICATION_KIND
+const excerptOf = (row: Row): string => notificationExcerpt(row.kind !== MENTION_NOTIFICATION_KIND
   ? maskSessionText(row.body, row.sessionId)
   : row.body);
 
@@ -107,6 +143,7 @@ const toItem = (row: Row): NotificationItem => ({
   sessionId: row.sessionId,
   messageId: row.messageId,
   sequence: row.sequence,
+  noteId: row.noteId ?? null,
   sessionTitle: displaySessionTitle(row.customName) || null,
   actor: row.actorUserId === null ? null : { userId: row.actorUserId, username: row.actorName },
   excerpt: excerptOf(row),
@@ -120,6 +157,7 @@ export const internalNotificationsDb = {
     const canRead = readerOf(userId);
     const v = visible();
     const chunk = getConnection().prepare(`SELECT n.id, n.kind, ${v.session} sessionId, x.id messageId, x.sequence,
+        ${v.noteId} noteId,
         n.actor_user_id actorUserId, a.username actorName, ${v.body} body, s.custom_name customName,
         ${isoUtcSql('n.created_at')} createdAt, ${isoUtcSql('n.read_at')} readAt
       ${v.from} LEFT JOIN users a ON a.id=n.actor_user_id LEFT JOIN sessions s ON s.session_id=${v.session}

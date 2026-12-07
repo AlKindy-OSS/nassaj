@@ -130,6 +130,22 @@ describe('main composer @ popover with people and files', () => {
     await act(async () => { release(); });
   });
 
+  it('a picked person is marked in the composer mirror; an unpicked @word is not', async () => {
+    render(<Harness initial="hi @s" />);
+    await waitFor(() => expect(latest.selectedMentionIndex).toBe(0));
+    expect(key('Enter')).toBe(true);
+    act(() => { setDraft(`${latest.input}and @foo and @سارة`); });
+    const mirror = render(<div>{latest.renderInputWithMentions(latest.input)}</div>).container;
+    const marked = [...mirror.querySelectorAll('[data-mention="person"]')].map((node) => node.textContent);
+    expect(marked).toEqual(['@Sara']);
+    // Mirror layer: no isolation (bidi must match the textarea), text stays transparent.
+    const span = mirror.querySelector('[data-mention="person"]')!;
+    expect(span.tagName).toBe('SPAN');
+    expect(span.hasAttribute('dir')).toBe(false);
+    expect(span.className).toContain('text-transparent');
+    expect(mirror.textContent).toBe(latest.input);
+  });
+
   it('T-5: people are offered only with the capability, outside shell mode and for a draft not starting with /', () => {
     expect(peopleGroupEnabled({ capability: true, shellMode: false, draft: 'hi @s' })).toBe(true);
     expect(peopleGroupEnabled({ capability: false, shellMode: false, draft: 'hi @s' })).toBe(false);

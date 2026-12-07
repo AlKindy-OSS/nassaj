@@ -1469,11 +1469,13 @@
     },
     "toast": {
       "single": "{{name}} mentioned you in {{title}}",
+      "singleNote": "{{name}} left you a note in {{title}}",
       "many_one": "{{count}} new mention",
       "many_other": "{{count}} new mentions",
       "open": "Open",
       "dismiss": "Dismiss notification"
-    }
+    },
+    "notedYouIn": "left you a note in {{title}}"
   },
   "steer": {
     "command": {
@@ -1882,5 +1884,21 @@
     "people": "People",
     "files": "Files",
     "menuLabel": "Mention suggestions"
+  },
+  "chatNotes": {
+    "banner": "Note to {{to}} — will not reach the model",
+    "bubbleLabel": "Note to {{to}} · does not reach the model",
+    "bubbleAria": "Note from {{name}} to {{to}}, not sent to the model",
+    "errors": {
+      "not_a_note": "Note not saved: the server did not treat it as a note. The text stays in the box and was not sent to the model.",
+      "addressee_cannot_read": "{{names}} cannot see this session — nothing was sent.",
+      "too_many_addressees": "Too many names at the start — address fewer people, then send.",
+      "note_needs_session": "Start the conversation first, then send the note.",
+      "notes_unavailable": "Notes are unavailable right now — nothing was sent.",
+      "rate_limited": "Too many notes in a short time — wait a moment and try again.",
+      "not_found": "A note cannot be added to this session.",
+      "textOnly": "Notes are text only — remove the attachments or send a normal message.",
+      "failed": "The note could not be saved — the text stays in the box."
+    }
   }
 }

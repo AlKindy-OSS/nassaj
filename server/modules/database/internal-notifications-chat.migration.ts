@@ -10,11 +10,14 @@ import type { Database } from 'better-sqlite3';
 
 import { getConnection } from './connection.js';
 import { setInternalSessionChatSchemaBlocked } from './internal-session-chat-flag.js';
-import { INTERNAL_NOTIFICATIONS_CHAT_SHAPE_SQL, INTERNAL_NOTIFICATIONS_INDEXES_SQL } from './schema.js';
+import {
+  INTERNAL_NOTIFICATIONS_CHAT_SHAPE_SQL, INTERNAL_NOTIFICATIONS_INDEXES_SQL, SESSION_CHAT_NOTES_SQL,
+} from './schema.js';
 
 const TABLE = 'session_internal_notifications';
 const NEW_TABLE = `${TABLE}__new`;
 const INGRESS = 'message_coordination_ingress';
+const NOTES = 'session_chat_notes';
 export const CHAT_MENTION_INGRESS_COLUMNS = Object.freeze(['mention_origin', 'mention_resolved_at'] as const);
 /** The rebuild's steps in order; tests inject a failure at each one. */
 export const CHAT_MENTION_REBUILD_STEPS = Object.freeze(
@@ -109,6 +112,7 @@ const ingressReady = (db: Database): boolean => {
 };
 
 let probes = new WeakMap<Database, boolean>();
+let noteProbes = new WeakMap<Database, boolean>();
 
 /** True when the notification table has `ingress_id` and the ingress table both mention columns. */
 export function isChatMentionsSchemaReady(db: Database = getConnection()): boolean {
@@ -120,15 +124,58 @@ export function isChatMentionsSchemaReady(db: Database = getConnection()): boole
   return ready;
 }
 
+/** ADR-243 H1 `noteNotifyReady`: the notification table is in the third shape (has `note_id`). */
+export function isNoteNotifySchemaReady(db: Database = getConnection()): boolean {
+  let ready = noteProbes.get(db);
+  if (ready === undefined) {
+    ready = columnsOf(db, TABLE).includes('note_id');
+    noteProbes.set(db, ready);
+  }
+  return ready;
+}
+
+/** ADR-243 H1: the notes table exists (read per call; cheap catalogue lookup). */
+export function hasSessionChatNotesTable(db: Database = getConnection()): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(NOTES));
+}
+
+/**
+ * ADR-243 §2 (N3): the notes table and its index, one statement per exec. Runs
+ * on both boot paths before the notification rebuild, whose `note_id` refers to it.
+ */
+export function createSessionChatNotesTable(db: Database): void {
+  execStatements(db, SESSION_CHAT_NOTES_SQL);
+}
+
 /** Forgets every cached readiness probe (after a migration, or in tests). */
 export function resetChatMentionsSchemaProbe(): void {
   probes = new WeakMap();
+  noteProbes = new WeakMap();
 }
 
-/** Copies room rows whose user, room and message still exist; returns how many were dropped. */
+/**
+ * Copies room rows whose user, room and message still exist and, from the
+ * ADR-239 shape, chat rows whose user and ingress row still exist (ids, actor,
+ * read state and time kept); returns how many were dropped.
+ */
 function copyRows(db: Database): number {
   const total = (db.prepare(`SELECT count(*) n FROM ${TABLE}`).get() as { n: number }).n;
-  const copied = db.prepare(`INSERT INTO ${NEW_TABLE}(id,user_id,kind,room_session_id,message_id,ingress_id,
+  return total - copyRoomRows(db) - (columnsOf(db, TABLE).includes('ingress_id') ? copyChatRows(db) : 0);
+}
+
+function copyChatRows(db: Database): number {
+  return db.prepare(`INSERT INTO ${NEW_TABLE}(id,user_id,kind,room_session_id,message_id,ingress_id,
+      actor_user_id,created_at,read_at)
+    SELECT o.id,o.user_id,o.kind,NULL,NULL,o.ingress_id,
+      CASE WHEN EXISTS(SELECT 1 FROM users a WHERE a.id=o.actor_user_id) THEN o.actor_user_id END,
+      o.created_at,o.read_at
+    FROM ${TABLE} o WHERE o.kind='chat_mention' AND o.ingress_id IS NOT NULL
+      AND EXISTS(SELECT 1 FROM users u WHERE u.id=o.user_id)
+      AND EXISTS(SELECT 1 FROM ${INGRESS} i WHERE i.id=o.ingress_id)`).run().changes;
+}
+
+function copyRoomRows(db: Database): number {
+  return db.prepare(`INSERT INTO ${NEW_TABLE}(id,user_id,kind,room_session_id,message_id,ingress_id,
       actor_user_id,created_at,read_at)
     SELECT o.id,o.user_id,o.kind,o.room_session_id,o.message_id,NULL,
       CASE WHEN EXISTS(SELECT 1 FROM users a WHERE a.id=o.actor_user_id) THEN o.actor_user_id END,
@@ -137,7 +184,6 @@ function copyRows(db: Database): number {
       AND EXISTS(SELECT 1 FROM users u WHERE u.id=o.user_id)
       AND EXISTS(SELECT 1 FROM session_internal_rooms r WHERE r.session_id=o.room_session_id)
       AND EXISTS(SELECT 1 FROM session_internal_messages m WHERE m.id=o.message_id)`).run().changes;
-  return total - copied;
 }
 
 /** Carries the old AUTOINCREMENT value over so ids are never reused (I7). */
@@ -175,18 +221,21 @@ const inKnownShape = (db: Database): boolean => {
 };
 
 /**
- * Rebuilds the notification table into the ADR-239 shape when it lacks
- * `ingress_id` and the ingress columns exist; a no-op otherwise. Never throws,
- * except when the error also ended the caller's transaction (M5 step 5).
+ * Rebuilds the notification table into the ADR-243 third shape when it lacks
+ * `note_id` (from the ADR-238 or the ADR-239 shape), the ingress columns exist
+ * and the notes table exists (N3); a no-op otherwise. Never throws, except when
+ * the error also ended the caller's transaction (M5 step 5).
  */
 export function rebuildNotificationsForChatMentions(
   db: Database, integrity: RebuildIntegrity, options: ChatMentionMigrationOptions = {},
 ): 'rebuilt' | 'skipped' | 'failed' {
   const columns = columnsOf(db, TABLE);
-  if (columns.length === 0 || columns.includes('ingress_id') || !ingressReady(db)) return 'skipped';
+  if (columns.length === 0 || columns.includes('note_id') || !ingressReady(db) || !hasSessionChatNotesTable(db)) {
+    return 'skipped';
+  }
   const outer = db.inTransaction;
   try {
-    console.log('Running migration: Rebuilding session_internal_notifications for main-chat mentions (ADR-239)');
+    console.log('Running migration: Rebuilding session_internal_notifications for mentions and notes (ADR-239/243)');
     db.transaction(() => runRebuild(db, integrity, options.onRebuildStep ?? (() => undefined)))();
     return 'rebuilt';
   } catch (error) {
@@ -198,5 +247,6 @@ export function rebuildNotificationsForChatMentions(
     return 'failed';
   } finally {
     probes.delete(db);
+    noteProbes.delete(db);
   }
 }

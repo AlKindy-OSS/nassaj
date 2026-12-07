@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Dispatch, KeyboardEvent, RefObject, SetStateAction } from 'react';
+import type { Dispatch, KeyboardEvent, ReactNode, RefObject, SetStateAction } from 'react';
+
+import { personMentionMatches } from '../../../../shared/mention-code';
 import { api, authenticatedFetch } from '../../../utils/api';
 import { OPEN_MENTION_PATTERN } from '../../internal-session-chat/mentionToken';
 import { escapeRegExp } from '../utils/chatFormatting';
@@ -46,6 +48,34 @@ const MAX_PEOPLE = 4;
 const MAX_FILES = 8;
 const PEOPLE_DEBOUNCE_MS = 120;
 const NO_PEOPLE: MentionablePerson[] = [];
+// A picked person in the mirror layer: tint + underline only, no padding or
+// border, so every glyph keeps the textarea's exact position.
+const PERSON_MENTION_CLASS =
+  'rounded-sm bg-primary/15 text-transparent underline decoration-primary decoration-2 underline-offset-4';
+
+/**
+ * Splits a draft into the mirror layer's runs: each `@token` that is a picked
+ * person (same tokenization as the sent bubble, ChatMentionText) becomes a
+ * marked span; the rest goes through `renderPlain`. No `dir`/`bdi` here, unlike
+ * the bubble: the mirror must reorder exactly like the textarea under it.
+ */
+function renderPickedPeople(text: string, picked: ReadonlySet<string>, renderPlain: (chunk: string, key: string) => ReactNode) {
+  const parts: ReactNode[] = [];
+  let last = 0;
+  for (const { index, token } of personMentionMatches(text)) {
+    if (!picked.has(token)) continue;
+    if (index > last) parts.push(renderPlain(text.slice(last, index), `t${last}`));
+    const end = index + token.length + 1;
+    parts.push(
+      <span key={`person-${index}`} data-mention="person" className={PERSON_MENTION_CLASS}>
+        {text.slice(index, end)}
+      </span>,
+    );
+    last = end;
+  }
+  if (last < text.length) parts.push(renderPlain(text.slice(last), `t${last}`));
+  return parts;
+}
 
 const flattenFileTree = (files: ProjectFileNode[], basePath = ''): MentionableFile[] => {
   let flattened: MentionableFile[] = [];
@@ -161,6 +191,11 @@ export function preselectedPersonIndex(people: MentionablePerson[], query: strin
 export function useFileMentions({ selectedProject, input, setInput, textareaRef, people: peopleScope }: UseFileMentionsOptions) {
   const [fileList, setFileList] = useState<MentionableFile[]>([]);
   const [fileMentions, setFileMentions] = useState<string[]>([]);
+  // Usernames picked from the list in this draft; forgotten when the draft is emptied (sent or cleared).
+  const [pickedPeople, setPickedPeople] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    if (!input) setPickedPeople((previous) => (previous.size === 0 ? previous : new Set()));
+  }, [input]);
   const [filteredFiles, setFilteredFiles] = useState<MentionableFile[]>([]);
   const [showFileDropdown, setShowFileDropdown] = useState(false);
   const [selectedFileIndex, setSelectedFileIndex] = useState(-1);
@@ -251,30 +286,38 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef,
 
   const fileMentionSet = useMemo(() => new Set(sortedFileMentions), [sortedFileMentions]);
 
-  const renderInputWithMentions = useCallback(
-    (text: string) => {
-      if (!text) {
-        return '';
-      }
+  const renderFileMentions = useCallback(
+    (text: string, keyPrefix: string): ReactNode => {
       if (!fileMentionRegex) {
-        return text;
+        return <span key={keyPrefix}>{text}</span>;
       }
-
-      const parts = text.split(fileMentionRegex);
-      return parts.map((part, index) =>
+      return text.split(fileMentionRegex).map((part, index) =>
         fileMentionSet.has(part) ? (
           <span
-            key={`mention-${index}`}
+            key={`${keyPrefix}-mention-${index}`}
             className="-ml-0.5 rounded-md bg-blue-200/70 box-decoration-clone px-0.5 text-transparent dark:bg-blue-300/40"
           >
             {part}
           </span>
         ) : (
-          <span key={`text-${index}`}>{part}</span>
+          <span key={`${keyPrefix}-text-${index}`}>{part}</span>
         ),
       );
     },
     [fileMentionRegex, fileMentionSet],
+  );
+
+  const renderInputWithMentions = useCallback(
+    (text: string): ReactNode => {
+      if (!text) {
+        return '';
+      }
+      if (!fileMentionRegex && pickedPeople.size === 0) {
+        return text;
+      }
+      return renderPickedPeople(text, pickedPeople, renderFileMentions);
+    },
+    [fileMentionRegex, pickedPeople, renderFileMentions],
   );
 
   /** Replaces the open `@query` with `text` and a space, then restores focus and the caret. */
@@ -313,7 +356,13 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef,
   );
 
   /** A person inserts `@username ` (the `@` stays; the server resolves it at send). */
-  const selectPerson = useCallback((person: MentionablePerson) => insertMention(`@${person.username}`), [insertMention]);
+  const selectPerson = useCallback(
+    (person: MentionablePerson) => {
+      insertMention(`@${person.username}`);
+      setPickedPeople((previous) => (previous.has(person.username) ? previous : new Set(previous).add(person.username)));
+    },
+    [insertMention],
+  );
 
   /** Picks the option at `index` over people then files. */
   const pickMention = useCallback(

@@ -95,6 +95,18 @@ describe('MentionToast', () => {
     expect(screen.getByRole('status').textContent).toBe('mentionNotifications.toast.single|sara|Session 9');
   });
 
+  it('ADR-243: a chat_note toast uses the note wording, not "mentioned you"', async () => {
+    const view = render(<Harness />);
+    await flush();
+    const noteItem = { ...item(9), kind: 'chat_note', messageId: null, sequence: null, noteId: 4 };
+    unread = 1; page = { items: [noteItem], nextCursor: null, unreadCount: 1 };
+    await arrive(view, { unreadCount: 1, seq: 1 });
+    expect(toast()?.textContent).toContain('mentionNotifications.toast.singleNote|sara|Session 9');
+    expect(toast()?.textContent).not.toContain('mentionNotifications.toast.single|');
+    expect(screen.getByRole('status').textContent).toBe('mentionNotifications.toast.singleNote|sara|Session 9');
+    expect(screen.getByRole('link', { name: 'mentionNotifications.toast.open' }).getAttribute('href')).toBe('/session/s9');
+  });
+
   it('disappears after about five seconds', async () => {
     const view = render(<Harness />);
     await flush();

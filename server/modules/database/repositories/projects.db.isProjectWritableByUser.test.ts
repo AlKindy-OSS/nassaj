@@ -18,6 +18,7 @@ import test from 'node:test';
 
 import { closeConnection, getConnection } from '@/modules/database/connection.js';
 import { initializeDatabase } from '@/modules/database/init-db.js';
+import { __setProjectVisibilityModeForTests } from '@/modules/database/repositories/project-access.js';
 import { projectsDb } from '@/modules/database/repositories/projects.db.js';
 import { sessionsDb } from '@/modules/database/repositories/sessions.db.js';
 import { userDb } from '@/modules/database/repositories/users.js';
@@ -154,5 +155,46 @@ test('B-138 / ADR-089: the WRITE gate outlives project visibility — read is sh
     // This pair is the regression net against "shared read" quietly widening
     // into "shared write".
     assert.equal(projectsDb.isProjectVisibleToUser(projectId, stranger.id), true, 'read is shared');
+  });
+});
+
+test("B-1902: in 'all' mode the platform owner may write a project created by another user", async () => {
+  await withIsolatedDatabase(() => {
+    __setProjectVisibilityModeForTests('all');
+    try {
+      const creator = userDb.createUser('creator', 'hash', 'user');
+      const owner = userDb.createUser('platform-owner', 'hash', 'owner');
+      const admin = userDb.createUser('platform-admin', 'hash', 'admin');
+      const member = userDb.createUser('plain-user', 'hash', 'user');
+
+      const created = projectsDb.createProjectPath('/workspace/others-proj', 'Others', creator.id);
+      const projectId = requireRow(created.project, 'created project row').project_id;
+
+      assert.equal(projectsDb.isProjectWritableByUser(projectId, owner.id), true, 'owner writable on any project');
+      assert.equal(projectsDb.isProjectWritableByUser(projectId, admin.id), false, 'admin gains nothing (ADR-089)');
+      assert.equal(projectsDb.isProjectWritableByUser(projectId, member.id), false, 'plain non-creator not writable');
+      assert.equal(projectsDb.isProjectWritableByUser('does-not-exist', owner.id), false, 'unknown project refused');
+    } finally {
+      __setProjectVisibilityModeForTests(null);
+    }
+  });
+});
+
+test("B-1902 fail-closed: a disabled owner and an unknown user id get no write in 'all' mode", async () => {
+  await withIsolatedDatabase(() => {
+    __setProjectVisibilityModeForTests('all');
+    try {
+      const creator = userDb.createUser('creator', 'hash', 'user');
+      const owner = userDb.createUser('disabled-owner', 'hash', 'owner');
+      const created = projectsDb.createProjectPath('/workspace/fc-owner-proj', 'FcOwner', creator.id);
+      const projectId = requireRow(created.project, 'created project row').project_id;
+
+      getConnection().prepare('UPDATE users SET is_active = 0 WHERE id = ?').run(owner.id);
+      assert.equal(projectsDb.isProjectWritableByUser(projectId, owner.id), false, 'inactive owner refused');
+      assert.equal(projectsDb.isProjectWritableByUser(projectId, 999_999), false, 'unknown user refused');
+      for (const badId of [null, 1.5]) assert.equal(projectsDb.isProjectWritableByUser(projectId, badId), false);
+    } finally {
+      __setProjectVisibilityModeForTests(null);
+    }
   });
 });

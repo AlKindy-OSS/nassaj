@@ -265,6 +265,12 @@ test('4 — an inferred row grants nothing: participation, restamp, project writ
       projectPath: PROJECT_PATH,
       attribution: 'provenance',
     });
+    const bystander = makeUser();
+    participantsDb.recordSpawn('grant-1', bystander, {
+      provider: 'claude',
+      projectPath: PROJECT_PATH,
+      attribution: 'provenance',
+    });
 
     assert.equal(
       participantsDb.isParticipant('grant-1', platformOwner),
@@ -279,11 +285,14 @@ test('4 — an inferred row grants nothing: participation, restamp, project writ
 
     const project = projectsDb.getProjectPath(PROJECT_PATH);
     assert.ok(project);
+    // B-1902: the platform owner writes every project by ROLE, so the row's
+    // effect is measured on a plain user carrying the same inferred row.
     assert.equal(
-      projectsDb.isProjectWritableByUser(project.project_id, platformOwner),
+      projectsDb.isProjectWritableByUser(project.project_id, bystander),
       false,
       'cannot write the project files through a session they never joined'
     );
+    assert.equal(projectsDb.isProjectWritableByUser(project.project_id, platformOwner), true);
     assert.equal(
       participantsDb.getSessionIdsForUser(platformOwner).includes('grant-1'),
       false,

@@ -32,6 +32,8 @@ import type { PendingPermissionRequest, SessionNavigationOptions } from '../type
 import type { ProjectSession, LLMProvider } from '../../../types/app';
 import { canAutomaticallyReadHistory, type SessionStore, type NormalizedMessage } from '../../../stores/useSessionStore';
 import { confirmOutboxEntry, getOutboxSnapshot, removeOutboxEntry } from '../utils/messageOutbox';
+import { handlePersonNoteRefusal } from '../../chat-notes/noteRefusal';
+import { noteErrorMessage } from '../../chat-notes/noteErrorMessage';
 import { applyPermissionCancelled } from '../utils/permissionCancelled';
 
 import {
@@ -556,6 +558,34 @@ export function useChatRealtimeHandlers({
     // ADR-173 P8 B2: a refusal of someone else's send (another member, or an
     // older server that fanned it out) is not about this viewer: no banner, no
     // spinner change, the live turn on screen stays exactly as it is.
+    // ADR-243 §3 (M3): the guard refused a send addressed to a person. The
+    // bubble and outbox entry go, and the same text is posted as a note; a
+    // hint refusal returns the text to the composer. Never resent as a prompt.
+    if (handlePersonNoteRefusal(msg, {
+      isOwnSend: (sessionId, clientMsgId) => (sessionId
+        ? isOwnSend(sessionId, clientMsgId)
+        : getOutboxSnapshot().some((entry) => entry.id === clientMsgId)),
+      outboxSessionId: (clientMsgId) => getOutboxSnapshot().find((entry) => entry.id === clientMsgId)?.sessionId,
+      viewSessionId: activeViewSessionId,
+      withdrawOptimistic: (sessionId, clientMsgId) => sessionStore.withdrawOptimisticUserRow(sessionId, clientMsgId),
+      outboxText: (clientMsgId) => getOutboxSnapshot().find((entry) => entry.id === clientMsgId)?.text ?? null,
+      removeOutbox: (clientMsgId) => { removeOutboxEntry(clientMsgId); },
+      restoreToComposer: (text) => onRejectedSendRestore?.(text),
+      showError: (code, names) => onServerError?.(
+        noteErrorMessage(t, code, names, typeof msg.error === 'string' ? msg.error : null),
+      ),
+      clearRunState: (sessionId) => {
+        bumpSessionActivityEpoch(sessionId);
+        onSessionInactive?.(sessionId);
+        onSessionNotProcessing?.(sessionId);
+        if (sessionId !== activeViewSessionId) return;
+        setIsLoading(false);
+        setCanAbortSession(false);
+        setClaudeStatus(null);
+        pendingViewSessionRef.current = null;
+      },
+    })) return;
+
     const refusedSend = msg.sessionId ? readSendRefusalClientMsgId(msg) : null;
     if (refusedSend && !isOwnSend(msg.sessionId, refusedSend)) return;
 
@@ -1146,6 +1176,7 @@ export function useChatRealtimeHandlers({
     pendingWorkflowIdsRef,
     settlePendingWorkflow,
     restoreRejectedSend,
+    onRejectedSendRestore,
     onSharedWritingNotice,
     currentUserId,
     isOwnSend,

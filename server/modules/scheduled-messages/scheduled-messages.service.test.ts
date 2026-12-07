@@ -733,3 +733,45 @@ test('B-1390: a failure after acceptance is audited with its code only, never co
   });
   assert.equal(h.rows.get('late')?.status, 'sent', 'a post-acceptance failure must not reopen the row');
 });
+
+// --- ADR-243 §4 (M1): person notes never travel as scheduled turns ------------------------------
+
+const noteCheck = ({ command }: { command: string }) => (command.startsWith('@ayat')
+  ? { code: 'addressed_to_person', error: 'ملاحظة إلى @ayat — لا تصل إلى النموذج' }
+  : command.startsWith('@salem') ? { code: 'addressee_cannot_read', error: 'salem لا يستطيع رؤية هذه الجلسة' } : null);
+const due = (content: string) => ({
+  sessionId: 'session-1', content, scheduledFor: new Date(NOW + MIN_SCHEDULE_DELAY_MS).toISOString(),
+});
+
+test('ADR-243 (j): a scheduled message addressed to a person is rejected at create and edit', () => {
+  const h = harness({ personNoteCheck: noteCheck });
+  expectCode(() => h.service.create(1, due('@ayat الصور كثيرة')), 'addressed_to_person', 422);
+  expectCode(() => h.service.create(1, due('@salem hi')), 'addressee_cannot_read', 422);
+  const created = h.service.create(1, due('راجع ما كتبته @ayat'));
+  expectCode(() => h.service.update(1, created.id, { content: '@ayat hi' }), 'addressed_to_person', 422);
+  assert.equal(h.rows.get(created.id)?.content, 'راجع ما كتبته @ayat', 'edit refused, row unchanged');
+});
+
+test('ADR-243: at dispatch a person-addressed row fails with the reason and nothing is sent', async () => {
+  let dispatches = 0;
+  const h = harness({ personNoteCheck: noteCheck, dispatch: async () => { dispatches += 1; return { success: true, retryable: false }; } });
+  const stale = row({ id: 'stale-note', content: '@ayat old row', leaseToken: 'lease-n', status: 'running', attempts: 1 });
+  h.rows.set(stale.id, stale);
+  h.claimed.push(stale);
+  await h.service.tick();
+  assert.equal(dispatches, 0);
+  assert.equal(stale.status, 'failed');
+  assert.equal(stale.lastErrorCode, 'addressed_to_person');
+});
+
+test('ADR-243: with the flag on and no classifier wired, a person-addressed row is refused (fail-closed)', async () => {
+  let dispatches = 0;
+  const h = harness({ dispatch: async () => { dispatches += 1; return { success: true, retryable: false }; } });
+  expectCode(() => h.service.create(1, due('@ayat hi')), 'notes_unavailable', 422);
+  const stale = row({ id: 'stale-2', content: '@ayat old', leaseToken: 'lease-m', status: 'running', attempts: 1 });
+  h.rows.set(stale.id, stale);
+  h.claimed.push(stale);
+  await h.service.tick();
+  assert.equal(dispatches, 0);
+  assert.equal(stale.lastErrorCode, 'notes_unavailable');
+});

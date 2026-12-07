@@ -160,6 +160,9 @@ test('B-1891: an admitted boot on the forward snapshot makes both mention featur
     await admittedBoot();
     assert.deepEqual(chatSchemaOf(database), reference, 'same final schema as the runMigrations path');
     assert.ok(columnsOf(database, 'session_internal_notifications').includes('ingress_id'));
+    // ADR-243 N3: the notes table and the third shape on the admitted path too.
+    assert.ok(columnsOf(database, 'session_internal_notifications').includes('note_id'));
+    assert.ok(columnsOf(database, 'session_chat_notes').includes('note_session'));
     assert.equal(access.isMentionNotificationsReady(), true);
     assert.equal(chatMentions.isMainChatMentionsReady(), true);
     await mentionInBothChats(database);

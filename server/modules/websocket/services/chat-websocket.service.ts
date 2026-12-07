@@ -42,6 +42,9 @@ import {
 } from '@/modules/database/repositories/project-access.js';
 import { createRunFence, type FencedWriter, type RunFence } from '@/modules/websocket/services/run-fence.js';
 import {
+  personNoteGuardRefusal, type PersonNoteGuardPort,
+} from '@/modules/websocket/services/person-note-guard.js';
+import {
   toNumericUserId,
   transparentWriterWith,
   transparentWriterWithSend,
@@ -287,6 +290,11 @@ export function __resetBtwFloodStateForTests(): void {
 }
 
 export type ChatWebSocketDependencies = {
+  /**
+   * ADR-243 §4: the person-note classifier (notes module, composition root).
+   * Absent while the flag is on = every person-addressed send is refused.
+   */
+  personNoteGuard?: PersonNoteGuardPort;
   /** Source-update reader lease retained for the full provider process lifetime. */
   acquireWriterLease?: (kind: string) => Promise<{ release(): void }>;
   /** Server-authoritative permission admission. Production composition supplies this. */
@@ -999,14 +1007,18 @@ export function isConcreteSessionSteerWriter(sessionId: string, userId: number):
   }
 }
 
-/** Explicit project membership: creator or project_members row; ADR-172 access under enforcement. */
+/**
+ * Explicit project membership: creator or project_members row; ADR-172 access under
+ * enforcement; B-1902: the ACTIVE platform owner in either mode (admin gains nothing, ADR-089).
+ */
 function hasExplicitProjectMembership(
   project: { project_id: string; created_by?: number | null },
   userId: number,
 ): boolean {
   if (project.created_by === userId) return true;
   if (databaseModule.projectMembersDb.getRole(project.project_id, userId) !== null) return true;
-  return isProjectMembershipEnforced() && databaseModule.canAccessProject(project.project_id, userId);
+  if (isProjectMembershipEnforced()) return databaseModule.canAccessProject(project.project_id, userId);
+  return databaseModule.userIsActivePlatformOwner(userId);
 }
 
 /**
@@ -2205,6 +2217,24 @@ async function dispatchFencedProviderCommand(
   const invalidCommand = data.command !== undefined && typeof data.command !== 'string';
   const requestedProvider = COMMAND_TYPE_TO_PROVIDER[messageType]
     ?? (messageType === 'opencode-command' ? 'opencode' : messageType === 'cursor-resume' ? 'cursor' : null);
+
+  // ADR-243 §4 (M2): the FIRST check — a text addressed to a person is a note,
+  // never a provider turn. Sender socket only (notStarted), nothing claimed.
+  const noteSessionId = readResumeSessionId(data);
+  const noteRefusal = personNoteGuardRefusal({
+    port: dependencies.personNoteGuard, command, principal: authenticatedPrincipal, principalId,
+    sessionId: noteSessionId,
+  });
+  if (noteRefusal) {
+    console.log('chat_note_guard_refused', { code: noteRefusal.code });
+    const frame = {
+      kind: 'complete' as const, exitCode: 1, success: false, notStarted: true, ...noteRefusal, ...clientMsgIdEcho(data),
+      // qa r1 M1: the target session of the send, so the client routes the refusal to its view.
+      ...(noteSessionId ? { sessionId: noteSessionId } : {}),
+    };
+    writer.send(requestedProvider ? createNormalizedMessage({ ...frame, provider: requestedProvider }) : frame);
+    return;
+  }
 
   // B-553/م1: من هنا فصاعداً كلُّ ما يخرج إلى العميل يحمل هوية هذه الجولة —
   // فيصير حكمُ صندوق الصادر واصلاً على المزوّدات التسعة التي لا تصدي بنفسها.

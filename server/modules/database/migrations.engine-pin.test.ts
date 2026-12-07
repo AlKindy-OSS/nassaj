@@ -157,6 +157,8 @@ test('REBUILD (حرج 12): a legacy-shaped sessions table is rebuilt WITHOUT los
       'scheduled_messages',
       // ADR-187/ADR-238 room tables (created by the last migration, never on a legacy DB).
       'session_internal_notifications',
+      // ADR-243 person notes (a child of sessions, created by the same migration step).
+      'session_chat_notes',
       'session_internal_message_mentions',
       'session_internal_messages',
       'session_internal_room_members',

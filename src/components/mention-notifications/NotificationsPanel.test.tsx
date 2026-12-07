@@ -109,6 +109,21 @@ describe('NotificationsPanel', () => {
     expect(links[0].querySelector('time')).not.toBeNull();
   });
 
+  it('ADR-243: a chat_note row says it is a note and opens its session', async () => {
+    routes({
+      'GET /api/notifications/unread-count': response({ unreadCount: 1 }),
+      'GET /api/notifications?': response({
+        items: [{ ...item(1), kind: 'chat_note', messageId: null, sequence: null, noteId: 9, excerpt: '@ayat الصور' }],
+        nextCursor: null, unreadCount: 1,
+      }),
+    });
+    render(<Harness />);
+    await openPanel();
+    const [link] = within(screen.getByRole('dialog')).getAllByRole('link');
+    expect(link.getAttribute('href')).toBe('/session/s1');
+    expect(link.textContent).toContain('mentionNotifications.notedYouIn|');
+  });
+
   it('isolates each @token of the excerpt as an LTR run', async () => {
     routes({
       'GET /api/notifications/unread-count': response({ unreadCount: 1 }),

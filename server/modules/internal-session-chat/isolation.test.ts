@@ -29,3 +29,15 @@ test('ADR-239: the ingress exception stays limited to the two mention files that
     .filter(name => /CHAT_MENTION_INGRESS_SQL|chatMentionIngressDb/.test(fs.readFileSync(path.join(root, name), 'utf8')));
   assert.deepEqual(users.sort(), [...INGRESS_EXCEPTION].sort());
 });
+
+test('ADR-243 §4: the person-notes files import no provider or dispatch code', () => {
+  const root = path.dirname(new URL(import.meta.url).pathname);
+  const files = fs.readdirSync(root).filter(file => /^person-notes.*\.ts$/.test(file) && !file.endsWith('.test.ts'));
+  assert.ok(files.length >= 3, 'the notes module is checked');
+  for (const name of files) {
+    const source = fs.readFileSync(path.join(root, name), 'utf8');
+    for (const forbidden of ['dispatch', 'chat-websocket', 'modules/websocket', 'message-coordination', 'scheduled-messages']) {
+      assert.equal(source.includes(forbidden), false, `forbidden dependency in ${name}: ${forbidden}`);
+    }
+  }
+});

@@ -934,6 +934,18 @@ const baseline = [
   },
   {
     "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE TABLE IF NOT EXISTS session_chat_notes (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  note_session TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,\n  author_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,\n  body TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 8000),\n  client_msg_id TEXT NOT NULL,\n  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,\n  UNIQUE(author_user_id, client_msg_id)\n)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE INDEX IF NOT EXISTS idx_chat_notes_session_id ON session_chat_notes(note_session, id)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
     "method": "pragma",
     "sql": "foreign_key_check(session_internal_notifications)",
     "shadow": null
@@ -947,7 +959,7 @@ const baseline = [
   {
     "phase": "security_startup_authorized",
     "method": "exec",
-    "sql": "CREATE TABLE session_internal_notifications__new (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n  kind TEXT NOT NULL,\n  room_session_id TEXT REFERENCES session_internal_rooms(session_id) ON DELETE CASCADE,\n  message_id TEXT REFERENCES session_internal_messages(id) ON DELETE CASCADE,\n  ingress_id INTEGER REFERENCES message_coordination_ingress(id) ON DELETE CASCADE,\n  actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,\n  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,\n  read_at TEXT,\n  UNIQUE(user_id, kind, message_id),\n  CHECK ((kind='internal_mention' AND message_id IS NOT NULL AND room_session_id IS NOT NULL AND ingress_id IS NULL)\n      OR (kind='chat_mention' AND message_id IS NULL AND room_session_id IS NULL AND ingress_id IS NOT NULL))\n)",
+    "sql": "CREATE TABLE session_internal_notifications__new (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n  kind TEXT NOT NULL,\n  room_session_id TEXT REFERENCES session_internal_rooms(session_id) ON DELETE CASCADE,\n  message_id TEXT REFERENCES session_internal_messages(id) ON DELETE CASCADE,\n  ingress_id INTEGER REFERENCES message_coordination_ingress(id) ON DELETE CASCADE,\n  actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,\n  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,\n  read_at TEXT,\n  note_id INTEGER REFERENCES session_chat_notes(id) ON DELETE CASCADE,\n  UNIQUE(user_id, kind, message_id),\n  CHECK ((kind='internal_mention' AND message_id IS NOT NULL AND room_session_id IS NOT NULL AND ingress_id IS NULL\n        AND note_id IS NULL)\n      OR (kind='chat_mention' AND message_id IS NULL AND room_session_id IS NULL AND ingress_id IS NOT NULL\n        AND note_id IS NULL)\n      OR (kind='chat_note' AND message_id IS NULL AND room_session_id IS NULL AND ingress_id IS NULL\n        AND note_id IS NOT NULL))\n)",
     "shadow": null
   },
   {
@@ -1002,6 +1014,18 @@ const baseline = [
     "phase": "security_startup_authorized",
     "method": "exec",
     "sql": "CREATE INDEX IF NOT EXISTS idx_internal_notifications_ingress ON session_internal_notifications(ingress_id) WHERE ingress_id IS NOT NULL",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE UNIQUE INDEX IF NOT EXISTS idx_internal_notifications_note_user ON session_internal_notifications(user_id, note_id) WHERE note_id IS NOT NULL",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE INDEX IF NOT EXISTS idx_internal_notifications_note ON session_internal_notifications(note_id) WHERE note_id IS NOT NULL",
     "shadow": null
   },
   {

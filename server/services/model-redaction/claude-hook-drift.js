@@ -22,7 +22,9 @@
  */
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 
+import { mergedUserSettings, readOperatorPolicySettings } from '../isolation/claude-managed-settings.js';
 import { readClaudeSpawnSettings } from '../isolation/claude-spawn-settings.js';
 
 import { readRegularText } from './bounded-read.js';
@@ -36,9 +38,12 @@ const BINARIES = Object.freeze({ node: '/usr/bin/node', env: '/usr/bin/env', tim
 const NOT_INSTALLED = new Set(['redact_entry_missing', 'guard_entry_missing', 'bundle_missing']);
 const SCRIPT_RE = /(?:~|\$HOME|\$\{HOME\}|\/)[^\s'";|&<>]*\.(?:c?m?js|sh|py)\b/g;
 const SCRIPT_CAP = 1024 * 1024;
-const MAX_USERS = 1000;
+/** Bound on stored per-user results and on member trees the pre-launch check reads. */
+export const MAX_USERS = 1000;
 const RANK = Object.freeze({ ok: 0, not_installed: 1, unknown: 2, drift: 3 });
 const LOG_TAG = '[model-redaction]';
+const CHECK_PATH = '/usr/bin:/bin';
+const POLICY_CAP = 16 * 1024 * 1024;
 
 /** True when `file` is an executable regular file. */
 function isExecutableFile(file) {
@@ -102,23 +107,30 @@ function hasForeignOutputHook(sources, home) {
   });
 }
 
+/** Problems of the server's deployed bundle (or why there is none); hashed once per call site. */
+function bundleState(redaction, pinnedFiles) {
+  const deployed = redaction?.verified ? redaction : null;
+  return deployed ? bundleProblems(deployed.dir, pinnedFiles) : [redaction?.problem ?? 'bundle_missing'];
+}
+
 /**
  * The drift state of the Claude redaction hook for one spawn's settings.
  * @param {{sources: Array<{label: string, status: string, settings: object|null}>, home: string,
  *   isExecutable?: (file: string) => boolean, pinnedFiles?: Record<string, string>,
  *   redaction?: {verified: boolean, dir: string|null, entries: object[]|null, problem: string|null}|null,
- *   now?: number}} input `sources` as readClaudeSpawnSettings returns them; `home` the spawn's HOME;
- *   `redaction` the server's latest bundle deploy result (default: this process's last one)
+ *   bundle?: string[], now?: number}} input `sources` as readClaudeSpawnSettings returns them; `home`
+ *   the spawn's HOME; `redaction` the server's latest bundle deploy result (default: this process's
+ *   last one); `bundle` its problems when the caller already computed them (B-1901)
  * @returns {{state: 'ok'|'not_installed'|'drift', problems: string[], checkedAt: string}}
  */
 export function checkClaudeHookDrift({ sources, home, isExecutable = isExecutableFile, pinnedFiles = REDACTION_BUNDLE_FILES,
-  redaction = lastRedactionBundle(), now = Date.now() }) {
+  redaction = lastRedactionBundle(), bundle = null, now = Date.now() }) {
   const active = hookSources(sources);
   const deployed = redaction?.verified ? redaction : null;
   const problems = [
     ...(active.some((source) => source.settings.disableAllHooks === true) ? ['hooks_disabled'] : []),
     ...entryProblems(active, deployed?.entries ?? null),
-    ...(deployed ? bundleProblems(deployed.dir, pinnedFiles) : [redaction?.problem ?? 'bundle_missing']),
+    ...(bundle ?? bundleState(redaction, pinnedFiles)),
     ...Object.entries(BINARIES).filter(([, file]) => !isExecutable(file)).map(([name]) => `binary_missing:${name}`),
     ...(hasForeignOutputHook(active, home) ? ['foreign_output_hook'] : []),
   ];
@@ -186,31 +198,34 @@ export function getClaudeHookDriftForUser(userId, { now = Date.now() } = {}) {
   return byUser.get(userKey(userId))?.result ?? null;
 }
 
-/**
- * The owner view: the worst state over all members' unexpired spawns (problems merged, latest
- * time), with each member's result in `byUser`. With none, a fresh read-only check of the
- * server's own HOME.
- */
-export function getClaudeHookDriftStatus({ now = Date.now() } = {}) {
-  pruneExpired(now);
-  if (byUser.size === 0) {
-    const home = os.homedir();
-    return { ...safeCheck({ HOME: home, PATH: '/usr/bin:/bin' }, home, {}), byUser: {} };
-  }
-  const results = [...byUser.values()].map((entry) => entry.result);
+/** The worst state of `results` (non-empty), its problems merged and sorted, the latest time. */
+function worstOf(results) {
   const worst = results.reduce((a, b) => (RANK[b.state] > RANK[a.state] ? b : a));
   const problems = [...new Set(results.filter((r) => r.state === worst.state).flatMap((r) => r.problems))].sort();
   const checkedAt = results.map((r) => r.checkedAt).sort().at(-1);
+  return { state: worst.state, problems, checkedAt };
+}
+
+/**
+ * The owner view: the worst state over all members' unexpired spawns (problems merged, latest
+ * time), with each member's result in `byUser`. With none, a fresh read-only check of what a
+ * member launch loads (B-1901, see launchSettingsCheck).
+ * @param {{now?: number, operatorHome?: string, managedSettingsDir?: string}} [options]
+ *   `managedSettingsDir` replaces /etc/claude-code (test seam)
+ */
+export function getClaudeHookDriftStatus({ now = Date.now(), operatorHome = os.homedir(), managedSettingsDir } = {}) {
+  pruneExpired(now);
+  if (byUser.size === 0) return { ...launchSettingsCheck(operatorHome, managedSettingsDir), byUser: {} };
   const perUser = Object.fromEntries([...byUser].map(([key, entry]) => [key, entry.result]));
-  return { state: worst.state, problems, checkedAt, byUser: perUser };
+  return { ...worstOf(Object.values(perUser)), byUser: perUser };
 }
 
 /**
  * The hook state that applies to one member's run (qa R2-1): their own latest spawn, else the
  * node-wide worst state (they have not spawned Claude yet, so no own result exists).
  */
-export function claudeHookStateForUser(userId, { now = Date.now() } = {}) {
-  return (getClaudeHookDriftForUser(userId, { now }) ?? getClaudeHookDriftStatus({ now })).state;
+export function claudeHookStateForUser(userId, { now = Date.now(), ...fallback } = {}) {
+  return (getClaudeHookDriftForUser(userId, { now }) ?? getClaudeHookDriftStatus({ now, ...fallback })).state;
 }
 
 /** Test hook: forgets every stored result. */
@@ -218,14 +233,120 @@ export function resetClaudeHookDriftForTests() {
   byUser.clear();
 }
 
-/** The check for a spawn env; any failure is `unknown` (never throws). */
-function safeCheck(env, cwd, ctx) {
+/** A failed check: state `unknown`, which still shows the warning. */
+const failedCheck = (error) => ({ state: 'unknown', problems: [`check_failed:${error?.code ?? 'error'}`],
+  checkedAt: new Date().toISOString() });
+
+/**
+ * The check for a spawn env; any failure is `unknown` (never throws). `seed` maps the sources read
+ * to what the launch will load (B-1901: the member tier as the launch seeds it).
+ */
+function safeCheck(env, cwd, ctx, { bundle = null, seed = (sources) => sources } = {}) {
   try {
-    const sources = readClaudeSpawnSettings(env, cwd, ctx);
-    return checkClaudeHookDrift({ sources, home: env.HOME || os.homedir() });
+    const sources = seed(readClaudeSpawnSettings(env, cwd, ctx));
+    return checkClaudeHookDrift({ sources, home: env.HOME || os.homedir(), bundle });
   } catch (error) {
-    return { state: 'unknown', problems: [`check_failed:${error?.code ?? 'error'}`], checkedAt: new Date().toISOString() };
+    return failedCheck(error);
   }
+}
+
+/** True unless `file` is plainly absent (an unreadable path counts as present: fail closed). */
+function mayExist(file) {
+  try {
+    fs.lstatSync(file);
+    return true;
+  } catch (error) {
+    return error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR';
+  }
+}
+
+/**
+ * The config dirs of members who have launched Claude here (`<home>/.nassaj-users/<id>/.claude`
+ * holding a settings.json, readable or not), sorted and bounded. A member without one has not
+ * launched yet; their first launch seeds it from the operator policy before Claude starts.
+ * Throws when the members root exists but cannot be listed.
+ */
+function launchedMemberConfigDirs(operatorHome) {
+  const usersRoot = path.join(operatorHome, '.nassaj-users');
+  let entries;
+  try {
+    entries = fs.readdirSync(usersRoot, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return [];
+    throw error;
+  }
+  const dirs = entries.filter((entry) => entry.isDirectory()).map((entry) => path.join(usersRoot, entry.name, '.claude'))
+    .filter((dir) => mayExist(path.join(dir, 'settings.json'))).sort();
+  if (dirs.length > MAX_USERS) throw Object.assign(new Error('too many member trees'), { code: 'too_many_members' });
+  return dirs;
+}
+
+/**
+ * The operator policy every launch seeds into the member tier, with the server's latest bundle
+ * result (fail closed: throws when there is none yet, or when the operator file exists and is not
+ * a readable JSON object, since the policy reader would silently read that as empty).
+ */
+function seededPolicy(operatorHome, redaction) {
+  if (!redaction) throw Object.assign(new Error('no bundle result yet'), { code: 'bundle_unknown' });
+  const claudeDir = path.join(operatorHome, '.claude');
+  const file = path.join(claudeDir, 'settings.json');
+  if (mayExist(file)) {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(readRegularText(file, POLICY_CAP) ?? '');
+    } catch { /* classified below */ }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw Object.assign(new Error('operator policy unreadable'), { code: 'policy_unreadable' });
+    }
+  }
+  return readOperatorPolicySettings(claudeDir, redaction);
+}
+
+/**
+ * The sources with the member tier as the next launch writes it (mergePolicyIntoUserSettings): a
+ * missing file becomes the policy alone; an unreadable one stays unreadable (fail closed).
+ */
+function seededSources(sources, policy, withdrawDeployed) {
+  return sources.map((source) => {
+    if (source.label !== 'user settings' || source.status === 'unreadable') return source;
+    return { ...source, status: 'ok', settings: mergedUserSettings(source.settings ?? {}, policy, { withdrawDeployed }) };
+  });
+}
+
+/**
+ * B-1901: the node-wide state before any Claude launch in this process. Every member launch runs
+ * with CLAUDE_CONFIG_DIR set to the member's tree, so it loads the managed tier Claude really reads
+ * (`/etc/claude-code`, absent on some nodes) and the member's settings, never the operator's own
+ * `~/.claude/settings.json`. Each member file is judged as the launch seeds it first (operator
+ * policy merged in memory, so a pair rendered for a previous bundle id does not count). The worst
+ * state over those trees decides; with no member tree yet, the operator HOME as before. Read-only;
+ * never throws (an unlistable root, too many trees, no bundle result or an unreadable operator
+ * policy is `unknown`).
+ */
+function launchSettingsCheck(operatorHome, managedSettingsDir) {
+  const ctx = { managedSettingsDir };
+  let dirs;
+  try {
+    dirs = launchedMemberConfigDirs(operatorHome);
+  } catch (error) {
+    return failedCheck(error);
+  }
+  if (dirs.length === 0) return safeCheck({ HOME: operatorHome, PATH: CHECK_PATH }, operatorHome, ctx);
+  const redaction = lastRedactionBundle();
+  let bundle;
+  let policy;
+  try {
+    bundle = bundleState(redaction, REDACTION_BUNDLE_FILES);
+    policy = seededPolicy(operatorHome, redaction);
+  } catch (error) {
+    return failedCheck(error);
+  }
+  const seed = (sources) => seededSources(sources, policy, redaction.verified === false);
+  // The filesystem root as cwd: project settings belong to each chat's own directory (the per-spawn
+  // check reads them); the operator HOME would load the operator's settings.json as a project file.
+  const cwd = path.parse(operatorHome).root;
+  return worstOf(dirs.map((dir) => safeCheck({ HOME: operatorHome, CLAUDE_CONFIG_DIR: dir, PATH: CHECK_PATH },
+    cwd, ctx, { bundle, seed })));
 }
 
 /**

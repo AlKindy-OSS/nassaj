@@ -2,7 +2,8 @@ import { authenticatedFetch } from '../../utils/api';
 
 /**
  * One row of `GET /api/notifications` (ADR-238 §3). The excerpt is plain text.
- * A `chat_mention` row (ADR-239) has no `messageId` or `sequence`.
+ * A `chat_mention` row (ADR-239) has no `messageId` or `sequence`; a `chat_note` row
+ * (ADR-243) neither, and carries `noteId`.
  */
 export type MentionNotification = {
   id: number;
@@ -10,6 +11,8 @@ export type MentionNotification = {
   sessionId: string;
   messageId: string | null;
   sequence: number | null;
+  /** ADR-243: the note of a `chat_note` row; null for other kinds. */
+  noteId?: number | null;
   /** The masked display title (ADR-210), or null. */
   sessionTitle: string | null;
   actor: { userId: number; username: string } | null;
@@ -66,7 +69,8 @@ export async function markAllNotificationsRead(): Promise<number | null> {
 
 /**
  * The link a row opens: a room mention deep-links its message (ADR-238 §6); a
- * main-chat mention opens the session at its usual position (ADR-239 §7, Slice 1).
+ * main-chat mention or a person note opens the session at its usual position
+ * (ADR-239 §7, ADR-243 Slice 1; the exact `?note=` jump is Slice 2).
  */
 export const notificationHref = (item: Pick<MentionNotification, 'kind' | 'sessionId' | 'messageId'>) => {
   const session = `/session/${encodeURIComponent(item.sessionId)}`;

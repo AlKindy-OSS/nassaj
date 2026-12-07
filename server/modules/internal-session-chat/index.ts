@@ -20,6 +20,11 @@ export { createNotificationsRouter } from './notification.routes.js';
 export type { NotificationsRouterOptions } from './notification.routes.js';
 export { internalNotificationsDb } from './notifications.js';
 export type { NotificationItem, NotificationPage } from './notifications.js';
+export {
+  configurePersonNoteBroadcast, createPersonNotesRouter, isPersonNotesReady, personNotePromptRefusal,
+} from './person-notes.js';
+export type { PersonNotesRouterOptions, PromptNoteRefusal } from './person-notes.js';
+export type { NoteDto } from './person-notes.store.js';
 export { internalSessionChatDb } from './repository.js';
 export type { InternalMemberGrant, InternalMessageDto, InternalRole } from './repository.js';
 export { createInternalSessionChatRouter } from './routes.js';

@@ -19,6 +19,9 @@ import { findQuickReplyEligibleIndex, type QuickReplyGate } from '../../utils/qu
 import { hasSeveralHumanAuthors } from '../../utils/sharedWriting';
 import TeamMessageBubble from '../../../internal-session-chat/TeamMessageBubble';
 import { placeTeamMessages } from '../../../internal-session-chat/interleaveTeamMessages';
+import NoteBubble from '../../../chat-notes/NoteBubble';
+import { useSessionNotes } from '../../../chat-notes/sessionNoteStore';
+import { useInternalSessionChatCapability } from '../../../../stores/serverCapabilitiesStore';
 import type { InternalMessage } from '../../../internal-session-chat/internalSessionChatApi';
 import PeerHoldCard from '../../../peer-relay/PeerHoldCard';
 import PeerMessageCard from '../../../peer-relay/PeerMessageCard';
@@ -250,6 +253,13 @@ export default function ChatMessagesPane({
   );
   // ADR-219 S1: cross-session messages, placed by time like team messages.
   const peerSessionId = currentSessionId ?? selectedSession?.id ?? null;
+  // ADR-243 §5: person notes live in their own store, never in the message array; placed at render.
+  const { chatNotes } = useInternalSessionChatCapability();
+  const sessionNotes = useSessionNotes(peerSessionId, chatNotes);
+  const notePlacement = useMemo(
+    () => placeTeamMessages(visibleMessages, sessionNotes, olderHistoryHidden),
+    [visibleMessages, sessionNotes, olderHistoryHidden],
+  );
   const peerTimeline = usePeerTimeline(peerSessionId, selectedProject);
   const peerPlacement = useMemo(
     () => placeTeamMessages(visibleMessages, peerTimeline.items, olderHistoryHidden),
@@ -537,6 +547,7 @@ export default function ChatMessagesPane({
                     <TeamMessageBubble key={`team-${teamMessage.id}`} message={teamMessage} />
                   ))}
                   {peerPlacement.before[index]?.map(renderPeer)}
+                  {notePlacement.before[index]?.map((note) => <NoteBubble key={`note-${note.id}`} note={note} />)}
                   {showSeparator && messageDate && <DateSeparator date={messageDate} />}
                   {isPeerTurnStart(message, prevMessage, peerTimeline.inboundIds) && (
                     <p className="flex items-center gap-1.5 px-3 text-[11px] font-medium text-[color:var(--session-peer-accent)] sm:px-0" data-peer-started>
@@ -576,6 +587,7 @@ export default function ChatMessagesPane({
               <TeamMessageBubble key={`team-${teamMessage.id}`} message={teamMessage} />
             ))}
             {peerPlacement.trailing.map(renderPeer)}
+            {notePlacement.trailing.map((note) => <NoteBubble key={`note-${note.id}`} note={note} />)}
 
             {/* تنبيه الخمول — يظهر بعد مدة كاش الهارنس على آخر رسالة خارج البثّ.
                 يُعرض داخل منطقة التمرير لأنه يتبع آخر رسالة بصرياً، لا بعدها. */}

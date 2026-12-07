@@ -1,3 +1,9 @@
+## 2.3.3.8 — قيد التطوير / in development
+
+رسالة «حماية الأسرار ناقصة» لم تعد تظهر خطأً على الأجهزة التي ينقصها ملف الإعدادات العام، فالفحص قبل أول تشغيل لـClaude يقرأ إعدادات تشغيل الأعضاء الفعلية لا إعدادات المشغّل الخاصة، بعد دمج سياسة المشغّل كما يفعل التشغيل، فلا يعود التحذير بعد تحديث يغيّر الحزمة، ويبقى إن لم تُتحقَّق الحزمة أو تعذّرت قراءة الإعدادات (B-1901).
+
+The "secret protection incomplete" warning no longer shows by mistake on nodes without the system managed settings file: the check before the first Claude launch reads the settings member launches really load, not the operator's own, after merging the operator policy as the launch does, so it does not return after an update that changes the bundle, and still warns when the bundle does not verify or the settings cannot be read (B-1901).
+
 ## 2.3.3.7 — 2026-12-07
 
 إصدار أدوات صور في الواجهة. عارض الصور ومعاينة الصور في اللوحة الجانبية للمحرّر يحصلان على «تنزيل الصورة» و«قصّ الصورة»: القصّ بالسحب والمقابض ونسب جاهزة (حرّ، 1:1، 4:3، 16:9) والأسهم، ويُنزَّل بدقّة الصورة الكاملة، وكله في المتصفّح (c68daf2d8، f2d8820eb، 2e0c7633c). ومسارات الصور في المحادثة (كود مضمَّن أو رابط صورة markdown) تُفتح في اللوحة الجانبية مع زرّ نسخ، داخل المشروع وبصلاحيات العضو نفسه. شاشة الملفات تتخطى نسخ العمل والإصدارات ونسخ البناء القديمة فلا تتوقف عند حدّ 10,000 عنصر (a1ee56a95، df848f2f4، 12dfce2bf). لا ترحيل ولا تغيير في المخطّط، ولا متغيّر بيئة جديد، ولا خطوة يدوية.

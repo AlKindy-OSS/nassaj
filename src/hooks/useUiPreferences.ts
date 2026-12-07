@@ -79,9 +79,10 @@ type UiPreferences = {
    */
   defaultCoordinationLevel: CoordinationLevel;
   /**
-   * Last version whose "What's new" highlights this user dismissed (`''` = none).
-   * Lives here, not in a per-browser key, so the popup shows once per user
-   * across devices (src/components/version-upgrade/whatsNew/useWhatsNew.ts).
+   * Legacy, read-only: the "What's new" seen version as 2.3.3.x clients stored
+   * it inside this blob (`''` = none). Any whole-blob write could reset it, so
+   * the marker now lives in its own synced key; useWhatsNew still reads this one
+   * as a "seen" source (src/components/version-upgrade/whatsNew/useWhatsNew.ts).
    */
   whatsNewLastSeenVersion: string;
 };

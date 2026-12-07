@@ -29,6 +29,9 @@ const EXPECTED = [
   'index:idx_internal_notifications_ingress',
   'index:idx_internal_notifications_ingress_user',
   'index:idx_internal_notifications_message',
+  // ADR-243: the note pair, added by the same rebuild.
+  'index:idx_internal_notifications_note',
+  'index:idx_internal_notifications_note_user',
   'index:idx_internal_notifications_sender_cap',
   'index:idx_internal_notifications_unread',
   'index:idx_internal_notifications_user_id',
@@ -38,8 +41,9 @@ const EXPECTED = [
   'table:session_internal_room_members',
   'table:session_internal_rooms',
 ];
-/** A minimal database has no ingress table, so the ADR-239 rebuild (and its two indexes) does not run. */
-const EXPECTED_WITHOUT_INGRESS = EXPECTED.filter(name => !name.startsWith('index:idx_internal_notifications_ingress'));
+/** A minimal database has no ingress table, so the rebuild (and its ingress and note index pairs) does not run. */
+const EXPECTED_WITHOUT_INGRESS = EXPECTED.filter(name => !name.startsWith('index:idx_internal_notifications_ingress')
+  && !name.startsWith('index:idx_internal_notifications_note'));
 const ON = { NASSAJ_INTERNAL_SESSION_CHAT_ENABLED: '1' } as NodeJS.ProcessEnv;
 /** Unset = the default, which is ON since 2026-10-18. */
 const UNSET = {} as NodeJS.ProcessEnv;

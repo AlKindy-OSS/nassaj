@@ -14,6 +14,7 @@ import {
 import { applyOutcomeDelta, type OutcomeState } from '../stores/sessionCompletionStore';
 import { ingestPeerMessageFrame } from '../components/peer-relay/peerMessageStore';
 import { ingestPeerHoldFrame } from '../components/peer-relay/peerHoldStore';
+import { ingestSessionNoteFrame } from '../components/chat-notes/sessionNoteStore';
 import { consumeOutboxIngressVerdict } from '../components/chat/utils/messageOutbox';
 import {
   acknowledgeControlCommand,
@@ -576,6 +577,8 @@ const useWebSocketProviderState = (): WebSocketContextType => {
           if (ingestPeerMessageFrame(data)) return;
           // ADR-219 P2a-min (T-2074): a cross-member hold change, same synchronous path.
           if (ingestPeerHoldFrame(data)) return;
+          // ADR-243 §5: a person note goes to the note store, never the conversation.
+          if (ingestSessionNoteFrame(data)) return;
           // ADR-218: a snapshot per session; its own slice, never `latestMessage`.
           if (data && data.type === SESSION_AGENTS_MESSAGE_TYPE) {
             const agentsSessionId = typeof data.sessionId === 'string' ? data.sessionId : '';

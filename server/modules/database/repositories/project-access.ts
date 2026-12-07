@@ -591,6 +591,14 @@ function readActiveUserRole(userId: number | null): string | null {
   return row?.role ?? null;
 }
 
+/**
+ * Whether the user (by id) is an ACTIVE platform owner. B-1902: the owner writes
+ * every project even when membership is not enforced; admin does not (ADR-089).
+ */
+export function userIsActivePlatformOwner(userId: number | null): boolean {
+  return readActiveUserRole(userId) === 'owner';
+}
+
 /** Whether the user (by id) holds a see-all-projects platform role. */
 export function userCanSeeAllProjects(userId: number | null): boolean {
   return canSeeAllProjects({ role: readActiveUserRole(userId) });

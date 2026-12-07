@@ -296,6 +296,24 @@ export function syncManagedSettingsFile(claudeDir, redaction) {
 }
 
 /**
+ * The member settings a launch writes: `userSettings` (every personal key kept) with each policy key
+ * replaced by the operator's value; with `withdrawDeployed` and no `hooks` in the policy, the pair
+ * the server rendered earlier is dropped. Pure; shared with the drift check (B-1901), which judges
+ * a member file as the next launch will seed it.
+ * @param {object} userSettings the member's current settings ({} when absent)
+ * @param {object} policySettings extracted by readOperatorPolicySettings()
+ * @param {{withdrawDeployed?: boolean}} [options]
+ * @returns {object}
+ */
+export function mergedUserSettings(userSettings, policySettings, { withdrawDeployed = false } = {}) {
+  const merged = { ...userSettings, ...policySettings };
+  if (withdrawDeployed && !Object.prototype.hasOwnProperty.call(policySettings, 'hooks')) {
+    return withoutDeployedPair(merged);
+  }
+  return merged;
+}
+
+/**
  * Merge operator policy settings into a user's per-user settings.json.
  *
  * Rules:
@@ -321,16 +339,7 @@ export function mergePolicyIntoUserSettings(userClaudeDir, policySettings, { wit
   try {
     const settingsPath = path.join(userClaudeDir, 'settings.json');
     const userSettings = safeReadJson(settingsPath);
-
-    // Build merged result: start from user settings (preserves every personal key),
-    // then overwrite each policy key with the operator-imposed value.
-    let merged = { ...userSettings };
-    for (const [key, value] of Object.entries(policySettings)) {
-      merged[key] = value;
-    }
-    if (withdrawDeployed && !Object.prototype.hasOwnProperty.call(policySettings, 'hooks')) {
-      merged = withoutDeployedPair(merged);
-    }
+    const merged = mergedUserSettings(userSettings, policySettings, { withdrawDeployed });
 
     // Skip write if nothing changed.
     if (JSON.stringify(merged) === JSON.stringify(userSettings)) {

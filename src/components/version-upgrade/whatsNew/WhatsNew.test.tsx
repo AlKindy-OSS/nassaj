@@ -18,8 +18,8 @@ import {
 import { WHATS_NEW, getWhatsNew } from './highlights';
 import {
   WHATS_NEW_SEEN_KEY,
+  newestVersion,
   resolveWhatsNewVersion,
-  shouldPushBrowserSeen,
   useWhatsNew,
 } from './useWhatsNew';
 import { WhatsNewDialog, releaseNotesUrl } from './WhatsNewDialog';
@@ -108,10 +108,11 @@ async function signIn() {
   });
 }
 
-/** The account-synced record as the server last received it. */
-const accountSeen = () =>
-  (server.preferences[UI_PREFERENCES_STORAGE_KEY] as Record<string, unknown> | undefined)
-    ?.whatsNewLastSeenVersion;
+/** The account's own seen marker (a top-level key, not inside uiPreferences). */
+const accountSeen = () => server.preferences[WHATS_NEW_SEEN_KEY];
+
+/** Lets the debounced preference mirror reach the fake server. */
+const flushMirror = () => new Promise((resolve) => setTimeout(resolve, 700));
 
 function renderHarness(version: string | null, lang: 'ar' | 'en' = 'ar') {
   void i18n.changeLanguage(lang);
@@ -158,15 +159,18 @@ describe('resolveWhatsNewVersion', () => {
     expect(resolveWhatsNewVersion('9.9.9.9', ['2.3.1.10'], 'ar')).toBeNull();
     expect(resolveWhatsNewVersion('—', [], 'ar')).toBeNull();
   });
+
+  it('is monotonic: any record at or above the running version counts as seen', () => {
+    expect(resolveWhatsNewVersion('2.3.1.10', ['2.3.1.11', '2.3.1.9'], 'ar')).toBeNull();
+    expect(resolveWhatsNewVersion('2.3.1.11', ['2.3.1.9', '2.3.1.10'], 'ar')).toBe('2.3.1.11');
+  });
 });
 
-describe('shouldPushBrowserSeen', () => {
-  it('migrates a browser record the account lacks, never overwrites a newer account one', () => {
-    expect(shouldPushBrowserSeen('2.3.1.10', null, '2.3.1.11')).toBe(true);
-    expect(shouldPushBrowserSeen('2.3.1.11', '2.3.1.10', '2.3.1.11')).toBe(true);
-    expect(shouldPushBrowserSeen('2.3.1.10', '2.3.1.11', '2.3.1.11')).toBe(false);
-    expect(shouldPushBrowserSeen('2.3.1.10', '2.3.1.10', '2.3.1.10')).toBe(false);
-    expect(shouldPushBrowserSeen(null, null, '2.3.1.10')).toBe(false);
+describe('newestVersion', () => {
+  it('compares 4-part versions numerically and skips empty records', () => {
+    expect(newestVersion(['2.3.1.9', '2.3.1.10', null, ''])).toBe('2.3.1.10');
+    expect(newestVersion(['2.3.3.7', '2.3.3.3'])).toBe('2.3.3.7');
+    expect(newestVersion([null, undefined, ''])).toBeNull();
   });
 });
 
@@ -241,7 +245,10 @@ describe('WhatsNew once per user', () => {
     renderHarness('2.3.1.10');
     await signIn();
     expect(screen.queryByTestId('whats-new-dialog')).toBeNull();
-    expect(window.localStorage.getItem(WHATS_NEW_SEEN_KEY)).toBeNull();
+    // The legacy record is carried over to the dedicated key.
+    await act(flushMirror);
+    expect(window.localStorage.getItem(WHATS_NEW_SEEN_KEY)).toBe('2.3.1.10');
+    expect(accountSeen()).toBe('2.3.1.10');
   });
 
   it('saves the dismissal to the account preferences', async () => {
@@ -279,6 +286,85 @@ describe('WhatsNew once per user', () => {
     __resetPreferenceSyncForTests();
     __resetUiPreferencesStoreForTests();
     renderHarness('2.3.1.10');
+    await signIn();
+    expect(screen.queryByTestId('whats-new-dialog')).toBeNull();
+  });
+});
+
+describe('WhatsNew seen marker cannot regress', () => {
+  it('stays hidden on a new device when the account key already holds the running version', async () => {
+    server.preferences = { [WHATS_NEW_SEEN_KEY]: '2.3.1.10' };
+    renderHarness('2.3.1.10');
+    await signIn();
+    expect(screen.queryByTestId('whats-new-dialog')).toBeNull();
+  });
+
+  it('a stale tab rewriting the uiPreferences blob does not bring the popup back', async () => {
+    await signIn();
+    renderHarness('2.3.1.10');
+    fireEvent.click(screen.getByRole('button', { name: arCommon.dialog.ok }));
+    await act(flushMirror);
+    expect(accountSeen()).toBe('2.3.1.10');
+
+    // Another device, loaded before the dismissal, toggles an unrelated preference.
+    server.preferences = {
+      ...server.preferences,
+      [UI_PREFERENCES_STORAGE_KEY]: { sidebarVisible: false, whatsNewLastSeenVersion: '' },
+    };
+    expect(accountSeen()).toBe('2.3.1.10');
+
+    cleanup();
+    freshBrowser();
+    renderHarness('2.3.1.10');
+    await signIn();
+    expect(screen.queryByTestId('whats-new-dialog')).toBeNull();
+  });
+
+  it('an older record never overwrites a newer one, locally or on the account', async () => {
+    window.localStorage.setItem(WHATS_NEW_SEEN_KEY, '2.3.1.10');
+    server.preferences = { [WHATS_NEW_SEEN_KEY]: '2.3.1.11' };
+    renderHarness('2.3.1.10');
+    await signIn();
+    await act(flushMirror);
+    expect(screen.queryByTestId('whats-new-dialog')).toBeNull();
+    expect(window.localStorage.getItem(WHATS_NEW_SEEN_KEY)).toBe('2.3.1.11');
+    expect(accountSeen()).toBe('2.3.1.11');
+  });
+
+  it('a newer browser record (dismissed offline) survives hydration and reaches the account', async () => {
+    window.localStorage.setItem(WHATS_NEW_SEEN_KEY, '2.3.1.11');
+    server.preferences = { [WHATS_NEW_SEEN_KEY]: '2.3.1.10' };
+    renderHarness('2.3.1.11');
+    await signIn();
+    await act(flushMirror);
+    expect(screen.queryByTestId('whats-new-dialog')).toBeNull();
+    expect(window.localStorage.getItem(WHATS_NEW_SEEN_KEY)).toBe('2.3.1.11');
+    expect(accountSeen()).toBe('2.3.1.11');
+  });
+
+  it('honours the legacy account record even when a queued local write skips the blob', async () => {
+    server.preferences = { [UI_PREFERENCES_STORAGE_KEY]: { whatsNewLastSeenVersion: '2.3.1.10' } };
+    // A local uiPreferences write queued before the hydration GET resolves.
+    window.localStorage.setItem(UI_PREFERENCES_STORAGE_KEY, JSON.stringify({ sidebarVisible: false }));
+    renderHarness('2.3.1.10');
+    await signIn();
+    expect(screen.queryByTestId('whats-new-dialog')).toBeNull();
+    await act(flushMirror);
+    expect(accountSeen()).toBe('2.3.1.10');
+  });
+
+  it('an unseen version shows once and its dismissal holds on the next device', async () => {
+    server.preferences = { [WHATS_NEW_SEEN_KEY]: '2.3.1.10' };
+    renderHarness('2.3.1.11');
+    await signIn();
+    expect(screen.getByTestId('whats-new-dialog')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: arCommon.dialog.ok }));
+    await act(flushMirror);
+    expect(accountSeen()).toBe('2.3.1.11');
+
+    cleanup();
+    freshBrowser();
+    renderHarness('2.3.1.11');
     await signIn();
     expect(screen.queryByTestId('whats-new-dialog')).toBeNull();
   });

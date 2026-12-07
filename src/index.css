@@ -25,6 +25,14 @@
 :root { --session-peer-accent: #0F6E68; --session-peer-surface: #E6F4F2; --session-peer-rule: #0F6E68; --session-peer-problem: #B42318; --session-peer-muted: #4B5B6E; }
 .dark { --session-peer-accent: #5ED1C6; --session-peer-surface: #10292A; --session-peer-rule: #5ED1C6; --session-peer-problem: #FF9B8F; --session-peer-muted: #A9B8C4; }
 
+/* ADR-243 (T-2154): ملاحظة موجّهة إلى شخص، لا تصل إلى النموذج — من عائلة هوية
+   الكِندي (كحلي/ذهبي/كريمي) فلا تُشبه التوجيه (كهرمان) ولا رسالة الجلسة (فيروزي)
+   ولا محادثة الفريق (لون المشروع). مقاسة: الكحلي #1B2A4A على الكريمي 13.18:1،
+   والحدّ gold-700 على الكريمي 3.39:1 (1.4.11)؛ الداكن gold-300 على navy-800 8.79:1
+   والحدّ الذهبي 6.56:1. */
+:root { --session-note-accent: #1B2A4A; --session-note-surface: #F9F6F0; --session-note-rule: #9D8251; }
+.dark { --session-note-accent: #D6BE94; --session-note-surface: #16223B; --session-note-rule: #C4A265; }
+
 /* ── Ultracode effort mode: terminal glow ring ──────────────────────────────
    ⚠ ميزانية 8px — لا تتجاوزها. المجموع (spread + blur) لكل ظلٍّ هنا يجب أن
    يبقى ≤ 8px، وإلا عاد التوهّج مقصوصاً بحافةٍ أفقية صلبة.
