@@ -113,6 +113,7 @@
     "showRawParameters": "Mostra parametri grezzi",
     "showThinking": "Mostra ragionamento",
     "showToolCalls": "Mostra chiamate agli strumenti",
+    "hideErrors": "Nascondi errori",
     "autoScrollToBottom": "Scorrimento automatico in basso",
     "tabsIconOnly": "Schede compatte (solo icone)",
     "showHardwareUsage": "Mostra utilizzo hardware",

@@ -1,8 +1,8 @@
 {
   "schema": "nassaj-public-export/v1",
-  "sourceCommit": "fe460213f2c1835e0954342498834724a544f420",
+  "sourceCommit": "05affee058013a4d122e89c8c348d6490adc0445",
   "sourceKind": "ref",
-  "ref": "fe460213f2c1835e0954342498834724a544f420",
-  "packageVersion": "2.3.3.10",
-  "generatedAt": "2026-12-08T09:39:32Z"
+  "ref": "05affee058013a4d122e89c8c348d6490adc0445",
+  "packageVersion": "2.3.3.11",
+  "generatedAt": "2026-12-08T13:28:04Z"
 }

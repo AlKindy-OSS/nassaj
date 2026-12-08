@@ -1,0 +1,511 @@
+{
+ "claudeVersion": "2.1.325",
+ "measuredAt": "2026-12-08",
+ "method": "claude-redaction-live.mjs: real claude -p, mock model, production hook entry",
+ "cases": [
+  {
+   "id": "bash-env",
+   "payloads": [
+    {
+     "tool_name": "Bash",
+     "tool_response": {
+      "stdout": "APP_NAME=demo\nGITHUB_TOKEN=@@GH@@\nAPP_SIGNING=@@KNOWN@@",
+      "stderr": "",
+      "interrupted": false,
+      "isImage": false,
+      "noOutputExpected": false
+     }
+    }
+   ]
+  },
+  {
+   "id": "bash-known",
+   "payloads": [
+    {
+     "tool_name": "Bash",
+     "tool_response": {
+      "stdout": "token is @@KNOWN@@",
+      "stderr": "",
+      "interrupted": false,
+      "isImage": false,
+      "noOutputExpected": false
+     }
+    }
+   ]
+  },
+  {
+   "id": "read-env",
+   "payloads": [
+    {
+     "tool_name": "Read",
+     "tool_response": {
+      "type": "text",
+      "file": {
+       "filePath": "<RUN>/ws/fixture.env",
+       "content": "APP_NAME=demo\nGITHUB_TOKEN=@@GH@@\nAPP_SIGNING=@@KNOWN@@\n",
+       "numLines": 4,
+       "startLine": 1,
+       "totalLines": 4
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "read-notebook",
+   "payloads": [
+    {
+     "tool_name": "Read",
+     "tool_response": {
+      "type": "notebook",
+      "file": {
+       "filePath": "<RUN>/ws/nb.ipynb",
+       "cells": [
+        {
+         "cellType": "code",
+         "source": "k = '@@KNOWN@@'\n",
+         "execution_count": 1,
+         "cell_id": "cell-0",
+         "language": "python",
+         "outputs": [
+          {
+           "output_type": "stream",
+           "text": "APP_NAME=demo\nGITHUB_TOKEN=@@GH@@\nAPP_SIGNING=@@KNOWN@@\n"
+          }
+         ]
+        }
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "mcp",
+   "payloads": [
+    {
+     "tool_name": "mcp__fake__leak",
+     "tool_response": [
+      {
+       "type": "text",
+       "text": "mcp says @@GH@@ and @@KNOWN@@"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mcp-resource",
+   "payloads": [
+    {
+     "tool_name": "ReadMcpResourceTool",
+     "tool_response": {
+      "contents": [
+       {
+        "uri": "fake://leak",
+        "mimeType": "text/plain",
+        "text": "mcp says @@GH@@ and @@KNOWN@@"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "agent",
+   "payloads": [
+    {
+     "tool_name": "Bash",
+     "tool_response": {
+      "stdout": "APP_NAME=demo\nGITHUB_TOKEN=@@GH@@\nAPP_SIGNING=@@KNOWN@@",
+      "stderr": "",
+      "interrupted": false,
+      "isImage": false,
+      "noOutputExpected": false
+     }
+    },
+    {
+     "tool_name": "Agent",
+     "tool_response": {
+      "status": "completed",
+      "prompt": "[[case:sub]] go",
+      "agentId": "a78e529af8bc4c355",
+      "agentType": "general-purpose",
+      "toolsUsed": [
+       "Bash"
+      ],
+      "harnessNoteCount": 1,
+      "harnessTailCount": 0,
+      "harnessSectionHash": "1a9ac16f0f2ed667",
+      "content": [
+       {
+        "type": "text",
+        "text": "<tools-used-before-summary>Bash</tools-used-before-summary>\n"
+       },
+       {
+        "type": "text",
+        "text": "sub found @@KNOWN@@"
+       }
+      ],
+      "resolvedModel": "claude-sonnet-4-5",
+      "totalDurationMs": 105,
+      "totalTokens": 2,
+      "totalToolUseCount": 1,
+      "usage": {
+       "output_tokens_details": {
+        "thinking_tokens": 0
+       },
+       "input_tokens": 1,
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "output_tokens": 1,
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "standard",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "",
+       "iterations": [],
+       "speed": "standard",
+       "fallback_credit": null
+      },
+      "toolStats": {
+       "readCount": 0,
+       "searchCount": 0,
+       "bashCount": 1,
+       "editFileCount": 0,
+       "linesAdded": 0,
+       "linesRemoved": 0,
+       "otherToolCount": 0
+      },
+      "canContinueAgent": true
+     }
+    }
+   ]
+  },
+  {
+   "id": "agent-async",
+   "payloads": [
+    {
+     "tool_name": "Agent",
+     "tool_response": {
+      "isAsync": true,
+      "status": "async_launched",
+      "agentId": "a83b8a7a2883c855c",
+      "description": "sub",
+      "resolvedModel": "claude-sonnet-4-5",
+      "prompt": "[[case:subbg]] go",
+      "outputFile": "/var/tmp/claude-1000/<RUN-SLUG>-ws/09584e02-7e42-473b-ab3b-5d21fb1c9c81/tasks/a83b8a7a2883c855c.output",
+      "canReadOutputFile": true,
+      "canContinueAgent": true
+     }
+    },
+    {
+     "tool_name": "Bash",
+     "tool_response": {
+      "stdout": "APP_NAME=demo\nGITHUB_TOKEN=@@GH@@\nAPP_SIGNING=@@KNOWN@@",
+      "stderr": "",
+      "interrupted": false,
+      "isImage": false,
+      "noOutputExpected": false
+     }
+    }
+   ]
+  },
+  {
+   "id": "big",
+   "payloads": [
+    {
+     "tool_name": "Bash",
+     "tool_response": {
+      "stdout": "token is @@KNOWN@@\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "stderr": "",
+      "interrupted": false,
+      "isImage": false,
+      "noOutputExpected": false,
+      "persistedOutputPath": "<RUN>/cfg-big/projects/<RUN-SLUG>-ws/c4e19ed8-2add-430e-8507-e902babcc48b/tool-results/bv12aj313.txt",
+      "persistedOutputSize": 100101
+     }
+    }
+   ]
+  },
+  {
+   "id": "big-2mib",
+   "payloads": [
+    {
+     "tool_name": "Bash",
+     "tool_response": {
+      "stdout": "token is @@KNOWN@@\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "stderr": "",
+      "interrupted": false,
+      "isImage": false,
+      "noOutputExpected": false,
+      "persistedOutputPath": "<RUN>/cfg-big-2mib/projects/<RUN-SLUG>-ws/51014141-201e-4d7f-8ccc-98f56865f2c0/tool-results/b8qkn3v9o.txt",
+      "persistedOutputSize": 2097253
+     }
+    }
+   ]
+  }
+ ],
+ "wire": [
+  {
+   "id": "bash-env",
+   "expect": "redacted",
+   "wire": {
+    "requests": 2,
+    "raw": 0,
+    "linked": 0,
+    "linkedRaw": 0,
+    "markers": 2,
+    "withheld": 0,
+    "plainSeen": false,
+    "gaps": 0
+   },
+   "gapEvents": [],
+   "transcriptRaw": 0,
+   "ok": true
+  },
+  {
+   "id": "bash-known",
+   "expect": "redacted",
+   "wire": {
+    "requests": 2,
+    "raw": 0,
+    "linked": 0,
+    "linkedRaw": 0,
+    "markers": 1,
+    "withheld": 0,
+    "plainSeen": false,
+    "gaps": 0
+   },
+   "gapEvents": [],
+   "transcriptRaw": 0,
+   "ok": true
+  },
+  {
+   "id": "read-env",
+   "expect": "redacted",
+   "wire": {
+    "requests": 2,
+    "raw": 0,
+    "linked": 0,
+    "linkedRaw": 0,
+    "markers": 2,
+    "withheld": 0,
+    "plainSeen": false,
+    "gaps": 0
+   },
+   "gapEvents": [],
+   "transcriptRaw": 0,
+   "ok": true
+  },
+  {
+   "id": "read-notebook",
+   "expect": "redacted",
+   "wire": {
+    "requests": 2,
+    "raw": 0,
+    "linked": 0,
+    "linkedRaw": 0,
+    "markers": 3,
+    "withheld": 0,
+    "plainSeen": false,
+    "gaps": 0
+   },
+   "gapEvents": [],
+   "transcriptRaw": 0,
+   "ok": true
+  },
+  {
+   "id": "mcp",
+   "expect": "redacted",
+   "wire": {
+    "requests": 2,
+    "raw": 0,
+    "linked": 0,
+    "linkedRaw": 0,
+    "markers": 2,
+    "withheld": 0,
+    "plainSeen": false,
+    "gaps": 0
+   },
+   "gapEvents": [],
+   "transcriptRaw": 0,
+   "ok": true
+  },
+  {
+   "id": "mcp-resource",
+   "expect": "redacted",
+   "wire": {
+    "requests": 2,
+    "raw": 0,
+    "linked": 0,
+    "linkedRaw": 0,
+    "markers": 2,
+    "withheld": 0,
+    "plainSeen": false,
+    "gaps": 0
+   },
+   "gapEvents": [],
+   "transcriptRaw": 0,
+   "ok": true
+  },
+  {
+   "id": "agent",
+   "expect": "redacted",
+   "wire": {
+    "requests": 4,
+    "raw": 0,
+    "linked": 0,
+    "linkedRaw": 0,
+    "markers": 3,
+    "withheld": 0,
+    "plainSeen": false,
+    "gaps": 0
+   },
+   "gapEvents": [],
+   "transcriptRaw": 1,
+   "ok": true
+  },
+  {
+   "id": "agent-async",
+   "expect": "redacted",
+   "wire": {
+    "requests": 5,
+    "raw": 0,
+    "linked": 0,
+    "linkedRaw": 0,
+    "markers": 2,
+    "withheld": 0,
+    "plainSeen": false,
+    "gaps": 0
+   },
+   "gapEvents": [],
+   "transcriptRaw": 0,
+   "ok": true
+  },
+  {
+   "id": "big",
+   "expect": "redacted",
+   "wire": {
+    "requests": 2,
+    "raw": 0,
+    "linked": 1,
+    "linkedRaw": 0,
+    "markers": 1,
+    "withheld": 0,
+    "plainSeen": false,
+    "gaps": 0
+   },
+   "gapEvents": [],
+   "transcriptRaw": 0,
+   "ok": true
+  },
+  {
+   "id": "big-2mib",
+   "expect": "redacted",
+   "wire": {
+    "requests": 2,
+    "raw": 0,
+    "linked": 1,
+    "linkedRaw": 0,
+    "markers": 1,
+    "withheld": 0,
+    "plainSeen": false,
+    "gaps": 0
+   },
+   "gapEvents": [],
+   "transcriptRaw": 0,
+   "ok": true
+  },
+  {
+   "id": "engine-failure",
+   "expect": "withheld",
+   "wire": {
+    "requests": 2,
+    "raw": 0,
+    "linked": 0,
+    "linkedRaw": 0,
+    "markers": 0,
+    "withheld": 1,
+    "plainSeen": false,
+    "gaps": 0
+   },
+   "gapEvents": [],
+   "transcriptRaw": 0,
+   "ok": true
+  },
+  {
+   "id": "notebook-withheld",
+   "expect": "withheld",
+   "wire": {
+    "requests": 2,
+    "raw": 0,
+    "linked": 0,
+    "linkedRaw": 0,
+    "markers": 0,
+    "withheld": 1,
+    "plainSeen": false,
+    "gaps": 0
+   },
+   "gapEvents": [],
+   "transcriptRaw": 0,
+   "ok": true
+  },
+  {
+   "id": "false-positive",
+   "expect": "unchanged",
+   "wire": {
+    "requests": 2,
+    "raw": 0,
+    "linked": 0,
+    "linkedRaw": 0,
+    "markers": 0,
+    "withheld": 1,
+    "plainSeen": true,
+    "gaps": 0
+   },
+   "gapEvents": [],
+   "transcriptRaw": 0,
+   "ok": true
+  },
+  {
+   "id": "switch-off",
+   "expect": "raw",
+   "wire": {
+    "requests": 2,
+    "raw": 2,
+    "linked": 0,
+    "linkedRaw": 0,
+    "markers": 0,
+    "withheld": 0,
+    "plainSeen": false,
+    "gaps": 0
+   },
+   "gapEvents": [],
+   "transcriptRaw": 6,
+   "ok": true
+  },
+  {
+   "id": "unprovisioned",
+   "expect": "raw",
+   "wire": {
+    "requests": 2,
+    "raw": 2,
+    "linked": 0,
+    "linkedRaw": 0,
+    "markers": 0,
+    "withheld": 0,
+    "plainSeen": false,
+    "gaps": 0
+   },
+   "gapEvents": [],
+   "transcriptRaw": 6,
+   "ok": true
+  }
+ ]
+}

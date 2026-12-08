@@ -131,6 +131,7 @@ function ChatInterface({
   showRawParameters,
   showThinking,
   showToolCalls,
+  hideErrors,
   autoScrollToBottom,
   sendByCtrlEnter,
   externalMessageUpdate,
@@ -1600,6 +1601,7 @@ function ChatInterface({
           showRawParameters={showRawParameters}
           showThinking={showThinking}
           showToolCalls={showToolCalls}
+          hideErrors={hideErrors}
           selectedProject={selectedProject}
           isStreaming={isLoading}
           contextTokens={idleContextTokens}

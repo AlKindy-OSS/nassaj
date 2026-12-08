@@ -113,6 +113,7 @@
     "showRawParameters": "Raw 파라미터 표시",
     "showThinking": "생각 과정 표시",
     "showToolCalls": "도구 호출 표시",
+    "hideErrors": "오류 숨기기",
     "autoScrollToBottom": "자동 스크롤",
     "tabsIconOnly": "컴팩트 탭 (아이콘만)",
     "showHardwareUsage": "하드웨어 사용량 표시",

@@ -13,7 +13,7 @@
  *     session is pointed at it and the operator's own entries pass through
  *   binary_missing:<node|env|timeout>   the K5 wrapper's fixed binaries
  *   hooks_disabled       `disableAllHooks: true` in a loaded settings source
- *   foreign_output_hook  another PostToolUse hook that names `updatedToolOutput` (last write wins, C-1l)
+ *   foreign_output_hook  another PostToolUse hook that names `updatedToolOutput` (C-1l; chained on 2.1.337)
  * State: `ok`; `not_installed` (both entries and the bundle absent: the server has not deployed in
  * this process); otherwise `drift`. A warning, not a refusal (owner decision 3): the spawn goes on, the
  * result is kept per member, logged when it changes and served by the model-redaction status

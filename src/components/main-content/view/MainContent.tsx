@@ -115,7 +115,7 @@ function MainContent({
   const turnFocus = useTurnChangesFocus(selectedSession?.id ?? null, showGitTab);
   const { t } = useTranslation('common');
   const { preferences } = useUiPreferences();
-  const { autoExpandTools, showRawParameters, showThinking, showToolCalls, autoScrollToBottom, sendByCtrlEnter } = preferences;
+  const { autoExpandTools, showRawParameters, showThinking, showToolCalls, hideErrors, autoScrollToBottom, sendByCtrlEnter } = preferences;
 
   const {
     editingFile,
@@ -353,6 +353,7 @@ function MainContent({
                 showRawParameters={showRawParameters}
                 showThinking={showThinking}
                 showToolCalls={showToolCalls}
+                hideErrors={hideErrors}
                 autoScrollToBottom={autoScrollToBottom}
                 sendByCtrlEnter={sendByCtrlEnter}
                 externalMessageUpdate={externalMessageUpdate}

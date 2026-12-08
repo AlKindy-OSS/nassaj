@@ -10,7 +10,7 @@
  * NATIVE_REDACT_VERIFIED_VERSIONS: the CLI versions the channels were measured on.
  */
 export const REDACTION_BUNDLE_FILES = Object.freeze({
-  "claude-shapes.js": "29af6bab6c8ce843dfad2bcfba788bed81e3d1d8de0b8723382943108e4c7521",
+  "claude-shapes.js": "ac0ef7a7b845b43fec41ae87e7ab92668fbf2e829ef1c50581d13752b002c147",
   "claude-version.js": "25e3ee2a323b336ef4d18ad30d6e51891ad61d647b58015ca675a94560a971ff",
   "fallback.js": "3f4f3238fd5edd7c16fcd5a71f76a24038c6f81294b76c8643118026a3715b91",
   "hook-events.js": "a14e0d717a6f8c37f932d508c6dd66f4d3a784fc7f6b4284f97b5178c64d7cf2",
@@ -28,12 +28,12 @@ export const REDACTION_BUNDLE_FILES = Object.freeze({
   "package.json": "1dbb273fd52124480f8d88e0af7bfa393b017cd108ba70c396cb86f8d54bf301",
   "persisted-output.js": "99d6217903dea05708ddb47766e330f2eb46be0f03d311edd8723cb4d6291e34",
   "pre-hook.js": "6d0c21cb3332367002aba37564e11d04fa05e80993ac7a4b7569ab7d9271d44d",
-  "redact-engine.js": "b8909721b2edccce60b8cb57e687537ffe50b689fa4f7f635f8031cfbe981ebb",
+  "redact-engine.js": "6277e0e901fc1e69aac570d1bee61f455446a10d8d6b4ee6ea4b81eaa326d28f",
   "settings-entry.json": "64b89f02bfc0e4093694ceea46eea1f34f22545d15db50946798a2ceb8a8d99a",
   "verify-manifest.js": "c461bb371902000520d098f6ddfb449edb0254177d5d8b4113ef27e90f64e712",
   "write-guard-entry.json": "582bbbf23d6253ae0e33f5681455f2ccfa096ff982fc610488f35f5ac9a1323f"
 });
-export const REDACTION_BUNDLE_ID = '7d35add40a58ad727b14e7bd091922a9d8d5d1510d121b50f7bccb0186132c94';
+export const REDACTION_BUNDLE_ID = 'a5588302e798b6fd1cb1a5b95ff04442b22bfba11ce2067c2c96a7e32b75c6c3';
 export const CLAUDE_HOOK_ENTRIES = Object.freeze([
   {
     "name": "redact",
@@ -51,7 +51,7 @@ export const CLAUDE_HOOK_ENTRIES = Object.freeze([
   }
 ]);
 export const NATIVE_HOOK_FILES = Object.freeze({
-  "claude-shapes.js": "29af6bab6c8ce843dfad2bcfba788bed81e3d1d8de0b8723382943108e4c7521",
+  "claude-shapes.js": "ac0ef7a7b845b43fec41ae87e7ab92668fbf2e829ef1c50581d13752b002c147",
   "claude-version.js": "25e3ee2a323b336ef4d18ad30d6e51891ad61d647b58015ca675a94560a971ff",
   "hook-events.js": "a14e0d717a6f8c37f932d508c6dd66f4d3a784fc7f6b4284f97b5178c64d7cf2",
   "hook.js": "1180459d83088f76f2e628813c8c20a6b9e887bd27ce86cf477e84bdea42a9d3",
@@ -64,9 +64,9 @@ export const NATIVE_HOOK_FILES = Object.freeze({
   "native-hook.js": "2cdff1ba4e416403a0a16b8aa4668ec976d2ad08b55eecd95acbe8e805b5705c",
   "package.json": "1dbb273fd52124480f8d88e0af7bfa393b017cd108ba70c396cb86f8d54bf301",
   "persisted-output.js": "99d6217903dea05708ddb47766e330f2eb46be0f03d311edd8723cb4d6291e34",
-  "redact-engine.js": "b8909721b2edccce60b8cb57e687537ffe50b689fa4f7f635f8031cfbe981ebb"
+  "redact-engine.js": "6277e0e901fc1e69aac570d1bee61f455446a10d8d6b4ee6ea4b81eaa326d28f"
 });
-export const NATIVE_HOOK_BUNDLE_SHA256 = '502be7541b39c7015ebd14e444d69265de7afd1db4782477f617f13c54ac37b2';
+export const NATIVE_HOOK_BUNDLE_SHA256 = '2149d53209e60f05950a9b981ced7608d69ce03d36b0fd6195c3243a6e1e62e3';
 export const NATIVE_REDACT_ENTRIES = Object.freeze({
   "codex": {
     "event": "PostToolUse",

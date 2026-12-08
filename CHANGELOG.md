@@ -1,3 +1,9 @@
+## 2.3.3.11 — 2026-12-08
+
+إصدار يُكمل حجب الأسرار في Claude ويضيف مفتاح «إخفاء الأخطاء». تختفي شارة «حماية الأسرار ناقصة» على الأجهزة التي تشغّل Claude بالإصدار 2.1.337 أو 2.1.325 بعد التحقق الحيّ من الإصدارين، وصارت قراءة دفاتر Jupyter تُحجب منها الأسرار بعد أن كانت تصل إلى النموذج دون حجب، بقوائم سماح صارمة لمفاتيح الخلايا والمخرجات، وأحداث الفجوة تحمل نوع الردّ (T-2158). ومفتاح «إخفاء الأخطاء» في الإعدادات السريعة ضمن «عرض الأدوات»، مطفأ افتراضياً. الأجهزة على إصدار آخر من Claude (مثل 2.1.326) تبقى فيها الشارة حتى يُحدَّث Claude بزرّ تحديث الأجساد. لا ترحيل ولا متغيّر بيئة جديد ولا خطوة يدوية.
+
+A release that completes Claude secret redaction and adds a "Hide errors" switch. The "secret protection incomplete" badge goes away on nodes running Claude 2.1.337 or 2.1.325 after both were verified live, and Jupyter notebook reads, which reached the model unredacted, now have their secrets removed, with strict allowlists for cell and output keys; gap events carry the response type (T-2158). A "Hide errors" switch in Quick Settings under "Tool Display", off by default. Nodes on another Claude version (such as 2.1.326) keep the badge until Claude is updated with the harness update button. No migration, no new environment variable, and no manual step.
+
 ## 2.3.3.10 — 2026-12-08
 
 إصدار يعيد نافذة «ما الجديد» بعد التحديث، وتلخّص ما فات المستخدمين في 2.3.3.8 و2.3.3.9 اللذين صدرا بلا نافذة. وبوابة إصدار جديدة توقف النشر إن غاب إدخال «ما الجديد» العربي والإنجليزي للإصدار (B-1906). لا ترحيل ولا متغيّر بيئة جديد ولا خطوة يدوية.

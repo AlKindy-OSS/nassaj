@@ -113,6 +113,7 @@
     "showRawParameters": "显示原始参数",
     "showThinking": "显示思考过程",
     "showToolCalls": "显示工具调用",
+    "hideErrors": "隐藏错误",
     "autoScrollToBottom": "自动滚动到底部",
     "tabsIconOnly": "紧凑标签（仅图标）",
     "showHardwareUsage": "显示硬件使用情况",

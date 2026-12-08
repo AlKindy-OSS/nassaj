@@ -113,6 +113,7 @@
     "showRawParameters": "Ham parametreleri göster",
     "showThinking": "Düşünmeyi göster",
     "showToolCalls": "Araç çağrılarını göster",
+    "hideErrors": "Hataları gizle",
     "autoScrollToBottom": "Otomatik en alta kaydır",
     "tabsIconOnly": "Kompakt sekmeler (yalnızca simgeler)",
     "showHardwareUsage": "Donanım kullanımını göster",

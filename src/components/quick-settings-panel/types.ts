@@ -6,6 +6,7 @@ export type PreferenceToggleKey =
   | 'showRawParameters'
   | 'showThinking'
   | 'showToolCalls'
+  | 'hideErrors'
   | 'autoScrollToBottom'
   | 'tabsIconOnly'
   | 'showHardwareUsage';

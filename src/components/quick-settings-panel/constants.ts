@@ -3,6 +3,7 @@ import {
   Brain,
   Cpu,
   Eye,
+  EyeOff,
   Maximize2,
   PanelTop,
 } from 'lucide-react';
@@ -51,6 +52,11 @@ export const TOOL_DISPLAY_TOGGLES: PreferenceToggleItem[] = [
     key: 'showToolCalls',
     labelKey: 'quickSettings.showToolCalls',
     icon: Eye,
+  },
+  {
+    key: 'hideErrors',
+    labelKey: 'quickSettings.hideErrors',
+    icon: EyeOff,
   },
 ];
 

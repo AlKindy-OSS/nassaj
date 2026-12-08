@@ -9,4 +9,7 @@
 export const KNOWN_NATIVE_BUNDLE_SHA256 = Object.freeze([
   // nassaj-core b2300cda3 (2026-12-05), T-1801 M7: first bundle with native-hook.js.
   '502be7541b39c7015ebd14e444d69265de7afd1db4782477f617f13c54ac37b2',
+  // T-2158 (2026-12-08): claude-shapes.js gains the notebook and async-Agent shapes; nassaj-core
+  // ships it once the maintainer refresh (claude-redaction-hook-bundle.mjs --install) runs at release.
+  '2149d53209e60f05950a9b981ced7608d69ce03d36b0fd6195c3243a6e1e62e3',
 ]);

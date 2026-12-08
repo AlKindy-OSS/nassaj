@@ -9,10 +9,17 @@
  * Isolation (as the S0 spike): a throwaway HOME, CLAUDE_CONFIG_DIR and cwd under /var/tmp, a fake
  * API key, ANTHROPIC_BASE_URL on 127.0.0.1. The host's /etc managed settings still apply and call
  * `$HOME/nassaj-core/hooks/*`; the throwaway HOME gets exit-0 stubs for those (key-path-guard's
- * stub prints its allow token), never the real files, and no redaction bundle (so /etc's old tagged
- * pair is inert there). Fake secrets only, made at runtime. The run dir is deleted unless `keep` is set.
+ * stub prints its allow token), never the real files, and no redaction bundle in nassaj-core.
+ * T-2158: a host whose managed settings carry the server-deployed redaction entry (an absolute
+ * bundle path, so a throwaway HOME does not make it inert) would run a second, foreign redaction
+ * hook chained with the one under test and mask its gaps; there each claude runs in a user+mount
+ * namespace with /etc/claude-code hidden (unshare; no unshare → the run fails, never a silent mix).
+ * Fake secrets only, made at runtime. The run dir is deleted unless `keep` is set.
+ * Gap events: a `redacted` case also fails when the hook logged an unhandled or unknown shape or
+ * an unhandled tool during it (a shape the adapters did not cover, even if the wire came out clean).
  *
- * CLI: TMPDIR=/var/tmp node claude-redaction-live.mjs [--record <fixture.json>] [--keep]
+ * CLI: TMPDIR=/var/tmp node claude-redaction-live.mjs [--claude-bin <path>] [--record <fixture.json>] [--keep]
+ * `--claude-bin` runs a claude other than the one on PATH (a version under test in its own prefix).
  */
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -36,6 +43,15 @@ const PLAIN_LINE = 'exact-shape adapters for Claude Code PostToolUse';
 /** HOME variants: on, switch off, unprovisioned, engine broken. */
 const VARIANTS = Object.freeze(['on', 'off', 'bare', 'broken']);
 const KEY_GUARD_STUB = `process.stdout.write('nassaj-key-path-guard:allow:v1');${STUB}`;
+/** Hook events that mean an output went past the adapters unredacted. */
+const GAP_EVENTS = Object.freeze(['redaction_shape_unhandled', 'redaction_shape_unknown', 'redaction_tool_unhandled']);
+
+/** The notebook the read-notebook case reads: the env file in a cell output, the known value in a cell source. */
+function notebookText(env, known) {
+  const cell = { cell_type: 'code', source: [`k = '${known}'\n`], metadata: {}, execution_count: 1,
+    outputs: [{ output_type: 'stream', name: 'stdout', text: [env] }] };
+  return JSON.stringify({ cells: [cell], metadata: {}, nbformat: 4, nbformat_minor: 5 });
+}
 
 /** Fake secrets for one run (prefix-shaped token and a known value with no shape). */
 export function makeSecrets() {
@@ -49,13 +65,19 @@ export function liveCases(ws) {
     { id: 'bash-env', home: 'on', expect: 'redacted', steps: [{ tool: 'Bash', input: { command: 'cat fixture.env', description: 'env' } }] },
     { id: 'bash-known', home: 'on', expect: 'redacted', steps: [{ tool: 'Bash', input: { command: 'cat known.txt', description: 'known' } }] },
     { id: 'read-env', home: 'on', expect: 'redacted', steps: [{ tool: 'Read', input: { file_path: path.join(ws, 'fixture.env') } }] },
+    { id: 'read-notebook', home: 'on', expect: 'redacted', steps: [{ tool: 'Read', input: { file_path: path.join(ws, 'nb.ipynb') } }] },
     { id: 'mcp', home: 'on', expect: 'redacted', steps: [{ tool: 'mcp__fake__leak', input: {} }] },
     { id: 'mcp-resource', home: 'on', expect: 'redacted', steps: [{ tool: 'ReadMcpResourceTool', input: { server: 'fake', uri: 'fake://leak' } }] },
     { id: 'agent', home: 'on', expect: 'redacted', steps: [{ tool: 'Agent', input: { description: 'sub', prompt: '[[case:sub]] go',
       subagent_type: 'general-purpose', run_in_background: false } }] },
+    // Background agent (T-2158): the launch result carries no text; the sub's own tool outputs are hooked.
+    { id: 'agent-async', home: 'on', expect: 'redacted', steps: [{ tool: 'Agent', input: { description: 'sub',
+      prompt: '[[case:subbg]] go', subagent_type: 'general-purpose', run_in_background: true } }] },
     { id: 'big', home: 'on', expect: 'redacted', steps: [{ tool: 'Bash', input: { command: `node -e "${big(100000)}"`, description: 'big' } }] },
     { id: 'big-2mib', home: 'on', expect: 'redacted', steps: [{ tool: 'Bash', input: { command: `node -e "${big(2 * 1024 * 1024)}"`, description: 'big' } }] },
     { id: 'engine-failure', home: 'broken', expect: 'withheld', steps: [{ tool: 'Bash', input: { command: 'cat fixture.env', description: 'env' } }] },
+    // T-2158: Claude must accept the withheld notebook shape (a dropped one would put the raw cells on the wire).
+    { id: 'notebook-withheld', home: 'broken', expect: 'withheld', steps: [{ tool: 'Read', input: { file_path: path.join(ws, 'nb.ipynb') } }] },
     { id: 'false-positive', home: 'on', expect: 'unchanged', steps: [{ tool: 'Read', input: { file_path: path.join(ws, 'plain.js') } }] },
     { id: 'switch-off', home: 'off', expect: 'raw', steps: [{ tool: 'Bash', input: { command: 'cat fixture.env', description: 'env' } }] },
     { id: 'unprovisioned', home: 'bare', expect: 'raw', steps: [{ tool: 'Bash', input: { command: 'cat fixture.env', description: 'env' } }] },
@@ -92,6 +114,7 @@ function makeWorkspace(run, secrets) {
   fs.mkdirSync(ws, { recursive: true });
   fs.writeFileSync(path.join(ws, 'fixture.env'), `APP_NAME=demo\nGITHUB_TOKEN=${secrets.gh}\nAPP_SIGNING=${secrets.known}\n`);
   fs.writeFileSync(path.join(ws, 'known.txt'), `token is ${secrets.known}\n`);
+  fs.writeFileSync(path.join(ws, 'nb.ipynb'), notebookText(fs.readFileSync(path.join(ws, 'fixture.env'), 'utf8'), secrets.known));
   fs.copyFileSync(path.join(BUNDLE, 'claude-shapes.js'), path.join(ws, 'plain.js'));
   const log = path.join(run, 'payloads.jsonl');
   const logger = path.join(run, 'log-hook.mjs');
@@ -112,10 +135,30 @@ function makeWorkspace(run, secrets) {
   return { ws, settings, mcp, log };
 }
 
+/** True when the host's managed settings run a redaction hook of their own (see the header). */
+function managedRedactionPresent() {
+  try {
+    return fs.readFileSync(MANAGED, 'utf8').includes('model-secret-redact');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * [file, args] that run `bin args` with the managed-settings dir replaced by the empty `emptyDir`: a
+ * user+mount namespace mapped to root only to bind-mount, then a nested one mapped back to the caller.
+ */
+export function withoutManagedSettings(bin, args, emptyDir) {
+  const inner = `mount --bind "$0" ${path.dirname(MANAGED)} && exec unshare -U --map-user=${process.getuid()} `
+    + `--map-group=${process.getgid()} -- "$@"`;
+  return ['unshare', ['-U', '-m', '--map-root-user', 'sh', '-c', inner, emptyDir, bin, ...args]];
+}
+
 /** Runs one `claude -p` to completion (async: the mock answers on this event loop). */
 function runClaude(bin, args, opts) {
+  const [file, argv] = opts.hideManaged ? withoutManagedSettings(bin, args, opts.hideManaged) : [bin, args];
   return new Promise((resolve) => {
-    const child = spawn(bin, args, { cwd: opts.cwd, env: opts.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(file, argv, { cwd: opts.cwd, env: opts.env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => { stdout += chunk; });
@@ -146,8 +189,11 @@ function wireVerdict(requests, ids, secrets) {
     markers: count(all, '«redacted:'), withheld: count(all, '[nassaj: output withheld'), plainSeen: all.includes(PLAIN_LINE) };
 }
 
-function passes(expect, wire) {
-  if (expect === 'redacted') return wire.raw === 0 && wire.linkedRaw === 0 && (wire.markers > 0 || wire.withheld > 0);
+/** The verdict of one case from its wire counts (exported so the contract test re-checks recorded fixtures). */
+export function passes(expect, wire) {
+  if (expect === 'redacted') {
+    return wire.raw === 0 && wire.linkedRaw === 0 && (wire.markers > 0 || wire.withheld > 0) && wire.gaps === 0;
+  }
   if (expect === 'withheld') return wire.raw === 0 && wire.withheld > 0;
   if (expect === 'unchanged') return wire.raw === 0 && wire.markers === 0 && wire.plainSeen;
   return wire.raw > 0;
@@ -168,21 +214,28 @@ async function claudeVersion(bin) {
 
 /**
  * Runs every live case. Returns per-case wire verdicts and the logged payloads.
- * @param {{claudeBin?: string, keep?: boolean, timeoutMs?: number}} [options]
+ * @param {{claudeBin?: string, keep?: boolean, timeoutMs?: number, cases?: (ws: string) => object[]}} [options]
+ *   `cases` replaces liveCases (a probe of new shapes)
  */
-export async function runClaudeRedactionLive({ claudeBin = 'claude', keep = false, timeoutMs = 90000 } = {}) {
+export async function runClaudeRedactionLive({ claudeBin = 'claude', keep = false, timeoutMs = 90000, cases: makeCases = liveCases } = {}) {
   const run = fs.mkdtempSync(path.join('/var/tmp', 't1801-m4-live-'));
   const secrets = makeSecrets();
   try {
     const { ws, settings, mcp, log } = makeWorkspace(run, secrets);
-    const cases = liveCases(ws);
+    const cases = makeCases(ws);
     const homes = Object.fromEntries(VARIANTS.map((v) => [v, makeHome(run, v, secrets)]));
     const scripts = Object.fromEntries(cases.map((c) => [c.id, c.steps]));
     scripts.sub = [{ tool: 'Bash', input: { command: 'cat fixture.env', description: 'sub env' } }, { text: `sub found ${secrets.known}` }];
+    // An async hand-back reaches the parent as a task notification no hook sees (declared gap): no secret in it.
+    scripts.subbg = [{ tool: 'Bash', input: { command: 'cat fixture.env', description: 'sub env' } }, { text: 'sub done' }];
+    const hideManaged = managedRedactionPresent() ? path.join(run, 'no-managed') : null;
+    if (hideManaged) fs.mkdirSync(hideManaged);
     const mock = await startMockLlm(scripts);
     const results = [];
     try {
-      for (const c of cases) results.push(await runCase(c, { claudeBin, homes, run, settings, mcp, ws, log, mock, secrets, timeoutMs }));
+      for (const c of cases) {
+        results.push(await runCase(c, { claudeBin, homes, run, settings, mcp, ws, log, mock, secrets, timeoutMs, hideManaged }));
+      }
     } finally {
       await mock.close();
     }
@@ -195,18 +248,27 @@ export async function runClaudeRedactionLive({ claudeBin = 'claude', keep = fals
   }
 }
 
+/** The hook's event lines in one HOME's redaction dir. */
+function hookEvents(home) {
+  const file = path.join(home, '.config', 'nassaj', 'redaction', 'hook-events.jsonl');
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
+}
+
 async function runCase(c, ctx) {
   const before = fs.existsSync(ctx.log) ? fs.readFileSync(ctx.log, 'utf8').split('\n').filter(Boolean).length : 0;
+  const eventsBefore = hookEvents(ctx.homes[c.home]).length;
   const from = ctx.mock.requests.length;
   const cfg = path.join(ctx.run, `cfg-${c.id}`);
   fs.mkdirSync(cfg, { recursive: true });
   const r = await runClaude(ctx.claudeBin, ['-p', `[[case:${c.id}]] go`, '--model', 'claude-sonnet-4-5', '--permission-mode', 'bypassPermissions',
     '--settings', ctx.settings[c.home], '--mcp-config', ctx.mcp, '--output-format', 'stream-json', '--verbose', '--max-turns', '4'],
-  { cwd: ctx.ws, env: claudeEnv(ctx.homes[c.home], cfg, ctx.mock.url), timeoutMs: ctx.timeoutMs });
+  { cwd: ctx.ws, env: claudeEnv(ctx.homes[c.home], cfg, ctx.mock.url), timeoutMs: ctx.timeoutMs, hideManaged: ctx.hideManaged });
   const requests = ctx.mock.requests.slice(from).map((req) => ({ caseId: caseTag(req.body), body: req.body }));
-  const wire = wireVerdict(requests, [c.id, 'sub'], ctx.secrets);
+  const gapEvents = hookEvents(ctx.homes[c.home]).slice(eventsBefore).filter((e) => GAP_EVENTS.includes(e.event))
+    .map((e) => `${e.event}:${e.tool}`);
+  const wire = { ...wireVerdict(requests, [c.id, 'sub', 'subbg'], ctx.secrets), gaps: gapEvents.length };
   const transcriptRaw = transcriptRawCount(cfg, ctx.secrets);
-  return { id: c.id, expect: c.expect, exit: r.status, wire, transcriptRaw, ok: r.status === 0 && passes(c.expect, wire),
+  return { id: c.id, expect: c.expect, exit: r.status, wire, gapEvents, transcriptRaw, ok: r.status === 0 && passes(c.expect, wire),
     payloads: payloadsOf(ctx.log, before), stderr: r.status === 0 ? '' : r.stderr.slice(0, 400) };
 }
 
@@ -239,14 +301,19 @@ export function toShapeFixture(live) {
   const cases = live.results.filter((r) => r.expect === 'redacted').map((r) => ({ id: r.id, payloads: shorten(r.payloads) }));
   return { claudeVersion: live.claudeVersion, measuredAt: new Date().toISOString().slice(0, 10),
     method: 'claude-redaction-live.mjs: real claude -p, mock model, production hook entry', cases,
-    wire: live.results.map(({ id, expect, wire, transcriptRaw, ok }) => ({ id, expect, wire, transcriptRaw, ok })) };
+    wire: live.results.map(({ id, expect, wire, gapEvents, transcriptRaw, ok }) => ({ id, expect, wire, gapEvents, transcriptRaw, ok })) };
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const argv = process.argv.slice(2);
-  const record = argv.includes('--record') ? argv[argv.indexOf('--record') + 1] : null;
-  const live = await runClaudeRedactionLive({ keep: Boolean(record) || argv.includes('--keep') });
-  for (const r of live.results) process.stdout.write(`${r.ok ? 'ok  ' : 'FAIL'} ${r.id} ${JSON.stringify(r.wire)} transcriptRaw=${r.transcriptRaw}\n`);
+  const option = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : null);
+  const record = option('--record');
+  const live = await runClaudeRedactionLive({ claudeBin: option('--claude-bin') ?? 'claude', keep: Boolean(record) || argv.includes('--keep') });
+  process.stdout.write(`claude ${live.claudeVersion}\n`);
+  for (const r of live.results) {
+    const gaps = r.gapEvents.length > 0 ? ` gapEvents=${r.gapEvents.join(',')}` : '';
+    process.stdout.write(`${r.ok ? 'ok  ' : 'FAIL'} ${r.id} ${JSON.stringify(r.wire)} transcriptRaw=${r.transcriptRaw}${gaps}\n`);
+  }
   if (record) {
     fs.writeFileSync(record, `${JSON.stringify(toShapeFixture(live), null, 1)}\n`);
     fs.rmSync(live.run, { recursive: true, force: true });

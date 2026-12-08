@@ -27,6 +27,7 @@ const preferences: QuickSettingsPreferences = {
   showRawParameters: false,
   showThinking: false,
   showToolCalls: false,
+  hideErrors: false,
   autoScrollToBottom: true,
   tabsIconOnly: false,
   showHardwareUsage: false,

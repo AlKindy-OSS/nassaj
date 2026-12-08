@@ -50,8 +50,13 @@ export const ENTRY_FILES = Object.freeze(['settings-entry.json', 'write-guard-en
 export const NATIVE_ENTRIES_FILE = 'native-entries.json';
 /** The script the Codex/agy wrapper runs; its import closure is what those harnesses execute (U4). */
 export const NATIVE_HOOK_ENTRY = 'native-hook.js';
-/** The live-recorded shape fixture; its claudeVersion is the version the adapters were verified on. */
+/** The live-recorded shape fixture of the newest verified Claude version. */
 export const SHAPE_FIXTURE_REL = 'server/assets/claude-hooks/__tests__/fixtures/claude-hook-shapes.json';
+/**
+ * Every live-recorded shape fixture (T-2158): the newest as SHAPE_FIXTURE_REL, older verified
+ * versions as `claude-hook-shapes-<version>.json`, each re-recorded with the current live cases.
+ */
+export const SHAPE_FIXTURE_NAME = /^claude-hook-shapes(?:-\d+\.\d+\.\d+)?\.json$/;
 const TAG = REDACTION_TAG;
 
 const HELP = `claude-redaction-hook-bundle (T-1801 M4, ADR-236)
@@ -72,10 +77,17 @@ export const LIB_SOURCES = Object.freeze(LIB_FILES.map((rel) => [rel, `server/${
 const read = (file) => (fs.existsSync(file) ? fs.readFileSync(file) : null);
 const manifestText = (dir) => `${JSON.stringify(buildManifest(dir), null, 2)}\n`;
 
-/** The Claude versions the shape fixture was recorded on (live contract). */
+/** The live-recorded shape fixtures, parsed, in file-name order. */
+export function shapeFixtures(repoRoot = REPO_ROOT) {
+  const dir = path.dirname(path.join(repoRoot, SHAPE_FIXTURE_REL));
+  return fs.readdirSync(dir).filter((name) => SHAPE_FIXTURE_NAME.test(name)).sort()
+    .map((name) => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')));
+}
+
+/** The Claude versions a shape fixture was recorded on with every live case passing (live contract), sorted. */
 export function verifiedClaudeVersions(repoRoot = REPO_ROOT) {
-  const fixture = JSON.parse(fs.readFileSync(path.join(repoRoot, SHAPE_FIXTURE_REL), 'utf8'));
-  return [fixture.claudeVersion];
+  const passed = shapeFixtures(repoRoot).filter((f) => f.wire.length > 0 && f.wire.every((row) => row.ok === true));
+  return [...new Set(passed.map((f) => f.claudeVersion))].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
 }
 
 /** The server module that pins the library digest and the verified Claude versions in host.fp. */

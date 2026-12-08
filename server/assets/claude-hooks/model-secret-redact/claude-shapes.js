@@ -4,15 +4,23 @@
  * dropped by Claude without notice and the raw output reaches the model (S0 C-1g), so each
  * adapter deep-copies the response and replaces strings in place; keys and types never change.
  *
- * Shapes measured on Claude Code 2.1.325 (S0 C-1a..C-1e and the M4 live run):
+ * Shapes measured on Claude Code 2.1.325 (S0 C-1a..C-1e and the M4 live run) and re-measured on
+ * 2.1.337 (T-2158, the same shapes):
  *  - Bash     {stdout, stderr, interrupted, isImage, noOutputExpected[, persistedOutputPath,
- *              persistedOutputSize]}: stdout and stderr. `isImage` output is image data: not
- *              handled (declared gap).
+ *              persistedOutputSize][, backgroundTaskId, backgroundOutputPath, timedOutAfterMs]}:
+ *              stdout and stderr. `isImage` output is image data: not handled (declared gap).
  *  - Read     {type: 'text', file: {filePath, content, numLines, startLine, totalLines}}:
- *              file.content. Other `type`s (image, pdf, notebook) are a declared gap.
+ *              file.content. {type: 'notebook', file: {filePath, cells: [{cellType, source,
+ *              execution_count, cell_id, language, outputs: [{output_type, text}]}]}} (T-2158: raw
+ *              on the wire before): every cell source and output text; an output may also hold
+ *              image {image_data, media_type}. Cell and output keys are allowlisted: any other key
+ *              (data, traceback, a text array) is UNKNOWN, never passed unscanned as OK. `image`
+ *              and `pdf` Read types carry base64 data, a declared gap.
  *  - WebFetch {bytes, code, codeText, result, durationMs, url}: result.
  *  - Agent/Task (sync) {status, prompt, agentId, content: [{type: 'text', text}], …}: the text
- *              blocks of content.
+ *              blocks of content. Background launch {isAsync, status: 'async_launched', agentId,
+ *              outputFile, …} (T-2158, the 9 recorded keys only): no text to redact; its hand-back arrives as a task
+ *              notification no hook sees (declared gap).
  *  - mcp__*   any value (S0 C-1c): a string, or every string under a `text` key.
  *  - ReadMcpResourceTool {contents: [{uri, mimeType, text}]} (M4 live run, qa round 1): every
  *              string under a `text` key; a withheld result keeps the first uri.
@@ -77,15 +85,47 @@ const bash = {
   exitCode: 0, // PostToolUse fires for Bash only on success; a failure goes to PostToolUseFailure (S0 C-3a).
 };
 
+/** True when every key of `obj` is in `keys` (an allowlist: a key nobody scans must not read as OK). */
+const onlyKeys = (obj, keys) => Object.keys(obj).every((key) => keys.includes(key));
+const CELL_KEYS = Object.freeze(['cellType', 'source', 'execution_count', 'cell_id', 'language', 'outputs']);
+const OUTPUT_KEYS = Object.freeze(['output_type', 'text', 'image']);
+
+/** A notebook output: string output_type and text, image data {image_data, media_type} (strings), nothing else. */
+const isNotebookOutput = (output) => isObject(output) && onlyKeys(output, OUTPUT_KEYS)
+  && ['output_type', 'text'].every((key) => output[key] === undefined || isString(output[key]))
+  && (output.image === undefined || (isObject(output.image) && onlyKeys(output.image, ['image_data', 'media_type'])
+    && isString(output.image.image_data) && isString(output.image.media_type)));
+
+/** A notebook cell as Read returns it (recorded keys only): a string source and an optional array of outputs. */
+const isNotebookCell = (cell) => isObject(cell) && onlyKeys(cell, CELL_KEYS) && isString(cell.source)
+  && (cell.outputs === undefined || (Array.isArray(cell.outputs) && cell.outputs.every(isNotebookOutput)));
+
+/** Notebook text: each cell's source and each output's text (image data is not text). */
+function mapNotebook(file, fn) {
+  for (const cell of file.cells) {
+    mapField(cell, 'source', fn);
+    for (const output of cell.outputs ?? []) mapField(output, 'text', fn);
+  }
+}
+
+/** The notebook's cells with every source emptied and every output dropped; the first source carries `text`. */
+function withheldCells(cells, text) {
+  if (cells.length === 0) return [{ cellType: 'markdown', source: text, cell_id: 'cell-0' }];
+  return cells.map((cell, i) => ({ ...cell, source: i === 0 ? text : '', ...(cell.outputs ? { outputs: [] } : {}) }));
+}
+
 const read = {
   name: 'Read',
   check: (r) => {
     if (!isObject(r) || !isObject(r.file)) return SHAPE.UNKNOWN;
+    if (r.type === 'notebook') return Array.isArray(r.file.cells) && r.file.cells.every(isNotebookCell) ? SHAPE.OK : SHAPE.UNKNOWN;
     if (r.type !== 'text') return SHAPE.UNHANDLED;
     return isString(r.file.content) ? SHAPE.OK : SHAPE.UNKNOWN;
   },
-  map: (r, fn) => mapField(r.file, 'content', fn),
-  withhold: (r, text) => ({ ...r, file: { ...r.file, content: text } }),
+  map: (r, fn) => (r.type === 'notebook' ? mapNotebook(r.file, fn) : mapField(r.file, 'content', fn)),
+  withhold: (r, text) => (r.type === 'notebook'
+    ? { ...r, file: { ...r.file, cells: withheldCells(r.file.cells, text) } }
+    : { ...r, file: { ...r.file, content: text } }),
 };
 
 const webFetch = {
@@ -95,11 +135,16 @@ const webFetch = {
   withhold: (r, text) => ({ ...r, result: text }),
 };
 
+/** A background launch: no hand-back text; the result comes later as a task notification (no hook sees it). */
+const ASYNC_LAUNCH_KEYS = Object.freeze(['isAsync', 'status', 'agentId', 'description', 'resolvedModel', 'prompt', 'outputFile',
+  'canReadOutputFile', 'canContinueAgent']);
+const isAsyncLaunch = (r) => r.status === 'async_launched' && onlyKeys(r, ASYNC_LAUNCH_KEYS);
+
 const agent = {
   name: 'Agent',
-  check: (r) => (isObject(r) && Array.isArray(r.content) ? SHAPE.OK : SHAPE.UNKNOWN),
+  check: (r) => (isObject(r) && (Array.isArray(r.content) || isAsyncLaunch(r)) ? SHAPE.OK : SHAPE.UNKNOWN),
   map: (r, fn) => mapTextBlocks(r.content, fn),
-  withhold: (r, text) => ({ ...r, content: [{ type: 'text', text }] }),
+  withhold: (r, text) => (isAsyncLaunch(r) ? r : { ...r, content: [{ type: 'text', text }] }),
 };
 
 const mcp = {

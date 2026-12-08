@@ -1,6 +1,6 @@
 {
- "claudeVersion": "2.1.325",
- "measuredAt": "2026-12-04",
+ "claudeVersion": "2.1.337",
+ "measuredAt": "2026-12-08",
  "method": "claude-redaction-live.mjs: real claude -p, mock model, production hook entry",
  "cases": [
   {
@@ -46,6 +46,35 @@
        "numLines": 4,
        "startLine": 1,
        "totalLines": 4
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "read-notebook",
+   "payloads": [
+    {
+     "tool_name": "Read",
+     "tool_response": {
+      "type": "notebook",
+      "file": {
+       "filePath": "<RUN>/ws/nb.ipynb",
+       "cells": [
+        {
+         "cellType": "code",
+         "source": "k = '@@KNOWN@@'\n",
+         "execution_count": 1,
+         "cell_id": "cell-0",
+         "language": "python",
+         "outputs": [
+          {
+           "output_type": "stream",
+           "text": "APP_NAME=demo\nGITHUB_TOKEN=@@GH@@\nAPP_SIGNING=@@KNOWN@@\n"
+          }
+         ]
+        }
+       ]
       }
      }
     }
@@ -100,26 +129,23 @@
      "tool_response": {
       "status": "completed",
       "prompt": "[[case:sub]] go",
-      "agentId": "a4259a348b49aa7ed",
+      "agentId": "a6a5b5d172ad9d182",
       "agentType": "general-purpose",
       "toolsUsed": [
        "Bash"
       ],
-      "harnessNoteCount": 1,
+      "harnessNoteCount": 0,
       "harnessTailCount": 0,
-      "harnessSectionHash": "1f4579c1df9379b2",
+      "adviceNotes": [],
+      "harnessSectionHash": "9d5f653845225f4a",
       "content": [
-       {
-        "type": "text",
-        "text": "<tools-used-before-summary>Bash</tools-used-before-summary>\n"
-       },
        {
         "type": "text",
         "text": "sub found @@KNOWN@@"
        }
       ],
       "resolvedModel": "claude-sonnet-4-5",
-      "totalDurationMs": 295,
+      "totalDurationMs": 115,
       "totalTokens": 2,
       "totalToolUseCount": 1,
       "usage": {
@@ -153,7 +179,37 @@
        "linesRemoved": 0,
        "otherToolCount": 0
       },
+      "toolsUsedLine": "<tools-used-before-summary>Bash</tools-used-before-summary>",
       "canContinueAgent": true
+     }
+    }
+   ]
+  },
+  {
+   "id": "agent-async",
+   "payloads": [
+    {
+     "tool_name": "Agent",
+     "tool_response": {
+      "isAsync": true,
+      "status": "async_launched",
+      "agentId": "a1e8a8637f975f4c8",
+      "description": "sub",
+      "resolvedModel": "claude-sonnet-4-5",
+      "prompt": "[[case:subbg]] go",
+      "outputFile": "/var/tmp/claude-1000/<RUN-SLUG>-ws/6431230b-37f8-4bad-98c0-2c76cf67dfd6/tasks/a1e8a8637f975f4c8.output",
+      "canReadOutputFile": true,
+      "canContinueAgent": true
+     }
+    },
+    {
+     "tool_name": "Bash",
+     "tool_response": {
+      "stdout": "APP_NAME=demo\nGITHUB_TOKEN=@@GH@@\nAPP_SIGNING=@@KNOWN@@",
+      "stderr": "",
+      "interrupted": false,
+      "isImage": false,
+      "noOutputExpected": false
      }
     }
    ]
@@ -169,7 +225,7 @@
       "interrupted": false,
       "isImage": false,
       "noOutputExpected": false,
-      "persistedOutputPath": "<RUN>/cfg-big/projects/<RUN-SLUG>-ws/23ad100f-a718-473e-bda6-3bb7ac3a6dbc/tool-results/bmjqkmfis.txt",
+      "persistedOutputPath": "<RUN>/cfg-big/projects/<RUN-SLUG>-ws/9268f19a-8b41-46d5-b12b-9fab83f14049/tool-results/bty1dbrd1.txt",
       "persistedOutputSize": 100101
      }
     }
@@ -186,7 +242,7 @@
       "interrupted": false,
       "isImage": false,
       "noOutputExpected": false,
-      "persistedOutputPath": "<RUN>/cfg-big-2mib/projects/<RUN-SLUG>-ws/0ddf593f-c76f-44cd-b5f7-ce1711488ddf/tool-results/b5i0syhz0.txt",
+      "persistedOutputPath": "<RUN>/cfg-big-2mib/projects/<RUN-SLUG>-ws/b9690125-ddbe-4eb8-8e3d-1623cc7a9fd3/tool-results/b7q8a9un8.txt",
       "persistedOutputSize": 2097253
      }
     }
@@ -204,8 +260,10 @@
     "linkedRaw": 0,
     "markers": 2,
     "withheld": 0,
-    "plainSeen": false
+    "plainSeen": false,
+    "gaps": 0
    },
+   "gapEvents": [],
    "transcriptRaw": 0,
    "ok": true
   },
@@ -219,8 +277,10 @@
     "linkedRaw": 0,
     "markers": 1,
     "withheld": 0,
-    "plainSeen": false
+    "plainSeen": false,
+    "gaps": 0
    },
+   "gapEvents": [],
    "transcriptRaw": 0,
    "ok": true
   },
@@ -234,8 +294,27 @@
     "linkedRaw": 0,
     "markers": 2,
     "withheld": 0,
-    "plainSeen": false
+    "plainSeen": false,
+    "gaps": 0
    },
+   "gapEvents": [],
+   "transcriptRaw": 0,
+   "ok": true
+  },
+  {
+   "id": "read-notebook",
+   "expect": "redacted",
+   "wire": {
+    "requests": 2,
+    "raw": 0,
+    "linked": 0,
+    "linkedRaw": 0,
+    "markers": 3,
+    "withheld": 0,
+    "plainSeen": false,
+    "gaps": 0
+   },
+   "gapEvents": [],
    "transcriptRaw": 0,
    "ok": true
   },
@@ -249,8 +328,10 @@
     "linkedRaw": 0,
     "markers": 2,
     "withheld": 0,
-    "plainSeen": false
+    "plainSeen": false,
+    "gaps": 0
    },
+   "gapEvents": [],
    "transcriptRaw": 0,
    "ok": true
   },
@@ -264,8 +345,10 @@
     "linkedRaw": 0,
     "markers": 2,
     "withheld": 0,
-    "plainSeen": false
+    "plainSeen": false,
+    "gaps": 0
    },
+   "gapEvents": [],
    "transcriptRaw": 0,
    "ok": true
   },
@@ -279,9 +362,28 @@
     "linkedRaw": 0,
     "markers": 3,
     "withheld": 0,
-    "plainSeen": false
+    "plainSeen": false,
+    "gaps": 0
    },
+   "gapEvents": [],
    "transcriptRaw": 1,
+   "ok": true
+  },
+  {
+   "id": "agent-async",
+   "expect": "redacted",
+   "wire": {
+    "requests": 5,
+    "raw": 0,
+    "linked": 0,
+    "linkedRaw": 0,
+    "markers": 2,
+    "withheld": 0,
+    "plainSeen": false,
+    "gaps": 0
+   },
+   "gapEvents": [],
+   "transcriptRaw": 0,
    "ok": true
   },
   {
@@ -294,8 +396,10 @@
     "linkedRaw": 0,
     "markers": 1,
     "withheld": 0,
-    "plainSeen": false
+    "plainSeen": false,
+    "gaps": 0
    },
+   "gapEvents": [],
    "transcriptRaw": 0,
    "ok": true
   },
@@ -309,8 +413,10 @@
     "linkedRaw": 0,
     "markers": 1,
     "withheld": 0,
-    "plainSeen": false
+    "plainSeen": false,
+    "gaps": 0
    },
+   "gapEvents": [],
    "transcriptRaw": 0,
    "ok": true
   },
@@ -324,8 +430,27 @@
     "linkedRaw": 0,
     "markers": 0,
     "withheld": 1,
-    "plainSeen": false
+    "plainSeen": false,
+    "gaps": 0
    },
+   "gapEvents": [],
+   "transcriptRaw": 0,
+   "ok": true
+  },
+  {
+   "id": "notebook-withheld",
+   "expect": "withheld",
+   "wire": {
+    "requests": 2,
+    "raw": 0,
+    "linked": 0,
+    "linkedRaw": 0,
+    "markers": 0,
+    "withheld": 1,
+    "plainSeen": false,
+    "gaps": 0
+   },
+   "gapEvents": [],
    "transcriptRaw": 0,
    "ok": true
   },
@@ -339,8 +464,10 @@
     "linkedRaw": 0,
     "markers": 0,
     "withheld": 1,
-    "plainSeen": true
+    "plainSeen": true,
+    "gaps": 0
    },
+   "gapEvents": [],
    "transcriptRaw": 0,
    "ok": true
   },
@@ -354,8 +481,10 @@
     "linkedRaw": 0,
     "markers": 0,
     "withheld": 0,
-    "plainSeen": false
+    "plainSeen": false,
+    "gaps": 0
    },
+   "gapEvents": [],
    "transcriptRaw": 6,
    "ok": true
   },
@@ -369,8 +498,10 @@
     "linkedRaw": 0,
     "markers": 0,
     "withheld": 0,
-    "plainSeen": false
+    "plainSeen": false,
+    "gaps": 0
    },
+   "gapEvents": [],
    "transcriptRaw": 6,
    "ok": true
   }

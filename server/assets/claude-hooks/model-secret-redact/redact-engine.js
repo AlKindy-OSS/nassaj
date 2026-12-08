@@ -121,8 +121,16 @@ function gate(payload, events) {
   }
   const shape = adapter.check(payload.tool_response);
   if (shape === SHAPE.OK) return adapter;
-  events.push({ event: shape === SHAPE.UNHANDLED ? 'redaction_shape_unhandled' : 'redaction_shape_unknown', tool: payload.tool_name });
+  const type = responseType(payload.tool_response);
+  events.push({ event: shape === SHAPE.UNHANDLED ? 'redaction_shape_unhandled' : 'redaction_shape_unknown', tool: payload.tool_name,
+    ...(type ? { type } : {}) });
   return null;
+}
+
+/** Claude's `type` word of a response (`image`, `pdf`, …) for gap triage (T-2158), or null when not a short enum word. */
+function responseType(response) {
+  const type = response !== null && typeof response === 'object' ? response.type : undefined;
+  return typeof type === 'string' && /^[a-z][a-z_-]{0,31}$/.test(type) ? type : null;
 }
 
 /**

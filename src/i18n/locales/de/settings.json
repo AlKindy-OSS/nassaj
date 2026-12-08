@@ -113,6 +113,7 @@
     "showRawParameters": "Rohe Parameter anzeigen",
     "showThinking": "Denken anzeigen",
     "showToolCalls": "Tool-Aufrufe anzeigen",
+    "hideErrors": "Fehler ausblenden",
     "autoScrollToBottom": "Automatisch nach unten scrollen",
     "tabsIconOnly": "Kompakte Tabs (nur Symbole)",
     "showHardwareUsage": "Hardwarenutzung anzeigen",

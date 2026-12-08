@@ -30,6 +30,7 @@ import { usePeerTimeline } from '../../../peer-relay/usePeerTimeline';
 import type { EngineProvider } from '../../hooks/engineProviderSession';
 
 import MessageComponent from './MessageComponent';
+import { getHiddenErrorIndexes } from './hideErrors';
 import ProviderSelectionEmptyState from './ProviderSelectionEmptyState';
 import DateSeparator from './DateSeparator';
 import SessionIdleWarning from './SessionIdleWarning';
@@ -131,6 +132,8 @@ interface ChatMessagesPaneProps {
   showRawParameters?: boolean;
   showThinking?: boolean;
   showToolCalls?: boolean;
+  /** "Hide errors" preference: drops errored tool cards and error rows (see hideErrors.ts). */
+  hideErrors?: boolean;
   selectedProject: Project;
   /** true = بثّ جارٍ (يُمرَّر لـSessionIdleWarning لإخفائه أثناء التشغيل). */
   isStreaming?: boolean;
@@ -231,6 +234,7 @@ export default function ChatMessagesPane({
   showRawParameters,
   showThinking,
   showToolCalls,
+  hideErrors,
   selectedProject,
   isStreaming = false,
   contextTokens = null,
@@ -246,6 +250,10 @@ export default function ChatMessagesPane({
   onQuickReply,
 }: ChatMessagesPaneProps) {
   const { t } = useTranslation('chat');
+  const hiddenErrorIndexes = useMemo(
+    () => getHiddenErrorIndexes(visibleMessages, hideErrors),
+    [visibleMessages, hideErrors],
+  );
   const olderHistoryHidden = hasMoreMessages || chatMessages.length > visibleMessages.length;
   const teamPlacement = useMemo(
     () => placeTeamMessages(visibleMessages, internalMessages, olderHistoryHidden),
@@ -569,6 +577,7 @@ export default function ChatMessagesPane({
                     showRawParameters={showRawParameters}
                     showThinking={showThinking}
                     showToolCalls={showToolCalls}
+                    hiddenAsError={hiddenErrorIndexes.has(index)}
                     selectedProject={selectedProject}
                     owner={selectedSession?.owner ?? null}
                     participantsById={participantsById}

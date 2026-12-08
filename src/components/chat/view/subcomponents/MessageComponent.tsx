@@ -65,6 +65,8 @@ type MessageComponentProps = {
   showRawParameters?: boolean;
   showThinking?: boolean;
   showToolCalls?: boolean;
+  /** Suppressed by the "Hide errors" preference; decided per list in hideErrors.ts. */
+  hiddenAsError?: boolean;
   selectedProject?: Project | null;
   // Owner of the active session (C-MU-UX-MSG-IDENTITY). Threaded from the chat
   // view's selectedSession.owner. `null`/undefined for legacy sessions, where
@@ -103,7 +105,7 @@ type InteractiveOption = {
 
 const COPY_HIDDEN_TOOL_NAMES = new Set(['Bash', 'Edit', 'Write', 'ApplyPatch']);
 
-const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, onStartNewSession, onForkFromMessage, isForkingMessage, autoExpandTools, showRawParameters, showThinking, showToolCalls, selectedProject, owner, participantsById, isMultiAuthor = false, provider, onRequestDeferredHistory, onResumeStreamRecovery, sessionId = null, quickReplyEligible = false, onQuickReply }: MessageComponentProps) => {
+const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, onStartNewSession, onForkFromMessage, isForkingMessage, autoExpandTools, showRawParameters, showThinking, showToolCalls, hiddenAsError = false, selectedProject, owner, participantsById, isMultiAuthor = false, provider, onRequestDeferredHistory, onResumeStreamRecovery, sessionId = null, quickReplyEligible = false, onQuickReply }: MessageComponentProps) => {
   const { t, i18n } = useTranslation('chat');
   // خريطة الأدوار (turns) من TurnCostContext — بلا جلب إضافي (البيانات يجلبها
   // ChatInterface مرّة واحدة وتُشارَك عبر السياق).
@@ -466,7 +468,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
     return null;
   }
 
-  if (shouldHideToolCall) {
+  if (shouldHideToolCall || hiddenAsError) {
     return null;
   }
 

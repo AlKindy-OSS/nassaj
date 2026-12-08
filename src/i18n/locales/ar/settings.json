@@ -429,6 +429,7 @@
     "showRawParameters": "إظهار المعاملات الخام",
     "showThinking": "إظهار التفكير",
     "showToolCalls": "إظهار استدعاءات الأدوات",
+    "hideErrors": "إخفاء الأخطاء",
     "autoScrollToBottom": "التمرير التلقائي إلى الأسفل",
     "tabsIconOnly": "أيقونات فقط (تبويبات مضغوطة)",
     "showHardwareUsage": "إظهار استهلاك العتاد",

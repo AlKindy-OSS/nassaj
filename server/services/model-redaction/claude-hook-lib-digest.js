@@ -6,4 +6,4 @@
  * fixture); a hook under another version logs `redaction_claude_unverified`.
  */
 export const CLAUDE_HOOK_LIB_DIGEST = '1705cb477df8d9916998acab1f90c1860db9766667910bf592839bde37761e1a';
-export const CLAUDE_REDACTION_VERIFIED_VERSIONS = Object.freeze(["2.1.325"]);
+export const CLAUDE_REDACTION_VERIFIED_VERSIONS = Object.freeze(["2.1.325","2.1.337"]);

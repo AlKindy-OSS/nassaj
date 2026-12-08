@@ -113,6 +113,7 @@
     "showRawParameters": "生パラメータを表示",
     "showThinking": "思考を表示",
     "showToolCalls": "ツール呼び出しを表示",
+    "hideErrors": "エラーを非表示",
     "autoScrollToBottom": "自動スクロール",
     "tabsIconOnly": "コンパクトタブ（アイコンのみ）",
     "showHardwareUsage": "ハードウェア使用状況を表示",

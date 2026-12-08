@@ -113,6 +113,7 @@
     "showRawParameters": "Показывать сырые параметры",
     "showThinking": "Показывать размышления",
     "showToolCalls": "Показывать вызовы инструментов",
+    "hideErrors": "Скрывать ошибки",
     "autoScrollToBottom": "Автопрокрутка вниз",
     "tabsIconOnly": "Компактные вкладки (только иконки)",
     "showHardwareUsage": "Показывать использование оборудования",

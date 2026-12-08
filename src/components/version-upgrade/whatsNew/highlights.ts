@@ -15,6 +15,20 @@ export interface WhatsNewEntry {
 }
 
 export const WHATS_NEW: Readonly<Record<string, WhatsNewEntry>> = {
+  '2.3.3.11': {
+    ar: [
+      'تختفي شارة «حماية الأسرار ناقصة» على الأجهزة التي تشغّل Claude بالإصدار 2.1.337 أو 2.1.325.',
+      'صارت الأسرار تُحجب أيضاً حين يقرأ Claude دفتر Jupyter (ملف ipynb).',
+      'مفتاح جديد «إخفاء الأخطاء» في الإعدادات السريعة ضمن «عرض الأدوات»، وهو مطفأ افتراضياً.',
+      'الأجهزة التي تشغّل إصداراً آخر من Claude (مثل 2.1.326) تبقى فيها الشارة حتى تحدّث Claude بزرّ تحديث الأجساد.',
+    ],
+    en: [
+      'The "secret protection incomplete" badge goes away on nodes running Claude 2.1.337 or 2.1.325.',
+      'Secrets are now also removed when Claude reads a Jupyter notebook (.ipynb file).',
+      'A new "Hide errors" switch in Quick Settings under "Tool Display"; it is off by default.',
+      'Nodes on another Claude version (such as 2.1.326) keep the badge until Claude is updated with the harness update button.',
+    ],
+  },
   '2.3.3.10': {
     ar: [
       'ابدأ رسالتك في محادثة الجلسة بـ@اسم لتترك لهذا الشخص ملاحظة يصله إشعارها، ولا يراها النموذج.',

@@ -407,6 +407,7 @@
     "showRawParameters": "Show raw parameters",
     "showThinking": "Show thinking",
     "showToolCalls": "Show tool calls",
+    "hideErrors": "Hide errors",
     "autoScrollToBottom": "Auto-scroll to bottom",
     "tabsIconOnly": "Compact tabs (icons only)",
     "showHardwareUsage": "Show hardware usage",

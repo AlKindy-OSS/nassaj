@@ -31,6 +31,8 @@ type UiPreferences = {
   showRawParameters: boolean;
   showThinking: boolean;
   showToolCalls: boolean;
+  /** Hide errored tool cards and error rows in the transcript (default OFF). */
+  hideErrors: boolean;
   autoScrollToBottom: boolean;
   /**
    * نيّة المستخدم في سلوك مفتاح Enter: `'auto'` (حسب الجهاز — الافتراض)،
@@ -148,6 +150,7 @@ const DEFAULTS: UiPreferences = {
   showRawParameters: false,
   showThinking: true,
   showToolCalls: true,
+  hideErrors: false,
   autoScrollToBottom: true,
   enterBehavior: 'auto',
   sendByCtrlEnter: false,

@@ -1,6 +1,6 @@
 /**
  * T-1801 M4 (ADR-236 §2, §4, §5): the Claude Code PostToolUse redaction hook, in process.
- * Shapes are the ones measured on Claude Code 2.1.325 (S0 and the M4 live run). Every fake
+ * Shapes are the ones measured on Claude Code 2.1.325 and 2.1.337 (S0, the M4 live run, T-2158). Every fake
  * secret is built at runtime; nothing secret-shaped is a literal.
  */
 import assert from 'node:assert/strict';
@@ -134,6 +134,97 @@ describe('T-1801 M4 Claude PostToolUse hook: per-tool shapes', () => {
     assert.ok(image.events.some((e: Row) => e.event === 'redaction_shape_unhandled'));
     const png = hook(dir, { tool_name: 'Bash', tool_input: {}, tool_response: { ...bashResponse('iVBOR'), isImage: true } });
     assert.equal(png.out, null);
+  });
+
+  // T-2158: shapes recorded live on 2.1.337 (identical on 2.1.325); a notebook put raw values on the wire.
+  const notebookResponse = (source: string, text: string) => ({ type: 'notebook', file: { filePath: '/w/nb.ipynb', cells: [
+    { cellType: 'code', source, execution_count: 1, cell_id: 'cell-0', language: 'python', outputs: [{ output_type: 'stream', text }] },
+    { cellType: 'markdown', source: 'notes', cell_id: 'cell-1' }] } });
+
+  it('Read notebook: every cell source and output text is redacted; keys and types unchanged', () => {
+    const [token, known] = [ghToken(), knownValue()];
+    const response = notebookResponse(`k = '${known}'\n`, `APP_NAME=demo\nGITHUB_TOKEN=${token}\n`);
+    const { out, events } = hook(redactionDir([known]), { tool_name: 'Read', tool_input: { file_path: '/w/nb.ipynb' }, tool_response: response });
+    assert.deepEqual(shapeOf(out), shapeOf(response));
+    assert.equal(out.file.cells[0].source, `k = '${markerText('known-value', 1)}'\n`);
+    assert.equal(out.file.cells[0].outputs[0].text, `APP_NAME=demo\nGITHUB_TOKEN=${markerText('github-token', 2)}\n`);
+    assert.equal(out.file.cells[1].source, 'notes');
+    assert.equal(out.file.cells[0].cell_id, 'cell-0');
+    assert.ok(!JSON.stringify(out).includes(token) && !JSON.stringify(out).includes(known));
+    assert.ok(!events.some((e: Row) => /unhandled|unknown/.test(e.event)));
+  });
+
+  it('Read notebook: a withheld result keeps the notebook shape and carries no cell content', () => {
+    const dir = redactionDir([]);
+    fs.writeFileSync(path.join(dir, 'host.fp'), 'garbage');
+    const response = notebookResponse(`t = '${ghToken()}'`, 'out');
+    const { out } = hook(dir, { tool_name: 'Read', tool_input: {}, tool_response: response });
+    assert.equal(out.type, 'notebook');
+    assert.equal(out.file.filePath, '/w/nb.ipynb');
+    assert.deepEqual(out.file.cells, [
+      { ...response.file.cells[0], source: withheldText('set_corrupt'), outputs: [] },
+      { ...response.file.cells[1], source: '' }]);
+  });
+
+  it('Agent launched in the background (async_launched, no content): passes untouched with no shape event', () => {
+    const response = { isAsync: true, status: 'async_launched', agentId: 'a1', description: 'sub', resolvedModel: 'm', prompt: 'p',
+      outputFile: '/var/tmp/claude-1000/x/tasks/a1.output', canReadOutputFile: true, canContinueAgent: true };
+    const { out, events, raw } = hook(redactionDir([]), { tool_name: 'Agent', tool_input: {}, tool_response: response });
+    assert.equal(out, null);
+    assert.equal(raw, '');
+    assert.ok(!events.some((e: Row) => /unhandled|unknown/.test(e.event)), JSON.stringify(events));
+  });
+
+  // T-2158 qa round 1: an output key the adapter does not scan must not read as OK (it would pass unscanned).
+  const notebookWithOutput = (output: Row) => ({ type: 'notebook', file: { filePath: '/w/nb.ipynb',
+    cells: [{ cellType: 'code', source: 'x', execution_count: 1, cell_id: 'cell-0', language: 'python', outputs: [output] }] } });
+  const unscannedOutputs: Array<[string, (s: string) => Row]> = [
+    ['data {text/plain}', (s) => ({ output_type: 'execute_result', data: { 'text/plain': s } })],
+    ['traceback array', (s) => ({ output_type: 'error', traceback: [s] })],
+    ['text array', (s) => ({ output_type: 'stream', text: [s] })],
+    ['extra string key', (s) => ({ output_type: 'stream', text: 'ok', ename: s })],
+    ['image with an extra key', (s) => ({ output_type: 'display_data', image: { image_data: 'AAAA', media_type: 'image/png', alt: s } })],
+  ];
+  for (const [name, make] of unscannedOutputs) {
+    it(`Read notebook: an output with ${name} is an unknown shape (gap event), never OK`, () => {
+      const response = notebookWithOutput(make(ghToken()));
+      const { out, events } = hook(redactionDir([]), { tool_name: 'Read', tool_input: {}, tool_response: response });
+      assert.equal(out, null);
+      assert.ok(events.some((e: Row) => e.event === 'redaction_shape_unknown' && e.tool === 'Read'), JSON.stringify(events));
+    });
+  }
+
+  it('Read notebook: a cell with a key outside the recorded set is an unknown shape', () => {
+    const response = notebookWithOutput({ output_type: 'stream', text: 'ok' });
+    (response.file.cells[0] as Row).attachments = { note: ghToken() };
+    const { events } = hook(redactionDir([]), { tool_name: 'Read', tool_input: {}, tool_response: response });
+    assert.ok(events.some((e: Row) => e.event === 'redaction_shape_unknown'));
+  });
+
+  it('Read notebook: an image output (recorded keys) is OK; its text is redacted and image data kept', () => {
+    const token = ghToken();
+    const response = notebookWithOutput({ output_type: 'display_data', text: `t ${token}`, image: { image_data: 'AAAA', media_type: 'image/png' } });
+    const { out } = hook(redactionDir([]), { tool_name: 'Read', tool_input: {}, tool_response: response });
+    assert.equal(out.file.cells[0].outputs[0].text, `t ${markerText('github-token', 1)}`);
+    assert.deepEqual(out.file.cells[0].outputs[0].image, { image_data: 'AAAA', media_type: 'image/png' });
+  });
+
+  it('Agent async_launched with a key outside the 9 recorded ones is an unknown shape', () => {
+    const response = { isAsync: true, status: 'async_launched', agentId: 'a1', description: 'sub', resolvedModel: 'm', prompt: 'p',
+      outputFile: '/o', canReadOutputFile: true, canContinueAgent: true, result: `sub ${ghToken()}` };
+    const { out, events } = hook(redactionDir([]), { tool_name: 'Agent', tool_input: {}, tool_response: response });
+    assert.equal(out, null);
+    assert.ok(events.some((e: Row) => e.event === 'redaction_shape_unknown'));
+  });
+
+  it('gap events carry the response type (an enum word, for triage) and never a value', () => {
+    const dir = redactionDir([]);
+    const pdf = hook(dir, { tool_name: 'Read', tool_input: {}, tool_response: { type: 'pdf', file: { base64: 'JVBE' } } }).events;
+    assert.ok(pdf.some((e: Row) => e.event === 'redaction_shape_unhandled' && e.type === 'pdf'), JSON.stringify(pdf));
+    const token = ghToken();
+    const odd = hook(dir, { tool_name: 'Read', tool_input: {}, tool_response: { type: `x ${token}`, file: {} } }).events;
+    assert.ok(odd.some((e: Row) => e.event === 'redaction_shape_unhandled' && e.type === undefined));
+    assert.ok(!JSON.stringify(odd).includes(token));
   });
 
   it('an unknown shape for a handled tool passes with a shape event (Claude would drop a guessed shape)', () => {
