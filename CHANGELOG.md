@@ -1,3 +1,9 @@
+## 2.3.3.10 — 2026-12-08
+
+إصدار يعيد نافذة «ما الجديد» بعد التحديث، وتلخّص ما فات المستخدمين في 2.3.3.8 و2.3.3.9 اللذين صدرا بلا نافذة. وبوابة إصدار جديدة توقف النشر إن غاب إدخال «ما الجديد» العربي والإنجليزي للإصدار (B-1906). لا ترحيل ولا متغيّر بيئة جديد ولا خطوة يدوية.
+
+A release that brings back the "What's new" dialog after the update, summarising what users missed in 2.3.3.8 and 2.3.3.9, which shipped without one. A new release gate stops publishing when the version has no complete Arabic and English "What's new" entry (B-1906). No migration, no new environment variable, and no manual step.
+
 ## 2.3.3.9 — 2026-12-08
 
 إصدار إصلاح للتحديث بالزرّ. صار تجاوز `postcss-selector-parser` محصوراً في `@tailwindcss/typography`، فيمرّ `npm ci` و`npm ls --all` بـnpm 10 ويكتمل التحديث على خوادم Node 22 بعد أن كان يفشل عند بناء الإصدار منذ 2.3.3.5 (B-1905). وبوابة إصدار جديدة تثبّت الحزم بـnpm 10 قبل النشر. وتأخذ ملاحظات الأشخاص ألوانها من السمة النشطة. لا ترحيل ولا متغيّر بيئة جديد ولا خطوة يدوية.

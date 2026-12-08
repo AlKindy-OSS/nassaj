@@ -1,3 +1,9 @@
+## 2.3.3.10 — 2026-12-08
+
+عادت نافذة «ما الجديد» تظهر بعد التحديث، وتعرض هذه المرة ما فاتك في الإصدارين السابقين: ملاحظات الأشخاص بـ@اسم في محادثة الجلسة، وتمييز الاسم المختار في حقل الكتابة، وعودة زرّ التحديث على كل الخوادم.
+
+The "What's new" dialog shows again after the update, and this time lists what you missed in the two previous releases: @name person notes in session chat, the picked person marked in the message box, and the update button working on every server again.
+
 ## 2.3.3.9 — 2026-12-08
 
 عاد زرّ التحديث يعمل على كل الخوادم؛ كان يفشل منذ 2.3.3.5 على الخوادم التي تعمل بـNode 22. وصارت فقاعة ملاحظة الشخص تأخذ ألوانها من السمة التي اخترتها.

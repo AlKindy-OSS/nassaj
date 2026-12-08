@@ -3,7 +3,10 @@
  *
  * Written for the user in plain language, in both Arabic and English, and
  * shipped with the client. The release-notes step of docs/RELEASING.md adds
- * the entry for each new version. A version without an entry shows no popup.
+ * the entry for each new version. A version without an entry shows no popup,
+ * so the release gate scripts/release-whats-new-gate.mjs (B-1906) refuses to
+ * release a version without a complete ar + en entry. Keep this module free of
+ * imports: the gate evaluates it on its own.
  */
 
 export interface WhatsNewEntry {
@@ -12,6 +15,24 @@ export interface WhatsNewEntry {
 }
 
 export const WHATS_NEW: Readonly<Record<string, WhatsNewEntry>> = {
+  '2.3.3.10': {
+    ar: [
+      'ابدأ رسالتك في محادثة الجلسة بـ@اسم لتترك لهذا الشخص ملاحظة يصله إشعارها، ولا يراها النموذج.',
+      'تظهر الملاحظة في فقاعة مميّزة تأخذ ألوانها من السمة النشطة.',
+      'في حقل الكتابة يُلوَّن اسم الشخص الذي اخترته من قائمة @ ويُسطَّر.',
+      'في وضع الوصول «الكل» يكتب المالك في كل المشاريع ويتابع محادثة مستخدم آخر.',
+      'عاد زرّ التحديث يعمل على الخوادم التي تشغّل Node 22.',
+      'لم تعد رسالة «حماية الأسرار ناقصة» تظهر خطأً على بعض الأجهزة.',
+    ],
+    en: [
+      'Start a session chat message with @name to leave that person a note; they are notified and the model never sees it.',
+      'A note shows in its own bubble, coloured by the active theme.',
+      'In the message box, a person picked from the @ list is tinted and underlined.',
+      'In "all" access mode the owner can write in every project and continue another user\'s conversation.',
+      'The update button works again on servers running Node 22.',
+      'The "secret protection incomplete" warning no longer shows by mistake on some nodes.',
+    ],
+  },
   '2.3.3.7': {
     ar: [
       'زرّا «تنزيل الصورة» و«قصّ الصورة» في عارض الصور ومعاينة اللوحة الجانبية.',

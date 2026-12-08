@@ -141,6 +141,15 @@ describe('highlights data', () => {
     }
   });
 
+  it('seeds 2.3.3.10 in both languages, covering 2.3.3.8 and 2.3.3.9 that shipped without one (B-1906)', () => {
+    const entry = WHATS_NEW['2.3.3.10'];
+    expect(entry?.ar.length).toBeGreaterThan(0);
+    expect(entry.ar.length).toBe(entry.en.length);
+    expect(entry.en.join(' ')).toMatch(/note/i);
+    expect(entry.en.join(' ')).toMatch(/update button/i);
+    expect(resolveWhatsNewVersion('2.3.3.10', ['2.3.3.7', null], 'ar')).toBe('2.3.3.10');
+  });
+
   it('picks the language and returns null for an unknown version', () => {
     expect(getWhatsNew('2.3.1.10', 'ar')?.[0]).toBe(WHATS_NEW['2.3.1.10'].ar[0]);
     expect(getWhatsNew('2.3.1.10', 'en-US')?.[0]).toBe(WHATS_NEW['2.3.1.10'].en[0]);
