@@ -1,4 +1,10 @@
-## 2.3.3.8 — قيد التطوير / in development
+## 2.3.3.9 — 2026-12-08
+
+إصدار إصلاح للتحديث بالزرّ. صار تجاوز `postcss-selector-parser` محصوراً في `@tailwindcss/typography`، فيمرّ `npm ci` و`npm ls --all` بـnpm 10 ويكتمل التحديث على خوادم Node 22 بعد أن كان يفشل عند بناء الإصدار منذ 2.3.3.5 (B-1905). وبوابة إصدار جديدة تثبّت الحزم بـnpm 10 قبل النشر. وتأخذ ملاحظات الأشخاص ألوانها من السمة النشطة. لا ترحيل ولا متغيّر بيئة جديد ولا خطوة يدوية.
+
+A fix release for the update button. The `postcss-selector-parser` override is scoped to `@tailwindcss/typography`, so `npm ci` and `npm ls --all` pass under npm 10 and the update completes on Node 22 servers, where it failed at the release build since 2.3.3.5 (B-1905). A new release gate installs the dependencies with npm 10 before publishing. Person notes take their colours from the active theme. No migration, no new environment variable, and no manual step.
+
+## 2.3.3.8 — 2026-12-08
 
 رسالة «حماية الأسرار ناقصة» لم تعد تظهر خطأً على الأجهزة التي ينقصها ملف الإعدادات العام، فالفحص قبل أول تشغيل لـClaude يقرأ إعدادات تشغيل الأعضاء الفعلية لا إعدادات المشغّل الخاصة، بعد دمج سياسة المشغّل كما يفعل التشغيل، فلا يعود التحذير بعد تحديث يغيّر الحزمة، ويبقى إن لم تُتحقَّق الحزمة أو تعذّرت قراءة الإعدادات (B-1901).
 

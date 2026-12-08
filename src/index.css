@@ -25,13 +25,17 @@
 :root { --session-peer-accent: #0F6E68; --session-peer-surface: #E6F4F2; --session-peer-rule: #0F6E68; --session-peer-problem: #B42318; --session-peer-muted: #4B5B6E; }
 .dark { --session-peer-accent: #5ED1C6; --session-peer-surface: #10292A; --session-peer-rule: #5ED1C6; --session-peer-problem: #FF9B8F; --session-peer-muted: #A9B8C4; }
 
-/* ADR-243 (T-2154): ملاحظة موجّهة إلى شخص، لا تصل إلى النموذج — من عائلة هوية
-   الكِندي (كحلي/ذهبي/كريمي) فلا تُشبه التوجيه (كهرمان) ولا رسالة الجلسة (فيروزي)
-   ولا محادثة الفريق (لون المشروع). مقاسة: الكحلي #1B2A4A على الكريمي 13.18:1،
-   والحدّ gold-700 على الكريمي 3.39:1 (1.4.11)؛ الداكن gold-300 على navy-800 8.79:1
-   والحدّ الذهبي 6.56:1. */
-:root { --session-note-accent: #1B2A4A; --session-note-surface: #F9F6F0; --session-note-rule: #9D8251; }
-.dark { --session-note-accent: #D6BE94; --session-note-surface: #16223B; --session-note-rule: #C4A265; }
+/* ADR-243 (T-2154): ملاحظة موجّهة إلى شخص، لا تصل إلى النموذج — تشتقّ ألوانها من
+   السمة النشطة لا من هوية ثابتة، فتنسجم مع كل سمة (الكحلي الثابت كان يصطدم بغير
+   الكِندي). السطح مسحة من --primary على --background (10% فاتحاً، 14% داكناً)، والنص
+   --foreground، والحدّ --primary نفسه الذي يكفل enforcePrimaryTextContrast عبوره 4.5:1
+   على أسطح السمة (‏--ring جُرِّب فهبط إلى 2.98:1 على سطح claude الفاتح). تبقى متميّزة عن
+   محادثة الفريق (حدّ بلون المشروع بلا سطح) بسطحها الملوّن، وعن التوجيه (كهرمان) ورسالة
+   الجلسة (فيروزي) الثابتين. مقاسة على كل سمة فاتحةً وداكنة في
+   src/lib/sessionNoteTokens.test.ts: النص ≥4.5:1 على السطح (1.4.3)، والحدّ ≥3:1 على
+   السطح وعلى الخلفية (1.4.11). */
+:root { --session-note-accent: hsl(var(--foreground)); --session-note-surface: color-mix(in oklab, hsl(var(--primary)) 10%, hsl(var(--background))); --session-note-rule: hsl(var(--primary)); }
+.dark { --session-note-accent: hsl(var(--foreground)); --session-note-surface: color-mix(in oklab, hsl(var(--primary)) 14%, hsl(var(--background))); --session-note-rule: hsl(var(--primary)); }
 
 /* ── Ultracode effort mode: terminal glow ring ──────────────────────────────
    ⚠ ميزانية 8px — لا تتجاوزها. المجموع (spread + blur) لكل ظلٍّ هنا يجب أن
