@@ -190,6 +190,8 @@ type PendingViewSession = {
 type DispatchMeta = {
   clientMsgId?: string;
   intent?: OutboxIntent;
+  /** ADR-249: pasted sessions to attach; a retry takes them from `intent`. */
+  excerptInclude?: readonly string[];
   historyEligibility?: OutboxHistoryEligibility;
 };
 
@@ -299,6 +301,8 @@ interface UseChatComposerStateArgs {
   verifyMessageDelivered?: (sessionId: string, clientMsgId: string, provider?: string, signal?: AbortSignal) => Promise<boolean | 'accepted' | 'unknown'>;
   /** This session's sent prompts, newest first, for ArrowUp/ArrowDown recall (`collectUserPrompts`). */
   userPrompts?: readonly string[];
+  /** ADR-249: the pasted-session ids the user kept in the composer preview (`options.excerptInclude`). */
+  getExcerptInclude?: () => readonly string[];
 }
 
 const NO_PROMPTS: readonly string[] = [];
@@ -507,6 +511,7 @@ export function useChatComposerState({
   outboxHistory,
   userPrompts = NO_PROMPTS,
   controlReceipts,
+  getExcerptInclude,
 }: UseChatComposerStateArgs) {
   const { user } = useAuth();
   const { t, i18n } = useTranslation('chat');
@@ -1299,6 +1304,9 @@ export function useChatComposerState({
         if (wantsCoordinationLevel) {
           options.coordinationLevel = effectiveCoordinationLevel;
         }
+        // ADR-249: only sessions the sender kept; the server re-checks every id.
+        const excerptInclude = meta.excerptInclude ?? intent?.excerptInclude;
+        if (excerptInclude && excerptInclude.length > 0) options.excerptInclude = [...excerptInclude];
         // T-2093: until this turn's first run frame arrives, a STOP names it by this id.
         if (clientMsgId) rememberSentTurnKey(targetSessionId || null, clientMsgId);
         return sendMessage({ ...payload, options });
@@ -1952,6 +1960,8 @@ export function useChatComposerState({
       }
 
       const messageContent = currentInput;
+      // ADR-249: read once, so the bubble, the outbox copy and the wire agree.
+      const excerptInclude = getExcerptInclude?.() ?? [];
       // Snapshot original attachments before awaiting upload responses or composer edits.
       const originalImages = [...attachedImages];
       const originalFileNames = attachedFiles.map(file => file.name);
@@ -2077,6 +2087,7 @@ export function useChatComposerState({
           composerMode,
           coordinationLevel,
           engineProvider,
+          ...(excerptInclude.length > 0 ? { excerptInclude: [...excerptInclude] } : {}),
         },
       });
 
@@ -2128,7 +2139,7 @@ export function useChatComposerState({
         uploadedImages,
         effortValue,
         uploadedFiles,
-        { clientMsgId, historyEligibility: savedOutbox.historyEligibility },
+        { clientMsgId, historyEligibility: savedOutbox.historyEligibility, excerptInclude },
       );
 
       // Hand the lock to the run's `isLoading` state in the same React batch.
@@ -2232,6 +2243,7 @@ export function useChatComposerState({
       permissionMode,
       withdrawOptimisticUserMessage,
       reportAttachmentFailure,
+      getExcerptInclude,
     ],
   );
 

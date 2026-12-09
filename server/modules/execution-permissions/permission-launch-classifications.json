@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reviewedSiteDigest": "sha256:23c74d14c50efab6003302cc00517976264d7ffd57445254f04f4c6abe49c8f7",
+  "reviewedSiteDigest": "sha256:d613e4c0deb7c461c73565fb25d2919306b6436589a5f920b9fe451e2c3992c8",
   "exact": {
     "server/services/document-share-preview.js#child_process.spawn#1": {
       "classification": "bounded_local_compute",
@@ -589,6 +589,15 @@
       "test": "server/modules/providers/harness-update/npm-lock/dsh-pipeline.real.test.ts and dsh-update-acceptance.test.ts",
       "purpose": "dsh_contract_turn",
       "gate": "the staged candidate run with the TEST layer (the pinned production layer with only the LLM row pointed at an in-process 127.0.0.1 fake LLM; one-row diff asserted; refused by prepareDshLaunch pin) and the pinned policy plugin; fake key, sandbox HOME/workspace under the staging dir, exact env, fd 3 to the real broker + parity engine (bypass mode, WebFetch/WebSearch denied); detached group SIGKILL in finally, 120 s turn timeout; no member data, no network"
+    },
+    "server/modules/providers/services/claude-oauth-exchange.ts#http.fetch#1": {
+      "classification": "provider_effect_enclosed",
+      "owner": "Claude OAuth refresh-token exchange (B-1915; ADR-248 Decision 3); reviewed by qa-critic 2026-12-09",
+      "purpose": "quota, spawn or sdk_turn",
+      "actorSource": "the member whose own credential is refreshed (usage/verify paths) or the grant-admitted principal (grant bearer)",
+      "gate": "Two caller kinds, both only inside refreshClaudeCredential holding both CLI refresh locks on a proven CLI version: (a) usage/verify paths that call getUsage/verifyLink WITHOUT runEffect (claude-sdk.js wake-hold quota check, index.js session-relay readUsage, provider.routes.ts and routes/user.js verifyLink), each refreshing only the member's own credential; (b) the grant-bearer path via claudeGrantBearerEnv after credential-gate grant admission, including the supervisor (claude-sdk-adapter.ts via resolveClaudeModelRunEnvWithGrant) where there is no engine verdict: it relies on that role always being official Anthropic, and localEngineSpawnRefusal refuses local models. Fixed https://console.anthropic.com/v1/oauth/token URL and public client id, 12 s abort timeout, tokens never logged, persists nothing",
+      "adapter": "exchangeClaudeRefreshToken",
+      "test": "claude-credential-refresher.test.ts; claude-grant-own-dir.test.ts (Decision 3)"
     }
   },
   "rules": [

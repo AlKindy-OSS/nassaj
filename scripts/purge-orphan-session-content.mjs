@@ -46,6 +46,9 @@ export const ORPHAN_TABLES = Object.freeze([
   ['session_agents_cache__new', 'session_id', null, null],
   ['session_agents_meta', 'session_id', 'parsed_at', 'sqlite'],
   ['session_agents_meta__new', 'session_id', null, null],
+  // ADR-249: excerpt audit rows (ids and counts) naming a session on either side.
+  ['session_excerpt_audit', 'requester_session_id', 'created_at', 'iso'],
+  ['session_excerpt_audit', 'source_session_id', 'created_at', 'iso'],
   // ADR-239 I2: a stray rebuild copy left by an interrupted process; the live purge
   // deletes it by room_session_id (deletion manifest), so the script does too.
   ['session_internal_notifications__new', 'room_session_id', 'created_at', 'sqlite'],
@@ -149,7 +152,7 @@ function classifyTable(db, [table, column, tsColumn, format], context) {
   const usableTs = tsColumn && columnExists(db, table, tsColumn) ? tsColumn : null;
   const rows = db.prepare(`SELECT rowid AS rid, "${column}" AS sid, ${usableTs ? `"${usableTs}"` : 'NULL'} AS ts FROM "${table}" t
     WHERE "${column}" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = t."${column}")`).all();
-  const result = { column, orphanRows: rows.length, eligible: 0, young: 0, stubLeftover: 0, heldBack: 0, untimed: !usableTs,
+  const result = { table, column, orphanRows: rows.length, eligible: 0, young: 0, stubLeftover: 0, heldBack: 0, untimed: !usableTs,
     rowids: [], sessionIds: new Set() };
   for (const row of rows) {
     if (context.stubs.has(row.sid)) { result.stubLeftover += 1; continue; }
@@ -198,12 +201,17 @@ function classifyPeer(db, context) {
   return out;
 }
 
+/** Plan key: the table name, or `table.column` for a table cleaned by two session columns (ADR-249). */
+function planKey([table, column]) {
+  return ORPHAN_TABLES.filter(([other]) => other === table).length > 1 ? `${table}.${column}` : table;
+}
+
 /** The full plan: what --apply would do. Read-only. */
 export function planCleanup(db, options) {
   const context = { cutoffMs: options.nowMs - options.graceDays * DAY_MS, includeUntimed: options.includeUntimed,
     stubs: stubLeftovers(db), queued: queuedIds(db), busy: busyOrphanIds(db) };
   const tables = {};
-  for (const spec of ORPHAN_TABLES) if (tableExists(db, spec[0])) tables[spec[0]] = classifyTable(db, spec, context);
+  for (const spec of ORPHAN_TABLES) if (tableExists(db, spec[0])) tables[planKey(spec)] = classifyTable(db, spec, context);
   const purgedIds = new Set(Object.values(tables).flatMap((result) => [...result.sessionIds]));
   return { tables, stubLeftovers: [...context.stubs].sort(), queued: context.queued.size, busy: context.busy.size,
     purgedIds: [...purgedIds], nullSessionIngress: classifyNullIngress(db, context),
@@ -262,7 +270,7 @@ function applyTable(db, table, result) {
 /** Runs the plan; every statement re-checks its condition at execution time. Returns per-table counts. */
 export function applyPlan(db, plan, operator, nowMs = Date.now()) {
   const counts = {};
-  for (const [table, result] of Object.entries(plan.tables)) counts[table] = applyTable(db, table, result);
+  for (const [key, result] of Object.entries(plan.tables)) counts[key] = applyTable(db, result.table, result);
   db.transaction(() => {
     db.prepare(`DELETE FROM message_coordination_ingress WHERE rowid IN (SELECT value FROM json_each(?)) AND session_id IS NULL`)
       .run(JSON.stringify(plan.nullSessionIngress.rowids));
@@ -280,7 +288,7 @@ export function applyPlan(db, plan, operator, nowMs = Date.now()) {
 
 function summarize(plan, mode) {
   const tables = Object.fromEntries(Object.entries(plan.tables)
-    .map(([table, { rowids, sessionIds, column, ...rest }]) => [table, rest]));
+    .map(([key, { rowids, sessionIds, column, table, ...rest }]) => [key, rest]));
   const { rowids, ...nullIngress } = plan.nullSessionIngress;
   return { mode, tables, stubLeftovers: plan.stubLeftovers, queued: plan.queued, busy: plan.busy, nullSessionIngress: nullIngress,
     peer: { blank: plan.peer.blank, delete: plan.peer.delete }, unknownColumns: plan.unknownColumns };

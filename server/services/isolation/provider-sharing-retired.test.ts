@@ -45,15 +45,18 @@ assert.equal(os.homedir(), operatorHome);
 const { initializeDatabase, closeConnection, appConfigDb, auditLogDb, credentialGrantsDb, userDb } = await import('@/modules/database/index.js');
 const { KNOWN_PROVIDERS } = await import('./known-providers.js');
 const { resolveProviderEnv } = await import('./resolve-provider-env.js');
+const { userConfigDir } = await import('./provision-user-dirs.js');
 const { _resetProviderSecretsServerKeyCache, setSharedVendorKey } = await import('./provider-secrets-store.js');
 const { assertCredentialLinked, resolveModelRunEnv } = await import('./credential-gate.js');
 const { applyClaudeEngineProviderEnv } = await import('./apply-claude-engine-provider-env.js');
+/* eslint-disable boundaries/dependencies, boundaries/no-unknown -- the units under test, imported directly. */
 const { resolveVendorCatalogKey } = await import('@/modules/providers/shared/vendor/vendor-catalog-key.js');
 const { presentGrantedStatus } = await import('@/modules/providers/services/provider-auth.service.js');
 const { default: adminRouter } = await import('@/routes/admin.js');
 const { default: credentialGrantsRouter } = await import('@/routes/credential-grants.js');
 const { retireProviderSharing } = await import('@/modules/database/provider-sharing-retirement.migration.js');
 const { pruneAuditLog, RETAINED_AUDIT_ACTIONS } = await import('@/modules/database/migrations.js');
+/* eslint-enable boundaries/dependencies, boundaries/no-unknown */
 
 await initializeDatabase();
 
@@ -344,6 +347,11 @@ describe('§3.9 status — a grantee sees the grantor\'s username, never an emai
     const owner = userDb.createUser('status-grantor', 'hash', 'owner');
     const ebtehal = userDb.createUser('ebtehal-status', 'hash', 'user');
     credentialGrantsDb.grant(owner.id, ebtehal.id, 'claude');
+    // T-2159: an unlinked chosen grantor falls back to own, so link the grantor's tree.
+    const ownerClaude = userConfigDir(owner.id, '.claude');
+    fs.mkdirSync(ownerClaude, { recursive: true });
+    fs.writeFileSync(path.join(ownerClaude, '.credentials.json'),
+      JSON.stringify({ claudeAiOauth: { accessToken: ['fixture', 'status', 'token'].join('-') } }));
     const grantorStatus = {
       installed: true, provider: 'claude' as const, authenticated: true,
       email: 'owner@example.com', method: 'credentials_file',

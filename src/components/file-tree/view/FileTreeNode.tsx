@@ -1,5 +1,5 @@
-import type { ReactNode, RefObject } from 'react';
-import { ChevronRight, Folder, FolderOpen, KeyRound } from 'lucide-react';
+import { useEffect, useState, type ReactNode, type RefObject } from 'react';
+import { ChevronRight, Folder, FolderOpen, KeyRound, Lock } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '../../../lib/utils';
 import { useOptionalAuth } from '../../auth';
@@ -39,7 +39,24 @@ type TreeItemIconProps = {
   renderFileIcon: (filename: string) => ReactNode;
 };
 
+/** ADR-244: a service-secret entry inside an unlocked root; listed, never opened. */
+const isProtectedItem = (item: FileTreeNodeType) => item.protected === true;
+const PROTECTED_HINT_MS = 3000;
+
+function ProtectedItemIcon() {
+  const { t } = useTranslation();
+  const label = t('fileTree.protectedItemLabel');
+  return (
+    <span className="ms-[18px] flex flex-shrink-0 items-center" role="img" aria-label={label} title={label}>
+      <Lock className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+    </span>
+  );
+}
+
 function TreeItemIcon({ item, isOpen, renderFileIcon }: TreeItemIconProps) {
+  if (isProtectedItem(item)) {
+    return <ProtectedItemIcon />;
+  }
   if (item.type === 'directory') {
     return (
       <span className="flex flex-shrink-0 items-center gap-0.5">
@@ -106,14 +123,23 @@ export default function FileTreeNode({
   renameInputRef,
   operationLoading,
 }: FileTreeNodeProps) {
-  const isDirectory = item.type === 'directory';
+  const { t } = useTranslation();
+  const isProtected = isProtectedItem(item);
+  const isDirectory = item.type === 'directory' && !isProtected;
   const isOpen = isDirectory && expandedDirs.has(item.path);
+  // A click on a protected entry explains itself briefly instead of opening it.
+  const [protectedHint, setProtectedHint] = useState(false);
+  useEffect(() => {
+    if (!protectedHint) return undefined;
+    const timer = setTimeout(() => setProtectedHint(false), PROTECTED_HINT_MS);
+    return () => clearTimeout(timer);
+  }, [protectedHint]);
   const hasChildren = Boolean(isDirectory && item.children && item.children.length > 0);
   const isRenaming = renamingItem?.path === item.path;
 
   const nameClassName = cn(
     'text-[13px] leading-tight truncate',
-    isDirectory ? 'font-medium text-foreground' : 'text-foreground/90',
+    isProtected ? 'text-muted-foreground' : isDirectory ? 'font-medium text-foreground' : 'text-foreground/90',
   );
 
   // View mode only changes the row layout; selection, expansion, and recursion stay shared.
@@ -169,7 +195,8 @@ export default function FileTreeNode({
     <div
       className={rowClassName}
       style={indentStyle}
-      onClick={() => onItemClick(item)}
+      aria-disabled={isProtected || undefined}
+      onClick={() => (isProtected ? setProtectedHint(true) : onItemClick(item))}
     >
       {viewMode === 'detailed' ? (
         <>
@@ -207,8 +234,16 @@ export default function FileTreeNode({
     </div>
   );
 
+  const hint = protectedHint && (
+    <p role="status" className="py-0.5 text-[11px] text-muted-foreground" style={indentStyle}>
+      {t('fileTree.protectedItemHint')}
+    </p>
+  );
+
   // Check if context menu callbacks are provided
-  const hasContextMenu = onRename || onDelete || onNewFile || onNewFolder || onCopyPath || onDownload || onRefresh;
+  // A protected entry offers no actions: every one would be refused.
+  const hasContextMenu = !isProtected
+    && (onRename || onDelete || onNewFile || onNewFolder || onCopyPath || onDownload || onRefresh);
 
   return (
     <div className="select-none">
@@ -228,6 +263,7 @@ export default function FileTreeNode({
       ) : (
         rowContent
       )}
+      {hint}
 
       {isDirectory && isOpen && hasChildren && (
         <div className="relative">

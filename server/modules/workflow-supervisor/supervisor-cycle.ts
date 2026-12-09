@@ -13,6 +13,7 @@ import { projectsDb, sessionsDb } from '@/modules/database/index.js';
 import type { PermissionExecutionHandle } from '@/modules/execution-permissions/index.js';
 // eslint-disable-next-line boundaries/dependencies -- the read-only run gate leaf, not the providers barrel.
 import { assertLinkModeRunAllowed } from '@/modules/providers/services/harness-link-mode.scope.js';
+import { assertNoClaudeGrantForBackgroundTask } from '@/services/isolation/claude-grant-spawn.js';
 import { resolveModelRunEnv } from '@/services/isolation/credential-gate.js';
 import { acquireApplicationWriterLease } from '@/services/update-writer-lease.js';
 // eslint-disable-next-line boundaries/dependencies -- ADR-201 A1: the supervisor process proves its target with the one transcript reader without loading the providers barrel (routes/SDK graph).
@@ -264,6 +265,8 @@ async function handleIntentFile(
       readEnginePin: (conversationId) => sessionsDb.getSessionEnginePin(conversationId)?.engine ?? null,
       resolveEnv: (userId, provider, baseEnv) => {
         assertLinkModeRunAllowed(userId, provider);
+        // ADR-248 (qa r1 H2): the unit env cannot carry a grant bearer; own credential only.
+        if (provider === 'claude') assertNoClaudeGrantForBackgroundTask(userId);
         return resolveModelRunEnv(userId, provider, baseEnv, 'agent');
       },
     },

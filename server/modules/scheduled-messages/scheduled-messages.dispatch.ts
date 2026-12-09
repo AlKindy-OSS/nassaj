@@ -1,5 +1,6 @@
 import type { ScheduledMessage } from '@/modules/database/index.js';
 
+import { SESSION_EXCERPT_PERMANENT_REFUSAL_CODES } from '../../../shared/session-excerpt.contract.js';
 import { isDeferrableGateDenial, runOutsideWriterContext } from '../../services/update-writer-lease.js';
 
 import { UPDATE_MAINTENANCE_ACTIVE } from './scheduled-messages.service.js';
@@ -42,12 +43,17 @@ export function verdictFromTerminal(terminal: TerminalFrame | null): ScheduledDi
   if (terminal.success === true || (terminal.success === undefined && terminal.exitCode === 0)) {
     return { success: true, retryable: false };
   }
+  const errorCode = typeof terminal.code === 'string' ? terminal.code : 'provider_failed';
+  // ADR-249: an excerpt refusal of the stored include list cannot be cured by retrying.
+  if (PERMANENT_EXCERPT_REFUSALS.has(errorCode)) return { success: false, retryable: false, errorCode };
   return {
     success: false,
     retryable: terminal.notStarted === true || terminal.sameClientMsgIdRetryable === true,
-    errorCode: typeof terminal.code === 'string' ? terminal.code : 'provider_failed',
+    errorCode,
   };
 }
+
+const PERMANENT_EXCERPT_REFUSALS: ReadonlySet<string> = new Set(SESSION_EXCERPT_PERMANENT_REFUSAL_CODES);
 
 function turnPayload(message: ScheduledMessage, user: ActiveUser, projectPath: string) {
   const principal = {

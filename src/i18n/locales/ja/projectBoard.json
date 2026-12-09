@@ -149,7 +149,7 @@
   "architecture": {
     "technical": "技術的",
     "simplified": "簡略版",
-    "missing": "アーキテクチャドキュメントが見つかりません（docs/ARCHITECTURE.md または docs/ARCHITECTURE_AR.md）。",
+    "missing": "アーキテクチャドキュメントが見つかりません（docs/ARCHITECTURE.md）。",
     "variantMissing": "このバージョンのアーキテクチャドキュメントは存在しません。"
   },
   "stats": {

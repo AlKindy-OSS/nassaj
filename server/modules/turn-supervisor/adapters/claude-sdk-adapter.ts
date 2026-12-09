@@ -73,10 +73,11 @@ export function createClaudeSdkTurnAdapter(
     ?? ((userId: string | number) => assertLinkModeRunAllowed(userId, 'claude'));
   const resolveEnvironment = options.resolveEnvironment
     ?? (async (userId, baseEnv) => {
-      const { resolveModelRunEnv } = await import('../../../services/isolation/credential-gate.js');
+      const { resolveClaudeModelRunEnvWithGrant } = await import('../../../services/isolation/claude-grant-spawn.js');
       const { reconcileClaudeSkillsForEnv } = await import('../../../services/isolation/claude-skills-link.js');
       // ADR-152 A1 §3.5: the credential gate admits the turn before the env exists.
-      const env = resolveModelRunEnv(userId, 'claude', baseEnv, 'agent');
+      // ADR-248 (qa r1 H2): on a grant, own config dir plus the grant bearer, as on a turn.
+      const env = await resolveClaudeModelRunEnvWithGrant(userId, baseEnv, 'agent');
       reconcileClaudeSkillsForEnv(env); // ADR-203: shared/private skills link
       return env;
     });

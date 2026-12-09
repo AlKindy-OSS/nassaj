@@ -156,6 +156,7 @@ function harness(
     history?: any[];
     authoritative?: boolean;
     processState?: 'running' | 'frozen' | 'idle';
+    excerptInclude?: string[];
   } = {},
 ) {
   const state: Harness = { sent: [], withdrawn: [], withdrawnIds: [], added: [] };
@@ -203,6 +204,7 @@ function harness(
     },
     outboxHistory: options.history,
     verifyMessageDelivered: options.verify ?? (async () => options.delivered ?? false),
+    getExcerptInclude: options.excerptInclude ? () => options.excerptInclude! : undefined,
   };
 
   const rendered = renderHook(() => useChatComposerState(props as any));
@@ -490,6 +492,38 @@ describe('الإرسال الناجح', () => {
       sessionId: null,
       clientMsgId: state.sent[0].options.clientMsgId,
     });
+  });
+});
+
+describe('ADR-249: الجلسات الملصوقة', () => {
+  const KEPT = ['0f3c2a1e-9b7d-4c55-8e21-6a4d9f0b1c2d'];
+
+  it('يُرسل الجلسات التي أبقاها المستخدم ويحفظها في نيّة الصندوق', async () => {
+    const { result, state } = harness({ sessionId: SESSION_ID, excerptInclude: KEPT });
+    act(() => { result.current.setInput(`راجع ${KEPT[0]}`); });
+    await act(async () => { await result.current.handleSubmit(fakeEvent); });
+    expect(state.sent[0].options.excerptInclude).toEqual(KEPT);
+    expect(getOutboxSnapshot()[0].intent.excerptInclude).toEqual(KEPT);
+  });
+
+  it('لا يُرسل excerptInclude حين أزال المستخدم كل الشرائح', async () => {
+    const { result, state } = harness({ sessionId: SESSION_ID, excerptInclude: [] });
+    act(() => { result.current.setInput(`راجع ${KEPT[0]}`); });
+    await act(async () => { await result.current.handleSubmit(fakeEvent); });
+    expect(state.sent[0].options).not.toHaveProperty('excerptInclude');
+    expect(getOutboxSnapshot()[0].intent).not.toHaveProperty('excerptInclude');
+  });
+
+  it('إعادة الإرسال من الصندوق تحمل الجلسات نفسها', async () => {
+    recordOutboxEntry({
+      id: 'excerpt-retry', projectId: PROJECT.projectId, sessionId: SESSION_ID,
+      text: `راجع ${KEPT[0]}`, status: 'failed', fileNames: [],
+      intent: { provider: 'claude', excerptInclude: KEPT },
+    });
+    markOutboxFailed('excerpt-retry', { code: 'spawn_failed', sameClientMsgIdRetryable: true });
+    const live = harness({ wsOpen: true, sessionId: SESSION_ID });
+    await act(async () => { await live.result.current.retryOutboxEntry('excerpt-retry'); });
+    expect(live.state.sent[0].options.excerptInclude).toEqual(KEPT);
   });
 });
 

@@ -29,7 +29,7 @@ test('materializes only verified agent entrypoints as regular 0444 files', () =>
   execFileSync('git', ['-C', core, 'commit', '-qm', 'test: manifest']);
   fs.symlinkSync(core, path.join(home, '.claude'), 'dir');
 
-  for (const name of ['ARCHITECTURE.md', 'ARCHITECTURE_AR.md', 'project-state.json']) {
+  for (const name of ['ARCHITECTURE.md', 'project-state.json']) {
     const target = path.join(root, `sentinel-${name}`);
     fs.writeFileSync(target, 'untouched\n');
     fs.symlinkSync(target, path.join(product, 'docs', name));
@@ -54,7 +54,7 @@ test('materializes only verified agent entrypoints as regular 0444 files', () =>
     assert.equal(fs.readFileSync(path.join(product, name), 'utf8'), fs.readFileSync(path.join(core, name), 'utf8'));
     assert.deepEqual(fs.readFileSync(path.join(core, name)), coreBefore.get(name));
   }
-  for (const name of ['ARCHITECTURE.md', 'ARCHITECTURE_AR.md', 'project-state.json']) {
+  for (const name of ['ARCHITECTURE.md', 'project-state.json']) {
     assert.equal(fs.lstatSync(path.join(product, 'docs', name)).isSymbolicLink(), true);
     assert.equal(fs.readFileSync(path.join(product, 'docs', name), 'utf8'), 'untouched\n');
   }

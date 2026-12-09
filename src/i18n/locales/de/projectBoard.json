@@ -149,7 +149,7 @@
   "architecture": {
     "technical": "Technisch",
     "simplified": "Vereinfacht",
-    "missing": "Keine Architekturdokumente gefunden (docs/ARCHITECTURE.md oder docs/ARCHITECTURE_AR.md).",
+    "missing": "Kein Architekturdokument gefunden (docs/ARCHITECTURE.md).",
     "variantMissing": "Diese Version des Architekturdokuments existiert nicht."
   },
   "stats": {

@@ -13,6 +13,7 @@ import {
   resolveQuotaVendor,
 } from '@/modules/providers/services/usage/provider-quota.service.js';
 import { claudeUsageService } from '@/modules/providers/services/claude-usage.service.js';
+import { pickClaudeUsageSource } from '@/modules/providers/services/claude-usage-sources.js';
 import {
   anthropicApiSpendService,
   ApiSpendError,
@@ -949,15 +950,38 @@ router.use('/resources', resourceRoutes);
 // the server. Cached >= 180s per resolved credential with stale fallback on 429.
 // The authenticated user is forwarded so an isolated user sees THEIR own
 // subscription usage, not the operator's (ADR-014).
+//
+// T-2159 (multi-grantor): with no query the response is the ACTIVE credential's
+// summary plus `source`. `?source=own` or `?grantor=<id>` returns ONE option
+// `{ source, active, availability, usage, code }`; a grantor without a live
+// grant to the caller is 404 CREDENTIAL_GRANT_NOT_FOUND. A grantor's credential
+// is read-only: never refreshed, never written.
+router.get(
+  '/claude/usage/options',
+  asyncHandler(async (req: Request, res: Response) => {
+    const userId = readRequesterUserId(req);
+    if (userId === null) {
+      throw new AppError('Authentication required.', { code: 'UNAUTHENTICATED', statusCode: 401 });
+    }
+    res.json(await claudeUsageService.getOptions(
+      userId,
+      effect => runAuthorizedProviderSideQuery(req, 'quota', 'claude', effect),
+    ));
+  }),
+);
+
 router.get(
   '/claude/usage',
   asyncHandler(async (req: Request, res: Response) => {
     try {
       const userId = (req as Request & { user?: { id?: string | number } }).user?.id ?? null;
-      const usage = await claudeUsageService.getUsage(
-        userId,
-        effect => runAuthorizedProviderSideQuery(req, 'quota', 'claude', effect),
-      );
+      const runEffect = <T>(effect: () => Promise<T>) => runAuthorizedProviderSideQuery(req, 'quota', 'claude', effect);
+      const picked = userId === null ? null : pickClaudeUsageSource(Number(userId), req.query);
+      if (picked) {
+        res.json(await claudeUsageService.getOption(Number(userId), picked, runEffect));
+        return;
+      }
+      const usage = await claudeUsageService.getUsage(userId, runEffect);
       res.json(usage);
     } catch (error) {
       // Emit the flat frontend error contract `{ error, code }` with a real

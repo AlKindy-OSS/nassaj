@@ -1,3 +1,4 @@
+import { Share2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Tooltip } from '../../../../shared/view/ui';
@@ -29,6 +30,7 @@ import {
 import { useProviderCycles } from '../../../quick-settings-panel/hooks/useProviderCycles';
 import { useCycleCountdown } from '../../../quick-settings-panel/hooks/useCycleCountdown';
 import { isolateBidi } from '../../../quick-settings-panel/subscriptionHelpers';
+import { usageSourceLabel } from '../../../credential-switch/claudeCredentialOptions';
 import { useAnthropicApiSpend } from '../../../quick-settings-panel/hooks/useAnthropicApiSpend';
 import {
   quotaCountdownParts,
@@ -462,11 +464,22 @@ export default function HeaderUsageIndicator({ tabsMode, sessionProvider }: Head
   // Nothing to show — all windows are null, no extra credits, no API spend.
   if (items.length === 0 && claudeExtraDisplay.kind === 'hidden' && !showApiSpend) return null;
 
+  // T-2159: name whose quota this is, so a grantor's figures never read as mine.
+  const sourceLabel = data ? usageSourceLabel(data.source, t) : null;
+
   return (
     <div
       className="flex flex-shrink-0 select-none items-center gap-3"
-      aria-label={t('claudeUsage.title')}
+      aria-label={sourceLabel ? `${t('claudeUsage.title')} — ${sourceLabel}` : t('claudeUsage.title')}
+      title={sourceLabel ?? undefined}
+      data-usage-source={data?.source?.kind}
     >
+      {data?.source?.kind === 'grant' && (
+        <span className="flex items-center gap-1 text-xs text-muted-foreground" aria-hidden="true">
+          <Share2 className="h-3 w-3 shrink-0" />
+          <bdi className="max-w-20 truncate">{data.source.ownerUsername ?? `#${data.source.ownerUserId}`}</bdi>
+        </span>
+      )}
       {items.map(({ letter, clamped, resetsAt }) => {
         const percent = formatPercent(clamped, i18n.language);
         const colorClass = usageTextColorClass(clamped);

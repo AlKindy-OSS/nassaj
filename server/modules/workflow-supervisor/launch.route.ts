@@ -31,6 +31,7 @@
 import express, { type Request, type Response } from 'express';
 
 import { projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { assertNoClaudeGrantForBackgroundTask } from '@/services/isolation/claude-grant-spawn.js';
 import { admitCredentialTurn } from '@/services/isolation/credential-gate.js';
 import { localEngineSpawnRefusal } from '@/services/isolation/local-engine-pin.js';
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
@@ -230,6 +231,8 @@ router.post(
 
     // ADR-152 A1 §3.5: a background task runs Claude on the caller's credential
     // (own or granted). None linked => 409 CREDENTIAL_NOT_LINKED, ZERO intent.
+    // ADR-248 (qa r1 H2): with the switch on, a background task never runs on a grant.
+    assertNoClaudeGrantForBackgroundTask(userId);
     admitCredentialTurn({ actor: userId, provider: 'claude', mode: 'agent', model, sessionId: conversationId });
     auditAdmittedLaunch(userId);
 

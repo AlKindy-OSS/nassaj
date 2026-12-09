@@ -1214,5 +1214,77 @@
     "oauthRelink": "Neu verknüpfen",
     "pendingLink": "Noch nicht verknüpft",
     "added": "Hinzugefügte Plattformen"
+  },
+  "credentialGrants": {
+    "heading": "Zugangsdaten teilen",
+    "given": {
+      "title": "Ihre Zugangsdaten",
+      "placeholder": "Mitglied hinzufügen…",
+      "noMembers": "Noch keine weiteren Mitglieder",
+      "noMatch": "Kein passendes Mitglied",
+      "declined": "nutzt eigene",
+      "remove": "Teilen mit {{member}} beenden",
+      "ownDirNote": "Das Mitglied arbeitet mit seinen eigenen Einstellungen, Regeln und Hooks; Ihre werden auf seine Durchläufe nicht angewendet. Nassaj kann Ihre Anmeldung erneuern, während es arbeitet."
+    },
+    "received": {
+      "title": "Mit Ihnen geteilt",
+      "ownOption": "Meine eigenen Zugangsdaten",
+      "grantOption": "Zugangsdaten von {{owner}}",
+      "inUse": "Läuft mit den Zugangsdaten von {{owner}}: Nutzung und Limits gehen auf deren Konto, Unterhaltungen werden dort gespeichert, Terminals laufen weiter mit Ihren eigenen.",
+      "inUseOwnDir": "Läuft mit den Zugangsdaten von {{owner}}: Nutzung und Limits gehen auf deren Konto; Ihre Unterhaltungen, Einstellungen, Regeln und Hooks bleiben Ihre; Terminals laufen weiter mit Ihren eigenen."
+    },
+    "grantorMode": {
+      "subscription": "Abonnement",
+      "api_key": "API-Schlüssel – nutzungsbasierte Abrechnung",
+      "tooltip": "Läuft über das Konto und den Modus der teilenden Person."
+    },
+    "switcher": {
+      "label": "Claude-Abonnement",
+      "triggerAria": "Claude-Abonnement: {{name}}. Wähle, mit welchem Abonnement deine nächste Nachricht läuft",
+      "own": "Mein Abonnement",
+      "ownShort": "Meins",
+      "grant": "Abonnement von {{owner}}",
+      "session": "Sitzung",
+      "weekly": "Woche",
+      "resets": "erneuert {{time}}",
+      "stale": "zwischengespeichert",
+      "unknown": "Kontingent nicht lesbar",
+      "notLinked": "nicht verknüpft",
+      "expired": "Verknüpfung abgelaufen",
+      "active": "in Verwendung",
+      "ariaQuota": "Sitzung {{session}}, Woche {{weekly}}",
+      "applied": "Gilt ab der nächsten Nachricht",
+      "error": {
+        "notFound": "Diese Freigabe ist nicht mehr verfügbar.",
+        "rateLimited": "Zu viele Wechsel. Versuche es in einer Minute erneut.",
+        "generic": "Das Abonnement konnte nicht gewechselt werden."
+      }
+    },
+    "lost": {
+      "title": "Das Abonnement von {{owner}} ist nicht mehr verfügbar",
+      "titleGeneric": "Das gewählte Abonnement ist nicht mehr verfügbar",
+      "body": {
+        "grant_unavailable": "Die Freigabe wurde zurückgezogen, deine nächste Nachricht hat also kein Abonnement.",
+        "grantor_not_linked": "Das Claude-Konto des Eigentümers ist nicht mehr verknüpft, deine nächste Nachricht hat also kein Abonnement.",
+        "own_fallback": "Du nutzt wieder dein eigenes Abonnement.",
+        "own_settings_credential": "Deine Claude-Einstellungen enthalten einen Schlüssel, ein Token oder einen apiKeyHelper. Claude Code verwendet ihn vor einem geteilten Abonnement, deine Nachrichten laufen also mit deinen eigenen Zugangsdaten."
+      },
+      "chooseGrant": "Anderes Abonnement wählen",
+      "titleOwnSettings": "Deine eigenen Claude-Einstellungen haben Vorrang"
+    },
+    "usageLog": {
+      "title": "Wer mein Abonnement nutzt",
+      "empty": "Noch niemand hat es genutzt.",
+      "member": "Mitglied",
+      "sessions": "Sitzungen",
+      "lastUsed": "Zuletzt genutzt",
+      "error": "Nutzungsverlauf konnte nicht geladen werden.",
+      "more": "Mehr anzeigen",
+      "note": "Nur Anzahl und Datum, niemals Gesprächsinhalte."
+    },
+    "usageSource": {
+      "own": "Kontingent deines Abonnements",
+      "grant": "Kontingent des Abonnements von {{owner}}"
+    }
   }
 }

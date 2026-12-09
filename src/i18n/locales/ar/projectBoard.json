@@ -160,7 +160,7 @@
   "architecture": {
     "technical": "تقني",
     "simplified": "مبسّط",
-    "missing": "لا توجد وثائق هيكلة (docs/ARCHITECTURE.md أو docs/ARCHITECTURE_AR.md).",
+    "missing": "لا توجد وثيقة هيكلة (docs/ARCHITECTURE.md).",
     "variantMissing": "هذه النسخة من وثيقة الهيكلة غير موجودة."
   },
   "stats": {

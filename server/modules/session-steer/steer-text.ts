@@ -28,7 +28,7 @@ export function sanitizeSteerText(raw: unknown): SanitizeResult {
 }
 
 /** Entity-escapes `& < >`, then neutralizes the full-width/compatibility `<` forms of a peer wrapper (ADR-219). */
-function escapeMarkup(value: string): string {
+export function escapeMarkup(value: string): string {
   return escapePeerWrapperTags(value.replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;'));
 }
 
@@ -67,4 +67,26 @@ const WRAPPER = /^<nassaj-steer from="([^"<>]*)" role="(?:member|owner)">\n([^<>
 export function unwrapSteerForDisplay(wrapped: string): string | null {
   const match = WRAPPER.exec(wrapped);
   return match ? unescapeMarkup(match[2]) : null;
+}
+
+/** ADR-249: one text turn of a session excerpt. */
+export type ExcerptTurn = { role: 'user' | 'assistant'; text: string };
+
+const EXCERPT_TITLE_MAX = 120;
+
+/** Attribute value: `&`, `<`, `>` and `"` as entities, control characters removed (ADR-249 §6). */
+function escapeExcerptAttribute(value: string): string {
+  return escapeMarkup(value.normalize('NFC').replace(CONTROL_CHARS, ' ')).replace(/"/gu, '&quot;');
+}
+
+/**
+ * ADR-249 §6: the model-facing excerpt wrapper. Body text is markup-escaped and
+ * never sits inside an attribute, so no content can close or forge the wrapper.
+ * A mitigation against prompt confusion, not prevention of prompt injection.
+ */
+export function buildExcerptWrapper(title: string, sourceId: string, turns: readonly ExcerptTurn[], omitted: number): string {
+  const safeTitle = escapeExcerptAttribute((title || '').slice(0, EXCERPT_TITLE_MAX));
+  const body = turns.map(turn => `[${turn.role === 'user' ? 'user' : 'assistant'}] ${escapeMarkup(turn.text)}`).join('\n');
+  return `<nassaj-session-excerpt source="${escapeExcerptAttribute(sourceId)}" title="${safeTitle}" `
+    + `turns="${turns.length}" omitted="${Math.max(0, Math.trunc(omitted))}">\n${body}\n</nassaj-session-excerpt>`;
 }

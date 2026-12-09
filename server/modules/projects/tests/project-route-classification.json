@@ -259,6 +259,10 @@
   "class": "global",
   "reason": "per-user usage (upstream 502 in tests)"
  },
+ "GET /api/providers/claude/usage/options": {
+  "class": "global",
+  "reason": "the caller's own and granted Claude quotas (T-2159); identity from the session, no project context"
+ },
  "GET /api/providers/:body/local-overlay": {
   "class": "global",
   "reason": "picker block of the caller's own local model servers for Claude or Codex (ADR-227, T-2107); identity from the session, no project context"

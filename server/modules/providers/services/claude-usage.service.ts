@@ -1,9 +1,19 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import {
+  claudeSelectionState,
+  listClaudeUsageSources,
+  type ClaudeSelectionState,
+  type ClaudeUsageSource,
+  type ClaudeUsageSourcePlan,
+} from '@/modules/providers/services/claude-usage-sources.js';
+import { refreshClaudeCredential } from '@/modules/providers/services/claude-credential-refresher.js';
+import { exchangeClaudeRefreshToken, installedClaudeCliVersion } from '@/modules/providers/services/claude-oauth-exchange.js';
+import { userConfigDir } from '@/services/isolation/provision-user-dirs.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
 import { resolvedKnob } from '@/services/isolation/resolved-knob.js';
 import { resolveHarnessBinary } from '@/shared/harness-binaries.js';
@@ -25,14 +35,6 @@ const execFileAsync = promisify(execFile);
  * access token is never exposed to the browser.
  */
 const ANTHROPIC_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
-
-/**
- * OAuth token-refresh endpoint and public client id used by Claude Code. Used
- * to recover from a 401 by exchanging the stored refresh token. These are the
- * fixed, non-secret values the official CLI uses.
- */
-const ANTHROPIC_OAUTH_TOKEN_URL = 'https://console.anthropic.com/v1/oauth/token';
-const CLAUDE_CODE_OAUTH_CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
 
 const ANTHROPIC_BETA_HEADER = 'oauth-2025-04-20';
 
@@ -86,7 +88,39 @@ type LinkVerdictEntry = {
 type CacheEntry = {
   summary: ClaudeUsageSummary;
   expiresAt: number;
+  /** sha256 of the access token the summary was read with (read-only path). */
+  fingerprint?: string;
 };
+
+/** fresh: read now or within the cache TTL; stale: an older cached read; unknown: none. */
+export type ClaudeUsageAvailability = 'fresh' | 'stale' | 'unknown';
+
+/**
+ * Why an option has no fresh read (T-2159). CLAUDE_NOT_LINKED: no credential;
+ * CLAUDE_TOKEN_EXPIRED: a read-only token past its expiry (never refreshed for
+ * a grantor or an inactive option); CLAUDE_TOKEN_REJECTED: Anthropic refused
+ * it; CLAUDE_USAGE_UNAVAILABLE: transient (rate limit, network, upstream).
+ */
+export type ClaudeUsageOptionCode =
+  | 'CLAUDE_NOT_LINKED'
+  | 'CLAUDE_TOKEN_EXPIRED'
+  | 'CLAUDE_TOKEN_REJECTED'
+  | 'CLAUDE_USAGE_UNAVAILABLE';
+
+/** One credential's quota as the multi-grantor UI renders it (T-2159). */
+export type ClaudeUsageOption = {
+  source: ClaudeUsageSource;
+  active: boolean;
+  availability: ClaudeUsageAvailability;
+  usage: ClaudeUsageSummary | null;
+  code: ClaudeUsageOptionCode | null;
+};
+
+type OptionRead = Pick<ClaudeUsageOption, 'availability' | 'usage' | 'code'>;
+
+type RunEffect = <T>(effect: () => Promise<T>) => Promise<T>;
+
+const fingerprintOf = (token: string): string => createHash('sha256').update(token).digest('hex');
 
 type OAuthCredential = {
   accessToken: string;
@@ -117,6 +151,21 @@ class ClaudeUsageService {
 
   private linkVerdicts = new Map<string, LinkVerdictEntry>();
 
+  /** Read-only in-flight reads (grantor or inactive option), per credentials path. */
+  private readOnlyInFlight = new Map<string, Promise<OptionRead>>();
+
+  /** Read-only failures, cached like successes so a refused token is not re-sent for 180s. */
+  private readOnlyMisses = new Map<string, { fingerprint: string; code: ClaudeUsageOptionCode; expiresAt: number }>();
+
+  /** Test seam: forget every cached read, miss and verdict. */
+  resetForTests(): void {
+    this.cache.clear();
+    this.inFlight.clear();
+    this.readOnlyInFlight.clear();
+    this.readOnlyMisses.clear();
+    this.linkVerdicts.clear();
+  }
+
   /**
    * Asks Anthropic whether the user's stored subscription login still works.
    *
@@ -128,7 +177,7 @@ class ClaudeUsageService {
    * call (and its single refresh on 401) so it adds no new upstream contract.
    */
   async verifyLink(userId: string | number | null = null): Promise<ClaudeLinkVerdict> {
-    const credPath = this.resolveCredentialsPath(userId);
+    const { credPath, readOnly } = this.activeCredentials(userId);
     let credential: OAuthCredential;
     try {
       credential = await this.readCredential(credPath);
@@ -136,13 +185,16 @@ class ClaudeUsageService {
       return 'unknown';
     }
 
+    // qa M3: an expired grantor token is never sent (read-only: nothing may refresh it).
+    if (readOnly && credential.expiresAt !== null && credential.expiresAt <= Date.now()) return 'unknown';
+
     const fingerprint = createHash('sha256').update(credential.accessToken).digest('hex');
     const known = this.linkVerdicts.get(credPath);
     if (known && known.fingerprint === fingerprint && known.expiresAt > Date.now()) {
       return known.verdict;
     }
 
-    const verdict = await this.probeLink(credPath, credential);
+    const verdict = await this.probeLink(credPath, credential, readOnly);
     if (verdict !== 'unknown') {
       this.linkVerdicts.set(credPath, { fingerprint, verdict, expiresAt: Date.now() + LINK_VERDICT_TTL_MS });
     }
@@ -150,9 +202,10 @@ class ClaudeUsageService {
   }
 
   /** One live usage call; a success also refreshes the usage cache. */
-  private async probeLink(credPath: string, credential: OAuthCredential): Promise<ClaudeLinkVerdict> {
+  private async probeLink(credPath: string, credential: OAuthCredential, readOnly = false): Promise<ClaudeLinkVerdict> {
     try {
-      const raw = await this.fetchUsage(credPath, credential);
+      // A grantor's credential is never refreshed from here (T-2159): read-only.
+      const raw = await this.fetchUsage(credPath, credential, !readOnly);
       const summary = this.normalize(raw, credential, false);
       this.cache.set(credPath, { summary, expiresAt: Date.now() + CACHE_TTL_MS });
       return 'valid';
@@ -170,13 +223,134 @@ class ClaudeUsageService {
    *
    * Throws an AppError with code CLAUDE_USAGE_UNAVAILABLE when no data can be
    * produced (missing/expired credential that cannot be refreshed, and no cache).
+   *
+   * T-2159: this is the ACTIVE credential's quota (the one the member's next
+   * spawn runs on), tagged with `source`. A grantor's credential is read
+   * read-only; only the member's own is ever refreshed.
    */
   async getUsage(
     userId: string | number | null = null,
-    runEffect?: <T>(effect: () => Promise<T>) => Promise<T>,
-  ): Promise<ClaudeUsageSummary> {
-    const credPath = this.resolveCredentialsPath(userId);
+    runEffect?: RunEffect,
+  ): Promise<ClaudeUsageSummary & { source: ClaudeUsageSource }> {
+    const state = userId === null ? null : claudeSelectionState(Number(userId));
+    if (state === null || state.selected.kind === 'own') {
+      return { ...(await this.getOwnUsage(this.ownCredentialsPath(userId), runEffect)), source: { kind: 'own' } };
+    }
+    const plan = listClaudeUsageSources(Number(userId)).sources.find((option) => option.active);
+    const read = await this.readOnlyUsage(this.grantorCredentialsPath(state.selected.ownerUserId), runEffect);
+    if (!plan || !read.usage) {
+      throw new AppError('Claude usage of the shared credential is currently unknown.', {
+        code: CLAUDE_USAGE_UNAVAILABLE,
+        statusCode: PROVIDER_CREDENTIAL_STATUS,
+      });
+    }
+    return { ...read.usage, source: plan.source };
+  }
 
+  /**
+   * T-2159: every Claude credential the member may read — own and each live
+   * grantor — with the active one marked. One upstream call per credential
+   * source at most every 180s; concurrent callers share it.
+   */
+  async getOptions(userId: number, runEffect?: RunEffect): Promise<ClaudeSelectionState & { options: ClaudeUsageOption[] }> {
+    const { sources, ...state } = listClaudeUsageSources(userId);
+    const options = await Promise.all(sources.map((plan) => this.getOption(userId, plan, runEffect)));
+    return { ...state, options };
+  }
+
+  /**
+   * One option's quota. Only the ACTIVE OWN credential may be refreshed (it is
+   * the caller's own tree); a grantor's credential or an inactive option is
+   * read strictly read-only — never refreshed, never written.
+   */
+  async getOption(userId: number, plan: ClaudeUsageSourcePlan, runEffect?: RunEffect): Promise<ClaudeUsageOption> {
+    const { source, active } = plan;
+    if (source.kind === 'grant') {
+      return { source, active, ...(await this.readOnlyUsage(this.grantorCredentialsPath(source.ownerUserId), runEffect)) };
+    }
+    const credPath = this.ownCredentialsPath(userId);
+    if (!active) return { source, active, ...(await this.readOnlyUsage(credPath, runEffect)) };
+    return { source, active, ...(await this.ownOptionRead(credPath, runEffect)) };
+  }
+
+  /** The active own credential, through the refreshing path, as an option read. */
+  private async ownOptionRead(credPath: string, runEffect?: RunEffect): Promise<OptionRead> {
+    try {
+      await this.readCredential(credPath);
+    } catch {
+      return { availability: 'unknown', usage: null, code: 'CLAUDE_NOT_LINKED' };
+    }
+    try {
+      const usage = await this.getOwnUsage(credPath, runEffect);
+      return { availability: usage.stale ? 'stale' : 'fresh', usage, code: null };
+    } catch (error) {
+      const rejected = error instanceof AppError && error.statusCode === PROVIDER_CREDENTIAL_STATUS;
+      return { availability: 'unknown', usage: null, code: rejected ? 'CLAUDE_TOKEN_REJECTED' : CLAUDE_USAGE_UNAVAILABLE };
+    }
+  }
+
+  /**
+   * Read-only quota read (T-2159): reads the credentials file, never refreshes
+   * the token and never writes anywhere on disk. An expired token is not sent;
+   * a failure answers the last cached read marked stale, else unknown. Results
+   * and failures are cached 180s per credentials path (keyed by the token, so a
+   * re-login is read at once) and concurrent reads share one upstream call.
+   */
+  private async readOnlyUsage(credPath: string, runEffect?: RunEffect): Promise<OptionRead> {
+    let credential: OAuthCredential;
+    try {
+      credential = await this.readCredential(credPath);
+    } catch {
+      return this.staleOrUnknown(credPath, 'CLAUDE_NOT_LINKED');
+    }
+    const fingerprint = fingerprintOf(credential.accessToken);
+    const cached = this.cache.get(credPath);
+    if (cached && cached.expiresAt > Date.now() && (!cached.fingerprint || cached.fingerprint === fingerprint)) {
+      return { availability: cached.summary.stale ? 'stale' : 'fresh', usage: cached.summary, code: null };
+    }
+    const miss = this.readOnlyMisses.get(credPath);
+    if (miss && miss.fingerprint === fingerprint && miss.expiresAt > Date.now()) {
+      return this.staleOrUnknown(credPath, miss.code);
+    }
+    if (credential.expiresAt !== null && credential.expiresAt <= Date.now()) {
+      return this.readOnlyMiss(credPath, fingerprint, 'CLAUDE_TOKEN_EXPIRED');
+    }
+    const pending = this.readOnlyInFlight.get(credPath);
+    if (pending) return pending;
+    const live = () => this.fetchReadOnly(credPath, credential, fingerprint);
+    const run = (runEffect ? runEffect(live) : live()).finally(() => { this.readOnlyInFlight.delete(credPath); });
+    this.readOnlyInFlight.set(credPath, run);
+    return run;
+  }
+
+  /** The upstream half of readOnlyUsage: one call, no refresh on 401. */
+  private async fetchReadOnly(credPath: string, credential: OAuthCredential, fingerprint: string): Promise<OptionRead> {
+    try {
+      const raw = await this.fetchUsage(credPath, credential, false);
+      const usage = this.normalize(raw, credential, false);
+      this.cache.set(credPath, { summary: usage, expiresAt: Date.now() + CACHE_TTL_MS, fingerprint });
+      this.readOnlyMisses.delete(credPath);
+      return { availability: 'fresh', usage, code: null };
+    } catch (error) {
+      const rejected = error instanceof AppError && error.statusCode === PROVIDER_CREDENTIAL_STATUS;
+      return this.readOnlyMiss(credPath, fingerprint, rejected ? 'CLAUDE_TOKEN_REJECTED' : CLAUDE_USAGE_UNAVAILABLE);
+    }
+  }
+
+  private readOnlyMiss(credPath: string, fingerprint: string, code: ClaudeUsageOptionCode): OptionRead {
+    this.readOnlyMisses.set(credPath, { fingerprint, code, expiresAt: Date.now() + CACHE_TTL_MS });
+    return this.staleOrUnknown(credPath, code);
+  }
+
+  /** The last cached read marked stale, or unknown — never an error. */
+  private staleOrUnknown(credPath: string, code: ClaudeUsageOptionCode): OptionRead {
+    const cached = this.cache.get(credPath);
+    if (!cached) return { availability: 'unknown', usage: null, code };
+    return { availability: 'stale', usage: { ...cached.summary, stale: true }, code };
+  }
+
+  /** The member's OWN credentials, refreshable (the original single-credential path). */
+  private async getOwnUsage(credPath: string, runEffect?: RunEffect): Promise<ClaudeUsageSummary> {
     const cached = this.cache.get(credPath);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.summary;
@@ -258,6 +432,16 @@ class ClaudeUsageService {
       return this.fetchUsage(credPath, refreshed, false);
     }
 
+    if (response.status === 401) {
+      // No refresh allowed here (a grantor's or an inactive credential, or the
+      // retry after a refresh): a refused token is a credential state, not a
+      // transient failure (qa T1).
+      throw new AppError('Claude OAuth token was refused.', {
+        code: CLAUDE_USAGE_UNAVAILABLE,
+        statusCode: PROVIDER_CREDENTIAL_STATUS,
+      });
+    }
+
     if (response.status === 429) {
       throw new AppError('Claude usage endpoint is rate limited.', {
         code: CLAUDE_USAGE_UNAVAILABLE,
@@ -314,163 +498,69 @@ class ClaudeUsageService {
   }
 
   /**
-   * Exchanges the stored refresh token for a new access token and persists the
-   * rotated tokens back to the credentials file (matching Claude Code, which
-   * keeps the file as the single source of truth).
+   * B-1915 (ADR-248 Decision 3): refreshes the member's OWN credential through
+   * the lock-holding refresher (claude-credential-refresher.ts): the CLI's two
+   * refresh locks, a re-read inside them, persist by refresh-token comparison,
+   * never dropping a rotated token. The B-579 in-process single flight stays in
+   * front so concurrent usage reads share one refresh. An unproven CLI version
+   * or a lock held past the wait is transient (502), never a refused login: the
+   * caller serves its cached copy and the CLI refreshes itself. A grantor's
+   * credential never reaches this path (T-2159: read-only).
    */
   private async refreshAccessToken(credPath: string, credential: OAuthCredential): Promise<OAuthCredential> {
     const inFlight = this.refreshInFlight.get(credPath);
     if (inFlight) return inFlight;
 
-    const run = this.performTokenRefresh(credPath, credential)
+    const run = this.runLockedRefresh(credPath, credential)
       .finally(() => { this.refreshInFlight.delete(credPath); });
     this.refreshInFlight.set(credPath, run);
     return run;
   }
 
-  /**
-   * تجديدٌ واحدٌ في الطيران لكل ملفِّ اعتماد (B-579).
-   *
-   * التبادلُ يُدوِّر توكن التحديث: الخادم قد يُعيد `refresh_token` جديداً ويُبطل
-   * سلفه. فطلبان متزامنان — والهيدرُ والشريطُ الجانبي يطلبان الاستهلاك معاً —
-   * يتبادلان **نفس** التوكن مرّتين، فيُبطل الثاني ما ظفر به الأول، وأولُ تجديدٍ
-   * تالٍ يعود بـ`invalid_grant` ⇒ خروجٌ نهائيٌّ يوجب `/login` يدوياً.
-   *
-   * والخريطةُ لكل مسارٍ لا عامّة: أعضاءٌ معزولون يجدّدون بالتوازي بلا تعارض.
-   */
+  /** One refresh in flight per credentials file in this process (B-579). */
   private readonly refreshInFlight = new Map<string, Promise<OAuthCredential>>();
 
-  private async performTokenRefresh(credPath: string, credential: OAuthCredential): Promise<OAuthCredential> {
+  /** Owner of each own-credentials path, for the refresher's audit row. */
+  private readonly pathOwners = new Map<string, number>();
+
+  private refreshDeps: { cliVersion: () => Promise<string | null>; lockWaitMs: number } = {
+    cliVersion: () => this.installedCliVersion(),
+    lockWaitMs: 30_000,
+  };
+
+  /** Test seam: the CLI version the refresher sees and how long it waits for the lock. */
+  setRefreshDepsForTests(deps: Partial<{ cliVersion: () => Promise<string | null>; lockWaitMs: number }>): void {
+    this.refreshDeps = { ...this.refreshDeps, ...deps };
+  }
+
+  private async runLockedRefresh(credPath: string, credential: OAuthCredential): Promise<OAuthCredential> {
     if (!credential.refreshToken) {
       throw new AppError('Claude OAuth token expired and cannot be refreshed.', {
         code: CLAUDE_USAGE_UNAVAILABLE,
         statusCode: PROVIDER_CREDENTIAL_STATUS,
       });
     }
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
-    let response: Response;
-    try {
-      response = await fetch(ANTHROPIC_OAUTH_TOKEN_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          grant_type: 'refresh_token',
-          refresh_token: credential.refreshToken,
-          client_id: CLAUDE_CODE_OAUTH_CLIENT_ID,
-        }),
-        signal: controller.signal,
+    const result = await refreshClaudeCredential(credPath, credential, {
+      cliVersion: () => this.refreshDeps.cliVersion(),
+      exchange: (refreshToken) => exchangeClaudeRefreshToken(refreshToken),
+      auditUserId: this.pathOwners.get(credPath) ?? null,
+      lockWaitMs: this.refreshDeps.lockWaitMs,
+    });
+    if (result.outcome === 'cleared') {
+      // The credential file was cleared or removed (logout): not linked, not transient.
+      throw new AppError('Claude is not authenticated.', {
+        code: CLAUDE_USAGE_UNAVAILABLE,
+        statusCode: PROVIDER_CREDENTIAL_STATUS,
       });
-    } catch {
-      // Unreachable is transient, not a refused credential: 502, never 424.
-      throw new AppError('Claude OAuth refresh request failed.', {
+    }
+    if (!('credential' in result)) {
+      throw new AppError('Claude OAuth refresh is left to the Claude CLI.', {
         code: CLAUDE_USAGE_UNAVAILABLE,
         statusCode: 502,
       });
-    } finally {
-      clearTimeout(timer);
     }
-
-    if (!response.ok) {
-      throw new AppError('Claude OAuth refresh was rejected.', {
-        code: CLAUDE_USAGE_UNAVAILABLE,
-        statusCode: PROVIDER_CREDENTIAL_STATUS,
-      });
-    }
-
-    const record = readObjectRecord(await response.json());
-    const accessToken = readOptionalString(record?.access_token);
-    if (!accessToken) {
-      throw new AppError('Claude OAuth refresh returned no access token.', {
-        code: CLAUDE_USAGE_UNAVAILABLE,
-        statusCode: PROVIDER_CREDENTIAL_STATUS,
-      });
-    }
-
-    const refreshToken = readOptionalString(record?.refresh_token) ?? credential.refreshToken;
-    const expiresInSeconds = typeof record?.expires_in === 'number' ? record.expires_in : null;
-    const expiresAt = expiresInSeconds ? Date.now() + expiresInSeconds * 1000 : credential.expiresAt;
-
-    // B-578: هذا التبادل يُدوِّر توكن التحديث نفسه، فترْكُ ميقاتِه على قيمته
-    // القديمة يُبقي على القرص توكناً جديداً بختمٍ يخصّ سلفه. والـCLI يُعيد حسابه
-    // من ردّ الخادم عند كل تجديد، ونحن نحاكيه: يُكتب حين يُرسله الخادم، ويُترك
-    // القديم حين يُغفله — وهو احتياطُ الـCLI نفسه.
-    const refreshExpiresInSeconds = typeof record?.refresh_token_expires_in === 'number'
-      ? record.refresh_token_expires_in
-      : null;
-    const refreshTokenExpiresAt = refreshExpiresInSeconds
-      ? Date.now() + refreshExpiresInSeconds * 1000
-      : null;
-
-    await this.persistRefreshedCredential(credPath, {
-      accessToken,
-      refreshToken,
-      expiresAt,
-      refreshTokenExpiresAt,
-    });
-
-    return { ...credential, accessToken, refreshToken, expiresAt };
-  }
-
-  /**
-   * Writes the rotated OAuth fields back into `.credentials.json` while
-   * preserving every other field already on disk.
-   */
-  private async persistRefreshedCredential(credPath: string, update: {
-    accessToken: string;
-    refreshToken: string;
-    expiresAt: number | null;
-    refreshTokenExpiresAt?: number | null;
-  }): Promise<void> {
-    let tmpPath: string | null = null;
-    try {
-      const before = await stat(credPath);
-      const content = await readFile(credPath, 'utf8');
-      const root = readObjectRecord(JSON.parse(content)) ?? {};
-      const oauth = readObjectRecord(root.claudeAiOauth) ?? {};
-      const next = {
-        ...root,
-        claudeAiOauth: {
-          ...oauth,
-          accessToken: update.accessToken,
-          refreshToken: update.refreshToken,
-          ...(update.expiresAt !== null ? { expiresAt: update.expiresAt } : {}),
-          ...(update.refreshTokenExpiresAt != null
-            ? { refreshTokenExpiresAt: update.refreshTokenExpiresAt }
-            : {}),
-        },
-      };
-
-      // B-579: الـCLI يملك هذا الملف ويكتبه استبدالاً ذرّياً (قِيس `birth == mtime`
-      // في كل الاعتمادات الحيّة). فالكتابةُ في المكان كانت تفعل أمرين: تترك قارئاً
-      // متزامناً على JSON مبتور، وتدهس توكناً أحدثَ كتبه الـCLI بينما كنّا نُركّب
-      // حمولتنا — والمدهوسُ توكنُ تحديثٍ صالح، فيصير ما على القرص مُبطَلاً.
-      //
-      // فالكتابةُ الآن ذرّية (‏tmp + rename في نفس المجلّد ليكون النقل داخل نفس
-      // نظام الملفات)، ومشروطةٌ بأن الملف لم يتبدّل منذ قراءتنا. وعند التصادم
-      // نتنحّى ونُسجّل: توكنُ الـCLI أحدثُ من توكننا، ودهسُه هو الضرر بعينه.
-      const beforeRename = await stat(credPath);
-      if (beforeRename.mtimeMs !== before.mtimeMs) {
-        console.warn(
-          '[claude-usage] credential file changed under us; skipping write '
-          + `(path=${credPath}) — the provider CLI rotated it first`,
-        );
-        return;
-      }
-
-      tmpPath = `${credPath}.nassaj-${process.pid}.tmp`;
-      await writeFile(tmpPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-      await rename(tmpPath, credPath);
-      tmpPath = null;
-    } catch {
-      // Persisting is best-effort: the refreshed token still works in-memory for
-      // this request even if the write fails. Never block the response on it.
-      // لكن لا يُترك ملفٌّ مؤقّتٌ خلفنا في شجرة اعتماد العضو.
-      if (tmpPath) {
-        await unlink(tmpPath).catch(() => {});
-      }
-    }
+    const { accessToken, refreshToken, expiresAt } = result.credential;
+    return { ...credential, accessToken, refreshToken, expiresAt: expiresAt ?? credential.expiresAt };
   }
 
   /**
@@ -509,15 +599,33 @@ class ClaudeUsageService {
   }
 
   /**
-   * Resolves the credentials file path for the requesting user through the
-   * central isolation seam (resolveProviderEnv), so usage is fetched against
-   * the SAME credential a claude spawn for this user would use. An isolated
-   * user resolves to their own CLAUDE_CONFIG_DIR (or a grantor's); a caller with
-   * no member is refused (ADR-152 A1 §3.4), never given the operator's ~/.claude.
+   * The member's OWN credentials file, through the central isolation seam
+   * (resolveProviderEnv, grants off). A caller with no member is refused
+   * (ADR-152 A1 §3.4), never given the operator's ~/.claude.
    */
-  private resolveCredentialsPath(userId: string | number | null): string {
-    const env = resolveProviderEnv(userId, 'claude', process.env);
-    return path.join(resolvedKnob(env, 'CLAUDE_CONFIG_DIR'), '.credentials.json');
+  private ownCredentialsPath(userId: string | number | null): string {
+    const env = resolveProviderEnv(userId, 'claude', process.env, 'chat', { honorGrants: false });
+    const credPath = path.join(resolvedKnob(env, 'CLAUDE_CONFIG_DIR'), '.credentials.json');
+    if (Number.isInteger(Number(userId)) && Number(userId) > 0) this.pathOwners.set(credPath, Number(userId));
+    return credPath;
+  }
+
+  /**
+   * A grantor's credentials file, computed WITHOUT resolveProviderEnv: that
+   * seam provisions the tree and seeds operator policy into it, and reading a
+   * grantor's quota must leave the grantor's tree byte-identical (T-2159).
+   */
+  private grantorCredentialsPath(ownerUserId: number): string {
+    return path.join(userConfigDir(ownerUserId, '.claude'), '.credentials.json');
+  }
+
+  /** The credential the member's next spawn runs on; a grantor's is read-only. */
+  private activeCredentials(userId: string | number | null): { credPath: string; readOnly: boolean } {
+    const state = userId === null ? null : claudeSelectionState(Number(userId));
+    if (state?.selected.kind === 'grant') {
+      return { credPath: this.grantorCredentialsPath(state.selected.ownerUserId), readOnly: true };
+    }
+    return { credPath: this.ownCredentialsPath(userId), readOnly: false };
   }
 
   /**
@@ -530,6 +638,11 @@ class ClaudeUsageService {
       this.cliVersionPromise = this.readCliVersion();
     }
     return this.cliVersionPromise;
+  }
+
+  /** The installed CLI version for the refresh-lock proof (B-1915); null when unreadable. */
+  private installedCliVersion(): Promise<string | null> {
+    return installedClaudeCliVersion();
   }
 
   private async readCliVersion(): Promise<string> {

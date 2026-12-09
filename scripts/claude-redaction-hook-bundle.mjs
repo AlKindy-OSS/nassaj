@@ -12,7 +12,9 @@
  *                           server's pinned digest and the bundle pin (claude-hook-bundle-pin.js)
  *   --install --core <dir>  MAINTAINER TOOL for the nassaj-core source repo only (its tracked copy
  *                           that Codex and agy run, ADR-236 U4): show what refreshing <dir> would
- *                           change (dry run); --apply writes, and refuses a dirty nassaj-core tree.
+ *                           change (dry run); --apply writes only hooks/model-secret-redact/ (never
+ *                           settings.json: ADR-236 U10-3 dropped the tagged Claude entries there, the
+ *                           server deploys them), and refuses when that dir has uncommitted changes.
  *                           Never a node step.
  *   --uninstall --core <dir> show what removing the tagged entry and the bundle dir would change;
  *                           --apply writes
@@ -33,9 +35,7 @@ import {
   MANIFEST_FILE, buildManifest, bundleFiles, verifyManifest,
 } from '../server/assets/claude-hooks/model-secret-redact/verify-manifest.js';
 import { fileSetDigest } from '../server/services/model-redaction/bundle-file-set.js';
-import {
-  CORE_BUNDLE_DIR_WORD, REDACTION_TAG, renderEntry, withoutTaggedHooks,
-} from '../server/services/model-redaction/redaction-entries.js';
+import { REDACTION_TAG, withoutTaggedHooks } from '../server/services/model-redaction/redaction-entries.js';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const BUNDLE_REL = 'server/assets/claude-hooks/model-secret-redact';
@@ -215,24 +215,6 @@ export function withoutTagged(settings) {
   return next;
 }
 
-/** The settings.json the installer would write: each tagged entry once, each in its own group. */
-export function mergeSettings(settings, entries) {
-  const next = withoutTagged(settings);
-  next.hooks ??= {};
-  for (const entry of [entries].flat()) (next.hooks[entry.event] ??= []).push({ matcher: entry.matcher, hooks: [entry.hook] });
-  return next;
-}
-
-/** The tagged entry templates of the bundle at `bundleDir` (`@BUNDLE_DIR@` unrendered), in ENTRY_FILES order. */
-export function bundleEntries(bundleDir) {
-  return ENTRY_FILES.map((name) => JSON.parse(fs.readFileSync(path.join(bundleDir, name), 'utf8')));
-}
-
-/** The entries as nassaj-core's own settings.json holds them (the wrapper runs `$HOME/nassaj-core`). */
-export function coreEntries(bundleDir) {
-  return bundleEntries(bundleDir).map((template) => renderEntry(template, CORE_BUNDLE_DIR_WORD));
-}
-
 const jsonText = (value) => `${JSON.stringify(value, null, 2)}\n`;
 
 function plannedFile(src, dst, rel) {
@@ -251,9 +233,10 @@ export function coreMatchesHome(coreDir, home = os.homedir()) {
 }
 
 /**
- * What installing into `coreDir` would change. Pure: reads only.
- * @returns {{bundleDir: string, files: Array<{rel: string, action: string}>, extra: string[],
- *   settings: {file: string, action: 'add'|'update'|'same', text: string}}}
+ * What installing into `coreDir` would change: the bundle dir only. nassaj-core's settings.json is
+ * never part of the plan (ADR-236 U10-3: its tagged Claude entries were dropped; the server deploys
+ * them through managed settings). Pure: reads only.
+ * @returns {{bundleDir: string, files: Array<{rel: string, action: string}>, extra: string[]}}
  */
 export function planInstall(coreDir, repoRoot = REPO_ROOT) {
   const src = path.join(repoRoot, BUNDLE_REL);
@@ -261,11 +244,7 @@ export function planInstall(coreDir, repoRoot = REPO_ROOT) {
   const names = [...bundleFiles(src), MANIFEST_FILE];
   const files = names.map((rel) => plannedFile(src, dst, rel));
   const extra = fs.existsSync(dst) ? [...bundleFiles(dst), MANIFEST_FILE].filter((rel) => !names.includes(rel)) : [];
-  const settingsFile = path.join(coreDir, CORE_SETTINGS_REL);
-  const before = fs.readFileSync(settingsFile, 'utf8');
-  const text = jsonText(mergeSettings(JSON.parse(before), coreEntries(src)));
-  const action = text === before ? 'same' : before.includes(TAG) ? 'update' : 'add';
-  return { repoRoot, bundleDir: dst, files, extra, settings: { file: settingsFile, action, text } };
+  return { repoRoot, bundleDir: dst, files, extra };
 }
 
 /** Writes `text` to `file` through a temp file in the same directory and a rename. */
@@ -299,7 +278,8 @@ function installDir(src, dst) {
 
 /**
  * Writes a plan made by planInstall (owner-approved deployments only). Refuses a bundle that drifted
- * from its sources; checks the installed copy against its manifest afterwards.
+ * from its sources; checks the installed copy against its manifest afterwards. Writes nothing
+ * outside the bundle dir.
  */
 export function applyInstall(plan, repoRoot = plan.repoRoot ?? REPO_ROOT) {
   const drift = checkBundle(repoRoot);
@@ -307,7 +287,6 @@ export function applyInstall(plan, repoRoot = plan.repoRoot ?? REPO_ROOT) {
   installDir(path.join(repoRoot, BUNDLE_REL), plan.bundleDir);
   const problems = verifyManifest(plan.bundleDir);
   if (problems.length > 0) throw new Error(`installed bundle does not match its manifest: ${problems.join('; ')}`);
-  if (plan.settings.action !== 'same') writeFileAtomic(plan.settings.file, plan.settings.text);
 }
 
 /** What uninstalling from `coreDir` would change. Pure: reads only. */
@@ -333,7 +312,7 @@ function describePlan(plan) {
   const lines = [`bundle → ${plan.bundleDir}`];
   for (const { rel, action } of plan.files) lines.push(`  ${action.padEnd(6)} ${rel}`);
   for (const rel of plan.extra) lines.push(`  remove ${rel}`);
-  lines.push(`settings → ${plan.settings.file}: ${plan.settings.action} PostToolUse and PreToolUse entries tagged ${TAG}`);
+  lines.push(`${CORE_SETTINGS_REL}: untouched (ADR-236 U10-3: the server deploys the tagged entries)`);
   return lines.join('\n');
 }
 
@@ -347,13 +326,15 @@ function coreArg(argv) {
 }
 
 /**
- * Throws when `core` is a git tree with uncommitted changes: the maintainer refresh writes tracked
- * files of the nassaj-core repo, which must then be committed there on their own (T-2147).
+ * Throws when `core` is a git tree with uncommitted changes (tracked or untracked) under the bundle
+ * dir, the only path the maintainer refresh writes; its result is then committed there on its own
+ * (T-2147). Other sessions' changes elsewhere in nassaj-core are not ours and do not block.
  */
 export function refuseDirtyCore(core) {
-  const status = spawnSync('git', ['-C', core, 'status', '--porcelain'], { encoding: 'utf8' });
+  const status = spawnSync('git', ['-C', core, 'status', '--porcelain', '--', CORE_BUNDLE_REL], { encoding: 'utf8' });
   if (status.status === 0 && status.stdout.trim() !== '') {
-    throw new Error(`${core} has uncommitted changes; commit or set them aside first (git -C ${core} status)`);
+    throw new Error(`${core} has uncommitted changes under ${CORE_BUNDLE_REL}; commit or set them aside first `
+      + `(git -C ${core} status -- ${CORE_BUNDLE_REL})`);
   }
 }
 

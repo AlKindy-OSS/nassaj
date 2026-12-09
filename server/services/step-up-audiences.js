@@ -9,17 +9,19 @@
  *   connector_owner       connector recent-auth sessions
  *   sso_config            owner SSO configuration (local evidence only)
  *   api_key_mint          creating or re-enabling an API key (ADR-240 D6)
+ *   protected_root_browse an admin unlocking read-only browsing of a protected
+ *                         project root for ten minutes (ADR-244, T-2161)
  */
 
 export const STEP_UP_AUDIENCES = Object.freeze([
-  'passkey_registration', 'connector_owner', 'sso_config', 'api_key_mint',
+  'passkey_registration', 'connector_owner', 'sso_config', 'api_key_mint', 'protected_root_browse',
 ]);
 
 /**
  * Audiences an SSO-linked member (enforced SSO policy) may satisfy with an
  * oidc_grant, and that POST /api/auth/oidc/step-up/start may request.
  */
-export const OIDC_GRANT_AUDIENCES = Object.freeze(['connector_owner', 'api_key_mint']);
+export const OIDC_GRANT_AUDIENCES = Object.freeze(['connector_owner', 'api_key_mint', 'protected_root_browse']);
 
 /** The audience /step-up/start uses when the request names none (back-compat). */
 export const DEFAULT_OIDC_GRANT_AUDIENCE = 'connector_owner';

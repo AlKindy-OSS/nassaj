@@ -36,6 +36,7 @@ import {
   hasSqliteWalHeader,
   isForbiddenProjectRoot,
   isSecretPath,
+  isUnlockableProtectedRoot,
 } from '@/shared/secret-path-guard.js';
 import { isGitDirSegment, pathHasGitDirSegment } from '../../shared/git-safety.js';
 
@@ -178,7 +179,13 @@ function stricterSecretClass(a, b) {
  * and so is every path under a root inside a git directory unless
  * `options.trustedOverlayRoot` marks a server-resolved session overlay (qa F8).
  *
- * @param {{ confirmSecret?: boolean, trustedOverlayRoot?: boolean }} [options]
+ * T-2161 (ADR-244): `options.protectedRootUnlocked` (default false) skips ONLY
+ * the forbidden-root refusal, and only for a root isUnlockableProtectedRoot
+ * accepts and never together with `trustedOverlayRoot`. The caller passes it
+ * for an admin's live unlock on a request without a sessionId; every per-file
+ * rule below still applies.
+ *
+ * @param {{ confirmSecret?: boolean, trustedOverlayRoot?: boolean, protectedRootUnlocked?: boolean }} [options]
  * @returns {Promise<
  *   { valid: true, resolved: string, realResolved: string, secretFile: boolean } |
  *   { valid: false, code: 'OUTSIDE_ROOT' | 'SYMLINK_ESCAPE' | 'ENOENT' | 'FORBIDDEN_ROOT' | 'SECRET_PATH'
@@ -186,7 +193,7 @@ function stricterSecretClass(a, b) {
  * >}
  */
 export async function resolveReadPathInProject(projectRoot, requestedPath, options = {}) {
-  if (isForbiddenProjectRoot(projectRoot)) {
+  if (isForbiddenProjectRoot(projectRoot) && !isReadableUnlockedRoot(projectRoot, options)) {
     return { valid: false, code: 'FORBIDDEN_ROOT', error: 'Project root is not allowed' };
   }
   const rootAbs = path.resolve(projectRoot);
@@ -232,6 +239,15 @@ export async function resolveReadPathInProject(projectRoot, requestedPath, optio
   if (secretClass === 'project' && options.confirmSecret !== true) return SECRET_CONFIRMATION_REFUSAL;
 
   return { valid: true, resolved, realResolved, secretFile: secretClass === 'project' };
+}
+
+/**
+ * T-2161: true when a forbidden `projectRoot` may be read under an unlock:
+ * the caller says so, the root is unlockable, and it is not an overlay.
+ */
+function isReadableUnlockedRoot(projectRoot, options) {
+  return options.protectedRootUnlocked === true && options.trustedOverlayRoot !== true
+    && isUnlockableProtectedRoot(projectRoot);
 }
 
 /** Guard refusal code for a directory, FIFO, socket or device (B-1644 r1). */
@@ -331,7 +347,10 @@ function secretFileRefusal(secretFile, options) {
  *
  * @param {string} projectRoot   Absolute project root directory.
  * @param {string} requestedPath Client-supplied path (absolute or project-relative).
- * @param {{ confirmSecret?: boolean, secretReader?: boolean, trustedOverlayRoot?: boolean }} [options]
+ * `options.protectedRootUnlocked` is passed through (see resolveReadPathInProject).
+ *
+ * @param {{ confirmSecret?: boolean, secretReader?: boolean, trustedOverlayRoot?: boolean,
+ *   protectedRootUnlocked?: boolean }} [options]
  * @returns {Promise<
  *   { valid: true, resolved: string, realResolved: string, secretFile: boolean,
  *     content: Buffer | null, handle: import('node:fs/promises').FileHandle } |
@@ -343,6 +362,7 @@ export async function openReadableProjectFile(projectRoot, requestedPath, option
   // always 403 and never 428.
   const guard = await resolveReadPathInProject(projectRoot, requestedPath, {
     confirmSecret: true, trustedOverlayRoot: options.trustedOverlayRoot,
+    protectedRootUnlocked: options.protectedRootUnlocked,
   });
   if (!guard.valid) return guard;
   const handle = await open(guard.realResolved, OPEN_READ_NOFOLLOW);

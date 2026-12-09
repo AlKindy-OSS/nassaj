@@ -83,6 +83,9 @@ export const DELETION_DEPENDENCIES: readonly DeletionDependency[] = Object.freez
   { table: 'session_delete_batch_members', column: 'project_id', disposition: 'retained_ledger' },
   { table: 'session_delete_batch_members', column: 'session_id', disposition: 'retained_ledger' },
   { table: 'session_delete_intents', column: 'session_id', disposition: 'transactional_delete' },
+  // ADR-249 §10: excerpt audit (ids and counts only); purged with either session it names.
+  { table: 'session_excerpt_audit', column: 'requester_session_id', disposition: 'transactional_delete' },
+  { table: 'session_excerpt_audit', column: 'source_session_id', disposition: 'transactional_delete' },
   { table: 'session_generation_bindings', column: 'project_id', disposition: 'retained_ledger' },
   { table: 'session_generation_bindings', column: 'session_id', disposition: 'retained_ledger' },
   { table: 'session_internal_messages', column: 'session_id', disposition: 'cascade' },

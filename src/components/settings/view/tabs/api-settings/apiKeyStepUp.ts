@@ -52,12 +52,17 @@ const readMethods = (body: { methods?: unknown } | null): readonly string[] | un
   return methods.length > 0 ? methods : undefined;
 };
 
-/** The refusal of a create/toggle answer: its code, Retry-After and the methods on offer. */
-async function readRefusal(response: Response): Promise<Extract<ApiKeyActionResult, { ok: false }>> {
+export type StepUpRefusal = Extract<ApiKeyActionResult, { ok: false }>;
+
+/**
+ * The refusal of a step-up-guarded answer: its code, Retry-After and the
+ * methods on offer. `failedCode` names a code-less 4xx (shared with ADR-244).
+ */
+export async function readStepUpRefusal(response: Response, failedCode = 'api_key_failed'): Promise<StepUpRefusal> {
   const seconds = retryAfter(response);
   type RefusalBody = { code?: unknown; methods?: unknown } | null;
   const body = await response.json().catch(() => null) as RefusalBody;
-  const fallback = response.status >= 500 ? 'step_up_unavailable' : 'api_key_failed';
+  const fallback = response.status >= 500 ? 'step_up_unavailable' : failedCode;
   const code = typeof body?.code === 'string' && body.code ? body.code : fallback;
   const methods = readMethods(body);
   return { ok: false, code, ...(seconds ? { retryAfterSeconds: seconds } : {}), ...(methods ? { methods } : {}) };
@@ -80,7 +85,7 @@ export async function runApiKeyAction(
     const response = await authenticatedFetch(request.url, {
       method: request.method, body: JSON.stringify(request.body),
     });
-    if (!response.ok) return await readRefusal(response);
+    if (!response.ok) return await readStepUpRefusal(response);
     const payload = await response.json().catch(() => null) as { apiKey?: CreatedApiKey } | null;
     return payload?.apiKey ? { ok: true, apiKey: payload.apiKey } : { ok: true };
   } catch {

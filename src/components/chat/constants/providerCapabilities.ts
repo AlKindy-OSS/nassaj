@@ -99,6 +99,12 @@ export interface ProviderUiCapabilities {
   /** Saved reply forks; separate from /btw. Still requires an attested cutoff. */
   messageFork?: { supported: boolean };
   /**
+   * T-2159 m3: the composer's subscription switcher (own vs a grantor's Claude
+   * subscription, each with its quota). Claude only: the options endpoint and
+   * the per-grantor quota exist for Claude alone. Absent = hidden.
+   */
+  credentialSwitch?: { supported: boolean };
+  /**
    * KM-3/GL-8 (ADR-062): هل يملك هذا المزوّد وضعَ «وكيل» محكوماً خادمياً (native
    * CLI لـkimi، حامل OpenCode لـglm) إلى جانب سطح دردشته العادي عديم الأدوات؟ عند
    * supported=true يجوز للمُؤلِّف عرض مبدّل دردشة⇄وكيل، وقيمته «agent» تتدفّق
@@ -258,6 +264,7 @@ export const PROVIDER_UI_CAPABILITIES: Record<ActiveBodyProvider, ProviderUiCapa
     // T-849: القناة الجانبية «/btw» — claude وحده يملك آلية الفرك (fork) اليوم.
     sideChannel: { supported: true, supportsFork: true },
     messageFork: { supported: true },
+    credentialSwitch: { supported: true },
     // KM-3/GL-8: لا وضع وكيل محكوم لـclaude (سطحه أصلاً كامل الأدوات).
     agentMode: { supported: false },
     // ميكانيكي: CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH مقيس على CLI 2.1.226.

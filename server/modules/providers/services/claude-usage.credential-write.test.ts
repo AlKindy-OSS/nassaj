@@ -1,68 +1,46 @@
 /**
- * claude-usage.credential-write.test.ts — B-579.
+ * claude-usage.credential-write.test.ts — B-579 and B-1915.
  *
- * يُثبّت الحارسين اللذين يمنعان أن يُخرج نسّاجُ عضواً من اعتماده:
+ * The usage service's refresh of a member's OWN Claude login must never log
+ * them out:
  *
- *  1. **تجديدٌ واحدٌ في الطيران لكل ملف.** تبادلُ توكن التحديث يُدوِّره — الخادم
- *     يُعيد توكناً جديداً ويُبطل سلفه. فطلبان متزامنان (الهيدر والشريط الجانبي
- *     يطلبان الاستهلاك معاً) يتبادلان نفس التوكن مرّتين، فيُبطل الثاني ما ظفر به
- *     الأول ⇒ `invalid_grant` وخروجٌ يوجب `/login` يدوياً.
- *  2. **كتابةٌ ذرّيةٌ مشروطة.** الـCLI يملك هذا الملف ويكتبه استبدالاً ذرّياً؛
- *     فالكتابةُ في المكان كانت تدهس توكناً أحدثَ منه، والمدهوسُ صالحٌ فيصير ما
- *     على القرص مُبطَلاً.
+ *  1. **One refresh in flight per file (B-579).** Two concurrent usage reads
+ *     must not exchange the rotating refresh token twice.
+ *  2. **Never drop a rotated token (B-1915).** The old guard skipped the write
+ *     when the file's mtime changed during the exchange, discarding a refresh
+ *     token the server had already rotated. The write is now decided by the
+ *     refresh token on disk (claude-credential-refresher.test.ts pins every
+ *     branch; this file pins the service wiring).
+ *  3. **Unproven CLI version (B-1915).** No refresh at all: the read serves its
+ *     cached copy, marked stale, and the CLI refreshes itself.
  *
- * الدالّتان خاصّتان — تُبلغان عبر الحقل `as never` عمداً: العقدُ المُختبَر سلوكُ
- * الملف على القرص لا سطحُ الصنف العام.
+ * Private members are reached through `as never` on purpose: the contract is
+ * the file on disk, not the class surface.
  *
- * Runner: node:test + node:assert/strict عبر tsx.
+ * Runner: node:test + node:assert/strict via tsx.
  */
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { after, mock, test } from 'node:test';
+import { after, beforeEach, test } from 'node:test';
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-usage-b579-'));
 const ORIGINAL_DB = process.env.DATABASE_PATH;
 process.env.DATABASE_PATH = path.join(sandbox, 'test-db.sqlite');
 
-/**
- * حقنُ لحظةِ السباق. الخدمة تستورد `readFile` بالاسم من `node:fs/promises`، ورَبْطُ
- * ESM لا يُبدَّل بتعديل `fs.promises` — فالتغليف هنا عند حدود الوحدة، وهو الموضع
- * الوحيد الذي يبلغ المُستورِد. ويُنصَّب قبل استيراد الخدمة كي يلتقطه رَبْطُها.
- */
-const realFsPromises = await import('node:fs/promises');
-let afterRead: (() => void) | null = null;
-mock.module('node:fs/promises', {
-  namedExports: {
-    ...realFsPromises,
-    readFile: async (...args: Parameters<typeof realFsPromises.readFile>) => {
-      const result = await realFsPromises.readFile(...args);
-      const hook = afterRead;
-      afterRead = null;
-      hook?.();
-      return result;
-    },
-  },
-});
-
 const { initializeDatabase, closeConnection } = await import('@/modules/database/index.js');
 initializeDatabase();
 
 const { claudeUsageService } = await import('./claude-usage.service.js');
+type Held = { accessToken: string; refreshToken: string | null; expiresAt: number | null };
 const service = claudeUsageService as unknown as {
-  persistRefreshedCredential(credPath: string, update: {
-    accessToken: string;
-    refreshToken: string;
-    expiresAt: number | null;
-    refreshTokenExpiresAt?: number | null;
-  }): Promise<void>;
-  refreshAccessToken(credPath: string, credential: {
-    accessToken: string;
-    refreshToken: string | null;
-    expiresAt: number | null;
-  }): Promise<unknown>;
+  refreshAccessToken(credPath: string, credential: Held): Promise<Held>;
+  getOwnUsage(credPath: string): Promise<{ stale: boolean; session: { utilization: number } | null }>;
+  cache: Map<string, { expiresAt: number }>;
+  setRefreshDepsForTests(deps: { cliVersion?: () => Promise<string | null>; lockWaitMs?: number }): void;
+  resetForTests(): void;
 };
 
 const ORIGINAL_FETCH = globalThis.fetch;
@@ -75,9 +53,16 @@ after(() => {
   fs.rmSync(sandbox, { recursive: true, force: true });
 });
 
-/** Writes a credentials file and returns its path. Fixture tokens, not secrets. */
+beforeEach(() => {
+  service.resetForTests();
+  service.setRefreshDepsForTests({ cliVersion: async () => '2.1.325', lockWaitMs: 2_000 });
+});
+
+/** A member tree with a credentials file; returns the file path. Fixture tokens, not secrets. */
 function makeCredFile(name: string, oauth: Record<string, unknown>): string {
-  const p = path.join(sandbox, `${name}.json`);
+  const dir = path.join(sandbox, name, '.claude');
+  fs.mkdirSync(dir, { recursive: true });
+  const p = path.join(dir, '.credentials.json');
   fs.writeFileSync(p, JSON.stringify({ keepMe: 'untouched', claudeAiOauth: oauth }, null, 2));
   return p;
 }
@@ -85,73 +70,35 @@ function makeCredFile(name: string, oauth: Record<string, unknown>): string {
 const readOauth = (p: string): Record<string, unknown> =>
   JSON.parse(fs.readFileSync(p, 'utf8')).claudeAiOauth;
 
-test('B-579: the write is atomic and leaves no temp file behind', async () => {
-  const p = makeCredFile('atomic', { accessToken: 'old', refreshToken: 'rt-old', expiresAt: 1 });
+const tokenReply = (body: Record<string, unknown>) => ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
 
-  await service.persistRefreshedCredential(p, {
-    accessToken: 'new', refreshToken: 'rt-new', expiresAt: 2, refreshTokenExpiresAt: 3,
-  });
-
-  const oauth = readOauth(p);
-  assert.equal(oauth.accessToken, 'new');
-  assert.equal(oauth.refreshToken, 'rt-new');
-  assert.equal(oauth.expiresAt, 2);
-  assert.equal(oauth.refreshTokenExpiresAt, 3, 'B-578: the link stamp must be written too');
-  assert.equal(
-    JSON.parse(fs.readFileSync(p, 'utf8')).keepMe,
-    'untouched',
-    'unrelated fields on the file must survive the rewrite',
-  );
-  assert.equal(
-    fs.readdirSync(sandbox).some((f) => f.includes('.tmp')),
-    false,
-    'the temp file must be renamed away, never left in the credential tree',
-  );
-});
-
-test('B-579: a file rotated by the CLI mid-flight is NOT overwritten', async () => {
+test('B-1915: a file touched mid-exchange (same refresh token) still gets the rotated token', async () => {
   const p = makeCredFile('raced', { accessToken: 'old', refreshToken: 'rt-old', expiresAt: 1 });
-
-  // Stand in for the provider CLI winning the race: it rewrites the file after
-  // we read it but before we rename ours in. Overwriting here would put an
-  // ALREADY-INVALIDATED refresh token on disk and lock the member out.
-  afterRead = () => {
-    const rotated = JSON.stringify({
-      claudeAiOauth: { accessToken: 'cli-newer', refreshToken: 'rt-cli', expiresAt: 99 },
-    }, null, 2);
-    fs.writeFileSync(p, rotated);
-    // mtime has 1ms resolution on some filesystems; force a distinct stamp so
-    // the guard is exercised rather than accidentally passing on equal times.
+  globalThis.fetch = (async () => {
+    // Another writer rewrites the file with the same tokens: only the mtime moves.
+    fs.writeFileSync(p, JSON.stringify({ keepMe: 'untouched', claudeAiOauth: { accessToken: 'old', refreshToken: 'rt-old', expiresAt: 1 } }));
     const future = new Date(Date.now() + 2_000);
     fs.utimesSync(p, future, future);
-  };
+    return tokenReply({ access_token: 'new', refresh_token: 'rt-new', expires_in: 28800, refresh_token_expires_in: 60 });
+  }) as typeof fetch;
 
-  await service.persistRefreshedCredential(p, {
-    accessToken: 'ours', refreshToken: 'rt-ours', expiresAt: 2,
-  });
+  const result = await service.refreshAccessToken(p, { accessToken: 'old', refreshToken: 'rt-old', expiresAt: 1 });
 
-  assert.equal(readOauth(p).accessToken, 'cli-newer', "the CLI's newer token must survive");
-  assert.equal(
-    fs.readdirSync(sandbox).some((f) => f.includes('.tmp')),
-    false,
-    'a skipped write must not leave a temp file either',
-  );
+  assert.equal(result.accessToken, 'new');
+  const oauth = readOauth(p);
+  assert.equal(oauth.refreshToken, 'rt-new', 'the old mtime guard dropped this token (logout)');
+  assert.equal(typeof oauth.refreshTokenExpiresAt, 'number', 'B-578: the link stamp is written too');
+  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).keepMe, 'untouched');
+  assert.equal(fs.readdirSync(path.dirname(p)).some((f) => f.includes('.tmp')), false);
 });
 
 test('B-579: concurrent refreshes exchange the rotating token exactly once', async () => {
   const p = makeCredFile('single', { accessToken: 'old', refreshToken: 'rt-old', expiresAt: 1 });
-
   let exchanges = 0;
   globalThis.fetch = (async () => {
     exchanges += 1;
-    // Mimic rotation: a NEW refresh token comes back, invalidating the sent one.
     await new Promise((resolve) => setTimeout(resolve, 20));
-    return {
-      ok: true,
-      json: async () => ({
-        access_token: 'fresh', refresh_token: 'rt-rotated', expires_in: 28800,
-      }),
-    } as unknown as Response;
+    return tokenReply({ access_token: 'fresh', refresh_token: 'rt-rotated', expires_in: 28800 });
   }) as typeof fetch;
 
   const credential = { accessToken: 'old', refreshToken: 'rt-old', expiresAt: 1 };
@@ -161,36 +108,16 @@ test('B-579: concurrent refreshes exchange the rotating token exactly once', asy
   ]);
 
   assert.equal(exchanges, 1, 'a second exchange would invalidate the first result');
-  assert.deepEqual(a, b, 'both callers must receive the same credential object');
-  assert.equal(readOauth(p).refreshToken, 'rt-rotated', 'the rotated token must reach disk');
+  assert.deepEqual(a, b);
+  assert.equal(readOauth(p).refreshToken, 'rt-rotated');
 });
 
-test('B-579: the in-flight entry clears, so a later refresh still runs', async () => {
-  const p = makeCredFile('sequential', { accessToken: 'old', refreshToken: 'rt-old', expiresAt: 1 });
-
-  let exchanges = 0;
-  globalThis.fetch = (async () => {
-    exchanges += 1;
-    return {
-      ok: true,
-      json: async () => ({ access_token: `fresh-${exchanges}`, expires_in: 28800 }),
-    } as unknown as Response;
-  }) as typeof fetch;
-
-  const credential = { accessToken: 'old', refreshToken: 'rt-old', expiresAt: 1 };
-  await service.refreshAccessToken(p, credential);
-  await service.refreshAccessToken(p, credential);
-
-  assert.equal(exchanges, 2, 'de-duplication must not turn into a permanent cache');
-});
-
-test('B-579: a rejected refresh clears the in-flight entry too', async () => {
+test('B-579: a rejected refresh clears the in-flight entry, so a retry exchanges again', async () => {
   const p = makeCredFile('rejects', { accessToken: 'old', refreshToken: 'rt-old', expiresAt: 1 });
-
   let exchanges = 0;
   globalThis.fetch = (async () => {
     exchanges += 1;
-    return { ok: false, json: async () => ({}) } as unknown as Response;
+    return { ok: false, status: 400, json: async () => ({}) } as unknown as Response;
   }) as typeof fetch;
 
   const credential = { accessToken: 'old', refreshToken: 'rt-old', expiresAt: 1 };
@@ -198,4 +125,28 @@ test('B-579: a rejected refresh clears the in-flight entry too', async () => {
   await assert.rejects(() => service.refreshAccessToken(p, credential));
 
   assert.equal(exchanges, 2, 'a failed exchange must not wedge the map and block retries');
+  assert.equal(readOauth(p).refreshToken, 'rt-old', 'Nassaj never clears a credential');
+});
+
+test('B-1915: on an unproven CLI version nothing is refreshed; the cached usage is served stale', async () => {
+  service.setRefreshDepsForTests({ cliVersion: async () => '9.9.9' });
+  const p = makeCredFile('unproven', { accessToken: 'at', refreshToken: 'rt', expiresAt: Date.now() + 60_000 });
+  const calls: string[] = [];
+  let usageStatus = 200;
+  globalThis.fetch = (async (url: string | URL) => {
+    calls.push(String(url));
+    if (String(url).includes('/oauth/token')) return tokenReply({ access_token: 'never' });
+    return new Response(JSON.stringify({ five_hour: { utilization: 42 } }), { status: usageStatus });
+  }) as typeof fetch;
+
+  assert.equal((await service.getOwnUsage(p)).session?.utilization, 42);
+  service.cache.get(p)!.expiresAt = 0; // the 180 s window has passed
+  usageStatus = 401;
+  const served = await service.getOwnUsage(p);
+
+  assert.equal(served.stale, true);
+  assert.equal(served.session?.utilization, 42);
+  assert.equal(calls.filter((url) => url.includes('/oauth/token')).length, 0, 'no refresh on an unproven CLI');
+  assert.equal(readOauth(p).refreshToken, 'rt');
+  assert.equal(fs.existsSync(path.join(path.dirname(p), '.oauth_refresh.lock')), false);
 });

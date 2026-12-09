@@ -33,6 +33,7 @@ const EXEMPT: Record<string, string> = {
   'server/modules/providers/list/claude/claude-auth.provider.ts': 'names the resolved path in a message; no spawn',
   'server/modules/execution-permissions/capability-registry.ts': '`--version` probe',
   'server/modules/providers/services/claude-usage.service.ts': '`--version` probe for the User-Agent',
+  'server/modules/providers/services/claude-oauth-exchange.ts': '`--version` probe for the refresh-lock proof (B-1915, ADR-248)',
   'server/services/isolation/managed-claude-terminal-env.ts':
     'interactive member terminal (PTY): the member runs claude directly; out of the relay threat model (B-1700)',
 };

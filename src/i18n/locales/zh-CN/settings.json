@@ -1214,5 +1214,77 @@
     "oauthRelink": "重新连接",
     "pendingLink": "尚未完成连接",
     "added": "已添加的平台"
+  },
+  "credentialGrants": {
+    "heading": "凭据共享",
+    "given": {
+      "title": "你的凭据",
+      "placeholder": "添加成员…",
+      "noMembers": "暂无其他成员",
+      "noMatch": "没有匹配的成员",
+      "declined": "使用自己的",
+      "remove": "停止与 {{member}} 共享",
+      "ownDirNote": "该成员使用自己的设置、规则和钩子运行；你的设置不会应用到其回合。在其工作期间，Nassaj 可能会刷新你的登录。"
+    },
+    "received": {
+      "title": "与你共享的",
+      "ownOption": "我自己的凭据",
+      "grantOption": "{{owner}} 的凭据",
+      "inUse": "正在使用 {{owner}} 的凭据：用量和限额归其所有，对话随其保存，终端仍使用你自己的凭据。",
+      "inUseOwnDir": "正在使用 {{owner}} 的凭据：用量和限额归其所有；你的对话、设置、规则和钩子仍归你；终端仍使用你自己的凭据。"
+    },
+    "grantorMode": {
+      "subscription": "订阅",
+      "api_key": "API 密钥 — 按用量计费",
+      "tooltip": "使用共享者的账户和模式运行。"
+    },
+    "switcher": {
+      "label": "Claude 订阅",
+      "triggerAria": "Claude 订阅：{{name}}。选择下一条消息使用的订阅",
+      "own": "我的订阅",
+      "ownShort": "我的",
+      "grant": "{{owner}} 的订阅",
+      "session": "会话",
+      "weekly": "每周",
+      "resets": "{{time}}重置",
+      "stale": "缓存",
+      "unknown": "无法读取额度",
+      "notLinked": "未关联",
+      "expired": "关联已过期",
+      "active": "使用中",
+      "ariaQuota": "会话 {{session}}，每周 {{weekly}}",
+      "applied": "将从下一条消息起生效",
+      "error": {
+        "notFound": "该共享已不可用。",
+        "rateLimited": "切换过于频繁，请一分钟后再试。",
+        "generic": "无法切换订阅。"
+      }
+    },
+    "lost": {
+      "title": "{{owner}} 的订阅已不可用",
+      "titleGeneric": "你选择的订阅已不可用",
+      "body": {
+        "grant_unavailable": "共享已被撤回，下一条消息没有可用的订阅。",
+        "grantor_not_linked": "所有者的 Claude 账户已不再关联，下一条消息没有可用的订阅。",
+        "own_fallback": "已切回你自己的订阅。",
+        "own_settings_credential": "你的 Claude 设置中有密钥、令牌或 apiKeyHelper。Claude Code 会优先于共享订阅使用它，因此你的消息使用你自己的凭据运行。"
+      },
+      "chooseGrant": "选择其他订阅",
+      "titleOwnSettings": "你自己的 Claude 设置优先"
+    },
+    "usageLog": {
+      "title": "谁在使用我的订阅",
+      "empty": "还没有人使用过。",
+      "member": "成员",
+      "sessions": "会话数",
+      "lastUsed": "最近使用",
+      "error": "无法加载使用记录。",
+      "more": "显示更多",
+      "note": "仅显示次数和日期，从不包含对话内容。"
+    },
+    "usageSource": {
+      "own": "你的订阅额度",
+      "grant": "{{owner}} 的订阅额度"
+    }
   }
 }

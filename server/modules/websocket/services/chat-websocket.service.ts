@@ -6,6 +6,7 @@ import type { WebSocket } from 'ws';
 
 import { assertRealtimePrincipalCurrent } from '@/modules/account-wallet/index.js';
 import type { ContextGuardPort } from '@/modules/context-guard/types.js';
+import type { ExcerptGateResult, SessionExcerptCore } from '@/modules/session-excerpt/index.js';
 import type {
   TrustedLegacySessionAttestation,
   TrustedShadowAuthorization,
@@ -290,6 +291,8 @@ export function __resetBtwFloodStateForTests(): void {
 }
 
 export type ChatWebSocketDependencies = {
+  /** ADR-249: the excerpt resolver; absent = the production resolver, loaded on first use. */
+  sessionExcerpts?: SessionExcerptCore;
   /**
    * ADR-243 §4: the person-note classifier (notes module, composition root).
    * Absent while the flag is on = every person-addressed send is refused.
@@ -2180,6 +2183,54 @@ async function contextGuardRefusal(
   }
 }
 
+/**
+ * ADR-249 M3: whether this clientMsgId already stored delivered excerpt text, so a
+ * retry without `excerptInclude` still resends it. A lookup failure is false
+ * (the plain path must not depend on the excerpt tables).
+ */
+function hasStoredExcerptAttempt(clientMsgId: string | null, principalId: string | number | null): boolean {
+  const userId = toNumericUserId(principalId);
+  if (!clientMsgId || userId === null) return false;
+  try {
+    return Boolean(databaseModule.messageCoordinationDb.findDelivered(clientMsgId, userId)?.deliveredContent);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * ADR-249: the excerpt step of one send. Inert (no import) unless the client
+ * sent `options.excerptInclude` or the clientMsgId names a stored excerpt
+ * attempt. The requester's project is the resumed session's recorded path, or
+ * the start path of a new conversation.
+ */
+async function sessionExcerptStep(
+  dependencies: ChatWebSocketDependencies,
+  data: ChatIncomingMessage,
+  authenticatedPrincipal: unknown,
+  principalId: string | number | null,
+  resumeSessionId: string | null,
+  clientMsgId: string | null,
+): Promise<ExcerptGateResult> {
+  if ((data.options as { excerptInclude?: unknown } | undefined)?.excerptInclude === undefined
+    && !hasStoredExcerptAttempt(clientMsgId, principalId)) return { kind: 'plain' };
+  const excerptModule = await import('@/modules/session-excerpt/index.js');
+  const requesterProjectPath = resumeSessionId
+    ? (databaseModule.sessionsDb?.getSessionById?.(resumeSessionId)?.project_path ?? '')
+    : (typeof data.options?.cwd === 'string' ? data.options.cwd.trim() : '');
+  return excerptModule.prepareExcerptDelivery(dependencies.sessionExcerpts ?? excerptModule.createSessionExcerptService(), {
+    command: typeof data.command === 'string' ? data.command : '',
+    options: data.options,
+    interactive: mentionOriginForPrincipal(authenticatedPrincipal) !== null,
+    principal: authenticatedPrincipal,
+    senderUserId: toNumericUserId(principalId),
+    requesterSessionId: resumeSessionId,
+    requesterProjectPath,
+    clientMsgId,
+    findDelivered: (id, userId) => databaseModule.messageCoordinationDb.findDelivered(id, userId),
+  });
+}
+
 export async function dispatchProviderCommand(
   messageType: string,
   data: ChatIncomingMessage,
@@ -2213,7 +2264,10 @@ async function dispatchFencedProviderCommand(
   authenticatedPrincipal: unknown,
   fenceSlot: { fence: RunFence | null },
 ): Promise<void> {
-  const command = typeof data.command === 'string' ? data.command : '';
+  // ADR-249 §8: the typed text stays the ingress key; `command` becomes the delivered
+  // text at the single replacement point below (excerpts), together with data.command.
+  const typedCommand = typeof data.command === 'string' ? data.command : '';
+  let command = typedCommand;
   const invalidCommand = data.command !== undefined && typeof data.command !== 'string';
   const requestedProvider = COMMAND_TYPE_TO_PROVIDER[messageType]
     ?? (messageType === 'opencode-command' ? 'opencode' : messageType === 'cursor-resume' ? 'cursor' : null);
@@ -2412,19 +2466,7 @@ async function dispatchFencedProviderCommand(
     return;
   }
 
-  // T-2087 / ADR-223: a pinned model too small for the conversation is refused
-  // here, before supervision or spawn, so nothing reaches the model.
   stripClientCompactionModel(data);
-  const contextRefusal = await contextGuardRefusal(dependencies, targetProvider, resumeSessionId, command);
-  if (contextRefusal) {
-    writer.send(createNormalizedMessage({
-      kind: 'complete', provider: targetProvider, exitCode: 1, success: false,
-      code: contextRefusal.code, contextGuard: contextRefusal.payload,
-      error: 'The conversation is larger than the selected model can hold, so nothing was sent.',
-      ...clientMsgIdEcho(data), notStarted: true,
-    }));
-    return;
-  }
 
   // Shadow acceptance occurs only after this layer's preflight gates pass.
   const ingressOptions = (data.options ?? {}) as { clientMsgId?: unknown; images?: unknown };
@@ -2468,6 +2510,25 @@ async function dispatchFencedProviderCommand(
     }));
     return;
   }
+  // ADR-249 §7: excerpts resolve here, before the claim, under the human sender.
+  const excerpt = await sessionExcerptStep(dependencies, data, authenticatedPrincipal, principalId,
+    resumeSessionId, ingressClientMsgId);
+  if (excerpt.kind === 'refused') {
+    writer.send(createNormalizedMessage({
+      kind: 'complete', provider: targetProvider, exitCode: 1, success: false,
+      code: excerpt.code, notStarted: true,
+      error: 'The pasted session excerpt could not be attached, so nothing was sent.',
+      ...clientMsgIdEcho(data),
+    }));
+    return;
+  }
+  const excerptRefs = excerpt.kind === 'delivered' ? excerpt.refs : null;
+  if (excerpt.kind === 'delivered') {
+    // The single replacement point (ADR-249 §8): providers receive `command`, the
+    // receipt capability captures `data.command`; both must hold the same bytes.
+    command = excerpt.delivered;
+    data.command = excerpt.delivered;
+  }
   if (targetProvider === 'codex' && attachmentIdentity.kind === 'images'
     && !(await import('@/modules/providers/index.js')).codexReceiptPayloadHash(command, attachmentIdentity.dataUrls)) {
     writer.send(createNormalizedMessage({
@@ -2475,6 +2536,18 @@ async function dispatchFencedProviderCommand(
       code: 'codex_image_receipt_unsupported', notStarted: true,
       error: 'These images exceed the supported Codex delivery-proof format or size.',
       ...clientMsgIdEcho(data),
+    }));
+    return;
+  }
+  // T-2087 / ADR-223: a pinned model too small for the conversation is refused
+  // before supervision or spawn; ADR-249: it measures the delivered text.
+  const contextRefusal = await contextGuardRefusal(dependencies, targetProvider, resumeSessionId, command);
+  if (contextRefusal) {
+    writer.send(createNormalizedMessage({
+      kind: 'complete', provider: targetProvider, exitCode: 1, success: false,
+      code: contextRefusal.code, contextGuard: contextRefusal.payload,
+      error: 'The conversation is larger than the selected model can hold, so nothing was sent.',
+      ...clientMsgIdEcho(data), notStarted: true,
     }));
     return;
   }
@@ -2490,7 +2563,8 @@ async function dispatchFencedProviderCommand(
         clientMsgId: ingressClientMsgId,
         userId: ingressUserId,
         provider: targetProvider,
-        canonicalContent: command,
+        canonicalContent: typedCommand,
+        ...(excerptRefs ? { deliveredContent: command, excerptRefs } : {}),
         coordinationLevel: immutableCoordinationLevel,
         // ADR-239 C1: 'interactive' only for an allow-listed human authentication kind.
         ...(mentionOriginForPrincipal(authenticatedPrincipal) ? { mentionOrigin: 'interactive' as const } : {}),
@@ -2787,9 +2861,19 @@ async function dispatchFencedProviderCommand(
       }));
       return null;
     }
+    // ADR-248 Decision 7: the one automatic relaunch after a grant 401 is a new launch,
+    // so it crosses this gateway again under a server launch id; denied → no relaunch.
+    const reauthorizeGrantRelaunch = (relaunchSessionId: string) => {
+      const again = dependencies.authorizeProviderExecution(authenticatedPrincipal, {
+        launchId: `server:${randomUUID()}`, principalId: `user:${ingressUserId}`, sessionId: relaunchSessionId,
+        projectId, workspacePath, provider, body, engine, entrypoint: 'ws.chat', purpose,
+      });
+      return again.kind === 'denied' ? null : again.execution;
+    };
     return Object.freeze({
       ...dispatchOptions,
       permissionExecution: permission.execution,
+      reauthorizeGrantRelaunch,
     });
   };
 
@@ -3434,6 +3518,8 @@ export function handleChatConnection(
   // T-1090: one in-flight `/btw` FORK per socket (its own guard, so a fork and a
   // side query never block each other — they cost different resources).
   let btwForkInFlight = false;
+  // ADR-249: this socket's excerpt-preview queue (one in flight), made on first use.
+  let submitExcerptPreview: ((job: () => Promise<unknown>) => Promise<void>) | null = null;
   // /btw replies go to THIS requesting socket ALONE (contract C2): a raw send
   // that bypasses WebSocketWriter entirely, so there is no sessionId-keyed
   // fan-out to mirrors. btw payloads carry `btwId`, never `sessionId`.
@@ -3683,6 +3769,20 @@ export function handleChatConnection(
       // consent, turn authority, limits) lives in handleSessionSteer and fails
       // closed; the verdict goes to THIS socket only, while queue/delivery
       // events reach the starter and mirrors through the run's own writer.
+      // ADR-249: read-only excerpt preview for the composer; this socket only.
+      // One in-flight preview per socket; a newer request supersedes the older.
+      if (messageType === 'session-excerpt-preview') {
+        const excerptModule = await import('@/modules/session-excerpt/index.js');
+        submitExcerptPreview ??= excerptModule.createExcerptPreviewQueue(sendRawToThisSocket);
+        await submitExcerptPreview(() => excerptModule.handleSessionExcerptPreview(data as Record<string, unknown>, {
+          senderUserId: toNumericUserId(presenceUserId),
+          interactive: mentionOriginForPrincipal(request.user) !== null,
+          getSessionProjectPath: (sessionId) => databaseModule.sessionsDb.getSessionById(sessionId)?.project_path ?? null,
+          canReadSession: excerptModule.canSenderReadSession,
+        }, dependencies.sessionExcerpts ?? excerptModule.createSessionExcerptService()));
+        return;
+      }
+
       if (messageType === 'session-steer') {
         const senderUserId = toNumericUserId(presenceUserId);
         sendRawToThisSocket(await handleSessionSteerWithImages(data, {

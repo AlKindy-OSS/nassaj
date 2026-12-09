@@ -11,6 +11,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 
 import { authenticatedFetch } from '../utils/api';
 import type { LLMProvider } from '../types/app';
+import type { SessionExcerptCardRef } from '../../shared/session-excerpt.contract';
 import type { SubagentInferredCause, SubagentState } from '../../shared/subagent-states';
 
 import { durablyCoveredSharedTurns, foldSharedTurns, isSharedLiveTurn } from './sharedTurnReconcile';
@@ -174,6 +175,8 @@ export interface NormalizedMessage {
   files?: { name: string; path: string; relPath?: string; size?: number; mimeType?: string }[];
   /** Images deliberately omitted by the history API to cap memory usage. */
   imagesOmitted?: number;
+  /** ADR-249: sessions whose excerpt this user row carried (ingress-proven history rows only). */
+  excerptRefs?: SessionExcerptCardRef[];
   /** Heavy fields omitted from a light history payload and available on demand. */
   deferredPayload?: {
     schema?: number;

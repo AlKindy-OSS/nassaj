@@ -1,6 +1,6 @@
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
-import { KeyRound, Link2, Share2, X } from 'lucide-react';
+import { ArrowLeftRight, KeyRound, Link2, Share2, X } from 'lucide-react';
 
 import { usePaletteOps } from '../../contexts/PaletteOpsContext';
 import type { SettingsDeepLink } from '../settings/types/types';
@@ -18,12 +18,89 @@ type CredentialNotLinkedNoticeProps = {
   onNavigate?: () => void;
   /** When given, a close button hides the notice. */
   onDismiss?: () => void;
+  /**
+   * T-2159: when the member's chosen grant was lost, opens the subscription
+   * switcher ("choose another"). Omitted where no switcher is on screen.
+   */
+  onChooseGrant?: () => void;
   className?: string;
 };
 
 const ACTION_CLASS = 'inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/60 '
   + 'px-2 py-1 text-xs font-medium text-foreground hover:bg-accent '
   + 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+
+type Translate = (key: string, options?: Record<string, unknown>) => string;
+
+/** Copy for an ordinary refusal: nothing linked, or the running grantor unlinked. */
+function notLinkedCopy(info: CredentialNotLinkedInfo, providerName: string | null, t: Translate) {
+  return {
+    title: providerName
+      ? t('credential.notLinked.title', { provider: isolateBidi(providerName) })
+      : t('credential.notLinked.titleGeneric'),
+    body: info.reason === 'grantor_not_linked' && info.grantorUsername
+      ? t('credential.grantorNotLinked.body', { grantorUsername: isolateBidi(info.grantorUsername) })
+      : t('credential.notLinked.body'),
+  };
+}
+
+/** Copy for a lost selection (T-2159): names the grant that stopped and why. */
+function lostCopy(info: CredentialNotLinkedInfo, t: Translate) {
+  if (info.reason === 'own_settings_credential') {
+    // ADR-248 Decision 8: nothing failed; the member's own settings take precedence.
+    return { title: t('credentialGrants.lost.titleOwnSettings'), body: t('credentialGrants.lost.body.own_settings_credential') };
+  }
+  const why = info.reason === 'grantor_not_linked' ? 'grantor_not_linked' : 'grant_unavailable';
+  return {
+    title: info.grantorUsername
+      ? t('credentialGrants.lost.title', { owner: isolateBidi(info.grantorUsername) })
+      : t('credentialGrants.lost.titleGeneric'),
+    // Back on the member's own linked credential: nothing is blocked.
+    body: t(`credentialGrants.lost.body.${info.ownFallback ? 'own_fallback' : why}`),
+  };
+}
+
+type NoticeActionsProps = {
+  info: CredentialNotLinkedInfo;
+  onChooseGrant?: () => void;
+  go: (destination: SettingsDeepLink) => void;
+};
+
+/**
+ * The ways out. With an own-credential fallback the member is not blocked, so
+ * only "choose another" is offered; linking or asking for a share would answer
+ * a problem they do not have.
+ */
+function NoticeActions({ info, onChooseGrant, go }: NoticeActionsProps) {
+  const { t } = useTranslation('common');
+  const { t: ts } = useTranslation('settings');
+  const { linkOwn, requestShare } = resolveCredentialDestinations(info);
+  const blocked = !(info.selectionLost && info.ownFallback);
+  const choose = info.selectionLost && onChooseGrant;
+  if (!blocked && !choose) return null;
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 ps-6">
+      {choose && (
+        <button type="button" className={ACTION_CLASS} onClick={onChooseGrant}>
+          <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />
+          {ts('credentialGrants.lost.chooseGrant')}
+        </button>
+      )}
+      {blocked && (
+        <button type="button" className={ACTION_CLASS} onClick={() => go(linkOwn)}>
+          <Link2 className="h-4 w-4" aria-hidden="true" />
+          {t('credential.actions.linkOwn')}
+        </button>
+      )}
+      {blocked && requestShare && (
+        <button type="button" className={ACTION_CLASS} onClick={() => go(requestShare)}>
+          <Share2 className="h-4 w-4" aria-hidden="true" />
+          {t('credential.actions.requestShare')}
+        </button>
+      )}
+    </div>
+  );
+}
 
 /**
  * The CREDENTIAL_NOT_LINKED refusal in words (ADR-152 A1 §3.5, AT1): which
@@ -35,20 +112,17 @@ const ACTION_CLASS = 'inline-flex items-center gap-1 rounded-md border border-bo
  * follows the UI language. Names are bidi-isolated inside the Arabic sentence.
  */
 export default function CredentialNotLinkedNotice({
-  info, onNavigate, onDismiss, className = '',
+  info, onNavigate, onDismiss, onChooseGrant, className = '',
 }: CredentialNotLinkedNoticeProps) {
   const { t } = useTranslation('common');
+  const { t: ts } = useTranslation('settings');
   const { openSettings } = usePaletteOps();
   const titleId = useId();
   const providerName = credentialProviderName(info.provider);
-  const { linkOwn, requestShare } = resolveCredentialDestinations(info);
 
-  const title = providerName
-    ? t('credential.notLinked.title', { provider: isolateBidi(providerName) })
-    : t('credential.notLinked.titleGeneric');
-  const body = info.reason === 'grantor_not_linked' && info.grantorUsername
-    ? t('credential.grantorNotLinked.body', { grantorUsername: isolateBidi(info.grantorUsername) })
-    : t('credential.notLinked.body');
+  const { title, body } = info.selectionLost
+    ? lostCopy(info, ts)
+    : notLinkedCopy(info, providerName, t);
 
   const go = (destination: SettingsDeepLink) => {
     onNavigate?.();
@@ -77,18 +151,7 @@ export default function CredentialNotLinkedNotice({
         )}
       </p>
       <p className="mt-1 break-words ps-6 text-[13px] leading-relaxed text-muted-foreground">{body}</p>
-      <div className="mt-2 flex flex-wrap items-center gap-2 ps-6">
-        <button type="button" className={ACTION_CLASS} onClick={() => go(linkOwn)}>
-          <Link2 className="h-4 w-4" aria-hidden="true" />
-          {t('credential.actions.linkOwn')}
-        </button>
-        {requestShare && (
-          <button type="button" className={ACTION_CLASS} onClick={() => go(requestShare)}>
-            <Share2 className="h-4 w-4" aria-hidden="true" />
-            {t('credential.actions.requestShare')}
-          </button>
-        )}
-      </div>
+      <NoticeActions info={info} onChooseGrant={onChooseGrant} go={go} />
     </div>
   );
 }

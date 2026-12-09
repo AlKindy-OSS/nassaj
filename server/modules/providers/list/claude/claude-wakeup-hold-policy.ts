@@ -22,6 +22,9 @@ export const WAKEUP_HOLD_CLOSE_REASONS: Readonly<Record<string, string>> = Objec
   'scheduled-wakeup-listeners-gone': 'listeners_gone',
   'scheduled-wakeup-quota': 'quota',
   'scheduled-wakeup-disabled': 'disabled',
+  // ADR-248, owner decision 2026-12-09: the shared subscription's token expired; the
+  // member is told the follow-up was cancelled and that they can send it again.
+  'scheduled-wakeup-credential-expiring': 'grant_expired',
 });
 
 /** `noticeCode` of the line sent when a wake-up hold closes. */

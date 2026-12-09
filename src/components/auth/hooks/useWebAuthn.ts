@@ -46,7 +46,8 @@ export type StepUpEvidence =
   | { method: 'passkey'; response: unknown };
 
 /** Step-up audiences the server accepts (services/step-up.service.js). */
-export type StepUpAudience = 'passkey_registration' | 'connector_owner' | 'sso_config' | 'api_key_mint';
+export type StepUpAudience =
+  | 'passkey_registration' | 'connector_owner' | 'sso_config' | 'api_key_mint' | 'protected_root_browse';
 
 export type WebAuthnLoginResult =
   | { success: true }

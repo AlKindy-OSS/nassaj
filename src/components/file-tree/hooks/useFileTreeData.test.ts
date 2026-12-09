@@ -30,6 +30,39 @@ describe('useFileTreeData', () => {
     expect(result.current.files).toEqual([]);
   });
 
+  it.each([
+    ['secret', 'forbiddenSecret'],
+    ['home', 'forbiddenHome'],
+  ] as const)('maps a 403 PROJECT_ROOT_FORBIDDEN (reason %s) to error "%s"', async (reason, expected) => {
+    mocks.getFiles.mockResolvedValue({
+      ok: false,
+      status: 403,
+      statusText: 'Forbidden',
+      json: async () => ({ error: 'Project root is not allowed', code: 'PROJECT_ROOT_FORBIDDEN', reason }),
+    });
+
+    const { result } = renderHook(() => useFileTreeData(project));
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    expect(result.current.error).toBe(expected);
+  });
+
+  it('keeps the generic "loadFailed" for a 403 without the forbidden-root code', async () => {
+    mocks.getFiles.mockResolvedValue({
+      ok: false,
+      status: 403,
+      statusText: 'Forbidden',
+      json: async () => ({ error: 'nope' }),
+    });
+
+    const { result } = renderHook(() => useFileTreeData(project));
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    expect(result.current.error).toBe('loadFailed');
+  });
+
   it('sets error "loadFailed" on any other non-ok response', async () => {
     mocks.getFiles.mockResolvedValue({
       ok: false,
@@ -101,5 +134,24 @@ describe('useFileTreeData', () => {
     expect(mocks.getFiles).toHaveBeenCalledTimes(1);
     const [, options] = mocks.getFiles.mock.calls[0];
     expect(options?.partial).toBeUndefined();
+  });
+
+  it.each([
+    [true, true],
+    [false, false],
+    [undefined, false],
+  ])('exposes the refusal\'s unlockable flag (%s → %s) (ADR-244)', async (unlockable, expected) => {
+    mocks.getFiles.mockResolvedValue({
+      ok: false,
+      status: 403,
+      statusText: 'Forbidden',
+      json: async () => ({ code: 'PROJECT_ROOT_FORBIDDEN', reason: 'secret', unlockable }),
+    });
+
+    const { result } = renderHook(() => useFileTreeData(project));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    expect(result.current.error).toBe('forbiddenSecret');
+    expect(result.current.unlockable).toBe(expected);
   });
 });

@@ -28,6 +28,11 @@ export type ClaudeUsage = {
   extraUsage: ClaudeExtraUsage | null;
   fetchedAt: string;
   stale: boolean;
+  /**
+   * T-2159: whose credential these figures describe — the member's own, or the
+   * grantor's whose grant is active. Absent from an older server.
+   */
+  source?: { kind: 'own' } | { kind: 'grant'; ownerUserId: number; ownerUsername: string | null };
 };
 
 // Discriminated state exposed by the useClaudeUsage hook.

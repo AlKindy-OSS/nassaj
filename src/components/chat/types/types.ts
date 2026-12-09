@@ -1,6 +1,7 @@
 import type { DeclaredProgress } from '../hooks/declaredProgress';
 import type { Project, ProjectSession, LLMProvider } from '../../../types/app';
 import type { NormalizedMessage } from '../../../stores/useSessionStore';
+import type { SessionExcerptCardRef } from '../../../../shared/session-excerpt.contract';
 
 /** ADR-199 provider-neutral plan snapshot, as the server emits it. */
 export type ProgressPlan = NonNullable<NormalizedMessage['plan']>;
@@ -154,6 +155,8 @@ export interface ChatMessage {
   images?: ChatImage[];
   /** Images deliberately omitted by history safety limits. */
   imagesOmitted?: number;
+  /** ADR-249: collapsed cards of the sessions this user message carried. */
+  excerptRefs?: SessionExcerptCardRef[];
   deferredPayload?: { schema?: number; revision?: string; fields: string[] };
   files?: ChatFile[];
   reasoning?: string;

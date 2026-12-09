@@ -16,6 +16,11 @@ import {
   handOffApiKeyStepUpReturn,
   takePendingApiKeyAction,
 } from '../../settings/view/tabs/api-settings/apiKeyStepUp';
+import {
+  handOffProtectedRootStepUpReturn,
+  protectedRootStepUpIsNewest,
+  takePendingProtectedRootUnlock,
+} from '../../file-tree/utils/protectedRootUnlock';
 
 import AuthScreenLayout from './AuthScreenLayout';
 
@@ -27,18 +32,27 @@ import AuthScreenLayout from './AuthScreenLayout';
  * tab's newest pending step-up is an API-key action, the action and the grant
  * (or the refusal) are handed in memory to the API-keys tab, which completes
  * the create / re-enable itself so the new key is shown there once.
+ * Protected root (ADR-244, T-2162): likewise handed to the file panel of the
+ * page the unlock started on, which presents the grant itself.
  */
 export default function OidcStepUpReturn({ result, scrubUrl }: { result: StepUpReturn; scrubUrl: () => void }) {
   const { t } = useTranslation('settings');
   const navigate = useNavigate();
   const started = useRef(false);
   // A pure read, safe to repeat; the marker itself is taken once below.
-  const [toApiKeys] = useState(() => apiKeyStepUpIsNewest());
+  const [toProtectedRoot] = useState(() => protectedRootStepUpIsNewest());
+  const [toApiKeys] = useState(() => !toProtectedRoot && apiKeyStepUpIsNewest());
 
   useEffect(() => {
     if (started.current) return;
     started.current = true;
     scrubUrl();
+    if (toProtectedRoot) {
+      const unlock = takePendingProtectedRootUnlock();
+      if (unlock) handOffProtectedRootStepUpReturn({ projectId: unlock.projectId, ...result });
+      navigate(unlock?.returnPath ?? '/', { replace: true });
+      return;
+    }
     if (toApiKeys) {
       const action = takePendingApiKeyAction();
       if (action) handOffApiKeyStepUpReturn({ action, ...result });
@@ -56,7 +70,7 @@ export default function OidcStepUpReturn({ result, scrubUrl }: { result: StepUpR
       .then(outcome => finish(outcome.ok ? { verified: true } : {
         verified: false, code: outcome.code === 'step_up_failed' ? 'sso_grant_failed' : outcome.code,
       }));
-  }, [navigate, result, scrubUrl, toApiKeys]);
+  }, [navigate, result, scrubUrl, toApiKeys, toProtectedRoot]);
 
   return (
     <AuthScreenLayout
@@ -66,7 +80,9 @@ export default function OidcStepUpReturn({ result, scrubUrl }: { result: StepUpR
     >
       <p role="status" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
         <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-        {t(toApiKeys ? 'apiKeys.stepUp.returning' : 'connectorsSettings.stepUp.returning')}
+        {t(toProtectedRoot
+          ? 'common:fileTree.unlockReturning'
+          : toApiKeys ? 'apiKeys.stepUp.returning' : 'connectorsSettings.stepUp.returning')}
       </p>
     </AuthScreenLayout>
   );

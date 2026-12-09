@@ -2,9 +2,11 @@
  * credential-grants.db — rows of `provider_credential_grants` (T-1675).
  *
  * A grant says "owner's <provider> credential may be used by grantee". The
- * repository is deliberately dumb: it stores and reads rows. Which row is
- * EFFECTIVE for a spawn (active users only, first non-declined, no chaining)
- * is decided by `resolveCredentialPrincipal` in
+ * repository stores and reads rows: grants, the grantee's explicit choice per
+ * unit (`provider_credential_selections`, T-2159) and the grant-use audit
+ * rollup. Which grant is EFFECTIVE for a spawn (the chosen one, live owner, no
+ * fallback onto another grantor, no chaining) is decided by
+ * `resolveCredentialPrincipal` in
  * server/services/isolation/credential-principal.js, the single seam every
  * spawn path already funnels through.
  *
@@ -31,6 +33,40 @@ type DbRow = {
   created_at: string;
   declined_at: string | null;
 };
+
+/** A grantee's explicit choice for one unit: a grantor id, or null for own (T-2159). */
+export type CredentialSelectionRow = {
+  granteeUserId: number;
+  provider: string;
+  ownerUserId: number | null;
+  selectedAt: string;
+};
+
+type SelectionDbRow = {
+  grantee_user_id: number;
+  provider: string;
+  owner_user_id: number | null;
+  selected_at: string;
+};
+
+/** One grantee's use of an owner's grant, aggregated from the audit (no content). */
+export type CredentialGrantUseRow = {
+  granteeUserId: number;
+  sessions: number;
+  lastUsedAt: string;
+};
+
+const SELECTION_COLUMNS = 'grantee_user_id, provider, owner_user_id, selected_at';
+
+const toSelection = (row: SelectionDbRow): CredentialSelectionRow => ({
+  granteeUserId: row.grantee_user_id,
+  provider: row.provider,
+  ownerUserId: row.owner_user_id,
+  selectedAt: row.selected_at,
+});
+
+const GRANT_USE_WHERE = `action = 'credential_grant_used' AND user_id IS NOT NULL
+  AND json_extract(metadata, '$.ownerUserId') = ? AND json_extract(metadata, '$.provider') = ?`;
 
 const SELECT_COLUMNS =
   'owner_user_id, grantee_user_id, provider, created_at, declined_at';
@@ -131,7 +167,85 @@ const credentialGrantsDbUnguarded = {
     return rows.map(toPublic);
   },
 
-  /** Creates the grant if absent; an existing row (declined or not) is left as is. */
+  /** The grantee's explicit choice for `provider`, or null when none was ever recorded. */
+  getSelection(
+    granteeUserId: string | number | null | undefined,
+    provider: string,
+  ): CredentialSelectionRow | null {
+    const grantee = numericUserId(granteeUserId);
+    if (grantee === null || !provider) return null;
+    const row = getConnection()
+      .prepare(`SELECT ${SELECTION_COLUMNS} FROM provider_credential_selections
+                 WHERE grantee_user_id = ? AND provider = ?`)
+      .get(grantee, provider) as SelectionDbRow | undefined;
+    return row ? toSelection(row) : null;
+  },
+
+  /** Every explicit choice of this grantee, all units — one query per spawn. */
+  listSelectionsByGrantee(granteeUserId: string | number | null | undefined): CredentialSelectionRow[] {
+    const grantee = numericUserId(granteeUserId);
+    if (grantee === null) return [];
+    const rows = getConnection()
+      .prepare(`SELECT ${SELECTION_COLUMNS} FROM provider_credential_selections
+                 WHERE grantee_user_id = ? ORDER BY provider ASC`)
+      .all(grantee) as SelectionDbRow[];
+    return rows.map(toSelection);
+  },
+
+  /**
+   * Records the grantee's explicit choice (`ownerUserId` null = own credential).
+   * The caller checks that a grant from that owner exists; this only stores it.
+   */
+  select(granteeUserId: string | number, provider: string, ownerUserId: string | number | null): void {
+    const grantee = numericUserId(granteeUserId);
+    const owner = ownerUserId === null ? null : numericUserId(ownerUserId);
+    if (grantee === null || !provider || (ownerUserId !== null && owner === null) || owner === grantee) {
+      throw new Error('credential selection requires a valid grantee, provider and owner');
+    }
+    getConnection()
+      .prepare(`INSERT INTO provider_credential_selections (grantee_user_id, provider, owner_user_id)
+                VALUES (?, ?, ?)
+                ON CONFLICT (grantee_user_id, provider)
+                DO UPDATE SET owner_user_id = excluded.owner_user_id, selected_at = CURRENT_TIMESTAMP`)
+      .run(grantee, provider, owner);
+    writeVersion += 1;
+  },
+
+  /** True once `credential_grant_used` was recorded for this grantee, owner, unit and session. */
+  hasGrantUse(granteeUserId: number, ownerUserId: number, provider: string, sessionId: string): boolean {
+    return getConnection()
+      .prepare(`SELECT 1 FROM audit_log WHERE ${GRANT_USE_WHERE} AND user_id = ?
+                  AND json_extract(metadata, '$.sessionId') = ? LIMIT 1`)
+      .get(ownerUserId, provider, granteeUserId, sessionId) !== undefined;
+  },
+
+  /**
+   * Who used `owner`'s grant of `provider`, from the audit: per grantee, the
+   * number of recorded sessions and the last use. Newest first, paginated.
+   */
+  listGrantUseByOwner(
+    ownerUserId: number,
+    provider: string,
+    page: { limit: number; offset: number },
+  ): { items: CredentialGrantUseRow[]; total: number } {
+    const db = getConnection();
+    const items = db
+      .prepare(`SELECT user_id AS granteeUserId, COUNT(*) AS sessions, MAX(created_at) AS lastUsedAt
+                  FROM audit_log WHERE ${GRANT_USE_WHERE}
+                 GROUP BY user_id ORDER BY lastUsedAt DESC, user_id ASC LIMIT ? OFFSET ?`)
+      .all(ownerUserId, provider, page.limit, page.offset) as CredentialGrantUseRow[];
+    const { total } = db
+      .prepare(`SELECT COUNT(DISTINCT user_id) AS total FROM audit_log WHERE ${GRANT_USE_WHERE}`)
+      .get(ownerUserId, provider) as { total: number };
+    return { items, total };
+  },
+
+  /**
+   * Creates the grant if absent; an existing row (declined or not) is left as
+   * is. A grantee who has never chosen for this unit gets this grant as their
+   * explicit choice (T-2159); an existing choice — own, another grantor, or a
+   * lost one — is never changed by someone else's grant.
+   */
   grant(
     ownerUserId: string | number,
     granteeUserId: string | number,
@@ -148,11 +262,21 @@ const credentialGrantsDbUnguarded = {
          VALUES (?, ?, ?)`,
       )
       .run(owner, grantee, provider);
-    if (result.changes > 0) writeVersion += 1;
+    if (result.changes > 0) {
+      getConnection()
+        .prepare(`INSERT OR IGNORE INTO provider_credential_selections (grantee_user_id, provider, owner_user_id)
+                  VALUES (?, ?, ?)`)
+        .run(grantee, provider, owner);
+      writeVersion += 1;
+    }
     return result.changes > 0;
   },
 
-  /** Owner-side revocation: the row disappears for both parties. */
+  /**
+   * Owner-side revocation: the row disappears for both parties. The grantee's
+   * selection is kept, so a grantee who chose this owner falls back to their
+   * own credential instead of moving onto another grantor (T-2159).
+   */
   revoke(
     ownerUserId: string | number,
     granteeUserId: string | number,
@@ -195,7 +319,6 @@ const credentialGrantsDbUnguarded = {
     if (result.changes > 0) writeVersion += 1;
     return result.changes > 0;
   },
-}
+};
 /** ADR-242 C-1: methods touching catch-up group objects refuse with 503 when the group failed. */
 export const credentialGrantsDb = guardSchemaGroup('credential_grants', credentialGrantsDbUnguarded);
-;

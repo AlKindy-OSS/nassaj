@@ -1214,5 +1214,77 @@
     "oauthRelink": "Yeniden bağla",
     "pendingLink": "Bağlantı tamamlanmadı",
     "added": "Eklenen platformlar"
+  },
+  "credentialGrants": {
+    "heading": "Kimlik bilgisi paylaşımı",
+    "given": {
+      "title": "Kimlik bilginiz",
+      "placeholder": "Üye ekle…",
+      "noMembers": "Henüz başka üye yok",
+      "noMatch": "Eşleşen üye yok",
+      "declined": "kendi bilgisini kullanıyor",
+      "remove": "{{member}} ile paylaşımı durdur",
+      "ownDirNote": "Üye kendi ayarları, kuralları ve hook'larıyla çalışır; sizinkiler onun turlarına uygulanmaz. Üye çalışırken Nassaj oturumunuzu yenileyebilir."
+    },
+    "received": {
+      "title": "Sizinle paylaşılanlar",
+      "ownOption": "Kendi kimlik bilgim",
+      "grantOption": "{{owner}} kimlik bilgisi",
+      "inUse": "{{owner}} kimlik bilgisiyle çalışıyor: kullanım ve limitler ona ait, konuşmalar onunkiyle saklanır, terminaller sizin bilginizle kalır.",
+      "inUseOwnDir": "{{owner}} kimlik bilgisiyle çalışıyor: kullanım ve limitler ona ait; konuşmalarınız, ayarlarınız, kurallarınız ve hook'larınız sizde kalır; terminaller sizin bilginizle kalır."
+    },
+    "grantorMode": {
+      "subscription": "Abonelik",
+      "api_key": "API anahtarı — kullanıma göre ücretlendirme",
+      "tooltip": "Paylaşan kişinin hesabı ve moduyla çalışır."
+    },
+    "switcher": {
+      "label": "Claude aboneliği",
+      "triggerAria": "Claude aboneliği: {{name}}. Sonraki mesajın hangi abonelikle çalışacağını seç",
+      "own": "Aboneliğim",
+      "ownShort": "Benim",
+      "grant": "{{owner}} aboneliği",
+      "session": "Oturum",
+      "weekly": "Haftalık",
+      "resets": "{{time}} sıfırlanır",
+      "stale": "önbellekte",
+      "unknown": "kota okunamıyor",
+      "notLinked": "bağlı değil",
+      "expired": "bağlantı süresi doldu",
+      "active": "kullanımda",
+      "ariaQuota": "oturum {{session}}, haftalık {{weekly}}",
+      "applied": "Sonraki mesajdan itibaren geçerli",
+      "error": {
+        "notFound": "Bu paylaşım artık kullanılamıyor.",
+        "rateLimited": "Çok fazla geçiş. Bir dakika sonra tekrar dene.",
+        "generic": "Abonelik değiştirilemedi."
+      }
+    },
+    "lost": {
+      "title": "{{owner}} aboneliği artık kullanılamıyor",
+      "titleGeneric": "Seçtiğin abonelik artık kullanılamıyor",
+      "body": {
+        "grant_unavailable": "Paylaşım geri çekildi, bu yüzden sonraki mesajının çalışacağı bir abonelik yok.",
+        "grantor_not_linked": "Sahibinin Claude hesabı artık bağlı değil, bu yüzden sonraki mesajının çalışacağı bir abonelik yok.",
+        "own_fallback": "Kendi aboneliğine geri döndün.",
+        "own_settings_credential": "Claude ayarlarında bir anahtar, token veya apiKeyHelper var. Claude Code bunu paylaşılan abonelikten önce kullanır, bu yüzden mesajların kendi kimlik bilginle çalışır."
+      },
+      "chooseGrant": "Başka bir abonelik seç",
+      "titleOwnSettings": "Kendi Claude ayarların önceliklidir"
+    },
+    "usageLog": {
+      "title": "Aboneliğimi kimler kullanıyor",
+      "empty": "Henüz kimse kullanmadı.",
+      "member": "Üye",
+      "sessions": "Oturumlar",
+      "lastUsed": "Son kullanım",
+      "error": "Kullanım geçmişi yüklenemedi.",
+      "more": "Daha fazla göster",
+      "note": "Yalnızca sayılar ve tarihler; konuşma içeriği asla yok."
+    },
+    "usageSource": {
+      "own": "Aboneliğinin kotası",
+      "grant": "{{owner}} aboneliğinin kotası"
+    }
   }
 }

@@ -2,10 +2,13 @@ import crypto from 'node:crypto';
 
 import { getConnection } from '@/modules/database/connection.js';
 import { hashMessageAuthorContent } from '@/modules/database/repositories/message-authors.db.js';
+import {
+  assertSchemaGroup, guardSchemaGroup, isSchemaGroupAvailable,
+} from '@/modules/database/schema-catchup-registry.js';
+import type { SessionExcerptRef } from '@/shared/types.js';
 
 import { readSteerImageRefs } from '../../../../shared/session-steer.contract.js';
 import type { SteerImageRef } from '../../../../shared/session-steer.contract.js';
-import { guardSchemaGroup } from '@/modules/database/schema-catchup-registry.js';
 
 /** Structural view of the providers-module HistoryReadLease; no cross-module import (T-1632). */
 type HistoryReadLease = {
@@ -22,6 +25,15 @@ export type MessageCoordinationRow = {
   contentHash: string;
   coordinationLevel: StoredCoordinationLevel;
   createdAt: string;
+  /** ADR-249: the exact prompt delivered (excerpt wrappers + typed text); absent when nothing was attached. */
+  deliveredContent?: string | null;
+  excerptRefs?: SessionExcerptRef[];
+};
+/** ADR-249 M3: the stored attempt of one (clientMsgId, userId), read before any re-expansion. */
+export type DeliveredIngress = {
+  lifecycleStatus: 'claimed' | 'started' | 'not_started' | 'terminal';
+  deliveredContent: string | null;
+  excerptRefs: SessionExcerptRef[];
 };
 export type SteerStatus = 'queued' | 'delivered' | 'unconfirmed' | 'rejected';
 export type SteerIngressInput = {
@@ -57,6 +69,27 @@ function readSteerImagesJson(json: string | null | undefined): SteerImageRef[] {
     return [];
   }
 }
+const MAX_EXCERPT_REFS = 3;
+const boundedInt = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000;
+
+/** ADR-249: parses stored excerpt refs; anything malformed reads as none (display only). */
+export function parseExcerptRefsJson(json: string | null | undefined): SessionExcerptRef[] {
+  if (!json || json.length > 8192) return [];
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    if (!Array.isArray(parsed) || parsed.length > MAX_EXCERPT_REFS) return [];
+    return parsed.flatMap((item: unknown) => {
+      const ref = item as Record<string, unknown> | null;
+      if (!ref || typeof ref.sourceSessionId !== 'string' || typeof ref.title !== 'string'
+        || !boundedInt(ref.turns) || !boundedInt(ref.omitted)) return [];
+      return [{ sourceSessionId: ref.sourceSessionId, title: ref.title, turns: ref.turns, omitted: ref.omitted }];
+    });
+  } catch {
+    return [];
+  }
+}
+
 const CLIENT_MSG_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 export type CoordinationClaimResult =
@@ -146,6 +179,8 @@ const messageCoordinationDbUnguarded = {
     sessionId: string | null; clientMsgId: string; userId: number; provider: string;
     canonicalContent: string; coordinationLevel: StoredCoordinationLevel;
     attachmentFingerprint?: string; mentionOrigin?: 'interactive' | null;
+    /** ADR-249: stored on a new row only; never part of the fingerprint (the typed text is the key). */
+    deliveredContent?: string; excerptRefs?: SessionExcerptRef[];
   }): CoordinationClaimResult {
     const validAttachmentFingerprint = typeof input.attachmentFingerprint === 'string'
       && /^[0-9a-f]{64}$/u.test(input.attachmentFingerprint);
@@ -157,15 +192,20 @@ const messageCoordinationDbUnguarded = {
     const requestFingerprint = fingerprint(input);
     const db = getConnection();
     const origin = input.mentionOrigin === 'interactive' ? 'interactive' : null;
+    const delivered = typeof input.deliveredContent === 'string' && input.deliveredContent
+      ? input.deliveredContent : null;
+    if (delivered) assertSchemaGroup('session_excerpt');
     const result = db.prepare(
       `INSERT OR IGNORE INTO message_coordination_ingress
         (session_id, client_msg_id, user_id, provider, canonical_content, content_hash,
-         request_fingerprint, coordination_level, created_at${origin ? ', mention_origin' : ''})
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?${origin ? ', ?' : ''})`,
+         request_fingerprint, coordination_level, created_at${origin ? ', mention_origin' : ''}${
+  delivered ? ', delivered_content, excerpt_refs_json' : ''})
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?${origin ? ', ?' : ''}${delivered ? ', ?, ?' : ''})`,
     ).run(
       input.sessionId, input.clientMsgId, input.userId, input.provider,
       input.canonicalContent, hashMessageAuthorContent(input.canonicalContent),
       requestFingerprint, input.coordinationLevel, new Date().toISOString(), ...(origin ? [origin] : []),
+      ...(delivered ? [delivered, JSON.stringify(input.excerptRefs ?? [])] : []),
     );
     if (result.changes === 1) return { action: 'dispatch' };
     const existing = db.prepare(
@@ -318,17 +358,49 @@ const messageCoordinationDbUnguarded = {
     });
   },
 
+  /**
+   * ADR-249 M3: the stored attempt keyed like the UNIQUE constraint (client_msg_id,
+   * scoped to its owner; session_id may still be NULL). Null when there is none.
+   */
+  findDelivered(clientMsgId: string, userId: number): DeliveredIngress | null {
+    if (!clientMsgId || !Number.isInteger(userId)) return null;
+    const row = getConnection().prepare(
+      `SELECT lifecycle_status AS lifecycleStatus, delivered_content AS deliveredContent,
+              excerpt_refs_json AS excerptRefsJson
+       FROM message_coordination_ingress WHERE client_msg_id = ? AND user_id = ? AND delivery_kind = 'message'`,
+    ).get(clientMsgId, userId) as {
+      lifecycleStatus: DeliveredIngress['lifecycleStatus']; deliveredContent: string | null; excerptRefsJson: string | null;
+    } | undefined;
+    if (!row) return null;
+    return {
+      lifecycleStatus: row.lifecycleStatus,
+      deliveredContent: row.deliveredContent || null,
+      excerptRefs: parseExcerptRefsJson(row.excerptRefsJson),
+    };
+  },
+
   listBySession(sessionId: string, lease?: HistoryReadLease): MessageCoordinationRow[] {
     if (!sessionId) return [];
+    // ADR-249: the excerpt columns are read only when their catch-up group is present.
+    const excerpt = isSchemaGroupAvailable('session_excerpt');
     const sql = `SELECT client_msg_id AS clientMsgId, session_id AS sessionId, user_id AS userId,
               provider, canonical_content AS canonicalContent, content_hash AS contentHash,
-              coordination_level AS coordinationLevel, created_at AS createdAt
+              coordination_level AS coordinationLevel, created_at AS createdAt${
+  excerpt ? ', delivered_content AS deliveredContent, excerpt_refs_json AS excerptRefsJson' : ''}
        FROM message_coordination_ingress WHERE session_id = ? AND delivery_kind = 'message' ORDER BY id ASC`;
     const db = getConnection();
-    return lease ? lease.queryRows<MessageCoordinationRow>(db, sql, [sessionId])
-      : db.prepare(sql).all(sessionId) as MessageCoordinationRow[];
+    type Raw = MessageCoordinationRow & { excerptRefsJson?: string | null };
+    const rows = lease ? lease.queryRows<Raw>(db, sql, [sessionId]) : db.prepare(sql).all(sessionId) as Raw[];
+    if (!excerpt) return rows;
+    return rows.map(({ excerptRefsJson, ...row }) => (row.deliveredContent
+      ? { ...row, excerptRefs: parseExcerptRefsJson(excerptRefsJson) }
+      : { ...row, deliveredContent: null }));
   },
 }
 /** ADR-242 C-1: methods touching catch-up group objects refuse with 503 when the group failed. */
-export const messageCoordinationDb = guardSchemaGroup('ingress_delivery', guardSchemaGroup('ingress_receipt', messageCoordinationDbUnguarded, ['bindClaudeIdentity', 'readClaudeIdentities', 'insertSteer', 'listSteerBySession']), ['readClaudeIdentities', 'transitionStarted', 'insertSteer', 'updateSteerStatus', 'listSteerBySession', 'listBySession']);
+export const messageCoordinationDb = guardSchemaGroup('session_excerpt', guardSchemaGroup('ingress_delivery',
+  guardSchemaGroup('ingress_receipt', messageCoordinationDbUnguarded,
+    ['bindClaudeIdentity', 'readClaudeIdentities', 'insertSteer', 'listSteerBySession']),
+  ['readClaudeIdentities', 'transitionStarted', 'insertSteer', 'updateSteerStatus', 'listSteerBySession', 'listBySession',
+    'findDelivered']), ['findDelivered']);
 ;

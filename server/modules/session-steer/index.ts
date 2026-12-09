@@ -21,5 +21,8 @@ export type { SteerImageStore } from './steer-service.js';
 export {
   confirmWithRetry, createTranscriptScanner, lineProvesSteer, steerTranscriptOpener,
 } from './steer-delivery.js';
-export { buildSteerWrapper, sanitizeSteerText, unwrapSteerForDisplay } from './steer-text.js';
+export {
+  buildExcerptWrapper, buildSteerWrapper, escapeMarkup, sanitizeSteerText, unwrapSteerForDisplay,
+} from './steer-text.js';
+export type { ExcerptTurn } from './steer-text.js';
 export { describeSteerTurnForViewer } from './steer-view.js';

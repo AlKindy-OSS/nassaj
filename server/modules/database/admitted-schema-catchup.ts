@@ -16,10 +16,14 @@ import {
   INGRESS_CLAUDE_RECEIPT_COLUMNS,
   INGRESS_CLAUDE_UUID_INDEX_SQL,
   INGRESS_DELIVERY_COLUMNS,
+  INGRESS_EXCERPT_COLUMNS,
   INGRESS_STEER_SESSION_INDEX_SQL,
   PENDING_ACTIONS_SETTLED_AT_COLUMN,
   PROJECTS_LINK_URL_COLUMN,
+  migrateProviderCredentialSelections,
   migrateSourceUpdateDeferral,
+  SESSION_EXCERPT_AUDIT_SOURCE_INDEX_SQL,
+  SESSION_EXCERPT_AUDIT_TABLE_SQL,
   SOURCE_UPDATE_AUTO_ACTIVATE_COLUMN,
   SOURCE_UPDATE_DEFERRAL_COLUMNS,
   sourceUpdateJobsDeferralCheckPresent,
@@ -41,6 +45,7 @@ import { migrateUsernameLowerUniqueIndex } from './users-username-lower.migratio
 import {
   PROVIDER_CREDENTIAL_GRANTS_GRANTEE_INDEX_SQL,
   PROVIDER_CREDENTIAL_GRANTS_TABLE_SCHEMA_SQL,
+  PROVIDER_CREDENTIAL_SELECTIONS_TABLE_SCHEMA_SQL,
   USER_IDENTITIES_USER_ID_INDEX_SQL,
   USER_IDENTITIES_USER_ISSUER_UNIQUE_INDEX_SQL,
 } from './schema.js';
@@ -141,6 +146,13 @@ export const catchUpIngressDelivery = (db: Db): void => {
   db.exec(INGRESS_STEER_SESSION_INDEX_SQL);
 };
 
+/** ADR-249: excerpt ingress columns, then the audit table and its index. */
+export const catchUpSessionExcerpt = (db: Db): void => {
+  addMissingColumns(db, INGRESS_EXCERPT_COLUMNS);
+  db.exec(SESSION_EXCERPT_AUDIT_TABLE_SQL);
+  db.exec(SESSION_EXCERPT_AUDIT_SOURCE_INDEX_SQL);
+};
+
 /** Group 2: device binding of permission launch decisions (B-1536). */
 export const catchUpPermissionDevice = (db: Db): void => addMissingColumns(db, PERMISSION_DEVICE_COLUMNS);
 
@@ -168,10 +180,11 @@ export const catchUpUserIdentities = (db: Db): void => {
 /** Group 3: the project external link. */
 export const catchUpProjectsLink = (db: Db): void => addMissingColumns(db, [PROJECTS_LINK_URL_COLUMN]);
 
-/** Group 10: credential grants table and grantee index. */
+/** Group 10: credential grants table, grantee index and explicit selections (T-2159). */
 export const catchUpCredentialGrants = (db: Db): void => {
   db.exec(PROVIDER_CREDENTIAL_GRANTS_TABLE_SCHEMA_SQL);
   db.exec(PROVIDER_CREDENTIAL_GRANTS_GRANTEE_INDEX_SQL);
+  migrateProviderCredentialSelections(db);
 };
 
 /** Group 9: local model servers table, owner index and verified address. */
@@ -241,6 +254,7 @@ export const runAdmittedIngressReceipt = (db: Db): void => {
 /** ADR-242 D6 step 6: the remaining groups, in the reviewed order. */
 export const runAdmittedCatchupPart2 = (db: Db): void => {
   runCatchupGroup(db, 'ingress_delivery', catchUpIngressDelivery);
+  runCatchupGroup(db, 'session_excerpt', catchUpSessionExcerpt);
   runCatchupGroup(db, 'permission_device', catchUpPermissionDevice);
   runCatchupGroup(db, 'webauthn_step_up', catchUpWebAuthnStepUp);
   runCatchupGroup(db, 'user_identities', catchUpUserIdentities);
@@ -277,6 +291,11 @@ export const ADMITTED_GROUP_OBJECTS: Readonly<Partial<Record<SchemaGroup, GroupO
       .map(createdObjectName),
     guarded: true,
   },
+  session_excerpt: {
+    columns: INGRESS_EXCERPT_COLUMNS,
+    names: [SESSION_EXCERPT_AUDIT_TABLE_SQL, SESSION_EXCERPT_AUDIT_SOURCE_INDEX_SQL].map(createdObjectName),
+    guarded: true,
+  },
   permission_device: { columns: PERMISSION_DEVICE_COLUMNS, names: [], guarded: true },
   webauthn_step_up: { columns: [WEBAUTHN_STEP_UP_ELIGIBLE_COLUMN], names: [], guarded: true },
   user_identities: {
@@ -285,7 +304,11 @@ export const ADMITTED_GROUP_OBJECTS: Readonly<Partial<Record<SchemaGroup, GroupO
     guarded: true,
   },
   projects_link: { columns: [PROJECTS_LINK_URL_COLUMN], names: [], guarded: true },
-  credential_grants: { columns: [], names: [createdObjectName(PROVIDER_CREDENTIAL_GRANTS_TABLE_SCHEMA_SQL)], guarded: true },
+  credential_grants: {
+    columns: [],
+    names: [PROVIDER_CREDENTIAL_GRANTS_TABLE_SCHEMA_SQL, PROVIDER_CREDENTIAL_SELECTIONS_TABLE_SCHEMA_SQL].map(createdObjectName),
+    guarded: true,
+  },
   local_models: { columns: [], names: [createdObjectName(LOCAL_MODEL_SERVERS_TABLE_SQL)], guarded: true },
   connector_provisioning: { columns: [], names: CONNECTOR_PROVISIONING_STATEMENTS.map(createdObjectName), guarded: true },
   usage_v3: { columns: USAGE_STATISTICS_V3_COLUMN_TOPUPS, names: USAGE_STATISTICS_V3_STATEMENTS.map(createdObjectName),

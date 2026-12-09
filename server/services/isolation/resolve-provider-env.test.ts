@@ -98,6 +98,36 @@ describe('resolveProviderEnv — hosted vendor key injection', () => {
     assert.equal(env.KIMI_API_KEY, undefined);
   });
 
+  // T-889: the operator's own key in the server env must never stand in for a
+  // member's missing key (no fallback), whether the member runs on their own
+  // credential or on a grantor's that holds no key either (positive control below).
+  it('T-889: an operator key in baseEnv never reaches a member who has no key (no fallback)', async () => {
+    const { credentialGrantsDb, userDb } = await import('@/modules/database/index.js');
+    _resetProviderSecretsServerKeyCache();
+    const keyless = userDb.createUser('t889-keyless', 'hash', 'user');
+    const keylessOwner = userDb.createUser('t889-keyless-owner', 'hash', 'user');
+    const grantee = userDb.createUser('t889-grantee', 'hash', 'user');
+    const operatorEnv = (): NodeJS.ProcessEnv => ({
+      PATH: '/usr/bin',
+      ...Object.fromEntries(Object.values(VENDOR_KEY_ENV).map((name) => [name, `operator-${name}`])),
+    });
+    for (const [provider, keyEnv] of Object.entries(VENDOR_KEY_ENV)) {
+      credentialGrantsDb.grant(keylessOwner.id, grantee.id, provider);
+      for (const [label, actor] of [['member', keyless.id], ['grantee', grantee.id]] as const) {
+        const env = resolveProviderEnv(actor, provider, operatorEnv(), 'agent');
+        assert.equal(env[keyEnv], undefined, `${provider}/${label}: no operator key fallback`);
+        for (const name of Object.values(VENDOR_KEY_ENV)) {
+          assert.ok(!String(env[name] ?? '').startsWith('operator-'), `${provider}/${label}: ${name} inherited`);
+        }
+      }
+      // Positive control (qa L3): the grant above is in effect — once the grantor
+      // holds a key, the grantee runs on it, so the keyless leg proved no-fallback.
+      setProviderKey(keylessOwner.id, provider, `grantor-${provider}`);
+      const granted = resolveProviderEnv(grantee.id, provider, operatorEnv(), 'agent');
+      assert.equal(granted[keyEnv], `grantor-${provider}`, `${provider}/grantee: the grant is in effect`);
+    }
+  });
+
   it('per-user isolation: two users get only their own injected key', () => {
     _resetProviderSecretsServerKeyCache();
     setProviderKey(301, 'deepseek', 'sk-user301');

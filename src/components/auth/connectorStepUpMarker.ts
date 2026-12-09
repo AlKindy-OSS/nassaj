@@ -14,16 +14,22 @@ export const CONNECTOR_STEP_UP_OUTCOME_KEY = 'nassaj:connector-step-up-outcome';
  * by id) to resume after a SSO step-up. Never a password, grant or key secret.
  */
 export const API_KEY_STEP_UP_PENDING_KEY = 'nassaj:api-key-step-up-pending';
+/**
+ * ADR-244 (T-2162): the project to unlock and the in-app path to return to
+ * after a SSO step-up. Never a password or grant.
+ */
+export const PROTECTED_ROOT_STEP_UP_PENDING_KEY = 'nassaj:protected-root-step-up-pending';
 
 const store = (storage?: Storage | null): Storage | null =>
   (storage === undefined ? window.sessionStorage : storage);
 
-/** Forgets a pending connector or API-key step-up. Never throws. */
+/** Forgets a pending connector, API-key or protected-root step-up. Never throws. */
 export function clearPendingConnectorStepUp(storage?: Storage | null): void {
   try {
     const target = store(storage);
     target?.removeItem(CONNECTOR_STEP_UP_PENDING_KEY);
     target?.removeItem(API_KEY_STEP_UP_PENDING_KEY);
+    target?.removeItem(PROTECTED_ROOT_STEP_UP_PENDING_KEY);
   } catch { /* Storage blocked: nothing was stored either. */ }
 }
 
@@ -34,5 +40,6 @@ export function clearConnectorStepUpState(storage?: Storage | null): void {
     target?.removeItem(CONNECTOR_STEP_UP_PENDING_KEY);
     target?.removeItem(CONNECTOR_STEP_UP_OUTCOME_KEY);
     target?.removeItem(API_KEY_STEP_UP_PENDING_KEY);
+    target?.removeItem(PROTECTED_ROOT_STEP_UP_PENDING_KEY);
   } catch { /* Storage blocked: nothing was stored either. */ }
 }

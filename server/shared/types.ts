@@ -269,6 +269,14 @@ export type MessageKind =
  * Every provider-specific message must be converted into this shape before being
  * emitted outside provider-specific modules.
  */
+/** ADR-249: one attached session excerpt, as stored on the ingress row (no content). */
+export type SessionExcerptRef = {
+  sourceSessionId: string;
+  title: string;
+  turns: number;
+  omitted: number;
+};
+
 export type NormalizedMessage = {
   id: string;
   sessionId: string;
@@ -293,6 +301,11 @@ export type NormalizedMessage = {
   responseToMessageId?: string;
   /** Immutable server-recorded coordination policy for the user turn. */
   coordinationLevel?: 'direct' | 'delegate' | 'delegate_review';
+  /**
+   * ADR-249: sessions whose excerpt was attached before this user turn. Set only
+   * on a row matched to its ingress record; `content` is then the typed text.
+   */
+  excerptRefs?: SessionExcerptRef[];
   /** Server verdict: whether transport retry may safely reuse clientMsgId. */
   sameClientMsgIdRetryable?: boolean;
   /** Durable server-attested metric; absent until persistence succeeds. */

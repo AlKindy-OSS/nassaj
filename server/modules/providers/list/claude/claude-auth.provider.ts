@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { activeClaudeGrantStatus, type ActiveClaudeGrantStatus } from '@/modules/providers/services/claude-grant-bearer.service.js';
 import { isMemberActor } from '@/services/isolation/credential-actor.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
 import { resolvedKnob } from '@/services/isolation/resolved-knob.js';
@@ -8,6 +9,18 @@ import { HarnessBinaryUnresolvedError, resolveHarnessBinary } from '@/shared/har
 import type { IProviderAuth } from '@/shared/interfaces.js';
 import type { ProviderAuthStatus, ProviderLinkExpiry } from '@/shared/types.js';
 import { isHarnessCliInstalled, readObjectRecord, readOptionalString } from '@/shared/utils.js';
+
+/**
+ * ADR-248 Decision 6: with the switch on, the status reads the member's OWN tree
+ * (their spawn's CLAUDE_CONFIG_DIR). A member running on a grant whose bearer can
+ * be obtained is therefore "linked through <owner>" (the provider-auth wrapper adds
+ * the owner's username), never a false "not linked". Their own link, when present,
+ * is reported as it is.
+ */
+export function withActiveClaudeGrant(status: ProviderAuthStatus, grant: ActiveClaudeGrantStatus | null): ProviderAuthStatus {
+  if (!grant || !grant.linked || status.authenticated) return status;
+  return { ...status, authenticated: true, method: 'credential_grant', error: undefined };
+}
 
 type ClaudeCredentialsStatus = {
   authenticated: boolean;
@@ -216,7 +229,7 @@ export class ClaudeProviderAuth implements IProviderAuth {
     const env = resolveProviderEnv(userId, 'claude', process.env);
     const credentials = await this.checkCredentials(env);
 
-    return {
+    return withActiveClaudeGrant({
       installed,
       provider: 'claude',
       authenticated: credentials.authenticated,
@@ -229,7 +242,7 @@ export class ClaudeProviderAuth implements IProviderAuth {
       // B-1260: اعتمادٌ جزئيٌّ (setup-token inference-only أو ملفٌّ بلا refresh)
       // يُعلَّم ناقصاً كي لا تعرضه الواجهة «متصلاً» كاملاً.
       incompleteLink: credentials.incompleteLink ?? false,
-    };
+    }, activeClaudeGrantStatus(userId as string | number));
   }
 
   /**

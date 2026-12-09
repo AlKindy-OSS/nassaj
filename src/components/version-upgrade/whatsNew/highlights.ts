@@ -15,6 +15,26 @@ export interface WhatsNewEntry {
 }
 
 export const WHATS_NEW: Readonly<Record<string, WhatsNewEntry>> = {
+  '2.3.3.12': {
+    ar: [
+      'الصق معرّف جلسة أو رابطها في أي محادثة فيصل النموذجَ مقتطفٌ منها بعد حجب الأسرار؛ تظهر معاينة يمكنك إزالتها قبل الإرسال، ويعمل مع جلسات المشروع نفسه فقط.',
+      'إن شاركك عضو اشتراكه في Claude فاختر بجوار منتقي النموذج أيّ اشتراك يشغّل رسالتك التالية، مع حصة كل اشتراك ومواعيد تجدّدها.',
+      'إن توقّفت مشاركة الاشتراك الذي اخترته يخبرك حقل الكتابة بذلك، ويبيّن إن كنت عدت إلى اشتراكك أو تحتاج إلى اختيار غيره.',
+      'يرى صاحب الاشتراك في الإعدادات من يستعمل اشتراكه، وعدد جلساته وآخر استعمال، دون أي محتوى من محادثاته.',
+      'إن انتهت صلاحية اشتراك مشارَك قبل موعد متابعة مجدولة أُلغيت المتابعة وتصلك رسالة تطلب إعادة إرسالها.',
+      'المجلد المحمي في شجرة الملفات تظهر له رسالة واضحة، ويمكن للمالك والمشرف فتحه للقراءة فقط عشر دقائق بعد تأكيد الهوية.',
+      'ترجمة واجهة مشاركة الاشتراكات إلى الألمانية والإيطالية واليابانية والكورية والروسية والتركية والصينية.',
+    ],
+    en: [
+      'Paste a session ID or link into any chat and the model receives an excerpt of it with secrets masked; a preview you can remove shows before sending, and it works only for sessions of the same project.',
+      'If a member shares their Claude subscription with you, pick next to the model picker which subscription runs your next message, with each one\'s quota and reset times.',
+      'If sharing of the subscription you chose stops, the composer tells you so and says whether you are back on your own subscription or need to pick another.',
+      'A subscription owner sees in Settings who uses their subscription, with session counts and last use, and no conversation content.',
+      'If a shared subscription expires before a scheduled follow-up, the follow-up is cancelled and you get a message asking you to send it again.',
+      'A protected folder in the file tree now shows a clear message, and an owner or admin can open it read-only for ten minutes after confirming their identity.',
+      'Subscription sharing is now translated into German, Italian, Japanese, Korean, Russian, Turkish and Chinese.',
+    ],
+  },
   '2.3.3.11': {
     ar: [
       'تختفي شارة «حماية الأسرار ناقصة» على الأجهزة التي تشغّل Claude بالإصدار 2.1.337 أو 2.1.325.',

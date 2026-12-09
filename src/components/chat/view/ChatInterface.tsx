@@ -11,6 +11,7 @@ import { ComposerAttachContext, attachOutcomeFor } from '../context/ComposerAtta
 import type { ComposerAttach } from '../context/ComposerAttachContext';
 import PermissionContext from '../../../contexts/PermissionContext';
 import { usePublishQuickSettingsSessionProvider } from '../../quick-settings-panel';
+import { useSessionExcerptPreview } from '../../session-excerpt/useSessionExcerptPreview';
 import { useWebSocket } from '../../../contexts/WebSocketContext';
 import type { ChatInterfaceProps, PendingPermissionRequest, Provider } from '../types/types';
 import type { ActiveBodyProvider, LLMProvider } from '../../../types/app';
@@ -143,6 +144,9 @@ function ChatInterface({
   const {
     isConnected, wsStatus, controlFrames, controlEvents, controlReceipts, streamFrames, reconnectEpoch, reconnect,
   } = useWebSocket();
+  // ADR-249: the pasted sessions the composer preview kept; read by the send path.
+  const excerptIncludeRef = useRef<readonly string[]>([]);
+  const getExcerptInclude = useCallback(() => excerptIncludeRef.current, []);
   const internalSessionChatCapability = useInternalSessionChatCapability();
 
   // Manual refresh state — prevents double-clicks and shows a spinner.
@@ -951,7 +955,17 @@ function ChatInterface({
     verifyMessageDelivered,
     outboxHistory: sessionStore.getSessionSlot(currentSessionId || selectedSession?.id || '')?.serverMessages,
     userPrompts,
+    getExcerptInclude,
   });
+
+  const excerptPreview = useSessionExcerptPreview({
+    input,
+    sessionId: sessionActiveModelId,
+    projectPath: selectedProject?.fullPath || selectedProject?.path || null,
+    ws,
+    sendMessage,
+  });
+  excerptIncludeRef.current = excerptPreview.includeIds;
 
   // T-1904 e2e (bug 2) — يسجّل كلّ توجيهٍ أُدرِج محلياً (نصّه وجلسته ووقته)
   // ليطابقه isDuplicateSteerInjection أدناه ضد الإطار الحيّ العام، فلا يُضاف
@@ -1749,6 +1763,9 @@ function ChatInterface({
           noteAddressees={noteAddressees}
           textareaRef={textareaRef}
           input={input}
+          excerptItems={excerptPreview.items}
+          onRemoveExcerpt={excerptPreview.remove}
+          excerptInclude={excerptPreview.includeIds}
           onVoiceInsert={insertTextAtCursor}
           onInputChange={handleInputChange}
           onTextareaClick={handleTextareaClick}

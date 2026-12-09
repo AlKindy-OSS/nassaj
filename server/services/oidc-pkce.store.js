@@ -22,8 +22,8 @@
  *
  * T-1939 6B: 'step_up' is an SSO-linked member re-proving themselves at the
  * IdP for a sensitive action. It binds `userId`, `requestedAtMs` and the
- * `audience` (one of OIDC_GRANT_AUDIENCES: 'connector_owner', or 'api_key_mint'
- * since ADR-240 D6); the callback answers it with a one-time
+ * `audience` (one of OIDC_GRANT_AUDIENCES: 'connector_owner', 'api_key_mint'
+ * since ADR-240 D6, or 'protected_root_browse' since ADR-244); the callback answers it with a one-time
  * step-up grant and never with a login.
  *
  * Single-process only (Map, no shared store) — adequate for the single PM2 fork

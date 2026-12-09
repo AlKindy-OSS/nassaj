@@ -26,17 +26,34 @@ const getErrorMessage = (error: unknown) => {
 
 /**
  * B-1644: why the text could not be loaded. `tooLarge` is the read route's
- * 413 `file_too_large` refusal; anything else is a generic failure.
+ * 413 `file_too_large` refusal; `protectedRoot` is the 403
+ * PROJECT_ROOT_FORBIDDEN refusal (B-1917, ADR-244); anything else is a
+ * generic failure.
  */
-export type CodeEditorLoadError = { kind: 'tooLarge'; maxBytes: number | null } | { kind: 'failed' };
+export type CodeEditorLoadError =
+  | { kind: 'tooLarge'; maxBytes: number | null }
+  | { kind: 'protectedRoot'; reason: 'home' | 'secret' }
+  | { kind: 'failed' };
+
+/** `saveError` value for a save refused because the project root is protected. */
+export const PROTECTED_ROOT_SAVE_ERROR = 'PROJECT_ROOT_FORBIDDEN';
+
+type ErrorBody = { code?: unknown; maxBytes?: unknown; reason?: unknown; error?: unknown } | null;
+
+const protectedRootReason = (status: number, body: ErrorBody): 'home' | 'secret' | null =>
+  (status === 403 && body?.code === 'PROJECT_ROOT_FORBIDDEN' ? (body.reason === 'home' ? 'home' : 'secret') : null);
 
 /** Maps a non-OK read response to the load error shown to the user. */
 const loadErrorFromResponse = async (response: Response): Promise<CodeEditorLoadError> => {
-  if (response.status !== 413) {
+  if (response.status !== 413 && response.status !== 403) {
     return { kind: 'failed' };
   }
-  const body = await response.json().catch(() => null);
-  if (body?.code !== 'file_too_large') {
+  const body = await response.json().catch(() => null) as ErrorBody;
+  const reason = protectedRootReason(response.status, body);
+  if (reason) {
+    return { kind: 'protectedRoot', reason };
+  }
+  if (response.status !== 413 || body?.code !== 'file_too_large') {
     return { kind: 'failed' };
   }
   return { kind: 'tooLarge', maxBytes: typeof body.maxBytes === 'number' ? body.maxBytes : null };
@@ -219,8 +236,11 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
       if (!response.ok) {
         const contentType = response.headers.get('content-type');
         if (contentType?.includes('application/json')) {
-          const errorData = await response.json();
-          throw new Error(errorData.error || `Save failed: ${response.status}`);
+          const errorData = await response.json() as ErrorBody;
+          if (protectedRootReason(response.status, errorData)) {
+            throw new Error(PROTECTED_ROOT_SAVE_ERROR);
+          }
+          throw new Error((typeof errorData?.error === 'string' && errorData.error) || `Save failed: ${response.status}`);
         }
 
         const textError = await response.text();

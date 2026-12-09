@@ -38,7 +38,9 @@ assert.equal(os.homedir(), sandboxHome);
 const { initializeDatabase, closeConnection, userDb, credentialGrantsDb } = await import('@/modules/database/index.js');
 const { KNOWN_PROVIDERS } = await import('@/services/isolation/known-providers.js');
 const { resolveProviderEnv } = await import('@/services/isolation/resolve-provider-env.js');
-const { resolveCredentialPrincipal, listDelegatedOwners, GRANTABLE_PROVIDERS, GRANTABLE_UNITS } = await import('@/services/isolation/credential-principal.js');
+const {
+  resolveCredentialPrincipal, listDelegatedOwners, registerGrantorPresenceProbe, GRANTABLE_PROVIDERS, GRANTABLE_UNITS,
+} = await import('@/services/isolation/credential-principal.js');
 const { providerSecretsService } = await import('@/modules/providers/services/provider-secrets.service.js');
 const { userConfigDir } = await import('@/services/isolation/provision-user-dirs.js');
 const { setProviderKey, _resetProviderSecretsServerKeyCache } = await import('@/services/isolation/provider-secrets-store.js');
@@ -46,6 +48,11 @@ const { default: grantsRouter } = await import('./credential-grants.js');
 const { registerWarmCredentialProcess, WARM_PRINCIPAL_CHANGED } = await import('@/services/isolation/warm-credential-processes.js');
 
 await initializeDatabase();
+// These fixtures route grants without writing credential files. The T-2159 rule
+// "an unlinked chosen grantor falls back to own" is pinned with real credential
+// files in credential-grants.multi-grantor.acceptance.test.ts; here every grantor
+// counts as linked so the routing itself stays under test.
+registerGrantorPresenceProbe(() => true);
 
 const owner = userDb.createUser('owner-a', 'hash', 'user');
 const grantee = userDb.createUser('grantee-b', 'hash', 'user');
@@ -99,13 +106,19 @@ describe('resolveCredentialPrincipal + resolveProviderEnv', () => {
     credentialGrantsDb.revoke(grantee.id, third.id, 'claude');
   });
 
-  it('several grants: the oldest usable one wins; declining it falls through to the next', () => {
+  it('several grants: the chosen one wins; losing it falls back to own, never to the next (T-2159)', () => {
     credentialGrantsDb.grant(third.id, grantee.id, 'claude');
-    assert.equal(claudeHome(grantee.id), claudeDirOf(owner.id));
+    assert.equal(claudeHome(grantee.id), claudeDirOf(owner.id), 'the first grant received stays the choice');
     credentialGrantsDb.setDeclined(owner.id, grantee.id, 'claude', true);
-    assert.equal(claudeHome(grantee.id), claudeDirOf(third.id));
+    assert.equal(claudeHome(grantee.id), claudeDirOf(grantee.id), 'no silent move onto the other grantor');
+    assert.deepEqual(resolveCredentialPrincipal(grantee.id, 'claude').selectionLost,
+      { ownerUserId: owner.id, reason: 'grant_unavailable' });
+    credentialGrantsDb.select(grantee.id, 'claude', third.id);
+    assert.equal(claudeHome(grantee.id), claudeDirOf(third.id), 'an explicit choice moves it');
     credentialGrantsDb.revoke(third.id, grantee.id, 'claude');
+    assert.equal(claudeHome(grantee.id), claudeDirOf(grantee.id));
     credentialGrantsDb.setDeclined(owner.id, grantee.id, 'claude', false);
+    credentialGrantsDb.select(grantee.id, 'claude', owner.id);
     assert.equal(claudeHome(grantee.id), claudeDirOf(owner.id));
   });
 

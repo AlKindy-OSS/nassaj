@@ -149,7 +149,7 @@
   "architecture": {
     "technical": "技术版",
     "simplified": "简化版",
-    "missing": "未找到架构文档（docs/ARCHITECTURE.md 或 docs/ARCHITECTURE_AR.md）。",
+    "missing": "未找到架构文档（docs/ARCHITECTURE.md）。",
     "variantMissing": "此版本的架构文档不存在。"
   },
   "stats": {

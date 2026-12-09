@@ -4,7 +4,7 @@ import type { Extension } from '@codemirror/state';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { usePaletteOps } from '../../../contexts/PaletteOpsContext';
-import { useCodeEditorDocument } from '../hooks/useCodeEditorDocument';
+import { PROTECTED_ROOT_SAVE_ERROR, useCodeEditorDocument } from '../hooks/useCodeEditorDocument';
 import { useCodeEditorSettings } from '../hooks/useCodeEditorSettings';
 import { useEditorKeyboardShortcuts } from '../hooks/useEditorKeyboardShortcuts';
 import type { CodeEditorFile } from '../types/types';
@@ -291,6 +291,9 @@ export default function CodeEditor({
           maxSize: new Intl.NumberFormat(i18n.language).format(Math.round(loadError.maxBytes / BYTES_PER_MEGABYTE)),
         })
         : t('loadError.tooLargeMessageNoLimit', { fileName: file.name });
+    } else if (loadError?.kind === 'protectedRoot') {
+      binaryScreenTitle = t('common:fileTree.forbiddenRootTitle');
+      binaryScreenMessage = t(loadError.reason === 'home' ? 'common:fileTree.forbiddenRootHome' : 'common:fileTree.forbiddenRootSecret');
     } else if (loadError) {
       binaryScreenTitle = t('loadError.failedTitle');
       binaryScreenMessage = t('loadError.failedMessage', { fileName: file.name });
@@ -368,7 +371,7 @@ export default function CodeEditor({
 
           {saveError && (
             <div className="border-b border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-700 dark:border-red-900/40 dark:bg-red-900/20 dark:text-red-300">
-              {saveError}
+              {saveError === PROTECTED_ROOT_SAVE_ERROR ? t('common:fileTree.forbiddenRootSave') : saveError}
             </div>
           )}
 

@@ -12,8 +12,8 @@ import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
-  BUNDLE_REL, CORE_BUNDLE_REL, LIB_SOURCES, applyInstall, applyUninstall, checkBundle, coreMatchesHome, mergeSettings,
-  planInstall, planUninstall, refuseDirtyCore,
+  BUNDLE_REL, CORE_BUNDLE_REL, LIB_SOURCES, applyInstall, applyUninstall, checkBundle, coreMatchesHome, planInstall,
+  planUninstall, refuseDirtyCore, withoutTagged,
 } from '../../../../scripts/claude-redaction-hook-bundle.mjs';
 import { SECRET_REDACT_HOOK_TAG } from '../../../services/permission-parity/claude-hook-runner.js';
 import { CLAUDE_HOOK_LIB_DIGEST } from '../../../services/model-redaction/claude-hook-lib-digest.js';
@@ -43,6 +43,14 @@ function fakeCore() {
   const settings = { hooks: { PostToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node other.js' }] }] } };
   fs.writeFileSync(path.join(core, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
   return core;
+}
+
+/** Seeds nassaj-core's settings.json with tagged entries (what a pre-U10-3 install left there). */
+function seedTaggedPair(core: string, entries: Row[]) {
+  const file = path.join(core, 'settings.json');
+  const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const e of entries) (settings.hooks[e.event] ??= []).push({ matcher: e.matcher, hooks: [e.hook] });
+  fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
 }
 
 /** Every file under `dir` with its sha256 (to prove a dry run writes nothing). */
@@ -102,39 +110,38 @@ describe('T-1801 M4 bundle parity (§3c)', () => {
 });
 
 describe('T-1801 M4 install into nassaj-core (dry run by default)', () => {
-  it('the plan writes nothing; apply installs; a second plan is all "same"', () => {
+  it('the plan writes nothing; apply installs the bundle only; a second plan is all "same"', () => {
     const core = fakeCore();
     const before = treeDigest(core);
     const plan = planInstall(core, repo);
     assert.deepEqual(treeDigest(core), before, 'planning writes nothing');
     assert.ok(plan.files.every((f: Row) => f.action === 'create'));
-    assert.equal(plan.settings.action, 'add');
+    assert.equal('settings' in plan, false, 'ADR-236 U10-3: install plans no settings.json change');
     applyInstall(plan, repo);
     assert.deepEqual(verifyManifest(path.join(core, CORE_BUNDLE_REL)), []);
-    const settings = JSON.parse(fs.readFileSync(path.join(core, 'settings.json'), 'utf8'));
-    assert.equal(settings.hooks.PostToolUse.length, 2, 'existing hooks kept');
-    assert.deepEqual(settings.hooks.PostToolUse[1], { matcher: entry.matcher, hooks: [entry.hook] });
+    const after = treeDigest(core);
+    assert.equal(after['settings.json'], before['settings.json'], 'settings.json byte-identical');
+    assert.ok(Object.keys(after).every((rel) => rel === 'settings.json' || rel.startsWith(`${CORE_BUNDLE_REL}/`)));
     const again = planInstall(core, repo);
     assert.ok(again.files.every((f: Row) => f.action === 'same'));
-    assert.equal(again.settings.action, 'same');
   });
 
-  it('an older installed entry is updated in place, not duplicated; a stale extra file is removed', () => {
+  it('U10-3: install never adds or rewrites tagged settings entries; a stale extra file is removed', () => {
     const core = fakeCore();
-    applyInstall(planInstall(core, repo), repo);
+    seedTaggedPair(core, [{ ...entry, hook: { ...entry.hook, command: `old ${SECRET_REDACT_HOOK_TAG}` } }]);
     const file = path.join(core, 'settings.json');
-    const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
-    settings.hooks.PostToolUse[1].hooks[0].command = `old ${SECRET_REDACT_HOOK_TAG}`;
-    fs.writeFileSync(file, JSON.stringify(settings));
+    const seeded = fs.readFileSync(file);
+    fs.mkdirSync(path.join(core, CORE_BUNDLE_REL), { recursive: true });
     fs.writeFileSync(path.join(core, CORE_BUNDLE_REL, 'stale.js'), '');
     const plan = planInstall(core, repo);
-    assert.equal(plan.settings.action, 'update');
     assert.deepEqual(plan.extra, ['stale.js']);
     applyInstall(plan, repo);
-    const after = JSON.parse(fs.readFileSync(file, 'utf8'));
-    assert.equal(after.hooks.PostToolUse.length, 2);
-    assert.equal(after.hooks.PostToolUse[1].hooks[0].command, entry.hook.command);
+    assert.ok(fs.readFileSync(file).equals(seeded), 'settings.json untouched');
+    assert.ok(!fs.existsSync(path.join(core, CORE_BUNDLE_REL, 'stale.js')));
     assert.deepEqual(verifyManifest(path.join(core, CORE_BUNDLE_REL)), []);
+    const fresh = fakeCore();
+    applyInstall(planInstall(fresh, repo), repo);
+    assert.ok(!fs.readFileSync(path.join(fresh, 'settings.json'), 'utf8').includes(SECRET_REDACT_HOOK_TAG));
   });
 
   it('install replaces an existing bundle through a temp dir and leaves no temp files', () => {
@@ -158,17 +165,17 @@ describe('T-1801 M4 install into nassaj-core (dry run by default)', () => {
     assert.ok(!fs.existsSync(path.join(core, CORE_BUNDLE_REL)));
   });
 
-  it('a sibling hook keeps its group and matcher when the tagged entry moves', () => {
+  it('a sibling hook keeps its group and matcher when the tagged entry is dropped', () => {
     const settings = { hooks: { PostToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node other.js' },
       { type: 'command', command: `old ${SECRET_REDACT_HOOK_TAG}` }] }] } };
-    const next = mergeSettings(settings, entry);
-    assert.deepEqual(next.hooks.PostToolUse, [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node other.js' }] },
-      { matcher: entry.matcher, hooks: [entry.hook] }]);
+    assert.deepEqual(withoutTagged(settings).hooks.PostToolUse,
+      [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node other.js' }] }]);
   });
 
   it('uninstall: dry run writes nothing; apply removes the dir and only the tagged entry', () => {
     const core = fakeCore();
     applyInstall(planInstall(core, repo), repo);
+    seedTaggedPair(core, [entry]);
     const before = treeDigest(core);
     const plan = planUninstall(core);
     assert.deepEqual(treeDigest(core), before);
@@ -198,7 +205,7 @@ describe('T-1801 M4 install into nassaj-core (dry run by default)', () => {
     assert.ok(!entry.hook.command.includes('@BUNDLE_DIR@'));
   });
 
-  it('T-2147: --install --apply refuses a dirty nassaj-core tree (maintainer tool, committed on its own)', () => {
+  it('--install --apply refuses only when the bundle paths are dirty, not other nassaj-core files', () => {
     const core = fakeCore();
     const git = (...args: string[]) => spawnSync('git', ['-C', core, ...args], { encoding: 'utf8',
       env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
@@ -207,6 +214,15 @@ describe('T-1801 M4 install into nassaj-core (dry run by default)', () => {
     git('commit', '-qm', 'core');
     assert.doesNotThrow(() => refuseDirtyCore(core));
     fs.writeFileSync(path.join(core, 'settings.json'), '{}\n');
+    fs.writeFileSync(path.join(core, 'notes.md'), 'other session\n');
+    assert.doesNotThrow(() => refuseDirtyCore(core), 'dirt outside the bundle dir belongs to others');
+    fs.mkdirSync(path.join(core, CORE_BUNDLE_REL), { recursive: true });
+    fs.writeFileSync(path.join(core, CORE_BUNDLE_REL, 'hook.js'), '// untracked\n');
+    assert.throws(() => refuseDirtyCore(core), /uncommitted changes under hooks\/model-secret-redact/);
+    git('add', CORE_BUNDLE_REL);
+    git('commit', '-qm', 'bundle');
+    assert.doesNotThrow(() => refuseDirtyCore(core));
+    fs.appendFileSync(path.join(core, CORE_BUNDLE_REL, 'hook.js'), '// edit\n');
     assert.throws(() => refuseDirtyCore(core), /uncommitted changes/);
   });
 
@@ -298,17 +314,16 @@ describe('T-1801 M6 PreToolUse write guard entry (install, uninstall, K5 wrapper
     assert.match(guardEntry.hook.command, /-s KILL 4 "\$e" -i HOME=/);
   });
 
-  it('install adds both entries; a second plan is "same"; uninstall removes both and keeps siblings', () => {
+  it('install adds no entry (U10-3); uninstall removes a seeded pair and keeps siblings', () => {
     const core = fakeCore();
     const file = path.join(core, 'settings.json');
     const seeded = JSON.parse(fs.readFileSync(file, 'utf8'));
     seeded.hooks.PreToolUse = [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node guard.js' }] }];
     fs.writeFileSync(file, `${JSON.stringify(seeded, null, 2)}\n`);
+    const seededText = fs.readFileSync(file, 'utf8');
     applyInstall(planInstall(core, repo), repo);
-    const installed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    assert.deepEqual(installed.hooks.PreToolUse, [seeded.hooks.PreToolUse[0], { matcher: guardEntry.matcher, hooks: [guardEntry.hook] }]);
-    assert.equal(installed.hooks.PostToolUse.length, 2);
-    assert.equal(planInstall(core, repo).settings.action, 'same');
+    assert.equal(fs.readFileSync(file, 'utf8'), seededText);
+    seedTaggedPair(core, [entry, guardEntry]);
     applyUninstall(planUninstall(core));
     const removed = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.deepEqual(removed.hooks.PreToolUse, seeded.hooks.PreToolUse);

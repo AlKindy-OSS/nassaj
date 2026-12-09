@@ -45,8 +45,6 @@ export default function ArchitectureView({ technical, simplified }: Architecture
       ? (technical ? 'technical' : 'simplified')
       : (simplified ? 'simplified' : 'technical');
   const content = activeVariant === 'technical' ? technical : simplified;
-  // ARCHITECTURE_AR.md is Arabic prose; render it right-to-left regardless of UI language.
-  const contentDir = activeVariant === 'simplified' ? 'rtl' : 'auto';
 
   if (!technical && !simplified) {
     return (
@@ -82,7 +80,7 @@ export default function ArchitectureView({ technical, simplified }: Architecture
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
         {content ? (
           <div
-            dir={contentDir}
+            dir="auto"
             className="prose prose-sm max-w-3xl text-foreground dark:prose-invert prose-headings:text-foreground prose-code:before:content-none prose-code:after:content-none"
           >
             <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ code: MarkdownCode }}>

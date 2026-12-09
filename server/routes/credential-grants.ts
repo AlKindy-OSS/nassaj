@@ -6,6 +6,7 @@
  *   PUT    /:provider/grantees  {userIds:[]}  → the caller's grantee set for a provider
  *   DELETE /:provider/grantees/:userId        → revoke one grant the caller owns
  *   PUT    /:provider/use  {ownerUserId|null} → which received grant the caller runs on
+ *   GET    /:provider/usage-log?limit&offset   → who used the caller's grant, and when
  *
  * SELF-SCOPED BY CONSTRUCTION, like governance-preferences: the subject of every
  * write is `req.user`. An owner can only add or remove grantees on their OWN
@@ -19,6 +20,7 @@ import express, { type Request, type Response } from 'express';
 import { createRateLimiter } from '@/middleware/rate-limit.js';
 import { auditLogDb, credentialGrantsDb, getConnection, userDb } from '@/modules/database/index.js';
 import { harnessLinkModeService } from '@/modules/providers/index.js';
+import { claudeGrantOwnDirEnabled } from '@/services/isolation/claude-grant-own-dir.js';
 import {
   isGrantableKey,
   GRANTABLE_UNITS,
@@ -126,9 +128,34 @@ function buildOverview(callerId: number) {
     providers: [...GRANTABLE_UNITS],
     given,
     received,
+    selections: selectionOverview(callerId),
     members: listActiveMembers(callerId),
     ...linkModeOverview(callerId, received),
+    // ADR-248 Decision 10: the consent text the settings page shows follows the switch.
+    claudeGrantOwnDir: claudeGrantOwnDirEnabled(),
   };
+}
+
+/** Test seam: the overview exactly as GET / returns it. */
+export const buildCredentialGrantsOverviewForTests = buildOverview;
+
+type SelectionView = { ownerUserId: number | null; lost: boolean; reason: string | null };
+
+/**
+ * T-2159: the caller's explicit choice per unit — a grantor id or null (own) —
+ * and whether it is LOST (the chosen grant was revoked/declined, its owner
+ * disabled or unlinked), in which case the caller runs on their own credential
+ * and the UI should ask them to choose again. Units never chosen are absent.
+ */
+function selectionOverview(callerId: number): Record<string, SelectionView> {
+  const out: Record<string, SelectionView> = {};
+  for (const unit of GRANTABLE_UNITS) {
+    const selection = credentialGrantsDb.getSelection(callerId, unit);
+    if (!selection) continue;
+    const { selectionLost } = resolveCredentialPrincipal(callerId, unit) as { selectionLost?: { reason: string } };
+    out[unit] = { ownerUserId: selection.ownerUserId, lost: Boolean(selectionLost), reason: selectionLost?.reason ?? null };
+  }
+  return out;
 }
 
 /** The link-mode harnesses a grant can carry (ADR-200 H6). */
@@ -265,30 +292,71 @@ router.put('/:provider/use', writeLimiter, asyncHandler(async (req: Request, res
     ? null
     : parseUserId(body.ownerUserId);
 
-  const offered = credentialGrantsDb.listByGrantee(callerId).filter((r) => r.provider === provider);
-  if (chosen !== null && !offered.some((r) => r.ownerUserId === chosen)) {
-    throw new AppError('No credential grant from that member exists for this provider.', {
-      code: 'CREDENTIAL_GRANT_NOT_FOUND',
-      statusCode: 404,
-    });
-  }
-
-  for (const row of offered) {
-    const shouldDecline = chosen === null || row.ownerUserId !== chosen;
-    const wasDeclined = row.declinedAt !== null;
-    if (shouldDecline !== wasDeclined
-      && credentialGrantsDb.setDeclined(row.ownerUserId, callerId, provider, shouldDecline)) {
-      audit(
-        req,
-        shouldDecline ? 'credential_grant_declined' : 'credential_grant_accepted',
-        { provider, ownerUserId: row.ownerUserId },
-      );
+  // One transaction: the offered set is read, and the explicit choice (T-2159)
+  // and the declined flags written, at one instant (a concurrent revoke cannot
+  // land between the check and the write — qa T5).
+  const changes: Array<['credential_grant_declined' | 'credential_grant_accepted', number]> = [];
+  getConnection().transaction(() => {
+    const offered = credentialGrantsDb.listByGrantee(callerId).filter((r) => r.provider === provider);
+    if (chosen !== null && !offered.some((r) => r.ownerUserId === chosen)) {
+      throw new AppError('No credential grant from that member exists for this provider.', {
+        code: 'CREDENTIAL_GRANT_NOT_FOUND',
+        statusCode: 404,
+      });
     }
-  }
+    credentialGrantsDb.select(callerId, provider, chosen);
+    for (const row of offered) {
+      const shouldDecline = chosen === null || row.ownerUserId !== chosen;
+      const wasDeclined = row.declinedAt !== null;
+      if (shouldDecline !== wasDeclined
+        && credentialGrantsDb.setDeclined(row.ownerUserId, callerId, provider, shouldDecline)) {
+        changes.push([shouldDecline ? 'credential_grant_declined' : 'credential_grant_accepted', row.ownerUserId]);
+      }
+    }
+  })();
+  for (const [action, ownerUserId] of changes) audit(req, action, { provider, ownerUserId });
   // A changed choice moves the caller's principal: end warm processes on the old one.
   terminateStaleWarmProcesses({ userId: callerId });
 
   res.json(createApiSuccessResponse(buildOverview(callerId)));
+}));
+
+const PAGE_MAX = 100;
+
+const parsePageParam = (value: unknown, fallback: number, min: number, max: number): number => {
+  if (value === undefined) return fallback;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    throw new AppError('Invalid pagination parameter.', { code: 'CREDENTIAL_GRANT_PAGE_INVALID', statusCode: 400 });
+  }
+  return parsed;
+};
+
+/**
+ * T-2159: who used the caller's grant of one provider, and when — from the
+ * `credential_grant_used` audit. Self-scoped: only the caller's own grants. One
+ * row per grantee (sessions recorded, last use); never any turn content.
+ * Grantees whose grant was since revoked stay listed: it is history.
+ */
+router.get('/:provider/usage-log', asyncHandler(async (req: Request, res: Response) => {
+  const callerId = readCallerId(req);
+  const provider = parseProvider(req.params.provider);
+  const limit = parsePageParam(req.query.limit, 50, 1, PAGE_MAX);
+  const offset = parsePageParam(req.query.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+  const { items, total } = credentialGrantsDb.listGrantUseByOwner(callerId, provider, { limit, offset });
+  const names = usernameIndex();
+  res.json(createApiSuccessResponse({
+    provider,
+    items: items.map((row) => ({
+      granteeUserId: row.granteeUserId,
+      granteeUsername: names.get(row.granteeUserId) ?? `#${row.granteeUserId}`,
+      sessions: row.sessions,
+      lastUsedAt: row.lastUsedAt,
+    })),
+    total,
+    limit,
+    offset,
+  }));
 }));
 
 export default router;

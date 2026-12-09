@@ -1,4 +1,4 @@
-import { useCallback, useState, useEffect, useRef } from 'react';
+import { useCallback, useState, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Check, X, Loader2, Folder, Upload } from 'lucide-react';
 
@@ -10,10 +10,12 @@ import { useFileTreeOperations } from '../hooks/useFileTreeOperations';
 import { useFileTreeSearch } from '../hooks/useFileTreeSearch';
 import { useFileTreeViewMode } from '../hooks/useFileTreeViewMode';
 import { useFileTreeUpload } from '../hooks/useFileTreeUpload';
+import { useProtectedRootUnlock } from '../hooks/useProtectedRootUnlock';
 import type { FileTreeImageSelection, FileTreeNode } from '../types/types';
 import { formatFileSize, formatRelativeTime, isImageFile } from '../utils/fileTreeUtils';
 import { Project } from '../../../types/app';
 import { ScrollArea, Input } from '../../../shared/view/ui';
+import StepUpDialog from '../../settings/view/tabs/StepUpDialog';
 
 import FileTreeBody from './FileTreeBody';
 import FileTreeDetailedColumns from './FileTreeDetailedColumns';
@@ -21,6 +23,8 @@ import FileTreeHeader from './FileTreeHeader';
 import FileTreeLoadingState from './FileTreeLoadingState';
 import FileTreeUploadProgress from './FileTreeUploadProgress';
 import ImageViewer from './ImageViewer';
+import { unlockErrorKey } from '../utils/protectedRootUnlock';
+import type { ProtectedRootUnlockView } from './ProtectedRootControls';
 
 
 type FileTreeProps = {
@@ -48,7 +52,25 @@ export default function FileTree({ selectedProject, onFileOpen }: FileTreeProps)
     }
   }, [toast]);
 
-  const { files, loading, error: fileTreeError, limit: fileTreeLimit, refreshFiles } = useFileTreeData(selectedProject);
+  const {
+    files, loading, error: fileTreeError, limit: fileTreeLimit, unlockable, refreshFiles,
+  } = useFileTreeData(selectedProject);
+  const unlock = useProtectedRootUnlock(selectedProject?.projectId, refreshFiles);
+  const { markLocked, busy: unlockBusy, unlockedUntil, error: unlockError, start: startUnlock, lock: lockRoot } = unlock;
+  // ADR-244: any later refusal of the root (expiry, restart, role loss) ends the unlock.
+  useEffect(() => {
+    if (fileTreeError === 'forbiddenSecret' || fileTreeError === 'forbiddenHome') markLocked();
+  }, [fileTreeError, markLocked]);
+  const protectedRootView = useMemo<ProtectedRootUnlockView>(() => ({
+    unlockable,
+    busy: unlockBusy,
+    unlockedUntil,
+    errorMessage: unlockError
+      ? t(unlockErrorKey(unlockError.code), { seconds: unlockError.retryAfterSeconds ?? 60 })
+      : null,
+    onUnlock: () => { void startUnlock(); },
+    onLock: () => { void lockRoot(); },
+  }), [unlockable, unlockBusy, unlockedUntil, unlockError, startUnlock, lockRoot, t]);
   const { viewMode, changeViewMode } = useFileTreeViewMode();
   const { expandedDirs, toggleDirectory, expandDirectories, collapseAll } = useExpandedDirectories();
   const { searchQuery, setSearchQuery, filteredFiles } = useFileTreeSearch({
@@ -205,6 +227,7 @@ export default function FileTree({ selectedProject, onFileOpen }: FileTreeProps)
           viewMode={viewMode}
           error={fileTreeError}
           limit={fileTreeLimit}
+          protectedRoot={protectedRootView}
           expandedDirs={expandedDirs}
           onItemClick={handleItemClick}
           renderFileIcon={renderFileIcon}
@@ -227,6 +250,19 @@ export default function FileTree({ selectedProject, onFileOpen }: FileTreeProps)
           operationLoading={operationLoading}
         />
       </ScrollArea>
+
+      {unlock.prompt && unlock.adapter && (
+        <StepUpDialog
+          open
+          adapter={unlock.adapter}
+          title={t('fileTree.unlockDialogTitle')}
+          description={t('fileTree.unlockDialogDescription')}
+          methods={unlock.prompt.methods}
+          initialErrorCode={unlock.prompt.initialErrorCode}
+          onClose={unlock.closePrompt}
+          onVerified={unlock.closePrompt}
+        />
+      )}
 
       {selectedImage && (
         <ImageViewer

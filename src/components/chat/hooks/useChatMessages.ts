@@ -12,6 +12,7 @@ import { parseLatestDeclaredProgress, type DeclaredProgress } from './declaredPr
 import { decodeHtmlEntities, unescapeWithMathProtection, formatUsageLimitText } from '../utils/chatFormatting';
 import { stripChatImageNote } from '../utils/chatImageNote';
 import { readServerErrorCode } from '../utils/serverErrorMessage';
+import { readExcerptRefs } from '../../session-excerpt/excerptRefs';
 import { userMessageImages } from '../utils/userMessageImages';
 import { isAsyncLaunchAck, isAsyncLaunchAckResult } from '../utils/asyncLaunchAck';
 import { classifyToolResult } from '../utils/toolResultClassification';
@@ -387,6 +388,7 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
       responseToMessageId: msg.responseToMessageId,
       sessionId: msg.sessionId,
       imagesOmitted: msg.imagesOmitted,
+      excerptRefs: msg.role === 'user' ? readExcerptRefs(msg.excerptRefs) : undefined,
       deferredPayload: msg.deferredPayload,
     };
 

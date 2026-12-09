@@ -77,6 +77,12 @@ export type AuditAction =
   | 'credential_grant_revoked'
   | 'credential_grant_declined'
   | 'credential_grant_accepted'
+  // T-2159: first turn per grantee per session on a grantor's credential.
+  // Metadata { provider, ownerUserId, sessionId } — ids only, never content.
+  | 'credential_grant_used'
+  // B-1915: a rotated Claude refresh token kept in the sidecar because the
+  // credential file held another one. Critical; metadata { reason, sidecar } only.
+  | 'claude_refresh_token_preserved'
   | 'system_restart_triggered'
   | 'server_action_requested'
   | 'server_action_dismiss'
@@ -403,6 +409,14 @@ export type AuditAction =
   // B-1593: a project secret file (.env*, SQLite) was read, downloaded or saved
   // after explicit confirmation. Metadata: projectId, relative path, access.
   | 'project_secret_file_accessed'
+  // ADR-244 (T-2161): read-only browsing of a protected project root.
+  // `unlocked` is STRICT (no row, no grant), metadata { projectId, method,
+  // expiresAt }; `unlock_denied` is a real failure only, metadata
+  // { projectId, code, method }; `locked` is a lock-now that ended a live
+  // grant, metadata { projectId }. Never the evidence.
+  | 'protected_root_unlocked'
+  | 'protected_root_unlock_denied'
+  | 'protected_root_locked'
   // ADR-236 (T-1801): model-input secret redaction. `switch_changed` is the owner
   // switch, STRICT in the transaction, metadata { from, to }. `provisioned`,
   // `marker_restored` and `key_replaced` are host-set lifecycle events, metadata

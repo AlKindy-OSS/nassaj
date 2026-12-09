@@ -149,7 +149,7 @@
   "architecture": {
     "technical": "فنی",
     "simplified": "ساده‌شده",
-    "missing": "سند معماری یافت نشد (docs/ARCHITECTURE.md یا docs/ARCHITECTURE_AR.md).",
+    "missing": "سند معماری یافت نشد (docs/ARCHITECTURE.md).",
     "variantMissing": "این نسخه از سند معماری وجود ندارد."
   },
   "stats": {

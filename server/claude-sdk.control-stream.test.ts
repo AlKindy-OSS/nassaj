@@ -127,11 +127,14 @@ mock.module('./modules/providers/services/claude-usage.service.js', {
 
 // ADR-173 qa r2 #1: a gate that holds a launch before its CLI is spawned (a hung launch).
 let profileGate: Promise<void> | null = null;
+// ADR-248: the credential the profile admits (a grant bearer with an expiry, or none).
+let profileCredential: Record<string, unknown> | undefined;
 mock.module('./services/isolation/resolve-claude-run-profile.js', {
   namedExports: {
     resolveClaudeRunProfileOrThrow: async ({ baseEnv = process.env } = {}) => {
       if (profileGate) await profileGate;
-      return { env: { ...baseEnv }, effectiveEngine: null, engineHosts: null, pin: {} };
+      return { env: { ...baseEnv }, effectiveEngine: null, engineHosts: null, pin: {},
+        ...(profileCredential ? { credential: profileCredential } : {}) };
     },
   },
 });
@@ -289,6 +292,7 @@ const closeReason = () => {
 
 beforeEach(() => {
   scriptedMessages = [];
+  profileCredential = undefined;
   usageSummary = { session: { utilization: 10 }, weeklyAllModels: { utilization: 10 } };
   sdk.resetScheduledWakeupDrainForTests();
   interruptImpl = async () => {};
@@ -1626,4 +1630,24 @@ test('ADR-173 qa r2 #1: the valve aborts an overdue launch and frees it; it neve
   } finally {
     delete process.env.CLAUDE_LAUNCH_RESERVATION_MAX_MS;
   }
+});
+
+// ── ADR-248, owner decision 2026-12-09: a scheduled wake-up is dropped when the grant
+// bearer expires, and the member is told so (they can send the request again).
+const GRANT_LEAD_MS = 10 * 60_000;
+const grantCredential = (expiresInMs: number) => ({ principalId: 2, grantedBy: 2, unit: 'claude', ownOnly: false,
+  grantBearer: { source: 'oauth', expiresAt: Date.now() + GRANT_LEAD_MS + expiresInMs } });
+
+test('ADR-248: a wake-up hold ended by the grant expiry closes with a member notice', async () => {
+  process.env.CLAUDE_SDK_INPUT_CLOSE_GRACE_MS = '50';
+  profileCredential = grantCredential(400);
+  scriptedMessages = wakeScenario('scheduleWakeup', 600_000).scheduling;
+  const { run } = await startRun();
+
+  assert.equal(await promptClosedWithin(200), false, 'held for the wake-up before the expiry');
+  assert.equal(await promptClosedWithin(1500), true, 'released at T-10 min of the grant bearer');
+  assert.equal(closeReason(), 'scheduled-wakeup-credential-expiring');
+  assert.deepEqual(wakeClosedReasons(), ['grant_expired']);
+  releaseMessageStream();
+  await run;
 });

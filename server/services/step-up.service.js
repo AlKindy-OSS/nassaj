@@ -15,6 +15,9 @@
  *                         must_change_password is refused up front
  *   api_key_mint          creating or re-enabling an API key (ADR-240 D6,
  *                         routes/settings.js)
+ *   protected_root_browse an admin unlocking read-only browsing of a protected
+ *                         project root for ten minutes (ADR-244, T-2161,
+ *                         routes/protected-root-unlock.js)
  *
  * Evidence (exactly one):
  *   { method: 'password', password }   the current local password
@@ -23,7 +26,7 @@
  *                                     the same user and audience, with UV
  *   { method: 'oidc_grant', grant }   SSO-linked members only, for an audience
  *                                     in OIDC_GRANT_AUDIENCES (connector_owner,
- *                                     api_key_mint): the one-time grant the
+ *                                     api_key_mint, protected_root_browse): the one-time grant the
  *                                     OIDC step-up callback issued for this
  *                                     user, audience and browser transaction
  *
@@ -229,7 +232,8 @@ function localOnlyAudienceRefusal(user, audience, evidence) {
  *
  * @param {import('express').Request} req the request (its OIDC transaction cookie binds an oidc_grant)
  * @param {{ id: number }} dbUser the authenticated principal (reloaded here)
- * @param {'passkey_registration' | 'connector_owner' | 'sso_config' | 'api_key_mint'} audience
+ * @param {'passkey_registration' | 'connector_owner' | 'sso_config' | 'api_key_mint'
+ *   | 'protected_root_browse'} audience
  * @param {unknown} evidence client-supplied evidence (see module doc)
  * @returns {Promise<{ authMethod: 'password' | 'webauthn' | 'oidc', authTimeMs: number }>}
  * @throws {StepUpError}

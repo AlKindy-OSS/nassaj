@@ -87,9 +87,11 @@ export type CredentialGrantsOverview = {
   given: GivenGrant[];
   received: ReceivedGrant[];
   members: GrantMember[];
+  /** ADR-248: Claude grants keep the member's own settings, rules and hooks (server switch). */
+  claudeGrantOwnDir: boolean;
 };
 
-const EMPTY: CredentialGrantsOverview = { providers: [], given: [], received: [], members: [] };
+const EMPTY: CredentialGrantsOverview = { providers: [], given: [], received: [], members: [], claudeGrantOwnDir: false };
 
 async function readError(response: Response, fallback: string): Promise<string> {
   try {
@@ -108,6 +110,7 @@ async function readOverview(response: Response): Promise<CredentialGrantsOvervie
     given: Array.isArray(data.given) ? data.given : [],
     received: Array.isArray(data.received) ? data.received : [],
     members: Array.isArray(data.members) ? data.members : [],
+    claudeGrantOwnDir: data.claudeGrantOwnDir === true,
   };
 }
 

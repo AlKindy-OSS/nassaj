@@ -95,6 +95,8 @@ export type OutboxIntent = {
   composerMode?: 'chat' | 'agent';
   coordinationLevel?: 'direct' | 'delegate' | 'delegate_review';
   engineProvider?: string | null;
+  /** ADR-249: the pasted sessions the sender kept, resent as is on retry. */
+  excerptInclude?: string[];
 };
 
 export type OutboxHistoryEligibility = 'text_only' | 'ineligible';

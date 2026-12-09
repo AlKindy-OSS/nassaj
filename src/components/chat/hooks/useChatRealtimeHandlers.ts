@@ -33,6 +33,9 @@ import type { ProjectSession, LLMProvider } from '../../../types/app';
 import { canAutomaticallyReadHistory, type SessionStore, type NormalizedMessage } from '../../../stores/useSessionStore';
 import { confirmOutboxEntry, getOutboxSnapshot, removeOutboxEntry } from '../utils/messageOutbox';
 import { handlePersonNoteRefusal } from '../../chat-notes/noteRefusal';
+import {
+  excerptRefusalMessage, handleExcerptRefusal, type ExcerptRefusalDeps,
+} from '../../session-excerpt/excerptRefusal';
 import { noteErrorMessage } from '../../chat-notes/noteErrorMessage';
 import { applyPermissionCancelled } from '../utils/permissionCancelled';
 
@@ -561,7 +564,7 @@ export function useChatRealtimeHandlers({
     // ADR-243 §3 (M3): the guard refused a send addressed to a person. The
     // bubble and outbox entry go, and the same text is posted as a note; a
     // hint refusal returns the text to the composer. Never resent as a prompt.
-    if (handlePersonNoteRefusal(msg, {
+    const refusedSendDeps: Omit<ExcerptRefusalDeps, 'showError'> = {
       isOwnSend: (sessionId, clientMsgId) => (sessionId
         ? isOwnSend(sessionId, clientMsgId)
         : getOutboxSnapshot().some((entry) => entry.id === clientMsgId)),
@@ -571,9 +574,6 @@ export function useChatRealtimeHandlers({
       outboxText: (clientMsgId) => getOutboxSnapshot().find((entry) => entry.id === clientMsgId)?.text ?? null,
       removeOutbox: (clientMsgId) => { removeOutboxEntry(clientMsgId); },
       restoreToComposer: (text) => onRejectedSendRestore?.(text),
-      showError: (code, names) => onServerError?.(
-        noteErrorMessage(t, code, names, typeof msg.error === 'string' ? msg.error : null),
-      ),
       clearRunState: (sessionId) => {
         bumpSessionActivityEpoch(sessionId);
         onSessionInactive?.(sessionId);
@@ -584,6 +584,18 @@ export function useChatRealtimeHandlers({
         setClaudeStatus(null);
         pendingViewSessionRef.current = null;
       },
+    };
+    if (handlePersonNoteRefusal(msg, {
+      ...refusedSendDeps,
+      showError: (code, names) => onServerError?.(
+        noteErrorMessage(t, code, names, typeof msg.error === 'string' ? msg.error : null),
+      ),
+    })) return;
+    // ADR-249: a send refused because of a pasted session excerpt — same
+    // treatment (text back to the composer), with the reason in plain words.
+    if (handleExcerptRefusal(msg, {
+      ...refusedSendDeps,
+      showError: (code) => onServerError?.(excerptRefusalMessage(t, code)),
     })) return;
 
     const refusedSend = msg.sessionId ? readSendRefusalClientMsgId(msg) : null;

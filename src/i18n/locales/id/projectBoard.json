@@ -149,7 +149,7 @@
   "architecture": {
     "technical": "Teknis",
     "simplified": "Ringkas",
-    "missing": "Tidak ditemukan dokumen arsitektur (docs/ARCHITECTURE.md atau docs/ARCHITECTURE_AR.md).",
+    "missing": "Tidak ditemukan dokumen arsitektur (docs/ARCHITECTURE.md).",
     "variantMissing": "Versi dokumen arsitektur ini tidak ada."
   },
   "stats": {

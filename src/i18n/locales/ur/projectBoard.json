@@ -149,7 +149,7 @@
   "architecture": {
     "technical": "تکنیکی",
     "simplified": "سادہ",
-    "missing": "فنی ڈھانچے کی دستاویز نہیں ملی (docs/ARCHITECTURE.md یا docs/ARCHITECTURE_AR.md)۔",
+    "missing": "فنی ڈھانچے کی دستاویز نہیں ملی (docs/ARCHITECTURE.md)۔",
     "variantMissing": "فنی ڈھانچے کی دستاویز کا یہ نسخہ موجود نہیں۔"
   },
   "stats": {

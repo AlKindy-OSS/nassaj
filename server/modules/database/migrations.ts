@@ -37,6 +37,8 @@ import {
   GOVERNANCE_EXEMPTIONS_TABLE_SCHEMA_SQL,
   PROVIDER_CREDENTIAL_GRANTS_TABLE_SCHEMA_SQL,
   PROVIDER_CREDENTIAL_GRANTS_GRANTEE_INDEX_SQL,
+  PROVIDER_CREDENTIAL_SELECTIONS_BACKFILL_SQL,
+  PROVIDER_CREDENTIAL_SELECTIONS_TABLE_SCHEMA_SQL,
   INVITES_TABLE_SCHEMA_SQL,
   LAST_SCANNED_AT_SQL,
   MESSAGE_AUTHORS_TABLE_SCHEMA_SQL,
@@ -2024,6 +2026,7 @@ export const migrateMessageCoordination = (db: Database): void => {
     db.exec(INGRESS_CLAUDE_UUID_INDEX_SQL);
     db.exec(INGRESS_CLAUDE_OWNER_SESSION_INDEX_SQL);
     migrateSessionSteerIngress(db, columns);
+    migrateSessionExcerpt(db, columns);
   });
 
   migrate();
@@ -2046,6 +2049,28 @@ export const INGRESS_DELIVERY_COLUMNS: readonly ColumnSpec[] = Object.freeze([
       CHECK (delivery_status IS NULL OR delivery_status IN ('queued', 'delivered', 'unconfirmed', 'rejected'))` },
 ]);
 
+/** ADR-249 (T-2165) excerpt columns: the exact delivered prompt and its excerpt references. */
+export const INGRESS_EXCERPT_COLUMNS: readonly ColumnSpec[] = Object.freeze([
+  { table: INGRESS, column: 'delivered_content', definition: 'TEXT' },
+  { table: INGRESS, column: 'excerpt_refs_json', definition: 'TEXT' },
+]);
+
+/** ADR-249 §10: one row per excerpt attach or refusal; ids and counts only, never content or titles. */
+export const SESSION_EXCERPT_AUDIT_TABLE_SQL = `CREATE TABLE IF NOT EXISTS session_excerpt_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    requester_session_id TEXT,
+    source_session_id TEXT NOT NULL,
+    sender_user_id INTEGER NOT NULL,
+    client_msg_id TEXT,
+    turns_included INTEGER NOT NULL DEFAULT 0,
+    turns_omitted INTEGER NOT NULL DEFAULT 0,
+    token_estimate INTEGER NOT NULL DEFAULT 0,
+    outcome TEXT NOT NULL,
+    created_at TEXT NOT NULL
+)`;
+export const SESSION_EXCERPT_AUDIT_SOURCE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS idx_session_excerpt_audit_source
+     ON session_excerpt_audit(source_session_id)`;
+
 export const INGRESS_CLAUDE_UUID_INDEX_SQL = `CREATE UNIQUE INDEX IF NOT EXISTS idx_coordination_claude_uuid
        ON message_coordination_ingress(provider, claude_user_uuid) WHERE claude_user_uuid IS NOT NULL`;
 export const INGRESS_CLAUDE_OWNER_SESSION_INDEX_SQL = `CREATE INDEX IF NOT EXISTS idx_coordination_claude_owner_session
@@ -2065,6 +2090,15 @@ function migrateSessionSteerIngress(db: Database, columns: string[]): void {
     db.exec(addColumnSql(spec));
   }
   db.exec(INGRESS_STEER_SESSION_INDEX_SQL);
+}
+
+/** ADR-249: additive, nullable excerpt columns plus the audit table; no backfill. */
+function migrateSessionExcerpt(db: Database, columns: string[]): void {
+  for (const spec of INGRESS_EXCERPT_COLUMNS) {
+    if (!columns.includes(spec.column)) db.exec(addColumnSql(spec));
+  }
+  db.exec(SESSION_EXCERPT_AUDIT_TABLE_SQL);
+  db.exec(SESSION_EXCERPT_AUDIT_SOURCE_INDEX_SQL);
 }
 
 /**
@@ -3015,6 +3049,22 @@ const migrateProviderCredentialGrants = (db: Database): void => {
   db.exec(PROVIDER_CREDENTIAL_GRANTS_GRANTEE_INDEX_SQL);
 };
 
+/**
+ * Explicit grant selections (T-2159). Additive: creates
+ * `provider_credential_selections`, then gives every (grantee, unit) holding a
+ * grant but NO recorded choice the grant it runs on today (one INSERT OR IGNORE
+ * … SELECT, so nobody's credential changes at upgrade). An existing choice is
+ * never overwritten. It runs at every boot on purpose (qa M2): a backfill that
+ * failed is retried rather than leaving the table empty for good, and a grant
+ * row written outside the repository gets its choice too. Shared by
+ * runMigrations and the admitted catch-up (B-1892: both boot paths). Must run
+ * after provider_credential_grants exists.
+ */
+export const migrateProviderCredentialSelections = (db: Database): void => {
+  db.exec(PROVIDER_CREDENTIAL_SELECTIONS_TABLE_SCHEMA_SQL);
+  db.exec(PROVIDER_CREDENTIAL_SELECTIONS_BACKFILL_SQL);
+};
+
 export const runMigrations = (db: Database) => {
   try {
     const usersTableInfo = db.prepare('PRAGMA table_info(users)').all() as { name: string }[];
@@ -3185,6 +3235,7 @@ export const runMigrations = (db: Database) => {
     // User-to-user credential grants (T-1675) — after users exists so the
     // owner/grantee FKs resolve. Idempotent; no backfill (empty = all isolated).
     migrateProviderCredentialGrants(db);
+    migrateProviderCredentialSelections(db);
 
     // Per-user shared/private skills choice (ADR-203, T-2003) — after users
     // exists so the CASCADE FK resolves. Idempotent; no backfill (no row = shared).
@@ -3258,6 +3309,10 @@ export const RETAINED_AUDIT_ACTIONS: readonly string[] = Object.freeze([
   'credential_grant_revoked',
   'credential_grant_declined',
   'credential_grant_accepted',
+  // T-2159: which grantee ran on whose credential, per session (ids only).
+  'credential_grant_used',
+  // B-1915: evidence that a rotated Claude refresh token was set aside.
+  'claude_refresh_token_preserved',
   ...(RETAIN_DELETE_AUDIT ? DELETE_AUDIT_ACTIONS : []),
 ]);
 

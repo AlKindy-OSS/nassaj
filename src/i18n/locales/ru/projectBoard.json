@@ -149,7 +149,7 @@
   "architecture": {
     "technical": "Техническая",
     "simplified": "Упрощённая",
-    "missing": "Документы архитектуры не найдены (docs/ARCHITECTURE.md или docs/ARCHITECTURE_AR.md).",
+    "missing": "Документ архитектуры не найден (docs/ARCHITECTURE.md).",
     "variantMissing": "Эта версия документа архитектуры не существует."
   },
   "stats": {

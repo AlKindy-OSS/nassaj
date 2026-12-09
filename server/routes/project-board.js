@@ -6,8 +6,9 @@
  * folder (B-1524). "Project Board" UI (spec: ~/.claude/wiki/project-board.md):
  *
  *   docs/project-state.json   — structured phases/tasks/issues/decisions
- *   docs/ARCHITECTURE.md      — technical architecture (Mermaid diagrams)
- *   docs/ARCHITECTURE_AR.md   — simplified owner-facing architecture
+ *   docs/ARCHITECTURE.md      — architecture (Mermaid diagrams); serves both
+ *                               the technical and the simplified view
+ *                               (ARCHITECTURE_AR.md is retired)
  *
  * Whoever may enter a project sees its board and nobody else: the visibility
  * guard runs first and yields the project root; every file is then read through
@@ -32,7 +33,6 @@ import {
 } from '../modules/projects/services/project-visibility-guard.service.js';
 import { AppError } from '../shared/utils.js';
 import {
-    ARCHITECTURE_AR_FILE,
     ARCHITECTURE_FILE,
     BOARD_STATE_FILE,
     getExternalBinding,
@@ -138,7 +138,7 @@ function getBoardEntry(projectId, projectPath) {
 }
 
 /**
- * Lazily start a chokidar watcher for the three board files.
+ * Lazily start a chokidar watcher for the two board files.
  * chokidar tracks not-yet-existing paths through their parent.
  */
 function ensureWatcher(entry, projectId, wss) {
@@ -146,7 +146,7 @@ function ensureWatcher(entry, projectId, wss) {
         return;
     }
 
-    const targets = [BOARD_STATE_FILE, ARCHITECTURE_FILE, ARCHITECTURE_AR_FILE]
+    const targets = [BOARD_STATE_FILE, ARCHITECTURE_FILE]
         .map((relative) => path.join(entry.projectPath, relative));
 
     const watcher = chokidar.watch(targets, {
@@ -252,14 +252,15 @@ router.get('/:projectId', async (req, res) => {
         });
         syncExternalTarget(entry, stateRead);
 
+        const architecture = readArchitecture(projectPath, ARCHITECTURE_FILE);
         res.json({
             projectId,
             ...projectState(entry, stateRead),
             stateReason: stateRead.status,
             stateLimitMb: STATE_LIMIT_MB,
             architecture: {
-                technical: readArchitecture(projectPath, ARCHITECTURE_FILE),
-                simplified: readArchitecture(projectPath, ARCHITECTURE_AR_FILE),
+                technical: architecture,
+                simplified: architecture,
             },
         });
     } catch (error) {

@@ -25,8 +25,15 @@
  *     next spawn (an indexed query per lookup; a HOME-steered spawn makes two:
  *     the principal, then one snapshot of all units for the grant home);
  *   • a declined grant does not count (the grantee chose their own credential);
- *   • several usable grants ⇒ the oldest wins; the grantee can decline the
- *     others to pick a different one;
+ *   • EXPLICIT SELECTION (T-2159): the grantee's recorded choice per
+ *     unit (provider_credential_selections) decides — a grantor, or own (null).
+ *     If the chosen grant is revoked, declined, its owner inactive, or the owner
+ *     no longer linked (the gate's presence probe), the grantee falls back to
+ *     their OWN credential and the result carries `selectionLost`; it NEVER
+ *     moves onto another grantor. The first grant a grantee receives becomes
+ *     their choice; the upgrade migration made everyone's current grant explicit;
+ *   • no recorded choice at all (a row written outside the repository) ⇒ the
+ *     historical rule: the oldest usable grant wins;
  *   • NO chaining: the owner's own grants are not consulted. If A shares with B
  *     and B shares with C, C runs on B's tree, never on A's.
  *
@@ -60,10 +67,104 @@ export const GRANTABLE_PROVIDERS = Object.freeze([
 ]);
 
 /**
+ * @typedef {{ ownerUserId: number, reason: 'grant_unavailable'|'grantor_not_linked'|'own_settings_credential' }} SelectionLost
  * @typedef {object} CredentialPrincipal
  * @property {string|number|null} principalId whose tree/key the spawn uses
  * @property {number|null} grantedBy the owner's id when delegated, else null
+ * @property {SelectionLost} [selectionLost] present only when the grantee's
+ *   chosen grant cannot be used and the result fell back to their own credential
  */
+
+/** @type {((unit: string, ownerUserId: number) => boolean) | null} */
+let grantorPresenceProbe = null;
+
+/**
+ * Registers the presence check of a grantor's credential per unit (the gate
+ * owns the presence predicates; registering keeps this module free of their
+ * imports). Without a probe every grantor counts as linked. Returns the
+ * previous probe so tests can restore it.
+ * @param {((unit: string, ownerUserId: number) => boolean) | null} probe
+ */
+export function registerGrantorPresenceProbe(probe) {
+  const previous = grantorPresenceProbe;
+  grantorPresenceProbe = probe;
+  return previous;
+}
+
+/** @type {((unit: string, granteeId: string|number) => boolean) | null} */
+let granteeOverrideProbe = null;
+
+/**
+ * ADR-248 Decision 8: registers the check "the grantee's own settings hold a
+ * credential the CLI prefers over a grant" (the gate owns it; Claude only, switch
+ * on). Returns the previous probe so tests can restore it.
+ * @param {((unit: string, granteeId: string|number) => boolean) | null} probe
+ */
+export function registerGranteeOverrideProbe(probe) {
+  const previous = granteeOverrideProbe;
+  granteeOverrideProbe = probe;
+  return previous;
+}
+
+/** A failing or throwing override probe counts as no override. */
+function granteeOverrides(unit, granteeId) {
+  if (!granteeOverrideProbe) return false;
+  try {
+    return granteeOverrideProbe(unit, granteeId) === true;
+  } catch {
+    return false;
+  }
+}
+
+/** A grant that would be used, unless the grantee's own settings override it (Decision 8). */
+function grantOrOverride(userId, unit, ownerUserId) {
+  if (granteeOverrides(unit, userId)) {
+    return { principalId: userId, grantedBy: null, selectionLost: { ownerUserId: Number(ownerUserId), reason: 'own_settings_credential' } };
+  }
+  return { principalId: Number(ownerUserId), grantedBy: Number(ownerUserId) };
+}
+
+/** A failing or throwing probe counts as linked: presence is the gate's job, this only steers. */
+function grantorLinked(unit, ownerUserId) {
+  if (!grantorPresenceProbe) return true;
+  try {
+    return grantorPresenceProbe(unit, Number(ownerUserId)) !== false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The one decision per unit, shared by every reader so spawn env, grant home
+ * and warm-process checks agree.
+ * @param {string|number} userId the grantee
+ * @param {string} unit storage unit
+ * @param {Array<{ ownerUserId: number }>} usable usable grants of that unit, oldest first
+ * @param {{ ownerUserId: number|null } | null | undefined} selection null/undefined = none recorded
+ * @returns {CredentialPrincipal}
+ */
+export function decideUnitPrincipal(userId, unit, usable, selection) {
+  const own = { principalId: userId, grantedBy: null };
+  if (!selection) {
+    return usable.length > 0 ? grantOrOverride(userId, unit, usable[0].ownerUserId) : own;
+  }
+  const chosen = selection.ownerUserId;
+  if (chosen === null || chosen === undefined) return own;
+  if (!usable.some((row) => Number(row.ownerUserId) === Number(chosen))) {
+    return { ...own, selectionLost: { ownerUserId: Number(chosen), reason: 'grant_unavailable' } };
+  }
+  if (!grantorLinked(unit, chosen)) {
+    return { ...own, selectionLost: { ownerUserId: Number(chosen), reason: 'grantor_not_linked' } };
+  }
+  return grantOrOverride(userId, unit, chosen);
+}
+
+/** The recorded choice, or null when the repository cannot say (older mocks, none recorded). */
+function readSelection(credentialGrantsDb, userId, unit) {
+  return typeof credentialGrantsDb.getSelection === 'function'
+    ? credentialGrantsDb.getSelection(userId, unit)
+    : null;
+}
 
 /**
  * agy's credential lives in `~/.gemini/antigravity-cli`, so its grant rows are
@@ -111,10 +212,9 @@ export function resolveCredentialPrincipal(userId, provider) {
     return own;
   }
   try {
-    const usable = credentialGrantsDb.listUsableForGrantee(userId, credentialUnit(provider));
-    if (usable.length > 0) {
-      return { principalId: usable[0].ownerUserId, grantedBy: usable[0].ownerUserId };
-    }
+    const unit = credentialUnit(provider);
+    const usable = credentialGrantsDb.listUsableForGrantee(userId, unit);
+    return decideUnitPrincipal(userId, unit, usable, readSelection(credentialGrantsDb, userId, unit));
   } catch (error) {
     // A failed read must never break a spawn: fall back to the caller's own
     // credential, which is the base state anyway.
@@ -152,18 +252,37 @@ export function listDelegatedOwners(granteeId) {
     return [];
   }
   try {
-    const seen = new Set();
     const owners = new Set();
-    for (const row of credentialGrantsDb.listUsableByGrantee(granteeId)) {
+    for (const [unit, grantedBy] of delegatedOwnerByUnit(credentialGrantsDb, granteeId)) {
       // A row for a no-longer-grantable unit (qwen before T-1906) is dead.
-      if (seen.has(row.provider) || !isGrantableKey(row.provider)) continue;
-      seen.add(row.provider);
-      owners.add(String(row.ownerUserId));
+      if (isGrantableKey(unit)) owners.add(String(grantedBy));
     }
     return [...owners];
   } catch {
     return [];
   }
+}
+
+/**
+ * One snapshot of every unit (usable grants + recorded choices, two queries),
+ * decided per unit by decideUnitPrincipal. Units that run on own are absent.
+ * @returns {Map<string, number>} unit → grantor id
+ */
+function delegatedOwnerByUnit(credentialGrantsDb, granteeId) {
+  const usableByUnit = new Map();
+  for (const row of credentialGrantsDb.listUsableByGrantee(granteeId)) {
+    if (!usableByUnit.has(row.provider)) usableByUnit.set(row.provider, []);
+    usableByUnit.get(row.provider).push(row);
+  }
+  const selections = typeof credentialGrantsDb.listSelectionsByGrantee === 'function'
+    ? new Map(credentialGrantsDb.listSelectionsByGrantee(granteeId).map((row) => [row.provider, row]))
+    : new Map();
+  const winners = new Map();
+  for (const [unit, usable] of usableByUnit) {
+    const { grantedBy } = decideUnitPrincipal(granteeId, unit, usable, selections.get(unit) ?? null);
+    if (grantedBy !== null) winners.set(unit, grantedBy);
+  }
+  return winners;
 }
 
 /**
@@ -178,22 +297,18 @@ export function listDelegatedProvidersFromOwner(granteeId, ownerId) {
   if (isAnonymous(granteeId) || !credentialGrantsDb) {
     return [];
   }
-  // One snapshot for every unit, then the same "oldest usable wins" rule per
-  // unit as resolveCredentialPrincipal — so a spawn costs one query, not one
-  // per provider, and every unit is judged from the same instant.
-  let rows;
+  // One snapshot for every unit, then the same per-unit decision as
+  // resolveCredentialPrincipal — so a spawn costs two queries, not two per
+  // provider, and every unit is judged from the same instant.
+  let winnerByUnit;
   try {
-    rows = credentialGrantsDb.listUsableByGrantee(granteeId);
+    winnerByUnit = delegatedOwnerByUnit(credentialGrantsDb, granteeId);
   } catch (error) {
     console.error('[credential-principal] grant snapshot failed; treating as none', {
       granteeId,
       error: error instanceof Error ? error.message : String(error),
     });
     return [];
-  }
-  const winnerByUnit = new Map();
-  for (const row of rows) {
-    if (!winnerByUnit.has(row.provider)) winnerByUnit.set(row.provider, row.ownerUserId);
   }
   return GRANTABLE_PROVIDERS.filter(
     (provider) => String(winnerByUnit.get(credentialUnit(provider))) === String(ownerId),

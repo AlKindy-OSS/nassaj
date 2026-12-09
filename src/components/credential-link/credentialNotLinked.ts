@@ -17,7 +17,13 @@ import type { AgentProvider, SettingsDeepLink } from '../settings/types/types';
  */
 export const CREDENTIAL_NOT_LINKED = 'CREDENTIAL_NOT_LINKED';
 
-export type CredentialNotLinkedReason = 'not_linked' | 'grantor_not_linked';
+/**
+ * `selected_grant_unavailable` (T-2159): the grant the member explicitly CHOSE
+ * is gone (withdrawn) and they have no own credential to fall back on.
+ */
+export type CredentialNotLinkedReason = 'not_linked' | 'grantor_not_linked' | 'selected_grant_unavailable'
+  // ADR-248 Decision 8: never a refusal — the member runs on their own settings credential.
+  | 'own_settings_credential';
 
 export type CredentialNotLinkedInfo = {
   /** UI provider id of the credential that is missing; `null` when not named. */
@@ -27,6 +33,19 @@ export type CredentialNotLinkedInfo = {
   grantorUsername: string | null;
   /** The agent page the server points at (`settingsAnchor: 'agents/<id>'`). */
   settingsAgent: AgentProvider | null;
+  /**
+   * T-2159: the member's explicit choice of a grant stopped working, so the
+   * notice names that grant and offers "choose another" (server action
+   * `choose_grant`). Absent on an ordinary not-linked refusal.
+   */
+  selectionLost?: boolean;
+  /**
+   * T-2159: with a lost selection, the member's own credential is linked and
+   * the server already runs on it — nothing is blocked, so the notice says so
+   * and offers only "choose another". Never set by a 409 (a refused turn means
+   * there was no own credential to fall back on).
+   */
+  ownFallback?: boolean;
 };
 
 const PROVIDER_ID = /^[a-z][a-z0-9-]{0,31}$/;
@@ -66,14 +85,20 @@ export function readCredentialNotLinked(source: unknown): CredentialNotLinkedInf
   if (!payload) return null;
   const provider = typeof payload.provider === 'string' && PROVIDER_ID.test(payload.provider)
     ? payload.provider : null;
-  const grantorUsername = payload.reason === 'grantor_not_linked'
+  const unavailable = payload.reason === 'selected_grant_unavailable';
+  const grantorUsername = payload.reason === 'grantor_not_linked' || unavailable
     ? readUsername(payload.grantorUsername) : null;
   const anchorAgent = readAnchorAgent(payload.settingsAnchor);
+  const selectionLost = unavailable
+    || (Array.isArray(payload.actions) && payload.actions.includes('choose_grant'));
+  let reason: CredentialNotLinkedReason = grantorUsername ? 'grantor_not_linked' : 'not_linked';
+  if (unavailable) reason = 'selected_grant_unavailable';
   return {
     provider,
-    reason: grantorUsername ? 'grantor_not_linked' : 'not_linked',
+    reason,
     grantorUsername,
     settingsAgent: anchorAgent ?? (provider && AGENTS.has(provider) ? provider as AgentProvider : null),
+    ...(selectionLost ? { selectionLost: true } : {}),
   };
 }
 

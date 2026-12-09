@@ -21,6 +21,7 @@ import {
   API_KEY_STEP_UP_PENDING_KEY,
   CONNECTOR_STEP_UP_OUTCOME_KEY,
   CONNECTOR_STEP_UP_PENDING_KEY,
+  PROTECTED_ROOT_STEP_UP_PENDING_KEY,
 } from '../../../auth/connectorStepUpMarker';
 import { OIDC_ERROR_PARAM } from '../../../auth/oidc';
 import { isSsoRedirectInFlight } from '../../../auth/ssoReauth';
@@ -221,7 +222,7 @@ const CANCELLED: Extract<OidcStepUpStart, { ok: false }> = { ok: false, code: 'c
 
 /** Where a SSO step-up records what to resume after the IdP round trip. */
 export type OidcStepUpTarget = {
-  audience: Extract<StepUpAudience, 'connector_owner' | 'api_key_mint'>;
+  audience: Extract<StepUpAudience, 'connector_owner' | 'api_key_mint' | 'protected_root_browse'>;
   /** sessionStorage key and the non-secret record written just before leaving. */
   pendingKey: string;
   pending: Record<string, unknown>;
@@ -342,7 +343,8 @@ export function readStepUpReturn(params: URLSearchParams): StepUpReturn | null {
   if (grant) return { grant };
   const errorCode = params.get(OIDC_STEP_UP_ERROR_PARAM);
   if (errorCode) return { errorCode: returnErrorCode(errorCode) };
-  const pendingStepUp = hasPendingConnectorStepUp() || pendingStepUpAt(API_KEY_STEP_UP_PENDING_KEY) !== null;
+  const pendingStepUp = hasPendingConnectorStepUp()
+    || [API_KEY_STEP_UP_PENDING_KEY, PROTECTED_ROOT_STEP_UP_PENDING_KEY].some(key => pendingStepUpAt(key) !== null);
   if (params.get(OIDC_ERROR_PARAM) && pendingStepUp) return { errorCode: 'provider_denied' };
   return null;
 }

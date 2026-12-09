@@ -225,7 +225,7 @@ describe('predicates — every KNOWN_PROVIDER, fail closed', () => {
 });
 
 describe('grants — the principal decides', () => {
-  it('a grantee runs on a linked grantor; an unlinked grantor is named by username; a revoked grant is not_linked', () => {
+  it('a grantee runs on a linked grantor; an unlinked grantor is named by username; a revoked chosen grant says so', () => {
     const owner = member('owner');
     const ebtehal = member();
     credentialGrantsDb.grant(owner.id, ebtehal.id, 'claude');
@@ -238,9 +238,11 @@ describe('grants — the principal decides', () => {
     assert.deepEqual(principalOf(assertCredentialLinked({ actor: ebtehal.id, provider: 'claude' })), { principalId: owner.id, grantedBy: owner.id });
 
     credentialGrantsDb.revoke(owner.id, ebtehal.id, 'claude');
+    // T-2159: the revoked grant was the member's choice — named, with "choose another" offered.
     const revoked = refusal(() => assertCredentialLinked({ actor: ebtehal.id, provider: 'claude' }));
-    assert.equal(revoked.reason, 'not_linked');
-    assert.equal(revoked.grantorUsername, undefined);
+    assert.equal(revoked.reason, 'selected_grant_unavailable');
+    assert.equal(revoked.grantorUsername, owner.username);
+    assert.deepEqual(revoked.actions, ['link_own', 'choose_grant', 'request_share']);
   });
 
   it('honorGrants:false checks the caller\'s own credential only', () => {
@@ -327,7 +329,7 @@ describe('AT3 — revocation reaches a warm session before the next turn', () =>
 
     credentialGrantsDb.revoke(owner.id, ebtehal.id, 'claude');
     const refused = refusal(() => assertCredentialLinked({ actor: ebtehal.id, provider: 'claude' }));
-    assert.equal(refused.reason, 'not_linked');
+    assert.equal(refused.reason, 'selected_grant_unavailable');
     assert.deepEqual(killed, [WARM_PRINCIPAL_CHANGED], 'the warm process was terminated before the refusal');
     assert.equal(countWarmCredentialProcessesForTests(), 0);
   });

@@ -243,7 +243,8 @@
       "drain": "Scheduled wake-ups stopped: the server is restarting.",
       "listeners_gone": "Scheduled wake-ups stopped: nobody has had the conversation open for a while.",
       "quota": "Scheduled wake-ups stopped: usage is at or above 90%.",
-      "disabled": "Scheduled wake-ups are turned off on this server."
+      "disabled": "Scheduled wake-ups are turned off on this server.",
+      "grant_expired": "Your scheduled follow-up was cancelled because the shared subscription's token expired. You can send the request again."
     },
     "hookNoVerdict": {
       "timed_out": "A safety check didn't respond in time, so it didn't check this action.",
@@ -1899,6 +1900,43 @@
       "not_found": "A note cannot be added to this session.",
       "textOnly": "Notes are text only — remove the attachments or send a normal message.",
       "failed": "The note could not be saved — the text stays in the box."
+    }
+  },
+  "sessionExcerpt": {
+    "listLabel": "Sessions attached to this message",
+    "willAttach": "Will attach:",
+    "notAttached": "Not attached:",
+    "size_one": "1 message · ~{{tokens}} tokens",
+    "size_other": "{{count}} messages · ~{{tokens}} tokens",
+    "remove": "Don’t attach “{{title}}”",
+    "reason": {
+      "too_large": "Larger than the attach limit",
+      "excerpt_too_large": "Larger than the attach limit",
+      "limit": "Up to three sessions per message",
+      "excerpt_not_same_project": "From another project — only this project’s sessions attach",
+      "excerpt_masking_disabled": "Sensitive-data masking is off, so nothing is attached",
+      "excerpt_access_revoked": "You can no longer read it",
+      "excerpt_sender_not_allowed": "This account cannot attach sessions",
+      "excerpt_unavailable": "Could not be read right now",
+      "refused": "Cannot be attached"
+    },
+    "refusal": {
+      "invalid_excerpt_include": "Not sent: the list of attached sessions is invalid. Your text is still in the box.",
+      "excerpt_sender_not_allowed": "Not sent: this account cannot attach sessions. Your text is still in the box.",
+      "excerpt_not_same_project": "Not sent: the attached session is from another project. Remove it or send without it.",
+      "excerpt_masking_disabled": "Not sent: sensitive-data masking is off, so sessions cannot be attached now.",
+      "excerpt_too_large": "Not sent: the attached sessions are over the limit. Remove one and send again.",
+      "excerpt_access_revoked": "Not sent: you can no longer read the attached session. Your text is still in the box.",
+      "excerpt_unavailable": "Not sent: the attached session could not be read right now. Try again shortly.",
+      "generic": "Not sent because of the attached session. Your text is still in the box."
+    },
+    "card": {
+      "label": "Attached from session:",
+      "turns_one": "1 message",
+      "turns_other": "{{count}} messages",
+      "omitted_one": "1 older message left out",
+      "omitted_other": "{{count}} older messages left out",
+      "open": "Open the attached session “{{title}}”"
     }
   }
 }

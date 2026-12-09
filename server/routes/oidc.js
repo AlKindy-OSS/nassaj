@@ -39,8 +39,9 @@
  *
  * Member step-up (authenticated SSO-linked member; T-1939 slice 6B):
  *   POST   /step-up/start         { audience? } → { authorizationUrl }
- *                                   (audience: connector_owner (default) or
- *                                   api_key_mint, ADR-240 D6; anything else is
+ *                                   (audience: connector_owner (default),
+ *                                   api_key_mint (ADR-240 D6) or
+ *                                   protected_root_browse (ADR-244); anything else is
  *                                   400 step_up_invalid_request; counts against
  *                                   the shared stepup:<id> quota; prompt=login,
  *                                   max_age=0)
@@ -52,7 +53,8 @@
  *   token bound to the member, the audience and this browser transaction; it
  *   is redeemed as step-up evidence for that audience: connector_owner at
  *   POST /api/connectors/owner-session/step-up, api_key_mint at the API-key
- *   create and re-enable routes (routes/settings.js, field `stepUp`).
+ *   create and re-enable routes (routes/settings.js, field `stepUp`),
+ *   protected_root_browse at POST /api/projects/:projectId/protected-root/unlock.
  *   A 'step_up' transaction never signs anyone in, and a 'login' never
  *   yields a grant.
  *

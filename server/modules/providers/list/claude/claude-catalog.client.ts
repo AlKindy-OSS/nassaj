@@ -7,6 +7,7 @@ import { query, type ModelInfo, type Options } from '@anthropic-ai/claude-agent-
 import { resolveHarnessBinary } from '@/shared/harness-binaries.js';
 import { assertClaudeSpawnEnvAllowed } from '@/services/isolation/claude-spawn-env-guard.js';
 import { beginHarnessLaunch } from '@/modules/providers/harness-update/spawn-admission.js';
+import { copyActiveGrantBearerEnv } from '@/modules/providers/services/claude-grant-bearer.service.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
 import { buildCagedSdkSpawn } from '@/services/isolation/provider-cage-wiring.js';
 import type { ProviderModelOption, ProviderModelsDefinition } from '@/shared/types.js';
@@ -108,6 +109,16 @@ function recordFailure(userKey: string, now: number): void {
   if (circuit.consecutiveFailures >= CIRCUIT_FAILURE_THRESHOLD) {
     circuit.openUntil = now + CIRCUIT_COOLDOWN_MS;
   }
+}
+
+/**
+ * The catalog probe's env: the member's own Claude env, plus — on an active grant
+ * with the ADR-248 switch on — a COPY of the grantor's bearer, so the list is the
+ * one the member's turn would see. The probe never refreshes a grantor (Decision 6).
+ */
+export async function claudeCatalogProbeEnv(userId: string | number | null): Promise<NodeJS.ProcessEnv> {
+  const env = resolveProviderEnv(userId, 'claude', process.env);
+  return { ...env, ...(await copyActiveGrantBearerEnv(userId as string | number)) };
 }
 
 /** Resets breaker + single-flight state for ALL users. Exported for unit tests only. */
@@ -278,7 +289,7 @@ async function probeSupportedModels(
     // CLAUDE_CONFIG_DIR). ADR-152 A1 §3.4: no fallback to the operator's
     // environment — a resolver error (no actor, provisioning failure) throws to
     // the catch below, which degrades to the fallback catalog and spawns nothing.
-    const probeEnv: NodeJS.ProcessEnv = resolveProviderEnv(userId, 'claude', process.env);
+    const probeEnv: NodeJS.ProcessEnv = await claudeCatalogProbeEnv(userId);
 
     const options: Options = {
       env: probeEnv,

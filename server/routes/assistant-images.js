@@ -26,6 +26,7 @@ import { open, realpath, lstat } from 'node:fs/promises';
 import express from 'express';
 
 import { createRateLimiter } from '../middleware/rate-limit.js';
+import { isForbiddenProjectRoot } from '../shared/secret-path-guard.js';
 import { bindDeviceHttpResponseLifetime } from '../modules/account-wallet/connection-revocation-registry.js';
 
 /** Largest image body served; larger files are refused with 413. */
@@ -185,6 +186,8 @@ export function deriveOverlayWorkspace(projectRoot, overlayEncoding) {
  *      split and the overlay-vs-project encoding split (B-1082);
  *   4. `<tmpBase>/nassaj-assistant-images/<sessionId>` — the announced, stable
  *      drop folder for agents.
+ * B-1919: a forbidden project root (B-1373) grants neither itself nor its
+ * overlay, which is a full copy of the same tree; the session-owned roots stay.
  * `/home/<user>` and bare `/tmp` are NEVER roots: every ephemeral root ends with
  * the session id, so cross-session and cross-user isolation is preserved and the
  * downstream dot-segment + symlink-containment + size + type checks still apply.
@@ -215,12 +218,13 @@ export function validImageSessionId(value) {
 export function deriveAllowedRoots({ projectRoot, sessionId, overlayWorkspace = null,
   encodings = [], scratchpadBases = null, tmpBases = null, scratchpadBase = null }) {
   if (!validAbsoluteRoot(projectRoot) || !validImageSessionId(sessionId)) return [];
-  const roots = [{ kind: 'project', path: projectRoot }];
+  const servesProjectTree = !isForbiddenProjectRoot(projectRoot);
+  const roots = servesProjectTree ? [{ kind: 'project', path: projectRoot }] : [];
   const acceptedEncodings = [encodeProjectPathForScratchpad(projectRoot)];
   for (const encoding of encodings) {
     const overlay = deriveOverlayWorkspace(projectRoot, encoding);
     if (overlay && overlay === overlayWorkspace && encodeProjectPathForScratchpad(overlay) === encoding) {
-      roots.push({ kind: 'overlay', path: overlay, base: projectRoot });
+      if (servesProjectTree) roots.push({ kind: 'overlay', path: overlay, base: projectRoot });
       acceptedEncodings.push(encoding);
     }
   }

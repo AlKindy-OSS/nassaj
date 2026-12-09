@@ -1214,5 +1214,77 @@
     "oauthRelink": "再連携",
     "pendingLink": "リンク未完了",
     "added": "追加済みプラットフォーム"
+  },
+  "credentialGrants": {
+    "heading": "認証情報の共有",
+    "given": {
+      "title": "あなたの認証情報",
+      "placeholder": "メンバーを追加…",
+      "noMembers": "ほかのメンバーはまだいません",
+      "noMatch": "一致するメンバーがいません",
+      "declined": "自分の認証情報を使用中",
+      "remove": "{{member}} との共有を停止",
+      "ownDirNote": "メンバーは自分の設定・ルール・フックで実行し、あなたのものはそのターンに適用されません。メンバーの作業中、Nassaj があなたのサインインを更新することがあります。"
+    },
+    "received": {
+      "title": "あなたと共有中",
+      "ownOption": "自分の認証情報",
+      "grantOption": "{{owner}} の認証情報",
+      "inUse": "{{owner}} の認証情報で実行中です。使用量と上限は共有者のものになり、会話も共有者側に保存されます。ターミナルは引き続きあなた自身の認証情報を使います。",
+      "inUseOwnDir": "{{owner}} の認証情報で実行中です。使用量と上限は共有者のものになり、会話・設定・ルール・フックはあなた自身のものが使われます。ターミナルは引き続きあなた自身の認証情報を使います。"
+    },
+    "grantorMode": {
+      "subscription": "サブスクリプション",
+      "api_key": "API キー — 従量課金",
+      "tooltip": "共有者のアカウントとモードで実行されます。"
+    },
+    "switcher": {
+      "label": "Claude サブスクリプション",
+      "triggerAria": "Claude サブスクリプション: {{name}}。次のメッセージで使うサブスクリプションを選択",
+      "own": "自分のサブスクリプション",
+      "ownShort": "自分",
+      "grant": "{{owner}} のサブスクリプション",
+      "session": "セッション",
+      "weekly": "週間",
+      "resets": "{{time}}にリセット",
+      "stale": "キャッシュ",
+      "unknown": "使用量を取得できません",
+      "notLinked": "未連携",
+      "expired": "連携の期限切れ",
+      "active": "使用中",
+      "ariaQuota": "セッション {{session}}、週間 {{weekly}}",
+      "applied": "次のメッセージから適用されます",
+      "error": {
+        "notFound": "この共有は利用できなくなりました。",
+        "rateLimited": "切り替えが多すぎます。1 分後に再試行してください。",
+        "generic": "サブスクリプションを切り替えられませんでした。"
+      }
+    },
+    "lost": {
+      "title": "{{owner}} のサブスクリプションは利用できなくなりました",
+      "titleGeneric": "選択したサブスクリプションは利用できなくなりました",
+      "body": {
+        "grant_unavailable": "共有が取り消されたため、次のメッセージで使えるサブスクリプションがありません。",
+        "grantor_not_linked": "所有者の Claude アカウントの連携が解除されたため、次のメッセージで使えるサブスクリプションがありません。",
+        "own_fallback": "自分のサブスクリプションに戻りました。",
+        "own_settings_credential": "あなたの Claude 設定にキー、トークン、または apiKeyHelper があります。Claude Code は共有サブスクリプションよりこれを優先するため、メッセージはあなた自身の認証情報で実行されます。"
+      },
+      "chooseGrant": "別のサブスクリプションを選ぶ",
+      "titleOwnSettings": "あなた自身の Claude 設定が優先されます"
+    },
+    "usageLog": {
+      "title": "自分のサブスクリプションの利用者",
+      "empty": "まだ誰も使用していません。",
+      "member": "メンバー",
+      "sessions": "セッション数",
+      "lastUsed": "最終使用",
+      "error": "使用履歴を読み込めませんでした。",
+      "more": "さらに表示",
+      "note": "件数と日時のみ。会話の内容は含まれません。"
+    },
+    "usageSource": {
+      "own": "あなたのサブスクリプションの使用量",
+      "grant": "{{owner}} のサブスクリプションの使用量"
+    }
   }
 }

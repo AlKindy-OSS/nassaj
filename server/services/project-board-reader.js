@@ -26,7 +26,6 @@ import path from 'node:path';
 
 export const BOARD_STATE_FILE = 'docs/project-state.json';
 export const ARCHITECTURE_FILE = 'docs/ARCHITECTURE.md';
-export const ARCHITECTURE_AR_FILE = 'docs/ARCHITECTURE_AR.md';
 
 export const STATE_MAX_BYTES = 16 * 1024 * 1024;
 export const ARCHITECTURE_MAX_BYTES = 4 * 1024 * 1024;
@@ -38,7 +37,7 @@ export const BOARD_READ_REASONS = Object.freeze([
   'external_source_unconfigured', 'unreadable',
 ]);
 
-const ALLOWED_FILES = new Set([BOARD_STATE_FILE, ARCHITECTURE_FILE, ARCHITECTURE_AR_FILE]);
+const ALLOWED_FILES = new Set([BOARD_STATE_FILE, ARCHITECTURE_FILE]);
 const OPEN_FLAGS = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOCTTY;
 const READ_CHUNK = 64 * 1024;
 // One parsed version per state file, bounded by an estimated byte budget.
@@ -244,7 +243,7 @@ function withValidatedFile(projectPath, relativePath, options, consume) {
  * Read one fixed board file from a project root.
  *
  * @param {string} projectPath root returned by the visibility check (never user input)
- * @param {string} relativePath one of BOARD_STATE_FILE / ARCHITECTURE_FILE / ARCHITECTURE_AR_FILE
+ * @param {string} relativePath BOARD_STATE_FILE or ARCHITECTURE_FILE
  * @param {{maxBytes?: number, externalBinding?: string|null}} [options]
  * @returns {{status: string, content?: string, realPath?: string, rootReal?: string, stat?: object}}
  *   status is one of BOARD_READ_REASONS; empty files read as 'missing'.

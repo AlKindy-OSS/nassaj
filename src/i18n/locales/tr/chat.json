@@ -139,7 +139,8 @@
       "drain": "Scheduled wake-ups stopped: the server is restarting.",
       "listeners_gone": "Scheduled wake-ups stopped: nobody has had the conversation open for a while.",
       "quota": "Scheduled wake-ups stopped: usage is at or above 90%.",
-      "disabled": "Scheduled wake-ups are turned off on this server."
+      "disabled": "Scheduled wake-ups are turned off on this server.",
+      "grant_expired": "Paylaşılan aboneliğin token süresi dolduğu için planlanan devam işlemi iptal edildi. İsteği yeniden gönderebilirsin."
     },
     "hookNoVerdict": {
       "timed_out": "Bir güvenlik denetimi zamanında yanıt vermedi, bu yüzden bu işlem denetlenmedi.",

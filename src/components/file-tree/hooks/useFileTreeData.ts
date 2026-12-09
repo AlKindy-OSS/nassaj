@@ -3,13 +3,26 @@ import { api } from '../../../utils/api';
 import type { Project } from '../../../types/app';
 import type { FileTreeNode } from '../types/types';
 
-export type FileTreeDataError = 'tooLarge' | 'loadFailed' | null;
+export type FileTreeDataError =
+  | 'tooLarge'
+  | 'forbiddenSecret'
+  | 'forbiddenHome'
+  | 'loadFailed'
+  | null;
 
 type FileTreeErrorResponseBody = {
   error?: string;
   code?: string;
   limit?: number;
+  reason?: string;
+  unlockable?: boolean;
 };
+
+/** B-1917: a 403 PROJECT_ROOT_FORBIDDEN names why the root is protected. */
+function forbiddenRootError(status: number, body: FileTreeErrorResponseBody): FileTreeDataError {
+  if (status !== 403 || body.code !== 'PROJECT_ROOT_FORBIDDEN') return null;
+  return body.reason === 'home' ? 'forbiddenHome' : 'forbiddenSecret';
+}
 
 type UseFileTreeDataResult = {
   files: FileTreeNode[];
@@ -17,6 +30,8 @@ type UseFileTreeDataResult = {
   error: FileTreeDataError;
   /** Only set when `error === 'tooLarge'`: the server's max entry count. */
   limit: number | null;
+  /** ADR-244: the protected-root refusal allows this user to unlock it for reading. */
+  unlockable: boolean;
   refreshFiles: () => void;
 };
 
@@ -25,6 +40,7 @@ export function useFileTreeData(selectedProject: Project | null): UseFileTreeDat
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<FileTreeDataError>(null);
   const [limit, setLimit] = useState<number | null>(null);
+  const [unlockable, setUnlockable] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const abortControllerRef = useRef<AbortController | null>(null);
 
@@ -42,6 +58,7 @@ export function useFileTreeData(selectedProject: Project | null): UseFileTreeDat
       setLoading(false);
       setError(null);
       setLimit(null);
+      setUnlockable(false);
       return;
     }
 
@@ -59,6 +76,7 @@ export function useFileTreeData(selectedProject: Project | null): UseFileTreeDat
         setLoading(true);
         setError(null);
         setLimit(null);
+        setUnlockable(false);
       }
       try {
         const response = await api.getFiles(projectId, { signal: abortControllerRef.current!.signal });
@@ -77,7 +95,9 @@ export function useFileTreeData(selectedProject: Project | null): UseFileTreeDat
               setError('tooLarge');
               setLimit(typeof body.limit === 'number' ? body.limit : null);
             } else {
-              setError('loadFailed');
+              const forbidden = forbiddenRootError(response.status, body);
+              setError(forbidden ?? 'loadFailed');
+              setUnlockable(forbidden !== null && body.unlockable === true);
             }
           }
           return;
@@ -117,6 +137,7 @@ export function useFileTreeData(selectedProject: Project | null): UseFileTreeDat
     loading,
     error,
     limit,
+    unlockable,
     refreshFiles,
   };
 }

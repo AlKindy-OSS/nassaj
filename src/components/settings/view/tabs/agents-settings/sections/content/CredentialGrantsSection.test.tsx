@@ -30,6 +30,7 @@ const overview: CredentialGrantsOverview = {
   received: [
     { provider: 'claude', ownerUserId: 2, ownerUsername: 'Jazari', declined: false, createdAt: 't', inUse: true },
   ],
+  claudeGrantOwnDir: false,
 };
 
 const setGrantees = vi.fn(async () => true);
@@ -62,6 +63,16 @@ vi.mock('../../../../../hooks/useCredentialGrants', async (importOriginal) => {
     }),
   };
 });
+
+// T-2159: the grantor's "who uses my subscription" list.
+const usageLog = vi.hoisted(() => ({
+  items: [{ granteeUserId: 2, granteeUsername: 'Jazari', sessions: 7, lastUsedAt: '2026-12-08T10:00:00Z' }],
+  total: 1,
+  loading: false,
+  error: false,
+  loadMore: vi.fn(),
+}));
+vi.mock('../../../../../hooks/useGrantUsageLog', () => ({ useGrantUsageLog: () => usageLog }));
 
 import CredentialGrantsSection from './CredentialGrantsSection';
 
@@ -153,5 +164,44 @@ describe('the grantor mode beside the grantor (ADR-200 S9, brief §6)', () => {
     withMode(mode);
     render(<CredentialGrantsSection agent="claude" />);
     assert.equal(screen.queryByText(/credentialGrants\.grantorMode\./), null);
+  });
+});
+
+describe('who uses my subscription (T-2159)', () => {
+  it('lists each grantee with their session count under the grants I gave', () => {
+    render(<CredentialGrantsSection agent="codex" />);
+    assert.ok(screen.getByText('credentialGrants.usageLog.title'));
+    const row = screen.getByRole('rowheader', { name: 'Jazari' }).closest('tr');
+    assert.ok(row);
+    assert.match(row!.textContent ?? '', /7/);
+  });
+
+  it('is absent when I gave no grant for this provider', () => {
+    render(<CredentialGrantsSection agent="claude" />);
+    assert.equal(screen.queryByText('credentialGrants.usageLog.title'), null);
+  });
+});
+
+describe('ADR-248 Decision 10 — the consent text follows the server switch', () => {
+  afterEach(() => { overview.claudeGrantOwnDir = false; });
+
+  it('switch on: Claude says the member keeps their own settings, and Nassaj may refresh my sign-in', () => {
+    overview.claudeGrantOwnDir = true;
+    render(<CredentialGrantsSection agent="claude" />);
+    assert.ok(screen.getByText('credentialGrants.given.ownDirNote'));
+    assert.ok(screen.getByText('credentialGrants.received.inUseOwnDir:Jazari'));
+    assert.equal(screen.queryByText('credentialGrants.received.inUse:Jazari'), null);
+  });
+
+  it('switch off: the historical text, no note', () => {
+    render(<CredentialGrantsSection agent="claude" />);
+    assert.equal(screen.queryByText('credentialGrants.given.ownDirNote'), null);
+    assert.ok(screen.getByText('credentialGrants.received.inUse:Jazari'));
+  });
+
+  it('another provider never shows the Claude note', () => {
+    overview.claudeGrantOwnDir = true;
+    render(<CredentialGrantsSection agent="codex" />);
+    assert.equal(screen.queryByText('credentialGrants.given.ownDirNote'), null);
   });
 });

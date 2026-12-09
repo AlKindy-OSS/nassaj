@@ -1451,6 +1451,50 @@ CREATE TABLE IF NOT EXISTS provider_credential_grants (
     FOREIGN KEY (grantee_user_id) REFERENCES users(id) ON DELETE CASCADE
 )`;
 
+/**
+ * provider_credential_selections — a grantee's EXPLICIT choice per credential
+ * unit (T-2159): `owner_user_id` names the grantor to run on, NULL
+ * names the member's own credential. One row per (grantee, unit).
+ *
+ * The choice outlives the grant it names on purpose: when the chosen grant is
+ * revoked, declined or its grantor disabled or unlinked, the grantee falls back
+ * to their OWN credential (or is refused) — never silently onto another grantor.
+ * `owner_user_id` therefore has no FK: a deleted grantor's row just names an
+ * id with no live grant, which resolves to own.
+ *
+ * NOTE: created via migration (migrateProviderCredentialSelections) after
+ * provider_credential_grants, NOT in INIT_SCHEMA_SQL.
+ */
+export const PROVIDER_CREDENTIAL_SELECTIONS_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS provider_credential_selections (
+    grantee_user_id INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    owner_user_id INTEGER,
+    selected_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (grantee_user_id, provider),
+    CHECK (owner_user_id IS NULL OR owner_user_id <> grantee_user_id),
+    FOREIGN KEY (grantee_user_id) REFERENCES users(id) ON DELETE CASCADE
+)`;
+
+/**
+ * Backfill, run at every boot and idempotent: every (grantee, unit) holding a
+ * grant but no recorded choice gets the grant it runs on TODAY as its
+ * explicit choice — the oldest non-declined grant of an active owner, else the
+ * oldest non-declined one (inactive owner: resolves to own until reactivated),
+ * else NULL (all declined: own). Nobody's effective credential changes.
+ */
+export const PROVIDER_CREDENTIAL_SELECTIONS_BACKFILL_SQL = `
+INSERT OR IGNORE INTO provider_credential_selections (grantee_user_id, provider, owner_user_id)
+SELECT k.grantee_user_id, k.provider, COALESCE(
+  (SELECT g.owner_user_id FROM provider_credential_grants g JOIN users u ON u.id = g.owner_user_id
+    WHERE g.grantee_user_id = k.grantee_user_id AND g.provider = k.provider AND g.declined_at IS NULL
+      AND u.is_active = 1 AND u.status = 'active'
+    ORDER BY g.created_at ASC, g.owner_user_id ASC LIMIT 1),
+  (SELECT g.owner_user_id FROM provider_credential_grants g
+    WHERE g.grantee_user_id = k.grantee_user_id AND g.provider = k.provider AND g.declined_at IS NULL
+    ORDER BY g.created_at ASC, g.owner_user_id ASC LIMIT 1))
+FROM (SELECT DISTINCT grantee_user_id, provider FROM provider_credential_grants) k`;
+
 /** Grantee lookup at spawn (T-1675); one statement (ADR-242 group 10). */
 export const PROVIDER_CREDENTIAL_GRANTS_GRANTEE_INDEX_SQL =
   'CREATE INDEX IF NOT EXISTS idx_provider_credential_grants_grantee '

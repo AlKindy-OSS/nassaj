@@ -13,7 +13,9 @@
  *    launches no process (no git), so it adds no permission-inventory site;
  *  - lean: nodes carry name/path/type only (no lstat metadata). At the default
  *    cap of 10,000 nodes with absolute paths the body stays around 2 MB.
- * The same ignored directories and depth as the full tree apply.
+ * The same ignored directories and depth as the full tree apply, and the same
+ * T-2161 pruning: with `pruneServiceSecrets`, a service-secret entry is a
+ * `protected: true` node without children and is never descended.
  */
 
 import { promises as fsPromises } from 'node:fs';
@@ -27,6 +29,7 @@ import {
     compareTreeItems,
     isForbiddenDescentPath,
     isIgnoredDirectory,
+    isPrunedServiceSecret,
 } from './file-tree.js';
 
 /** Path segments an entry may have: the full tree lists PROJECT_FILE_TREE_DEPTH + 1 levels. */
@@ -60,6 +63,10 @@ async function expandDirectory(projectPath, parent, entries, cap, queues) {
     const depth = parent.depth + 1;
     for (const child of children) {
         const relativePath = parent.relativePath ? `${parent.relativePath}/${child.name}` : child.name;
+        if (isPrunedServiceSecret(path.join(projectPath, relativePath), queues.options)) {
+            entries.push({ relativePath, type: child.type, protected: true });
+            continue;
+        }
         entries.push({ relativePath, type: child.type });
         const descend = child.type === 'directory' && depth < MAX_SEGMENTS
             && !isForbiddenDescentPath(path.join(projectPath, relativePath));
@@ -74,11 +81,11 @@ async function expandDirectory(projectPath, parent, entries, cap, queues) {
  * `deferHidden`, hidden subdirectories are returned unopened so the caller
  * walks them after everything else.
  */
-async function walkLevels(projectPath, start, entries, cap, deferHidden) {
+async function walkLevels(projectPath, start, entries, cap, deferHidden, options) {
     const deferred = deferHidden ? [] : null;
     let level = start;
     while (level.length > 0 && entries.length < cap) {
-        const queues = { next: [], deferred };
+        const queues = { next: [], deferred, options };
         for (const parent of level) {
             if (entries.length >= cap) break;
             await expandDirectory(projectPath, parent, entries, cap, queues);
@@ -89,12 +96,12 @@ async function walkLevels(projectPath, start, entries, cap, deferHidden) {
 }
 
 /** Ordered entries from a deterministic walk: at most `cap`, parents before children. */
-async function listWalkEntries(projectPath, cap) {
+async function listWalkEntries(projectPath, cap, options) {
     const entries = [];
-    const hidden = await walkLevels(projectPath, [{ relativePath: '', depth: 0 }], entries, cap, true);
+    const hidden = await walkLevels(projectPath, [{ relativePath: '', depth: 0 }], entries, cap, true, options);
     for (const dir of hidden) {
         if (entries.length >= cap) break;
-        await walkLevels(projectPath, [dir], entries, cap, false);
+        await walkLevels(projectPath, [dir], entries, cap, false, options);
     }
     return entries;
 }
@@ -128,9 +135,11 @@ function nodeCost(nodes, relativePath) {
     return cost;
 }
 
-function fileNode(projectPath, relativePath) {
+function fileNode(projectPath, relativePath, type = 'file', isProtected = false) {
     const name = relativePath.slice(relativePath.lastIndexOf('/') + 1);
-    const node = { name, path: path.join(projectPath, relativePath), type: 'file' };
+    const node = { name, path: path.join(projectPath, relativePath), type };
+    // T-2161: a pruned service secret (file or directory): marked, no children.
+    if (isProtected) return { ...node, protected: true };
     // B-1593 parity with the full tree: opening it asks for confirmation.
     if (isSecretFileKind(name)) node.secretFile = true;
     return node;
@@ -141,15 +150,15 @@ function buildLimitedTree(projectPath, entries, limit) {
     const root = [];
     const nodes = new Map([['', root]]);
     const added = { count: 0 };
-    for (const { relativePath, type } of entries) {
+    for (const { relativePath, type, protected: isProtected = false } of entries) {
         if (added.count + nodeCost(nodes, relativePath) > limit) return { files: sortTree(root), truncated: true };
-        if (type === 'directory') {
+        if (type === 'directory' && !isProtected) {
             ensureDirectory(projectPath, nodes, relativePath, added);
             continue;
         }
         const slash = relativePath.lastIndexOf('/');
         ensureDirectory(projectPath, nodes, slash === -1 ? '' : relativePath.slice(0, slash), added)
-            .push(fileNode(projectPath, relativePath));
+            .push(fileNode(projectPath, relativePath, type, isProtected));
         added.count += 1;
     }
     return { files: sortTree(root), truncated: false };
@@ -161,10 +170,11 @@ function buildLimitedTree(projectPath, entries, limit) {
  *
  * @param {string} projectPath Existing project root.
  * @param {number} [limit=MAX_FILE_TREE_ENTRIES]
+ * @param {{ pruneServiceSecrets?: boolean }} [options={}] T-2161 pruning for an unlocked root
  * @returns {Promise<{ status: 200, body: Array<object>, truncated: boolean }>}
  */
-export async function buildPartialProjectFileTreeResponse(projectPath, limit = MAX_FILE_TREE_ENTRIES) {
-    const entries = await listWalkEntries(projectPath, limit + 1);
+export async function buildPartialProjectFileTreeResponse(projectPath, limit = MAX_FILE_TREE_ENTRIES, options = {}) {
+    const entries = await listWalkEntries(projectPath, limit + 1, options);
     const { files, truncated } = buildLimitedTree(projectPath, entries, limit);
     return { status: 200, body: files, truncated };
 }

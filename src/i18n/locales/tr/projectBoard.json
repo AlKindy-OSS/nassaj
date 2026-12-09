@@ -149,7 +149,7 @@
   "architecture": {
     "technical": "Teknik",
     "simplified": "Basitleştirilmiş",
-    "missing": "Mimari belge bulunamadı (docs/ARCHITECTURE.md veya docs/ARCHITECTURE_AR.md).",
+    "missing": "Mimari belge bulunamadı (docs/ARCHITECTURE.md).",
     "variantMissing": "Bu mimari belgenin bu sürümü mevcut değil."
   },
   "stats": {

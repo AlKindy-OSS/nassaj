@@ -34,8 +34,14 @@ import path from 'node:path';
 import * as database from '../../modules/database/index.js';
 import { AppError } from '../../shared/utils.js';
 
+import { CLAUDE_SETTINGS_KEYS } from './claude-credential-keys.js';
+import { granteeOwnSettingsCredential, grantorBearerObtainable } from './claude-grant-bearer.js';
+import { claudeGrantOwnDirEnabled } from './claude-grant-own-dir.js';
 import { assertModelRunActor } from './credential-actor.js';
-import { resolveCredentialPrincipal } from './credential-principal.js';
+import { recordCredentialGrantUse } from './credential-grant-use.js';
+import {
+  credentialUnit, registerGranteeOverrideProbe, registerGrantorPresenceProbe, resolveCredentialPrincipal,
+} from './credential-principal.js';
 import { KNOWN_PROVIDERS } from './known-providers.js';
 import { isLocalEngineValue } from './local-engine-pin.js';
 import { isLocalModel } from './local-model-config.js';
@@ -54,8 +60,8 @@ export const CREDENTIAL_NOT_LINKED_ACTIONS = Object.freeze(['link_own', 'request
 /** The Claude engine that is NOT a vendor (the official Anthropic path). */
 const OFFICIAL_ENGINE = 'anthropic';
 
-/** Claude settings.json env keys that make a Claude tree linked (claude-auth parity). */
-const CLAUDE_SETTINGS_KEYS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'];
+/** Claude settings.json env keys that make a Claude tree linked (claude-auth parity, AT17). */
+export { CLAUDE_SETTINGS_KEYS };
 
 /** OpenCode models that need no credential: opencode's own `-free` tier. */
 const OPENCODE_FREE_MODEL = /^opencode\/[^/\s]+-free$/;
@@ -96,6 +102,17 @@ function claudeTreeLinked(principalId) {
   return CLAUDE_SETTINGS_KEYS.some((key) => nonEmpty(env?.[key]));
 }
 
+/**
+ * Claude presence for a principal. Through a grant with the ADR-248 switch on, it
+ * is the bearer predicate ("a usable bearer can be obtained now", Decision 5): an
+ * expired grantor token counts as linked only when Nassaj may refresh it.
+ * @param {number} principalId
+ * @param {boolean} [viaGrant]
+ */
+function claudeLinked(principalId, viaGrant = false) {
+  return viaGrant && claudeGrantOwnDirEnabled() ? grantorBearerObtainable(principalId) : claudeTreeLinked(principalId);
+}
+
 /** Codex: auth.json login tokens or a stored OPENAI_API_KEY. */
 function codexTreeLinked(principalId) {
   const auth = readJsonObject(path.join(userConfigDir(principalId, '.codex'), 'auth.json'));
@@ -128,12 +145,44 @@ function opencodeAuthEntry(principalId, vendor) {
 }
 
 /**
+ * Presence of a grantor's credential per storage unit (credential-principal's
+ * units: agy is stored as 'gemini'). Used by resolveCredentialPrincipal so an
+ * unlinked chosen grantor falls back to the grantee's own credential, never to
+ * another grantor (T-2159). OpenCode: any vendor entry counts at unit level.
+ * @type {Readonly<Record<string, (principalId: number) => boolean>>}
+ */
+const UNIT_PRESENCE = Object.freeze({
+  claude: (id) => claudeLinked(id, true),
+  codex: codexTreeLinked,
+  gemini: agyTreeLinked,
+  cursor: cursorTreeLinked,
+  opencode: (id) => opencodeAuthEntry(id, null),
+  kimi: (id) => hasSlotKey(id, 'kimi'),
+  deepseek: (id) => hasSlotKey(id, 'deepseek'),
+  glm: (id) => hasSlotKey(id, 'glm'),
+});
+
+registerGrantorPresenceProbe((unit, ownerUserId) => {
+  const linked = UNIT_PRESENCE[unit];
+  return typeof linked === 'function' ? linked(ownerUserId) : true;
+});
+
+// ADR-248 Decision 8: with the switch on, a Claude grantee whose OWN settings hold a
+// key, token or apiKeyHelper runs on it (the CLI prefers it over the injected bearer),
+// so the principal says so: own, with selectionLost `own_settings_credential`.
+registerGranteeOverrideProbe((unit, granteeId) => unit === 'claude'
+  && claudeGrantOwnDirEnabled() && granteeOwnSettingsCredential(granteeId));
+
+/** The member's own settings were found to hold a credential (Decision 8): linked. */
+const OWN_SETTINGS_CREDENTIAL = 'own_settings_credential';
+
+/**
  * @typedef {{ actor: number, mode: string, model: string|null, engine: string|null,
  *   honorGrants: boolean }} GateContext
  * @typedef {{ principalId: number, grantedBy: number|null }} Principal
  * @typedef {Principal & { unit: string, ownOnly: boolean }} Admission whose credential a
  *   turn runs on, and the credential unit (and grant rule) it was admitted under.
- * @typedef {{ unit: string, own?: boolean, linked: (principalId: number) => boolean }} Requirement
+ * @typedef {{ unit: string, own?: boolean, linked: (principalId: number, viaGrant?: boolean) => boolean }} Requirement
  */
 
 /** A requirement on the actor's OWN credential only (no grant applies). */
@@ -174,7 +223,7 @@ export const CREDENTIAL_PREDICATES = Object.freeze({
     if (isLocalEngineValue(ctx.engine) || (ctx.engine === null && isLocalModel(ctx.model))) {
       return own('local', () => true);
     }
-    if (ctx.engine === null || ctx.engine === OFFICIAL_ENGINE) return granted('claude', claudeTreeLinked);
+    if (ctx.engine === null || ctx.engine === OFFICIAL_ENGINE) return granted('claude', claudeLinked);
     // A vendor engine drives the Claude body on the CALLER's own key of that
     // vendor (ADR-037; apply-claude-engine-provider-env keyOwner 'caller'), so
     // no grant applies here — the gate must match what the run spends (qa M2).
@@ -217,24 +266,49 @@ function usernameOf(userId) {
  */
 export function credentialNotLinkedError(provider, principal) {
   const uiProvider = UI_PROVIDER_ID[provider] ?? provider;
-  const grantor = principal?.grantedBy ?? null;
+  const lost = principal?.selectionLost ?? null;
+  const grantor = principal?.grantedBy ?? lost?.ownerUserId ?? null;
   const grantorUsername = grantor === null ? null : usernameOf(grantor);
+  const reason = refusalReason(principal?.grantedBy ?? null, lost);
+  const text = REFUSAL_TEXT[reason];
   const details = {
     code: CREDENTIAL_NOT_LINKED,
     provider: uiProvider,
-    reason: grantor === null ? 'not_linked' : 'grantor_not_linked',
+    reason,
     ...(grantorUsername ? { grantorUsername } : {}),
-    actions: [...CREDENTIAL_NOT_LINKED_ACTIONS],
+    actions: lost ? ['link_own', 'choose_grant', 'request_share'] : [...CREDENTIAL_NOT_LINKED_ACTIONS],
     settingsAnchor: `agents/${uiProvider}`,
-    messageAr: grantor === null
-      ? 'لم تربط حساباً لهذا المزوّد بعد. اربط حسابك، أو اطلب من عضو أن يشارك اعتماده معك.'
-      : 'العضو الذي شارك معك اعتماده لم يعد مربوطاً بهذا المزوّد. اربط حسابك، أو اطلب مشاركة من عضو آخر.',
+    messageAr: text.ar,
   };
-  const message = grantor === null
-    ? `You have not linked an account for ${uiProvider}. Link your own account, or ask a member to share theirs.`
-    : `The member who shared ${uiProvider} with you is no longer linked. Link your own account, or ask for a share.`;
-  return new AppError(message, { code: CREDENTIAL_NOT_LINKED, statusCode: 409, details });
+  return new AppError(text.en(uiProvider), { code: CREDENTIAL_NOT_LINKED, statusCode: 409, details });
 }
+
+/**
+ * Why a turn was refused: nothing linked, the running grantor unlinked, or
+ * (T-2159) the grant the member CHOSE is gone and they have no own credential.
+ * @param {number|null} grantedBy
+ * @param {{ reason: string }|null} lost
+ * @returns {'not_linked'|'grantor_not_linked'|'selected_grant_unavailable'}
+ */
+function refusalReason(grantedBy, lost) {
+  if (lost) return lost.reason === 'grantor_not_linked' ? 'grantor_not_linked' : 'selected_grant_unavailable';
+  return grantedBy === null ? 'not_linked' : 'grantor_not_linked';
+}
+
+const REFUSAL_TEXT = Object.freeze({
+  not_linked: {
+    ar: 'لم تربط حساباً لهذا المزوّد بعد. اربط حسابك، أو اطلب من عضو أن يشارك اعتماده معك.',
+    en: (p) => `You have not linked an account for ${p}. Link your own account, or ask a member to share theirs.`,
+  },
+  grantor_not_linked: {
+    ar: 'العضو الذي شارك معك اعتماده لم يعد مربوطاً بهذا المزوّد. اربط حسابك، أو اطلب مشاركة من عضو آخر.',
+    en: (p) => `The member who shared ${p} with you is no longer linked. Link your own account, or ask for a share.`,
+  },
+  selected_grant_unavailable: {
+    ar: 'المشاركة التي اخترتها لم تعد متاحة. اختر مشاركة أخرى، أو اربط حسابك، أو اطلب مشاركة من عضو.',
+    en: (p) => `The ${p} share you chose is no longer available. Choose another share, link your own account, or ask for one.`,
+  },
+});
 
 /** True for a CREDENTIAL_NOT_LINKED refusal from this gate. */
 export function isCredentialNotLinked(error) {
@@ -260,11 +334,14 @@ const normalizeText = (value) => (typeof value === 'string' && value.trim() !== 
  * then checks presence. Returns whose credential the turn runs on.
  *
  * @param {{ actor: unknown, provider: string, mode?: string, model?: string|null,
- *   engine?: string|null, honorGrants?: boolean }} input
+ *   engine?: string|null, honorGrants?: boolean, sessionId?: string|null }} input `sessionId`:
+ *   the session this turn serves (its warm process is checked for bearer expiry)
  * @returns {Admission}
  * @throws {AppError} CREDENTIAL_ACTOR_REQUIRED (500) or CREDENTIAL_NOT_LINKED (409)
  */
-export function assertCredentialLinked({ actor, provider, mode = 'chat', model = null, engine = null, honorGrants = true }) {
+export function assertCredentialLinked({
+  actor, provider, mode = 'chat', model = null, engine = null, honorGrants = true, sessionId = null,
+}) {
   const memberId = assertModelRunActor(actor);
   const key = PROVIDER_ALIASES[provider] ?? provider;
   const predicate = KNOWN_PROVIDERS.includes(key) ? CREDENTIAL_PREDICATES[key] : undefined;
@@ -283,10 +360,14 @@ export function assertCredentialLinked({ actor, provider, mode = 'chat', model =
   };
   // Revocation reaches warm sessions at the next turn (§3.5): a reusable live
   // process of this credential unit still on another principal ends first.
-  terminateStaleWarmProcesses({ userId: memberId, unit: requirement.unit });
+  // ADR-248 (qa r1 H1): the admitted session's own process may also be asked to expire.
+  terminateStaleWarmProcesses({ userId: memberId, unit: requirement.unit, sessionId: normalizeText(sessionId) });
   // The refusal names the credential actually missing: a Claude turn on the glm
   // engine needs the glm key, an OpenCode qwen-plan turn the qwen key.
-  if (!requirement.linked(principal.principalId)) throw credentialNotLinkedError(requirement.unit, principal);
+  const ownSettings = resolved.selectionLost?.reason === OWN_SETTINGS_CREDENTIAL;
+  if (!ownSettings && !requirement.linked(principal.principalId, principal.grantedBy !== null)) {
+    throw credentialNotLinkedError(requirement.unit, { ...principal, selectionLost: resolved.selectionLost ?? null });
+  }
   return { ...principal, unit: requirement.unit, ownOnly };
 }
 
@@ -338,7 +419,13 @@ export function admitCredentialTurn({ actor, provider, mode = 'chat', model = nu
   // T-2108: a dsh turn reads only the stored pin (its client sends no engine).
   const engine = provider === 'claude' ? (normalizeText(clientEngine) ?? storedEnginePin(sessionId))
     : (provider === 'dsh' ? storedEnginePin(sessionId) : null);
-  return assertCredentialLinked({ actor, provider, mode, model, engine });
+  const admission = assertCredentialLinked({ actor, provider, mode, model, engine, sessionId });
+  // T-2159: a turn on a grantor's credential is recorded once per session (ids only).
+  if (admission.grantedBy !== null) {
+    recordCredentialGrantUse({ granteeUserId: assertModelRunActor(actor), ownerUserId: admission.grantedBy,
+      unit: credentialUnit(admission.unit), sessionId: normalizeText(sessionId) });
+  }
+  return admission;
 }
 
 /** Exposed for the static guard: every KNOWN_PROVIDER has a predicate. */

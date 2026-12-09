@@ -17,3 +17,26 @@ describe('noticeText: redaction hook drift (T-1801 M6, qa T5)', () => {
     expect(ar.chatNotice.redactionHookDrift).toMatch(/المالك/);
   });
 });
+
+describe('noticeText: a wake-up dropped by a grant expiry (ADR-248, owner decision 2026-12-09)', () => {
+  const LOCALES = ['ar', 'de', 'en', 'it', 'ja', 'ko', 'ru', 'tr', 'zh-CN'];
+
+  it('translates the grant_expired close instead of showing the server text', () => {
+    expect(noticeText({ noticeCode: 'scheduled_wakeup_closed', noticeReason: 'grant_expired', content: 'server text' }, t))
+      .toBe('t:chatNotice.wakeupClosed.grant_expired');
+  });
+
+  it('says, in Arabic and English, that the follow-up was cancelled and can be sent again', () => {
+    expect(en.chatNotice.wakeupClosed.grant_expired).toMatch(/cancelled/);
+    expect(en.chatNotice.wakeupClosed.grant_expired).toMatch(/again/);
+    expect(ar.chatNotice.wakeupClosed.grant_expired).toMatch(/أُلغيت/);
+    expect(ar.chatNotice.wakeupClosed.grant_expired).toMatch(/مجدداً/);
+  });
+
+  it('every locale that has wake-up notices has this one', async () => {
+    for (const locale of LOCALES) {
+      const chat = (await import(`../../../../i18n/locales/${locale}/chat.json`)).default;
+      expect(typeof chat.chatNotice.wakeupClosed.grant_expired, locale).toBe('string');
+    }
+  });
+});

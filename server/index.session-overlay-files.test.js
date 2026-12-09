@@ -13,7 +13,9 @@
  *   - saves ask the access predicate for 'write', reads for 'read';
  *   - path guards (symlink escape) and the B-1593 428 contract are unchanged
  *     inside the overlay;
- *   - a docs/*.md overlay save does not go through the project-root share store.
+ *   - a docs/*.md overlay save does not go through the project-root share store;
+ *   - B-1919: a forbidden registered root (B-1373) stays forbidden through its
+ *     session overlays: 403 PROJECT_ROOT_FORBIDDEN before any overlay lookup.
  */
 
 import assert from 'node:assert/strict';
@@ -22,7 +24,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test, { after, before } from 'node:test';
 
-import { classifySecretPath, resetSecretPathGuardCache } from './shared/secret-path-guard.js';
+import {
+  classifySecretPath,
+  findForbiddenProjectRootReason,
+  resetSecretPathGuardCache,
+} from './shared/secret-path-guard.js';
 import { isProjectSecretFileAt, isResolvedPathInsideRootReal, openReadableProjectFile } from './utils/path-guard.js';
 import { guardedFileText, sendNotARegularFile } from './utils/guarded-file-text.js';
 import { applyFileEtag } from './utils/file-etag.js';
@@ -43,6 +49,7 @@ import {
   resolveSessionFileRoot,
 } from './services/session-file-root.js';
 import { isShareableDocument, saveSharedDocumentAtomically } from './services/document-share-files.js';
+import { protectedRootAccess } from './services/protected-root-access.js';
 
 const INDEX_SOURCE = fs.readFileSync(
   path.join(path.dirname(fileURLToPath(import.meta.url)), 'index.js'),
@@ -119,6 +126,8 @@ let sandbox = '';
 let project = '';
 let otherProject = '';
 let overlay = '';
+let coreRoot = '';
+let coreOverlay = '';
 let outside = '';
 let auditRows = [];
 let accessCalls = [];
@@ -133,6 +142,17 @@ before(() => {
   otherProject = path.join(home, 'work', 'other');
   overlay = path.join(project, '.git', 'nassaj-session-overlays', 'instances', OVERLAY_ID, 'workspace');
   outside = path.join(sandbox, 'outside');
+  // B-1919: a registered root that IS the harness home (~/.claude links to it),
+  // as nassaj-core is live, so the credentials file lies inside it; its
+  // overlays hold copies of settings.json and hooks.
+  coreRoot = path.join(home, 'core');
+  fs.mkdirSync(coreRoot, { recursive: true });
+  fs.writeFileSync(path.join(coreRoot, '.credentials.json'), '{}');
+  coreOverlay = path.join(coreRoot, '.git', 'nassaj-session-overlays', 'instances', OVERLAY_ID, 'workspace');
+  fs.mkdirSync(path.join(coreOverlay, 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(coreOverlay, 'settings.json'), '{"core":"settings"}');
+  fs.writeFileSync(path.join(coreOverlay, 'hooks', 'guard.sh'), 'echo guard');
+  fs.symlinkSync(coreRoot, path.join(home, '.claude'));
   fs.mkdirSync(path.join(overlay, 'docs'), { recursive: true });
   fs.mkdirSync(otherProject, { recursive: true });
   fs.mkdirSync(outside, { recursive: true });
@@ -165,11 +185,14 @@ const SESSIONS = {
   'sess-overlay': () => ({ session_id: 'sess-overlay', project_path: project }),
   'sess-plain': () => ({ session_id: 'sess-plain', project_path: project }),
   'sess-other': () => ({ session_id: 'sess-other', project_path: otherProject }),
+  'sess-core': () => ({ session_id: 'sess-core', project_path: coreRoot }),
 };
 
 function fileRootResolver() {
   return extractFunction('function resolveFileRootOrRespond(req, res, projectRoot, sessionId, mode) ', {
     resolveSessionFileRoot,
+    findForbiddenProjectRootReason,
+    protectedRootAccess,
     coerceUserId: (id) => id,
     sessionsDb: { getSessionById: (id) => SESSIONS[id]?.() ?? null },
     isSessionAccessibleByUser: (sessionId, projectPath, userId, mode) => {
@@ -177,8 +200,12 @@ function fileRootResolver() {
       return !denyAccess;
     },
     findSessionOverlayWorkspace: ({ projectPath, sessionId }) => {
-      assert.equal(projectPath, project);
       if (brokenOverlay) throw new Error('session overlay alias is malformed');
+      if (sessionId === 'sess-core') {
+        assert.equal(projectPath, coreRoot);
+        return { cwd: coreOverlay, overlayId: OVERLAY_ID };
+      }
+      assert.equal(projectPath, project);
       return sessionId === 'sess-overlay' ? { cwd: overlay, overlayId: OVERLAY_ID } : null;
     },
   });
@@ -491,4 +518,38 @@ test('B-1691 (qa F8): a legacy project row rooted inside .git is refused for rea
     console.warn = silenced;
     fs.rmSync(path.join(legacyRoot, 'config'));
   }
+});
+
+test('B-1919: a forbidden root stays forbidden through its session overlay on every read', async () => {
+  reset();
+  assert.equal(findForbiddenProjectRootReason(coreRoot), 'secret', 'fixture: the registered root is forbidden');
+  const forbidden = {
+    status: 403,
+    // T-2161: overlays never unlock, so `unlockable` is false here.
+    payload: { error: 'Project root is not allowed', code: 'PROJECT_ROOT_FORBIDDEN', reason: 'secret', unlockable: false },
+  };
+  for (const filePath of ['settings.json', 'hooks/guard.sh', path.join(coreRoot, 'settings.json')]) {
+    assert.deepEqual(await read({ filePath, sessionId: 'sess-core' }, coreRoot), forbidden, filePath);
+    const streamed = await raw({ path: filePath, sessionId: 'sess-core' }, coreRoot);
+    assert.deepEqual(streamed, forbidden, filePath);
+  }
+  assert.deepEqual(accessCalls, [], 'refused before any session or overlay lookup');
+  assert.equal((await read({ filePath: 'README.md', sessionId: 'sess-overlay' })).payload.content, 'overlay readme',
+    'an allowed project keeps its overlay reads');
+});
+
+test('B-1919: a forbidden root stays forbidden through its session overlay on save', async () => {
+  reset();
+  for (const filePath of ['settings.json', 'hooks/guard.sh', 'hooks/new.sh']) {
+    const refused = await save({ filePath, content: 'planted', sessionId: 'sess-core' }, coreRoot);
+    assert.equal(refused.status, 403, filePath);
+    assert.equal(refused.payload.code, 'PROJECT_ROOT_FORBIDDEN', filePath);
+  }
+  assert.equal(fs.readFileSync(path.join(coreOverlay, 'settings.json'), 'utf8'), '{"core":"settings"}');
+  assert.equal(fs.readFileSync(path.join(coreOverlay, 'hooks', 'guard.sh'), 'utf8'), 'echo guard');
+  assert.equal(fs.existsSync(path.join(coreOverlay, 'hooks', 'new.sh')), false);
+  assert.equal(auditRows.length, 0, 'nothing was written, so nothing is audited');
+  assert.equal((await save({ filePath: 'docs/foo.md', content: 'still saves', sessionId: 'sess-overlay' })).status,
+    200, 'an allowed project keeps its overlay saves');
+  fs.writeFileSync(path.join(overlay, 'docs', 'foo.md'), 'overlay only');
 });

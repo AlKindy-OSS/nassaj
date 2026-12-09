@@ -645,6 +645,13 @@ export const api = {
         method: 'PUT',
         body: JSON.stringify({ ownerUserId }),
       }),
+    // T-2159: who used the caller's grant of one provider (counts only, no content).
+    usageLog: (provider, { limit = 50, offset = 0 } = {}) => {
+      const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+      return authenticatedFetch(
+        `/api/credential-grants/${encodeURIComponent(provider)}/usage-log?${params.toString()}`,
+      );
+    },
   },
 
   // Protected endpoints
@@ -970,6 +977,9 @@ export const api = {
     // Claude account usage (plan limits, session/weekly windows, extra usage).
     // Backend caches for 180s; the client should not poll more frequently.
     claudeUsage: () => authenticatedFetch('/api/providers/claude/usage'),
+    // T-2159: every Claude credential the caller may run on (own + each grantor),
+    // with its quota, which one is active, and whether the chosen grant was lost.
+    claudeUsageOptions: () => authenticatedFetch('/api/providers/claude/usage/options'),
     // ADR-214: the CURRENT user's Anthropic API month-to-date spend, read with
     // their own Admin key. 404 NO_SPEND_SOURCE = no key configured (hide).
     anthropicApiSpend: () => authenticatedFetch('/api/providers/claude/api-spend'),

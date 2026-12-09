@@ -1,3 +1,9 @@
+## 2.3.3.12 — 2026-12-09
+
+إصدار يضيف لصق مقتطف من جلسة في أي محادثة بعد حجب الأسرار (ADR-249)، ومنتقي اشتراك Claude الذي يشغّل الرسالة التالية مع حصة كل اشتراك، وسجلّ استعمال لصاحب الاشتراك (T-2159، ADR-244)، وفتح المجلد المحمي للقراءة فقط بعد تأكيد الهوية (T-2161، T-2162). وإصلاحات تجديد توكن Claude (B-1915، B-1926) وترجمة المشاركة إلى سبع لغات. ترحيل قاعدة إضافي فقط، ولا متغيّر بيئة إلزامي ولا خطوة يدوية.
+
+A release that adds pasting a secret-masked session excerpt into any chat (ADR-249), a switcher for which Claude subscription runs the next message with each one's quota, a usage log for subscription owners (T-2159, ADR-244), and read-only opening of a protected folder after identity confirmation (T-2161, T-2162). Plus Claude token refresh fixes (B-1915, B-1926) and sharing translated into seven languages. One additive database migration, no required environment variable, and no manual step.
+
 ## 2.3.3.11 — 2026-12-08
 
 إصدار يُكمل حجب الأسرار في Claude ويضيف مفتاح «إخفاء الأخطاء». تختفي شارة «حماية الأسرار ناقصة» على الأجهزة التي تشغّل Claude بالإصدار 2.1.337 أو 2.1.325 بعد التحقق الحيّ من الإصدارين، وصارت قراءة دفاتر Jupyter تُحجب منها الأسرار بعد أن كانت تصل إلى النموذج دون حجب، بقوائم سماح صارمة لمفاتيح الخلايا والمخرجات، وأحداث الفجوة تحمل نوع الردّ (T-2158). ومفتاح «إخفاء الأخطاء» في الإعدادات السريعة ضمن «عرض الأدوات»، مطفأ افتراضياً. الأجهزة على إصدار آخر من Claude (مثل 2.1.326) تبقى فيها الشارة حتى يُحدَّث Claude بزرّ تحديث الأجساد. لا ترحيل ولا متغيّر بيئة جديد ولا خطوة يدوية.

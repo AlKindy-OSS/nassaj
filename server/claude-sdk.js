@@ -126,6 +126,7 @@ import { isLocalModelId, publicEngineValue } from './services/isolation/local-en
 import { recordLocalEnginePinOrThrow } from './services/isolation/local-engine-pin-writer.js';
 import { resolveClaudeRunProfileOrThrow } from './services/isolation/resolve-claude-run-profile.js';
 import { registerWarmCredentialProcess } from './services/isolation/warm-credential-processes.js';
+import { GRANT_RESUME_PROMPT, applyGrantRelaunch, isGrantAuthRejection } from './services/isolation/claude-grant-relaunch.js';
 import { isLinkModeRunRefusal } from './modules/providers/services/harness-link-mode.service.js';
 import { runAuthorizedProviderCatalog } from './modules/execution-permissions/runtime-catalog.js';
 import { readRuntimeProcessIdentity } from './modules/execution-permissions/adapter.js';
@@ -962,6 +963,8 @@ function createWakeHoldController(deps) {
       if (renewal) checkQuota();
     },
     draining: () => scheduledWakeupHoldsDraining,
+    /** True while the run is held open only for a pending wake-up. */
+    heldForWakeup: () => wakeOnlyHolds.has(release),
     /** Called when the input closes: unregisters and announces a wake-up close. */
     closed(reason) {
       wakeOnlyHolds.delete(release);
@@ -4062,6 +4065,14 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
   let releaseInputStream = () => {};
   // ADR-152 A1 §3.5: set once the run is admitted on a credential principal.
   let unregisterWarmProcess = () => {};
+  // ADR-248 Decision 7: this run carries a grantor's /login access token, and
+  // Anthropic refused a credential during it (the one relaunch reads this).
+  let grantBearerRun = false;
+  let grantAuthRejected = false;
+  // ADR-248 (qa r1 H1): the bearer is near expiry; close at the next quiet point, never mid-turn.
+  let grantBearerExpiring = false;
+  let grantTurnResultSeen = false;
+  let grantExpiryIdle = false;
   const inputStreamRelease = new Promise((resolve) => { releaseInputStream = resolve; });
   let inputCloseTimer = null;
   // B-503: closing this stream is a ONE-WAY door — stdin cannot be reopened, so a
@@ -4200,9 +4211,18 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     disarmInputClose();
     wakeHold.setWakeOnly(false);
     nativeRelayHoldReleasers.delete(releaseNativeHold);
+    grantExpiryIdle = false;
     if (inputReleasedAt !== null || !taskState.quiet) return;
     const base = baseClosePlan(taskState, continuationPossible, turnAnswered);
+    // ADR-248 (qa r1 H1): quiet with nothing of its own to wait for — the turn answered,
+    // no task, steer or continuation pending — so an expiring grant bearer may close now.
+    grantExpiryIdle = !base.holds;
     const wake = wakeState ? wakeHold.plan(wakeState, taskState.holdAnchorAt) : null;
+    if (grantBearerExpiring && grantExpiryIdle) {
+      // Owner decision 2026-12-09: a pending wake-up is dropped, and the member is told.
+      releaseInput(wake && !('release' in wake) ? GRANT_WAKEUP_CLOSE_REASON : 'credential-expiring');
+      return;
+    }
     // ADR-219 (qa م-5): a native run held for background tasks or a wake-up is releasable.
     if (runRelayMode === 'native' && (taskState.pending > 0 || (wake && !('release' in wake)))) {
       nativeRelayHoldReleasers.add(releaseNativeHold);
@@ -4555,8 +4575,11 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       // ADR-227: the client's RAW model id — mapCliOptionsToSDK has already
       // coerced sdkOptions.model to the Claude catalog.
       requestedModel: options.model ?? null,
+      // ADR-248: the one relaunch after a grant 401 renews the grantor token whatever its clock says.
+      grantBearer: options[GRANT_RELAUNCH_OPTION] === true ? 'force' : 'refresh',
     });
     sdkOptions.env = runProfile.env;
+    grantBearerRun = runProfile.credential?.grantBearer?.source === 'oauth';
     // ADR-152 A1 §3.5 (AT3): this CLI may outlive its turn (wake-up, background
     // task hold). If the credential principal it runs on changes (grant revoked,
     // declined, owner disabled), its input closes: the running turn finishes,
@@ -4568,6 +4591,14 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       unit: runProfile.credential?.unit ?? 'claude',
       ownOnly: runProfile.credential?.ownOnly ?? false,
       principalId: runProfile.credential?.principalId ?? ws.userId,
+      // ADR-248 Decision 7 (qa r1 H1): 10 min before the grant bearer expires the run is
+      // asked to expire: it closes now only when idle, else after its turn's result.
+      expiresAt: runProfile.credential?.grantBearer?.expiresAt ?? null,
+      sessionKey: () => capturedSessionId || sessionId || null,
+      expire: () => {
+        grantBearerExpiring = true;
+        if (grantExpiryIdle) releaseInput(wakeHold.heldForWakeup() ? GRANT_WAKEUP_CLOSE_REASON : 'credential-expiring');
+      },
       terminate: (reason) => releaseInput(reason),
     });
     applySettingsPermissionMode(sdkOptions);
@@ -5232,7 +5263,8 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       capability: options.vendorReceiptInvocation, command, content: finalCommand,
       userId: ws?.userId, sessionId: sessionId || null,
       persistSession: sdkOptions.persistSession, release: inputStreamRelease, steer: steerRun,
-      synthetic: Boolean(peerDelivery),
+      // ADR-248 (qa r1 M1): the grant relaunch's resume is synthetic, never a human message.
+      synthetic: Boolean(peerDelivery) || options[GRANT_RELAUNCH_OPTION] === true,
     });
     const makePromptStream = receiptPrompt.make;
     // ADR-173 qa condition 2: never spawn a CLI that could not register on its session,
@@ -5788,6 +5820,11 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
         }
       }
 
+      // ADR-248 (qa r1 M2): only a refusal before the turn's first result relaunches; a
+      // 401 during a later background wake-up is not this turn's and is left to the run.
+      if (grantBearerRun && !grantTurnResultSeen && isGrantAuthRejection(message)) grantAuthRejected = true;
+      if (message.type === 'result' && !message.parent_tool_use_id) grantTurnResultSeen = true;
+
       // Lazy model-discovery backstop (B-MODEL-DISCOVERY): if THIS run's model
       // failed because Anthropic has not released it for the account
       // (model_not_found / api_error_status 404), record it as broken for this
@@ -5910,7 +5947,9 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     });
     // Complete
     permissionOutcome = 'succeeded';
-    return { ok: true };
+    return grantAuthRejected
+      ? { ok: true, grantAuthExpired: true, sessionId: capturedSessionId || sessionId || null }
+      : { ok: true };
 
   } catch (error) {
     // ADR-173 qa condition 2: another run owns the session. Nothing of it (approvals,
@@ -5981,6 +6020,12 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     // hand control back so the wrapper can restart as a fresh session.
     if (suppressResumeMissError && (error?.resumeSessionMissing || isResumeSessionMissingError(error))) {
       return { ok: false, resumeSessionMissing: true };
+    }
+
+    // ADR-248 Decision 7: a grant run refused for its credential is relaunched once by
+    // the wrapper, which shows the notice; no failure frame here.
+    if (grantAuthRejected) {
+      return { ok: false, grantAuthExpired: true, sessionId: capturedSessionId || sessionId || null };
     }
 
     // B-222: a refused engine provider is NOT a spawn failure — the run was
@@ -6171,7 +6216,7 @@ async function queryClaudeSDK(command, options = {}, ws) {
 
   // No resume requested → nothing to detect. Run once, plain.
   if (!sessionId) {
-    await runClaudeSDKQuery(command, options, ws, { runToken });
+    await relaunchGrantRunOnce(await runClaudeSDKQuery(command, options, ws, { runToken }), options, ws, runToken);
     return;
   }
 
@@ -6181,6 +6226,7 @@ async function queryClaudeSDK(command, options = {}, ws) {
   });
 
   if (!result?.resumeSessionMissing) {
+    await relaunchGrantRunOnce(result, options, ws, runToken);
     return;
   }
 
@@ -6209,6 +6255,68 @@ async function queryClaudeSDK(command, options = {}, ws) {
   } finally {
     if (options.sessionId) launchReservations.release(options.sessionId, runToken);
     releaseHarnessLaunch();
+  }
+}
+
+/**
+ * ADR-248, owner decision 2026-12-09: the close reason when a grant bearer's expiry ends a
+ * run held for a scheduled wake-up; WAKEUP_HOLD_CLOSE_REASONS turns it into a notice.
+ */
+const GRANT_WAKEUP_CLOSE_REASON = 'scheduled-wakeup-credential-expiring';
+
+/** ADR-248: marks the one relaunch after a grant 401 (server-only Symbol key, never JSON-reachable). */
+const GRANT_RELAUNCH_OPTION = Symbol('claude-grant-relaunch');
+
+/**
+ * ADR-248 Decision 7: a grant run refused for its credential is relaunched once on
+ * the same session with a renewed bearer, with a notice; a second refusal stops
+ * with another. Any other result passes through untouched.
+ */
+async function relaunchGrantRunOnce(first, options, ws, runToken) {
+  await applyGrantRelaunch(first, {
+    notify: (code, text, level, sid) => bufferThenSend(ws, sid, createNormalizedMessage({
+      kind: 'notice', noticeCode: code, noticeLevel: level === 'error' ? 'error' : 'info',
+      content: text, sessionId: sid, provider: 'claude',
+    })),
+    relaunch: (sid, started) => relaunchGrantRun(sid, options, ws, runToken, started),
+  });
+}
+
+/**
+ * The relaunch itself (qa r1 M2): the session is reserved again (the first run's
+ * reservation ended when it registered), a gated run is admitted again, and the
+ * resume carries no image or file. `started` fires once it will really run.
+ */
+async function relaunchGrantRun(sid, options, ws, runToken, started) {
+  if (launchReservations.isRevoked(runToken)) return { skipped: true };
+  // A reservation this launch still holds (the first run never registered) is its own.
+  launchReservations.release(sid, runToken);
+  if (claimClaudeRunLaunch(sid, ws?.userId ?? null, runToken, null)) return { skipped: true };
+  try {
+    const permissionExecution = reauthorizeGrantRelaunch(options, sid);
+    if (permissionExecution === false) return null;
+    const relaunchOptions = {
+      ...options, sessionId: sid, clientMsgId: undefined, images: undefined, files: undefined, permissionExecution,
+      [GRANT_RELAUNCH_OPTION]: true,
+    };
+    started();
+    return await runClaudeSDKQuery(GRANT_RESUME_PROMPT, relaunchOptions, ws, { runToken, suppressResumeMissError: true });
+  } finally {
+    launchReservations.release(sid, runToken);
+  }
+}
+
+/**
+ * The relaunch's permission handle: undefined when the first run needed none,
+ * false when it did and re-admission is unavailable or refused (no relaunch).
+ */
+function reauthorizeGrantRelaunch(options, sid) {
+  if (!options.permissionExecution) return undefined;
+  if (typeof options.reauthorizeGrantRelaunch !== 'function') return false;
+  try {
+    return options.reauthorizeGrantRelaunch(sid) || false;
+  } catch {
+    return false;
   }
 }
 

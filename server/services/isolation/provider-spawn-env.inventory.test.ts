@@ -53,7 +53,8 @@ function code(rel: string): string {
 
 test('every provider launcher builds its child env through resolveProviderEnv or the gated seam', () => {
   for (const { file } of SITES) {
-    assert.match(source(file), /\bresolveProviderEnv\(|\bresolveModelRunEnv\(|resolveEnvFn\(/,
+    // ADR-248: resolveClaudeModelRunEnvWithGrant (claude-grant-spawn.js) is the gate + resolveProviderEnv.
+    assert.match(source(file), /\bresolveProviderEnv\(|\bresolveModelRunEnv\(|\bresolveClaudeModelRunEnvWithGrant\(|resolveEnvFn\(/,
       `${file} must resolve its child env through the seam`);
   }
 });
@@ -67,8 +68,9 @@ test('no provider launcher hands raw process.env to a child', () => {
 test('every model-run launcher names a real member (assertModelRunActor, or the gate that calls it)', () => {
   for (const { file, modelRun } of SITES) {
     if (!modelRun) continue;
-    // resolveModelRunEnv (credential-gate.js) runs assertModelRunActor first.
-    assert.match(source(file), /\bassertModelRunActor\(|\bresolveModelRunEnv\(/, `${file} must refuse a model run without a member`);
+    // resolveModelRunEnv (credential-gate.js) runs assertModelRunActor first; so does
+    // resolveClaudeModelRunEnvWithGrant (it admits through assertCredentialLinked first).
+    assert.match(source(file), /\bassertModelRunActor\(|\bresolveModelRunEnv\(|\bresolveClaudeModelRunEnvWithGrant\(/, `${file} must refuse a model run without a member`);
   }
 });
 
@@ -77,4 +79,12 @@ test('ADR-152 A1 §3.5: the gated seam refuses a missing member before anything 
   const body = gate.slice(gate.indexOf('export function assertCredentialLinked'));
   assert.ok(body.indexOf('assertModelRunActor(actor)') >= 0 && body.indexOf('assertModelRunActor(actor)') < body.indexOf('predicate('),
     'the actor is checked before any predicate runs');
+});
+
+test('ADR-248: resolveClaudeModelRunEnvWithGrant admits through the gate before it builds the env', () => {
+  const body = source('services/isolation/claude-grant-spawn.js');
+  const start = body.indexOf('export async function resolveClaudeModelRunEnvWithGrant');
+  const fn = body.slice(start, body.indexOf('\n}\n', start));
+  assert.ok(fn.indexOf('admit()') >= 0 && fn.indexOf('admit()') < fn.indexOf('resolveProviderEnv('),
+    'the gate (assertModelRunActor inside assertCredentialLinked) runs first');
 });

@@ -1,0 +1,16 @@
+{
+  "versions": {
+    "2.1.325": {
+      "proof": "live-probe",
+      "checks": [
+        "lock 1: proper-lockfile on CLAUDE_CONFIG_DIR, lockfilePath <dir>/.oauth_refresh.lock, realpath false, stale 60000, update 5000",
+        "lock 2 (legacy): <realpath(CLAUDE_CONFIG_DIR)>.lock, taken after lock 1; ELOCKED gives lock 1 back",
+        "re-read inside the lock; adopt on a changed access token (race_resolved); re-read after a failed exchange",
+        "a holder without .oauth_refresh.lock.owner is never taken over (no_owner_record)",
+        "live probe vs stub token endpoint (rotation, invalid_grant on reuse): Nassaj-holds, CLI-holds, 20 concurrent starts, dead lock >60s both ways; 0 invalid_grant, 0 reused RT"
+      ],
+      "probe": "scripts/probes/claude-refresh-interop/run-probe.ts",
+      "provenAt": "2026-12-09T00:00:00.000Z"
+    }
+  }
+}

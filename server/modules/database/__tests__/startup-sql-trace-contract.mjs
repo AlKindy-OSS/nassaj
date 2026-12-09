@@ -25,7 +25,7 @@ import assert from 'node:assert/strict';
 // ADR-243 §2 (T-2154): session_chat_notes (table + index) before the rebuild snapshot, the
 // rebuild target gains note_id and the chat_note CHECK branch, and the note index pair follows
 // the ingress pair.
-// ADR-242 (B-1892): the admitted schema catch-up, 81 rows, one statement per exec, in D6 order:
+// ADR-242 (B-1892): the admitted schema catch-up, 83 rows, one statement per exec, in D6 order:
 // part 1 = update_jobs (auto_activate ALTER), then amendment A1's reviewed deferral rebuild
 // (VACUUM INTO backup with its integrity_check and foreign_key_check, PRAGMA foreign_keys = OFF and
 // its read-back, BEGIN, scratch drop + create, row copy, swap, COMMIT, foreign_keys = ON,
@@ -33,11 +33,14 @@ import assert from 'node:assert/strict';
 // foreign_keys read-back), then command_board (settled_at ALTER); group 1a (two receipt ALTERs)
 // before the ADR-239 mention step; part 2 = ingress delivery (three ALTERs, three indexes),
 // permission device (three ALTERs), step-up (one ALTER), identities (two ALTERs, two indexes),
-// project link (one ALTER), credential grants (table + index), local models (table, index, ALTER),
+// project link (one ALTER), credential grants (table + index, then the T-2159 selection table and
+// its idempotent backfill INSERT OR IGNORE ... SELECT, which fills only pairs with no choice), local models (table, index, ALTER),
 // connector provisioning (four tables + index, schema only), usage v3 (30 single statements; its
 // seven triggers are reviewed multi-statement exceptions by exact text, then two top-up ALTERs) and
 // the username index (no-duplicate branch). Column probes are SELECTs (pragma_table_info) and are
 // not effects.
+// ADR-249 (T-2165): catch-up group session_excerpt between ingress delivery and permission device:
+// the delivered_content and excerpt_refs_json ALTERs, then session_excerpt_audit (table + index).
 const reviewedEffects = [
   {
     "phase": "security_startup_authorized",
@@ -588,6 +591,30 @@ const reviewedEffects = [
   {
     "phase": "security_startup_authorized",
     "method": "exec",
+    "sql": "ALTER TABLE message_coordination_ingress ADD COLUMN delivered_content TEXT",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "ALTER TABLE message_coordination_ingress ADD COLUMN excerpt_refs_json TEXT",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE TABLE IF NOT EXISTS session_excerpt_audit (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    requester_session_id TEXT,\n    source_session_id TEXT NOT NULL,\n    sender_user_id INTEGER NOT NULL,\n    client_msg_id TEXT,\n    turns_included INTEGER NOT NULL DEFAULT 0,\n    turns_omitted INTEGER NOT NULL DEFAULT 0,\n    token_estimate INTEGER NOT NULL DEFAULT 0,\n    outcome TEXT NOT NULL,\n    created_at TEXT NOT NULL\n)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE INDEX IF NOT EXISTS idx_session_excerpt_audit_source\n     ON session_excerpt_audit(source_session_id)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
     "sql": "ALTER TABLE permission_launch_decisions ADD COLUMN device_session_id TEXT",
     "shadow": null
   },
@@ -649,6 +676,18 @@ const reviewedEffects = [
     "phase": "security_startup_authorized",
     "method": "exec",
     "sql": "CREATE INDEX IF NOT EXISTS idx_provider_credential_grants_grantee ON provider_credential_grants(grantee_user_id, provider)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "\nCREATE TABLE IF NOT EXISTS provider_credential_selections (\n    grantee_user_id INTEGER NOT NULL,\n    provider TEXT NOT NULL,\n    owner_user_id INTEGER,\n    selected_at DATETIME DEFAULT CURRENT_TIMESTAMP,\n    PRIMARY KEY (grantee_user_id, provider),\n    CHECK (owner_user_id IS NULL OR owner_user_id <> grantee_user_id),\n    FOREIGN KEY (grantee_user_id) REFERENCES users(id) ON DELETE CASCADE\n)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "\nINSERT OR IGNORE INTO provider_credential_selections (grantee_user_id, provider, owner_user_id)\nSELECT k.grantee_user_id, k.provider, COALESCE(\n  (SELECT g.owner_user_id FROM provider_credential_grants g JOIN users u ON u.id = g.owner_user_id\n    WHERE g.grantee_user_id = k.grantee_user_id AND g.provider = k.provider AND g.declined_at IS NULL\n      AND u.is_active = 1 AND u.status = 'active'\n    ORDER BY g.created_at ASC, g.owner_user_id ASC LIMIT 1),\n  (SELECT g.owner_user_id FROM provider_credential_grants g\n    WHERE g.grantee_user_id = k.grantee_user_id AND g.provider = k.provider AND g.declined_at IS NULL\n    ORDER BY g.created_at ASC, g.owner_user_id ASC LIMIT 1))\nFROM (SELECT DISTINCT grantee_user_id, provider FROM provider_credential_grants) k",
     "shadow": null
   },
   {

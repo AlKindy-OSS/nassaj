@@ -17,6 +17,7 @@ import {
 import type { AgentProvider } from '../../../../../types/types';
 
 import { CREDENTIAL_GRANTS_SECTION_ID } from './credentialGrantsAnchor';
+import GrantUsageLog from './GrantUsageLog';
 
 /** What the grantor's mode means for the grantee, in words: a key mode is billed by usage. */
 function GrantorModeBadge({ mode }: { mode: 'subscription' | 'api_key' | null | undefined }) {
@@ -78,6 +79,8 @@ export default function CredentialGrantsSection({ agent }: CredentialGrantsSecti
 
   const given = overview.given.filter((g) => g.provider === provider);
   const received = overview.received.filter((g) => g.provider === provider);
+  // ADR-248 Decision 10: the consent text for a Claude grant follows the server switch.
+  const ownDirMode = provider === 'claude' && overview.claudeGrantOwnDir;
   const grantedIds = new Set(given.map((g) => g.userId));
   const inUse = received.find((g) => g.inUse) ?? null;
   const busy = loading || saving;
@@ -140,7 +143,8 @@ export default function CredentialGrantsSection({ agent }: CredentialGrantsSecti
               <SettingsCard tone="warning">
                 <div className="flex items-start gap-2 text-[13px] leading-relaxed text-warning">
                   <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" aria-hidden="true" />
-                  <p>{t('credentialGrants.received.inUse', { owner: inUse.ownerUsername })}</p>
+                  <p>{t(ownDirMode ? 'credentialGrants.received.inUseOwnDir' : 'credentialGrants.received.inUse',
+                    { owner: inUse.ownerUsername })}</p>
                 </div>
               </SettingsCard>
             )}
@@ -187,6 +191,9 @@ export default function CredentialGrantsSection({ agent }: CredentialGrantsSecti
             </p>
             {saving && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-hidden="true" />}
           </div>
+          {ownDirMode && (
+            <p className="text-[13px] leading-relaxed text-muted-foreground">{t('credentialGrants.given.ownDirNote')}</p>
+          )}
 
           <div className="relative">
             <input
@@ -259,6 +266,9 @@ export default function CredentialGrantsSection({ agent }: CredentialGrantsSecti
           )}
 
         </div>
+
+        {/* T-2159: under the grants I gave, who actually ran on my subscription. */}
+        {given.length > 0 && <GrantUsageLog provider={provider} />}
 
         {error && (
           <p role="alert" className="text-[13px] leading-relaxed text-danger">{error}</p>

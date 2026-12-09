@@ -13,8 +13,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test, { after } from 'node:test';
 
+import * as reader from './project-board-reader.js';
 import {
-  ARCHITECTURE_AR_FILE,
   ARCHITECTURE_FILE,
   BOARD_STATE_FILE,
   STATE_MAX_BYTES,
@@ -64,9 +64,18 @@ test('ok: plain project reads state and architecture', () => {
 test('root with spaces, Arabic, @ and + is fine', () => {
   const root = makeProject('مشروع تجريبي @v1+x');
   writeState(root, { tasks: [] });
-  fs.writeFileSync(path.join(root, ARCHITECTURE_AR_FILE), '# المعمارية\n');
+  fs.writeFileSync(path.join(root, ARCHITECTURE_FILE), '# المعمارية\n');
   assert.equal(readProjectBoardState(root).status, 'ok');
-  assert.equal(readProjectFile(root, ARCHITECTURE_AR_FILE).content, '# المعمارية\n');
+  assert.equal(readProjectFile(root, ARCHITECTURE_FILE).content, '# المعمارية\n');
+});
+
+test('the retired docs/ARCHITECTURE_AR.md is no longer an allowed board file', () => {
+  const root = makeProject();
+  fs.writeFileSync(path.join(root, 'docs', 'ARCHITECTURE_AR.md'), '# retired\n');
+  assert.equal('ARCHITECTURE_AR_FILE' in reader, false, 'the AR constant is removed');
+  const read = readProjectFile(root, 'docs/ARCHITECTURE_AR.md');
+  assert.equal(read.status, 'outside_project');
+  assert.equal(read.content, undefined);
 });
 
 test('root reached through a symlinked ancestor is fine', () => {

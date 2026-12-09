@@ -68,7 +68,9 @@ import path from 'path';
 
 import { AppError } from '../../shared/utils.js';
 
+import { claudeGrantOwnDirEnabled } from './claude-grant-own-dir.js';
 import { applyOperatorPolicy } from './claude-managed-settings.js';
+import { assertClaudeTreeNotMigrating } from './claude-migration-lease.js';
 import { SYSTEM_ACTOR, normalizeCredentialActor, systemActorHome } from './credential-actor.js';
 import { KNOWN_PROVIDERS } from './known-providers.js';
 import { INHERITED_CREDENTIAL_ENV } from './provider-credential-env.js';
@@ -171,18 +173,25 @@ function resolveIsolatedProviderEnv(actor, provider, baseEnv, mode, honorGrants)
 
   switch (provider) {
     case 'claude': {
+      // ADR-248 Decision 1: with NASSAJ_CLAUDE_GRANT_OWN_DIR on, CLAUDE_CONFIG_DIR is
+      // always the caller's OWN tree; a grant changes only the bearer, which the run
+      // profile injects once the official engine is decided. Never here: this env
+      // also feeds the parity engine, hooks and probes that must not carry it.
+      const treeOwner = claudeGrantOwnDirEnabled() ? userId : credentialUserId;
+      // ADR-248 M1 (qa r1 M5): no Claude process starts on a tree a migration is moving.
+      assertClaudeTreeNotMigrating(userConfigDir(treeOwner, '.claude'));
       // Ensure per-user config dir + shared symlinks exist before spawn.
-      provisionUserDirs(credentialUserId);
+      provisionUserDirs(treeOwner);
       // B-14 / T-1023: seed/refresh operator policy (hooks, permissions,
       // cleanupPeriodDays, …) into both ~/.claude/managed-settings.json (Layer 1 —
       // the /etc symlink path Claude Code loads unconditionally) and the user's
       // own settings.json (Layer 2 — defense-in-depth, personal prefs preserved).
       // Runs on every spawn so policy changes propagate without server restart.
-      // Under a grant this writes into the OWNER's tree on the grantee's behalf:
-      // deliberate — it is the same idempotent operator policy the owner's own
-      // spawn would seed, so the tree the turn runs in is never unpoliced.
-      applyOperatorPolicy(userConfigDir(credentialUserId, '.claude'));
-      env.CLAUDE_CONFIG_DIR = userConfigDir(credentialUserId, '.claude');
+      // With the ADR-248 switch off, a grant writes this into the OWNER's tree on the
+      // grantee's behalf: the same idempotent operator policy the owner's own spawn
+      // would seed, so the tree the turn runs in is never unpoliced.
+      applyOperatorPolicy(userConfigDir(treeOwner, '.claude'));
+      env.CLAUDE_CONFIG_DIR = userConfigDir(treeOwner, '.claude');
       // T-1749/ADR-159 D2: disable Claude Code's BUILT-IN auto-updater in the
       // governed spawn env. The server owns harness updates (the allowlisted
       // HARNESS_UPDATE_DESCRIPTORS path, gated on no-live-session + the digest

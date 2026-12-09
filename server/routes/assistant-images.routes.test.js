@@ -153,6 +153,27 @@ test('deriveAllowedRoots — B-1082: every scratchpad base × encoding, overlay 
   }
 });
 
+test('deriveAllowedRoots — B-1919: a forbidden project root grants neither it nor its overlay', () => {
+  const projectRoot = os.homedir();
+  const overlayWorkspace = `${projectRoot}/.git/nassaj-session-overlays/instances/7f87b639-7adb-4c1b-97a1-590fc7c9baee/workspace`;
+  const overlayEncoding = encodeProjectPathForScratchpad(overlayWorkspace);
+  const roots = deriveAllowedRoots({
+    projectRoot,
+    sessionId: 'sid',
+    overlayWorkspace,
+    encodings: [overlayEncoding],
+    scratchpadBases: ['/base'],
+    tmpBases: ['/var/tmp'],
+  });
+  assert.deepEqual(roots.map(root => root.kind), ['ephemeral', 'ephemeral', 'ephemeral'],
+    'only the session-owned scratchpads and drop folder remain');
+  assert.deepEqual(roots.map(root => root.path), [
+    `/base/${encodeProjectPathForScratchpad(projectRoot)}/sid/scratchpad`,
+    `/base/${overlayEncoding}/sid/scratchpad`,
+    path.join('/var/tmp', ASSISTANT_IMAGES_DIRNAME, 'sid'),
+  ]);
+});
+
 test('deriveAllowedRoots — missing session identity grants no roots', () => {
   const roots = deriveAllowedRoots({
     projectRoot: '/home/operator/Project/p',

@@ -2619,18 +2619,68 @@
       "noMembers": "No other members yet",
       "noMatch": "No matching member",
       "declined": "on their own",
-      "remove": "Stop sharing with {{member}}"
+      "remove": "Stop sharing with {{member}}",
+      "ownDirNote": "The member runs with their own settings, rules and hooks; yours are not applied to their turns. Nassaj may refresh your sign-in while they work."
     },
     "received": {
       "title": "Shared with you",
       "ownOption": "My own credential",
       "grantOption": "{{owner}}'s credential",
-      "inUse": "Running on {{owner}}'s credential: usage and limits are theirs, conversations are stored with theirs, terminals stay on your own."
+      "inUse": "Running on {{owner}}'s credential: usage and limits are theirs, conversations are stored with theirs, terminals stay on your own.",
+      "inUseOwnDir": "Running on {{owner}}'s credential: usage and limits are theirs; your conversations, settings, rules and hooks stay yours; terminals stay on your own."
     },
     "grantorMode": {
       "subscription": "Subscription",
       "api_key": "API key — usage billing",
       "tooltip": "Runs on the grantor's account and mode."
+    },
+    "switcher": {
+      "label": "Claude subscription",
+      "triggerAria": "Claude subscription: {{name}}. Choose which subscription runs your next message",
+      "own": "My subscription",
+      "ownShort": "Mine",
+      "grant": "{{owner}}'s subscription",
+      "session": "Session",
+      "weekly": "Weekly",
+      "resets": "resets {{time}}",
+      "stale": "cached",
+      "unknown": "quota unavailable",
+      "notLinked": "not linked",
+      "expired": "link expired",
+      "active": "in use",
+      "ariaQuota": "session {{session}}, weekly {{weekly}}",
+      "applied": "Applies from the next message",
+      "error": {
+        "notFound": "That share is no longer available.",
+        "rateLimited": "Too many switches. Try again in a minute.",
+        "generic": "Could not switch the subscription."
+      }
+    },
+    "lost": {
+      "title": "{{owner}}'s subscription is no longer available",
+      "titleGeneric": "The subscription you chose is no longer available",
+      "body": {
+        "grant_unavailable": "The share was withdrawn, so your next message has no subscription to run on.",
+        "grantor_not_linked": "Its owner's Claude account is no longer linked, so your next message has no subscription to run on.",
+        "own_fallback": "You're back on your own subscription.",
+        "own_settings_credential": "Your Claude settings hold a key, token or apiKeyHelper. Claude Code uses it before a shared subscription, so your messages run on your own credential."
+      },
+      "chooseGrant": "Choose another subscription",
+      "titleOwnSettings": "Your own Claude settings take precedence"
+    },
+    "usageLog": {
+      "title": "Who uses my subscription",
+      "empty": "No one has used it yet.",
+      "member": "Member",
+      "sessions": "Sessions",
+      "lastUsed": "Last used",
+      "error": "Could not load the usage history.",
+      "more": "Show more",
+      "note": "Counts and dates only, never conversation content."
+    },
+    "usageSource": {
+      "own": "Your subscription's quota",
+      "grant": "{{owner}}'s subscription quota"
     }
   },
   "localModels": {

@@ -1,12 +1,15 @@
+import type { ReactNode } from 'react';
 import type { LucideIcon } from 'lucide-react';
 
 type FileTreeEmptyStateProps = {
   icon: LucideIcon;
   title: string;
   description: string;
+  /** Optional action under the description (e.g. the protected-root unlock). */
+  children?: ReactNode;
 };
 
-export default function FileTreeEmptyState({ icon: Icon, title, description }: FileTreeEmptyStateProps) {
+export default function FileTreeEmptyState({ icon: Icon, title, description, children }: FileTreeEmptyStateProps) {
   return (
     <div className="py-8 text-center">
       <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-lg bg-muted">
@@ -14,7 +17,7 @@ export default function FileTreeEmptyState({ icon: Icon, title, description }: F
       </div>
       <h4 className="mb-1 font-medium text-foreground">{title}</h4>
       <p className="text-sm text-muted-foreground">{description}</p>
+      {children}
     </div>
   );
 }
-

@@ -19,7 +19,7 @@ import mime from 'mime-types';
 import { AppError, WORKSPACES_ROOT, validateWorkspacePath } from '@/shared/utils.js';
 import { buildProjectFileTreeResponse, getFileTree } from './utils/file-tree.js';
 import { buildPartialProjectFileTreeResponse } from './utils/file-tree-partial.js';
-import { claudeUsageService, closeSessionsWatcher, configureClaudeResumeBridge, configureClaudeSharedTurnAuthority, configureSessionAgents, forkSessionAtMessage, forkSessionFromSideQuery, initializeSessionsWatcher, isSessionAccessibleByUser, notifyProjectMetadataChanged, isSessionOwnProjectOwner, isSessionTurnStopPrivileged, readSessionWorkflowAgents, registerActiveSessionSource, sendSessionAgentsSnapshot, setEngineSwitchLivenessProbe, setSessionLivenessProbes, startCostLedgerScheduler, startParkedTranscriptSweep, stopCostLedgerScheduler } from '@/modules/providers/index.js';
+import { claudeUsageService, closeSessionsWatcher, primeGrantBearerCliVersion, configureClaudeResumeBridge, configureClaudeSharedTurnAuthority, configureSessionAgents, forkSessionAtMessage, forkSessionFromSideQuery, initializeSessionsWatcher, isSessionAccessibleByUser, notifyProjectMetadataChanged, isSessionOwnProjectOwner, isSessionTurnStopPrivileged, readSessionWorkflowAgents, registerActiveSessionSource, sendSessionAgentsSnapshot, setEngineSwitchLivenessProbe, setSessionLivenessProbes, startCostLedgerScheduler, startParkedTranscriptSweep, stopCostLedgerScheduler } from '@/modules/providers/index.js';
 import { broadcastToSessionMirrors, countLiveMirrors, createWebSocketServer } from '@/modules/websocket/index.js';
 import {
     abortSessionTurn, dispatchProviderCommand, isConcreteSessionSteerWriter, isModelActivityFrame,
@@ -74,6 +74,7 @@ import { findAppRoot, getModuleDir } from './utils/runtime-paths.js';
 import { acquireCodexLaunchIdentity, prewarmCodexLaunchIdentity } from './shared/codex-executable.js';
 import { prewarmCodexRuntimeCompat } from './shared/codex-runtime-compat.js';
 import { checkBundledCageBwrap } from './services/isolation/provider-cage.js';
+import { claudeGrantOwnDirEnabled, enforceGrantMarginAtBoot } from './services/isolation/claude-grant-own-dir.js';
 import { admitCredentialTurn } from './services/isolation/credential-gate.js';
 import { contextGuard } from './modules/context-guard/index.js';
 import { clientIp } from './utils/client-ip.js';
@@ -94,12 +95,18 @@ import {
     sendSecretFileTooLarge,
     shouldAuditSecretFileDenial,
 } from './utils/secret-file-access.js';
-import { classifySecretPath, isForbiddenProjectRoot, isSecretPath } from '@/shared/secret-path-guard.js';
+import {
+    classifySecretPath,
+    findForbiddenProjectRootReason,
+    isSecretPath,
+} from '@/shared/secret-path-guard.js';
 import { sanitizeSvg } from './services/svg-sanitizer.js';
 import { createChatImagesRouter } from './routes/chat-images.js';
 import { createDocumentSharesMount, createDocumentSharesRouter } from './routes/document-shares.js';
 import { applyRawFileResponseHeaders } from './utils/raw-file-response-headers.js';
 import { applyFileEtag } from './utils/file-etag.js';
+import { protectedRootAccess, sendUncachedJson } from './services/protected-root-access.js';
+import { createProtectedRootUnlockRouter } from './routes/protected-root-unlock.js';
 import { guardedFileText, sendNotARegularFile } from './utils/guarded-file-text.js';
 import { createSessionShareManagementMount } from './routes/session-shares.js';
 import {
@@ -1677,6 +1684,15 @@ app.use('/api/projects', authenticateToken, projectModuleRoutes);
 // answers the flat `{ success, cost|stats }` envelope of the cost surface.
 app.use('/api/projects', authenticateToken, projectStatsRoutes);
 
+// T-2161 (ADR-244): an admin's step-up unlock of read-only browsing for a protected root.
+app.use('/api/projects', authenticateToken, createProtectedRootUnlockRouter({
+    access: protectedRootAccess,
+    isProjectVisible,
+    coerceUserId,
+    getProjectPathById: (projectId) => projectsDb.getProjectPathById(projectId),
+    audit: auditLogDb,
+}));
+
 // External platform connectors (ADR-098). Reads are open to any authenticated
 // member because a connector is nassaj-wide by design and the payload carries no
 // key; writes are gated to owner/admin inside the router.
@@ -2820,6 +2836,8 @@ app.get('/api/projects/:projectId/file', authenticateToken, async (req, res) => 
             // (in IS_PLATFORM mode every request is the owner; see secret-file-access.js).
             secretReader: roleSatisfies(req.user?.role, 'admin'),
             trustedOverlayRoot: fileScope.overlay,
+            // T-2161: an admin's live unlock of a protected root (never an overlay).
+            protectedRootUnlocked: fileScope.protectedRootUnlocked === true,
         });
         if (!guard.valid) {
             if (guard.code === 'ENOENT') {
@@ -2858,6 +2876,9 @@ app.get('/api/projects/:projectId/file', authenticateToken, async (req, res) => 
             await guard.handle.close();
         }
         if (text.refusal) return res.status(text.refusal.status).json(text.refusal.body);
+        if (fileScope.protectedRootUnlocked) {
+            return sendUncachedJson(res, 200, { content: text.content, path: guard.resolved });
+        }
         res.json({ content: text.content, path: guard.resolved });
     } catch (error) {
         console.error('Error reading file:', error);
@@ -2912,6 +2933,8 @@ app.get('/api/projects/:projectId/files/content', authenticateToken, async (req,
             // (in IS_PLATFORM mode every request is the owner; see secret-file-access.js).
             secretReader: roleSatisfies(req.user?.role, 'admin'),
             trustedOverlayRoot: fileScope.overlay,
+            // T-2161: an admin's live unlock of a protected root (never an overlay).
+            protectedRootUnlocked: fileScope.protectedRootUnlocked === true,
         });
         if (!guard.valid) {
             if (guard.code === 'ENOENT') {
@@ -2940,7 +2963,8 @@ app.get('/api/projects/:projectId/files/content', authenticateToken, async (req,
         // sandboxing CSP and a download disposition for active document types
         // keep a direct (cookie-authenticated) navigation inert (B-158, M9).
         applyRawFileResponseHeaders(res, mime.lookup(guard.resolved) || 'application/octet-stream');
-        if (guard.secretFile) {
+        // T-2161: nothing read under a protected-root unlock is cached or 304'd.
+        if (guard.secretFile || fileScope.protectedRootUnlocked) {
             res.set('Cache-Control', 'no-store');
         } else if (await applyFileEtag(req, res, guard)) {
             // Live preview polling: the client's copy is current (weak ETag, never for secrets).
@@ -3092,9 +3116,16 @@ app.get('/api/projects/:projectId/files', authenticateToken, async (req, res) =>
         }
         // B-1373: never list a root that is (or contains) the service user's home
         // or a secret location, even when such a project row already exists.
-        if (isForbiddenProjectRoot(actualPath)) {
-            return res.status(403).json({ error: 'Project root is not allowed' });
+        // B-1917: a stable code + reason lets the file panel explain the refusal.
+        // T-2161 (ADR-244): an admin's live unlock lists an unlockable root
+        // read-only, with service-secret entries pruned, uncached.
+        const forbiddenRootReason = findForbiddenProjectRootReason(actualPath);
+        const protectedRootUnlocked = forbiddenRootReason !== null
+            && protectedRootAccess.isUnlocked(req, req.params.projectId, actualPath);
+        if (forbiddenRootReason && !protectedRootUnlocked) {
+            return res.status(403).json(protectedRootAccess.forbiddenRootBody(req, actualPath, forbiddenRootReason));
         }
+        const treeOptions = protectedRootUnlocked ? { pruneServiceSecrets: true } : undefined;
 
         // Check if path exists
         try {
@@ -3104,11 +3135,13 @@ app.get('/api/projects/:projectId/files', authenticateToken, async (req, res) =>
         }
 
         if (req.query?.partial === '1') {
-            const { status, body, truncated } = await buildPartialProjectFileTreeResponse(actualPath);
+            const { status, body, truncated } = await buildPartialProjectFileTreeResponse(actualPath, undefined, treeOptions);
             if (truncated) res.set('X-File-Tree-Truncated', '1');
+            if (protectedRootUnlocked) return sendUncachedJson(res, status, body);
             return res.status(status).json(body);
         }
-        const { status, body } = await buildProjectFileTreeResponse(actualPath);
+        const { status, body } = await buildProjectFileTreeResponse(actualPath, undefined, treeOptions);
+        if (protectedRootUnlocked) return sendUncachedJson(res, status, body);
         res.status(status).json(body);
     } catch (error) {
         console.error('[ERROR] File tree error:', error.message);
@@ -3228,8 +3261,29 @@ function validatePathInProject(projectRoot, targetPath, { trustedOverlayRoot = f
  * use (`mode`), otherwise the project root. Never derived from a client path.
  * Returns the scope `{ root, overlay, sessionId, overlayId }`; answers an error
  * response itself and returns null when the session is refused.
+ * B-1919: the B-1373 guard is judged on the REGISTERED root, before any session
+ * lookup; an overlay path never looks forbidden, yet it holds a full copy of the
+ * forbidden tree (403 PROJECT_ROOT_FORBIDDEN, same body as the file tree).
+ * T-2161 (ADR-244): a READ without a sessionId under the caller's live
+ * protected-root unlock gets the registered root, marked
+ * `protectedRootUnlocked: true`; a sessionId (overlay) or a write never does.
  */
 function resolveFileRootOrRespond(req, res, projectRoot, sessionId, mode) {
+    const forbiddenRootReason = findForbiddenProjectRootReason(projectRoot);
+    if (forbiddenRootReason) {
+        const noSession = sessionId === undefined || sessionId === null || sessionId === '';
+        if (mode === 'read' && noSession
+            && protectedRootAccess.isUnlocked(req, req.params?.projectId, projectRoot)) {
+            return {
+                ok: true, root: projectRoot, overlay: false, sessionId: null, overlayId: null,
+                protectedRootUnlocked: true,
+            };
+        }
+        res.status(403).json(protectedRootAccess.forbiddenRootBody(req, projectRoot, forbiddenRootReason, {
+            sessionId, write: mode !== 'read',
+        }));
+        return null;
+    }
     const resolved = resolveSessionFileRoot({
         projectRoot,
         sessionId,
@@ -4481,6 +4535,10 @@ async function startServer() {
         await initializeDatabase();
         // ADR-233: the owner's persisted project visibility mode (env still wins).
         loadProjectVisibilityMode();
+        // ADR-248 (B-1920): a grant refresh margin not below the token lifetime − 1 h
+        // turns NASSAJ_CLAUDE_GRANT_OWN_DIR off; the CLI version feeds the grant predicate.
+        enforceGrantMarginAtBoot();
+        if (claudeGrantOwnDirEnabled()) void primeGrantBearerCliVersion();
         // ADR-172 (P1-3): platform mode authenticates everyone as the first user, so
         // per-user project visibility is meaningless there. Warn, never crash.
         const platformVisibilityWarning = describePlatformModeVisibilityRisk(IS_PLATFORM, isProjectMembershipEnforced());

@@ -1214,5 +1214,77 @@
     "oauthRelink": "Ricollega",
     "pendingLink": "Collegamento non completato",
     "added": "Piattaforme aggiunte"
+  },
+  "credentialGrants": {
+    "heading": "Condivisione delle credenziali",
+    "given": {
+      "title": "Le tue credenziali",
+      "placeholder": "Aggiungi un membro…",
+      "noMembers": "Ancora nessun altro membro",
+      "noMatch": "Nessun membro corrispondente",
+      "declined": "usa le proprie",
+      "remove": "Interrompi la condivisione con {{member}}",
+      "ownDirNote": "Il membro lavora con le proprie impostazioni, regole e hook; le tue non vengono applicate ai suoi turni. Nassaj può rinnovare il tuo accesso mentre lavora."
+    },
+    "received": {
+      "title": "Condivise con te",
+      "ownOption": "Le mie credenziali",
+      "grantOption": "Credenziali di {{owner}}",
+      "inUse": "In uso le credenziali di {{owner}}: utilizzo e limiti sono suoi, le conversazioni vengono salvate con le sue, i terminali restano sulle tue.",
+      "inUseOwnDir": "In uso le credenziali di {{owner}}: utilizzo e limiti sono suoi; le tue conversazioni, impostazioni, regole e hook restano tuoi; i terminali restano sulle tue."
+    },
+    "grantorMode": {
+      "subscription": "Abbonamento",
+      "api_key": "Chiave API – fatturazione a consumo",
+      "tooltip": "Usa l'account e la modalità di chi condivide."
+    },
+    "switcher": {
+      "label": "Abbonamento Claude",
+      "triggerAria": "Abbonamento Claude: {{name}}. Scegli con quale abbonamento parte il prossimo messaggio",
+      "own": "Il mio abbonamento",
+      "ownShort": "Mio",
+      "grant": "Abbonamento di {{owner}}",
+      "session": "Sessione",
+      "weekly": "Settimana",
+      "resets": "si rinnova {{time}}",
+      "stale": "in cache",
+      "unknown": "quota non leggibile",
+      "notLinked": "non collegato",
+      "expired": "collegamento scaduto",
+      "active": "in uso",
+      "ariaQuota": "sessione {{session}}, settimana {{weekly}}",
+      "applied": "Vale dal prossimo messaggio",
+      "error": {
+        "notFound": "Questa condivisione non è più disponibile.",
+        "rateLimited": "Troppi cambi. Riprova tra un minuto.",
+        "generic": "Impossibile cambiare abbonamento."
+      }
+    },
+    "lost": {
+      "title": "L'abbonamento di {{owner}} non è più disponibile",
+      "titleGeneric": "L'abbonamento scelto non è più disponibile",
+      "body": {
+        "grant_unavailable": "La condivisione è stata revocata, quindi il prossimo messaggio non ha un abbonamento.",
+        "grantor_not_linked": "L'account Claude del proprietario non è più collegato, quindi il prossimo messaggio non ha un abbonamento.",
+        "own_fallback": "Sei tornato al tuo abbonamento.",
+        "own_settings_credential": "Le tue impostazioni di Claude contengono una chiave, un token o un apiKeyHelper. Claude Code li usa prima di un abbonamento condiviso, quindi i tuoi messaggi usano le tue credenziali."
+      },
+      "chooseGrant": "Scegli un altro abbonamento",
+      "titleOwnSettings": "Le tue impostazioni di Claude hanno la precedenza"
+    },
+    "usageLog": {
+      "title": "Chi usa il mio abbonamento",
+      "empty": "Nessuno l'ha ancora usato.",
+      "member": "Membro",
+      "sessions": "Sessioni",
+      "lastUsed": "Ultimo uso",
+      "error": "Impossibile caricare lo storico di utilizzo.",
+      "more": "Mostra altro",
+      "note": "Solo conteggi e date, mai il contenuto delle conversazioni."
+    },
+    "usageSource": {
+      "own": "Quota del tuo abbonamento",
+      "grant": "Quota dell'abbonamento di {{owner}}"
+    }
   }
 }

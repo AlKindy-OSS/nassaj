@@ -124,12 +124,14 @@ export function sendSecretFileTooLarge(res) {
  * Audit options for a confirmed access: who, which project, the
  * project-relative path and how. Never the content. B-1689 (qa M-2): an access
  * through a session overlay also records `overlay: true`, the session and the
- * overlay id, and `path` is then relative to the overlay root.
+ * overlay id, and `path` is then relative to the overlay root. T-2161: an
+ * access under an admin's protected-root unlock records `protectedRoot: true`.
  *
  * @param {{ user?: { id?: unknown }, ip?: string, get?: (name: string) => string | undefined }} req
  * @param {{ userId: number | null, projectId: string, projectRoot: string, absolutePath: string,
  *   access: 'read' | 'download' | 'save' | 'rename' | 'upload',
- *   overlayScope?: { overlay: boolean, sessionId: string|null, overlayId: string|null } | null }} details
+ *   overlayScope?: { overlay: boolean, sessionId: string|null, overlayId: string|null,
+ *     protectedRootUnlocked?: boolean } | null }} details
  */
 export function buildSecretFileAuditEntry(req, {
   userId, projectId, projectRoot, absolutePath, access, overlayScope = null,
@@ -138,6 +140,7 @@ export function buildSecretFileAuditEntry(req, {
   if (overlayScope?.overlay === true) {
     Object.assign(metadata, { overlay: true, sessionId: overlayScope.sessionId, overlayId: overlayScope.overlayId });
   }
+  if (overlayScope?.protectedRootUnlocked === true) metadata.protectedRoot = true;
   return {
     userId,
     ipAddress: req.ip ?? null,

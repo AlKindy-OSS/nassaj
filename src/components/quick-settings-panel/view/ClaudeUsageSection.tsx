@@ -7,6 +7,7 @@ import { useClaudeUsageShared as useClaudeUsage } from '../hooks/useClaudeUsageS
 import { useAuth } from '../../auth/context/AuthContext';
 import { formatCredits, hasDisplayableExtraUsageCredits } from '../claudeUsageHelpers';
 import { getProviderCapabilities } from '../../chat/constants/providerCapabilities';
+import { usageSourceLabel } from '../../credential-switch/claudeCredentialOptions';
 
 import QuickSettingsSection from './QuickSettingsSection';
 import ClaudeUsageBar from './ClaudeUsageBar';
@@ -34,9 +35,16 @@ function UsageContent({ data }: { data: ClaudeUsage }) {
   const { t, i18n } = useTranslation('settings');
   const locale = i18n.language;
   const { extraUsage } = data;
+  const sourceLabel = usageSourceLabel(data.source, t);
 
   return (
     <div className="space-y-4">
+      {/* T-2159: whose quota this is — the member's own or a grantor's. */}
+      {sourceLabel && (
+        <p className="text-[13px] leading-relaxed text-muted-foreground" data-testid="claude-usage-source">
+          <bdi>{sourceLabel}</bdi>
+        </p>
+      )}
       {USAGE_WINDOWS.map(({ key, labelKey }) => {
         const window = data[key];
         if (!window) return null;

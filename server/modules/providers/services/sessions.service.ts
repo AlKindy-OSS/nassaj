@@ -307,7 +307,9 @@ export function applyMessageCoordination(
 ): void {
   const prepared = new Map<MessageCoordinationRow, string[]>();
   if (lease) for (const row of rows) {
-    const bytes = 4 * row.canonicalContent.length + 2 * runtimePrefixChargeChars();
+    // ADR-249: a row with excerpts also retains its delivered text (its variants are built from it).
+    const bytes = 4 * (row.canonicalContent.length + 2 * (row.deliveredContent?.length ?? 0))
+      + 2 * runtimePrefixChargeChars();
     lease.charge('retainedBytes', 4096 + bytes);
     lease.charge('copyBytes', 2048 + bytes, lease.limits.jobBytes);
     prepared.set(row, coordinationTranscriptVariants(row));
@@ -327,7 +329,7 @@ export function applyMessageCoordination(
       // مستخدمٍ يُحذف: المقصوصُ وسمان حرفيّان، والباقي يُقارن حرفاً بحرف.
       const body = stripRuntimeInstructionsPrefix(actual);
       if (
-        actual === candidate.canonicalContent
+        actual === (candidate.deliveredContent || candidate.canonicalContent)
         || (prepared.get(candidate) ?? coordinationTranscriptVariants(candidate)).includes(body)
       ) matchingIndices.push(index);
     });
@@ -350,6 +352,10 @@ export function applyMessageCoordination(
     if (message.content !== candidate.canonicalContent) {
       message.content = candidate.canonicalContent;
     }
+    // ADR-249 §11: only an ingress-proven row carries its excerpt cards.
+    if (candidate.deliveredContent && candidate.excerptRefs?.length) {
+      message.excerptRefs = candidate.excerptRefs.map(ref => ({ ...ref }));
+    }
   }
 }
 
@@ -359,7 +365,8 @@ export function applyMessageCoordination(
  * يعمل بلا قائمةِ أشكالٍ تاريخيّةٍ تُصان يدويّاً.
  */
 function coordinationTranscriptVariants(row: MessageCoordinationRow): string[] {
-  return [withCoordinationDirective(row.canonicalContent, row.coordinationLevel)];
+  // ADR-249 §8: the transcript holds the delivered text (wrappers + typed) when excerpts were attached.
+  return [withCoordinationDirective(row.deliveredContent || row.canonicalContent, row.coordinationLevel)];
 }
 
 /**

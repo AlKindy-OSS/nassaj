@@ -32,7 +32,11 @@ import {
 } from './engine-pin.js';
 import { assertModelRunActor } from './credential-actor.js';
 import { assertCredentialLinked } from './credential-gate.js';
+import { claudeGrantBearerEnv } from './claude-grant-spawn.js';
 import { resolveProviderEnv } from './resolve-provider-env.js';
+
+/** ADR-248: the run profile's `grantBearer` option → the bearer obtainer's refresh mode. */
+const GRANT_REFRESH_MODE = Object.freeze({ refresh: true, copy: false, force: 'force' });
 
 /** Resolve the server-authoritative engine pin for a Claude-body spawn. */
 export async function resolveClaudeSessionEngineForSpawn({
@@ -232,6 +236,10 @@ async function resolveLocalClaudeRunProfile({
  *   `requestedModel` is the client's RAW model id (before the Claude catalog
  *   coerces it): a `nassaj_local_*` id selects the local-engine path (ADR-227).
  *   `localEngineDeps` is a test seam for applyClaudeLocalEngineEnv.
+ *   `grantBearer` (ADR-248): 'refresh' (default) may renew a grantor token below the
+ *   margin under the CLI locks; 'copy' never refreshes; 'force' renews regardless
+ *   (the one relaunch after a 401). The bearer is added only to an official-engine
+ *   run; `credential.grantBearer` carries its expiry.
  *   A local-engine profile also returns `engineOrigins` and `local`; its
  *   `engineHosts` is an EMPTY set (engaged, but no host-only authorization).
  */
@@ -250,6 +258,7 @@ export async function resolveClaudeRunProfileOrThrow({
   cwd = null,
   requestedModel = null,
   localEngineDeps = undefined,
+  grantBearer = 'refresh',
 }) {
   // A model run names a member; null and the system actor never get this far.
   const actor = assertModelRunActor(userId);
@@ -280,19 +289,27 @@ export async function resolveClaudeRunProfileOrThrow({
     : pin.effectiveEngine;
 
   // ADR-152 A1 §3.5: admitted on a present credential, or refused before any env.
-  const credential = honorGrants
-    ? assertCredentialLinked({ actor, provider: 'claude', mode: 'agent', engine: effectiveEngine })
-    : { principalId: actor, grantedBy: null };
+  const admit = () => (honorGrants
+    ? assertCredentialLinked({ actor, provider: 'claude', mode: 'agent', engine: effectiveEngine, sessionId })
+    : { principalId: actor, grantedBy: null });
+  let credential = admit();
   const env = envAlreadyIsolated
     ? { ...baseEnv }
     : { ...resolveProviderEnv(actor, 'claude', baseEnv) };
 
   const engineHosts = applyClaudeEngineProviderEnvOrThrow(env, userId, effectiveEngine);
+  const officialRun = !(engineHosts instanceof Set && engineHosts.size > 0);
   // B-1546: an official-vendor run in api_key link mode with no key is refused
   // here, before any spawn, so it never falls back to the subscription. An
   // engine-pinned run uses the engine's credential on a credential-free config
   // dir (C1), so the Anthropic link mode does not apply to it.
-  if (!(engineHosts instanceof Set && engineHosts.size > 0)) await assertLinkModeRunAllowed(userId, 'claude', { honorGrants });
+  if (officialRun) {
+    await assertLinkModeRunAllowed(userId, 'claude', { honorGrants });
+    // ADR-248: the grant bearer only once the engine is known to be official.
+    credential = await claudeGrantBearerEnv(env, credential, {
+      readmit: admit, refresh: GRANT_REFRESH_MODE[grantBearer] ?? true, actor,
+    });
+  }
   await useEnginePinConfigDir(env, engineHosts);
   await assertClaudeSpawnEnvAllowed(env, { engineHosts, cwd });
 

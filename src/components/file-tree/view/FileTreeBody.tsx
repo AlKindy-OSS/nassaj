@@ -1,10 +1,15 @@
 import type { ReactNode, RefObject } from 'react';
-import { AlertTriangle, Folder, Search } from 'lucide-react';
+import { AlertTriangle, Folder, Search, ShieldAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { FileTreeDataError } from '../hooks/useFileTreeData';
 import type { FileTreeNode, FileTreeViewMode } from '../types/types';
 import FileTreeEmptyState from './FileTreeEmptyState';
 import FileTreeList from './FileTreeList';
+import {
+  ProtectedRootUnlockAction,
+  ProtectedRootUnlockedBanner,
+  type ProtectedRootUnlockView,
+} from './ProtectedRootControls';
 
 type FileTreeBodyProps = {
   files: FileTreeNode[];
@@ -15,6 +20,8 @@ type FileTreeBodyProps = {
   error?: FileTreeDataError;
   /** Only meaningful when `error === 'tooLarge'`: the server's max entry count. */
   limit?: number | null;
+  /** ADR-244: unlock action and read-only banner for a protected root. */
+  protectedRoot?: ProtectedRootUnlockView;
   expandedDirs: Set<string>;
   onItemClick: (item: FileTreeNode) => void;
   renderFileIcon: (filename: string) => ReactNode;
@@ -44,6 +51,7 @@ export default function FileTreeBody({
   viewMode,
   error = null,
   limit = null,
+  protectedRoot,
   expandedDirs,
   onItemClick,
   renderFileIcon,
@@ -68,6 +76,7 @@ export default function FileTreeBody({
 
   return (
     <>
+      {!error && protectedRoot && <ProtectedRootUnlockedBanner view={protectedRoot} />}
       {error === 'tooLarge' ? (
         <FileTreeEmptyState
           icon={AlertTriangle}
@@ -78,6 +87,16 @@ export default function FileTreeBody({
           }
           description={t('fileTree.checkProjectPath')}
         />
+      ) : error === 'forbiddenSecret' || error === 'forbiddenHome' ? (
+        <FileTreeEmptyState
+          icon={ShieldAlert}
+          title={t('fileTree.forbiddenRootTitle')}
+          description={t(
+            error === 'forbiddenHome' ? 'fileTree.forbiddenRootHome' : 'fileTree.forbiddenRootSecret',
+          )}
+        >
+          {protectedRoot && <ProtectedRootUnlockAction view={protectedRoot} />}
+        </FileTreeEmptyState>
       ) : error === 'loadFailed' ? (
         <FileTreeEmptyState
           icon={AlertTriangle}

@@ -84,6 +84,8 @@ export { vendorDisplayName, type VendorKey } from './services/cost/model-vendor.
 // narrower than 'write' on purpose, and a consumer that reached past the barrel
 // could pick the wrong one without the doc that explains why they differ.
 export { isSessionAccessibleByUser, assertSessionAccessible } from './services/sessions.service.js';
+// ADR-249: the excerpt reader (masked history) and the ingress history matcher.
+export { applyMessageCoordination, sessionsService } from './services/sessions.service.js';
 // ADR-173 (owner decision 4): the project-owner arm of an overlay commit from another's conversation.
 export { isSessionOwnProjectOwner, isSessionProjectOwner } from './services/session-access.js';
 
@@ -117,6 +119,11 @@ export {
 // Live check that Anthropic still accepts a member's stored Claude login (the
 // onboarding route must not trust the credentials file's shape alone).
 export { claudeUsageService } from './services/claude-usage.service.js';
+
+// ADR-248: the bearer a Claude grant hands the grantee's spawn (grantee keeps their own tree).
+export {
+  noteGrantF9Precondition, obtainGrantorBearer, primeGrantBearerCliVersion,
+} from './services/claude-grant-bearer.service.js';
 
 // B-1596: the only way another module removes a session transcript (confined,
 // pinned, id-bound; a refused file stays). Project delete uses it.

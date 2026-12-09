@@ -9,6 +9,8 @@ export type ScheduledMessageOptions = Readonly<{
   permissionMode?: 'default' | 'acceptEdits' | 'plan';
   mode?: 'chat' | 'agent';
   coordinationLevel?: 'direct' | 'delegate' | 'delegate_review';
+  /** ADR-249 §9: the session ids kept in the composer preview at scheduling time. */
+  excerptInclude?: readonly string[];
 }>;
 
 type StoredRow = {

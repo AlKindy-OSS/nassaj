@@ -5,6 +5,8 @@ import type { ChatMessage } from '../../types/types';
 /** B-1699: reasons a scheduled wake-up hold closes (server WAKEUP_HOLD_CLOSE_REASONS). */
 const WAKEUP_CLOSED_REASONS: ReadonlySet<string> = new Set([
   'expired', 'cap', 'total_cap', 'drain', 'listeners_gone', 'quota', 'disabled',
+  // ADR-248, owner decision 2026-12-09: the shared subscription's token expired.
+  'grant_expired',
 ]);
 
 /** T-2113: disk errors the CLI names on `session_writes_lost`. */

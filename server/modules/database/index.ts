@@ -108,7 +108,10 @@ export type { GovernanceExemptionRow } from '@/modules/database/repositories/gov
 export { githubTokensDb } from '@/modules/database/repositories/github-tokens.js';
 export { hashMessageAuthorContent, messageAuthorsDb } from '@/modules/database/repositories/message-authors.db.js';
 export type { MessageAuthorRow } from '@/modules/database/repositories/message-authors.db.js';
-export { messageCoordinationDb } from '@/modules/database/repositories/message-coordination.db.js';
+export { messageCoordinationDb, parseExcerptRefsJson } from '@/modules/database/repositories/message-coordination.db.js';
+export type { DeliveredIngress } from '@/modules/database/repositories/message-coordination.db.js';
+export { sessionExcerptAuditDb } from '@/modules/database/repositories/session-excerpt-audit.db.js';
+export type { SessionExcerptAuditInput } from '@/modules/database/repositories/session-excerpt-audit.db.js';
 export type { MessageCoordinationRow, StoredCoordinationLevel, SteerIngressRow, SteerStatus } from '@/modules/database/repositories/message-coordination.db.js';
 export {
   configureStartedTurnHooks, createStartedTurnAcceptor, mentionOriginForPrincipal,
@@ -209,6 +212,7 @@ export {
   canSeeAllProjects,
   describePlatformModeVisibilityRisk,
   findOwningProject,
+  ProjectOwnershipAmbiguousError,
   captureProjectFence,
   captureWorkspaceTopologyFence,
   isProjectFenceCurrent,

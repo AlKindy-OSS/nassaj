@@ -6,6 +6,7 @@ import SessionProviderLogo from '../../../llm-logo-provider/SessionProviderLogo'
 import ParticipantAvatar from '../../../participants/ParticipantAvatar';
 import type { SessionParticipant } from '../../../participants/types';
 import { avatarColorForUser } from '../../../participants/utils';
+import ExcerptCards from '../../../session-excerpt/ExcerptCards';
 import { useAuth } from '../../../auth/context/AuthContext';
 import { cn } from '../../../../lib/utils';
 import type { SessionOwner, Project  } from '../../../../types/app';
@@ -675,6 +676,8 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
               {/* ADR-239: person @tokens outside code as isolated LTR runs (text only). */}
               {typeof message.content === 'string' ? <ChatMentionText text={message.content} /> : message.content}
             </div>
+            {/* ADR-249: the sessions this message carried, as collapsed cards (never their text). */}
+            {message.excerptRefs && message.excerptRefs.length > 0 && <ExcerptCards refs={message.excerptRefs} />}
             {message.images && message.images.length > 0 && (
               <div className="mt-2 grid grid-cols-2 gap-2">
                 {message.images.map((img, idx) => (

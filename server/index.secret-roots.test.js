@@ -17,7 +17,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test, { after, before } from 'node:test';
 
-import { isForbiddenProjectRoot, isSecretPath } from './shared/secret-path-guard.js';
+import {
+  findForbiddenProjectRootReason,
+  isSecretPath,
+} from './shared/secret-path-guard.js';
 import { openReadableProjectFile, pathHasGitDirSegment } from './utils/path-guard.js';
 import { guardedFileText, sendNotARegularFile } from './utils/guarded-file-text.js';
 import {
@@ -27,6 +30,7 @@ import {
 } from './utils/secret-file-access.js';
 import { roleSatisfies } from './middleware/auth.js';
 import { rebaseRequestedPath } from './services/session-file-root.js';
+import { protectedRootAccess, sendUncachedJson } from './services/protected-root-access.js';
 
 const INDEX_SOURCE = fs.readFileSync(
   path.join(path.dirname(fileURLToPath(import.meta.url)), 'index.js'),
@@ -120,7 +124,9 @@ function buildTreeHandler(projectRoot, treeCalls, partialCalls = []) {
     coerceUserId: (id) => id,
     projectsDb: { getProjectPathById: async () => projectRoot },
     fsPromises: fs.promises,
-    isForbiddenProjectRoot,
+    findForbiddenProjectRootReason,
+    protectedRootAccess,
+    sendUncachedJson,
     buildProjectFileTreeResponse: async (root) => {
       treeCalls.push(root);
       return { status: 200, body: { tree: [] } };
@@ -147,6 +153,29 @@ test('GET /files refuses a project rooted in a hidden home entry', async () => {
   await buildTreeHandler(path.join(fakeHome, '.cloudflared'), treeCalls)(
     { params: { projectId: 'p' }, user: { id: 1 } }, res);
   assert.equal(sent[0].status, 403);
+  assert.deepEqual(treeCalls, []);
+});
+
+test('B-1917: a home-rooted 403 carries PROJECT_ROOT_FORBIDDEN with reason "home"', async () => {
+  const { res, sent } = makeResponseDouble();
+  await buildTreeHandler(fakeHome, [])({ params: { projectId: 'p' }, user: { id: 1 } }, res);
+  assert.equal(sent[0].status, 403);
+  assert.deepEqual(sent[0].payload, {
+    error: 'Project root is not allowed',
+    code: 'PROJECT_ROOT_FORBIDDEN',
+    reason: 'home',
+    unlockable: false,
+  });
+});
+
+test('B-1917: a secret-rooted 403 carries PROJECT_ROOT_FORBIDDEN with reason "secret"', async () => {
+  const treeCalls = [];
+  const { res, sent } = makeResponseDouble();
+  await buildTreeHandler(path.join(fakeHome, '.ssh'), treeCalls)(
+    { params: { projectId: 'p' }, user: { id: 1 } }, res);
+  assert.equal(sent[0].status, 403);
+  assert.equal(sent[0].payload.code, 'PROJECT_ROOT_FORBIDDEN');
+  assert.equal(sent[0].payload.reason, 'secret');
   assert.deepEqual(treeCalls, []);
 });
 

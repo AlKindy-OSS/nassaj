@@ -2,7 +2,7 @@
  * B-IDOR-BOARD — `GET /api/project-board/:projectId`.
  *
  * The route resolved the project path from the id and immediately read
- * `docs/project-state.json`, `docs/ARCHITECTURE.md` and `docs/ARCHITECTURE_AR.md`
+ * `docs/project-state.json` and `docs/ARCHITECTURE.md`
  * off disk, returning them verbatim, with no visibility guard at all. That is the
  * project's whole task/issue/decision history and its architecture documents,
  * readable for any projectId that is guessed or enumerated — including a private
@@ -102,7 +102,7 @@ function addBoardSocket(socket: BoardSocket): void {
   boardWss.clients.add(Object.assign(socket, { send: (raw: string) => socket.received.push(JSON.parse(raw)) }));
 }
 
-/** Writes the three board files a real project carries. */
+/** Writes the two board files a real project carries (ARCHITECTURE_AR.md is retired). */
 function seedBoardFiles(projectPath: string, marker: string): void {
   const docs = path.join(projectPath, 'docs');
   fs.mkdirSync(docs, { recursive: true });
@@ -112,7 +112,6 @@ function seedBoardFiles(projectPath: string, marker: string): void {
     'utf8',
   );
   fs.writeFileSync(path.join(docs, 'ARCHITECTURE.md'), `# ${marker}\n`, 'utf8');
-  fs.writeFileSync(path.join(docs, 'ARCHITECTURE_AR.md'), `# ${marker}\n`, 'utf8');
 }
 
 async function getBoard(projectId: string, user: TestUser | null): Promise<{ status: number; body: string }> {
@@ -226,6 +225,19 @@ test('state and architecture come from the project folder with stateReason ok', 
   assert.equal(parsed.state.phases[0].name, 'PUBLIC-MARKER');
   assert.match(parsed.architecture.technical, /PUBLIC-MARKER/);
   assert.equal('governance' in parsed, false, 'the governance field is gone');
+});
+
+test('the simplified view reads docs/ARCHITECTURE.md and ignores a stray ARCHITECTURE_AR.md', async () => {
+  const strayAr = path.join(publicProjectPath, 'docs', 'ARCHITECTURE_AR.md');
+  fs.writeFileSync(strayAr, '# STRAY-AR-MARKER\n', 'utf8');
+  try {
+    const parsed = JSON.parse((await getBoard(publicProjectId, ownerUser)).body);
+    assert.match(parsed.architecture.simplified, /PUBLIC-MARKER/, 'simplified is served from ARCHITECTURE.md');
+    assert.equal(parsed.architecture.simplified, parsed.architecture.technical);
+    assert.equal(JSON.stringify(parsed).includes('STRAY-AR-MARKER'), false, 'the retired AR file is never read');
+  } finally {
+    fs.rmSync(strayAr, { force: true });
+  }
 });
 
 test('invalid JSON serves the last good state with stateError and stateReason', async () => {

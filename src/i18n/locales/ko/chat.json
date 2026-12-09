@@ -139,7 +139,8 @@
       "drain": "Scheduled wake-ups stopped: the server is restarting.",
       "listeners_gone": "Scheduled wake-ups stopped: nobody has had the conversation open for a while.",
       "quota": "Scheduled wake-ups stopped: usage is at or above 90%.",
-      "disabled": "Scheduled wake-ups are turned off on this server."
+      "disabled": "Scheduled wake-ups are turned off on this server.",
+      "grant_expired": "공유 구독의 토큰이 만료되어 예약된 후속 작업이 취소되었습니다. 요청을 다시 보낼 수 있습니다."
     },
     "hookNoVerdict": {
       "timed_out": "보안 검사가 제때 응답하지 않아 이 작업은 검사되지 않았습니다.",

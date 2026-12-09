@@ -13,6 +13,7 @@ export const SCHEMA_GROUPS = Object.freeze([
   'command_board',
   'ingress_receipt',
   'ingress_delivery',
+  'session_excerpt',
   'permission_device',
   'webauthn_step_up',
   'user_identities',

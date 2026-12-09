@@ -5,6 +5,7 @@ import type {
 } from '@/modules/database/index.js';
 
 import { startsWithPersonHandle } from '../../../shared/person-note-address.js';
+import { EXCERPT_MAX_SOURCES } from '../../../shared/session-excerpt.contract.js';
 import { runLocalUpdateBackground, withLocalUpdateWriterLease } from '../../services/update-writer-lease.js';
 
 export const MAX_SCHEDULED_CONTENT_BYTES = 32 * 1024;
@@ -115,17 +116,29 @@ export function scheduledNoteRefusal(check: PersonNoteCheck | undefined, content
 
 export type ScheduledMessagesService = ReturnType<typeof createScheduledMessagesService>;
 
+const EXCERPT_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/u;
+
+/** ADR-249 §9: up to EXCERPT_MAX_SOURCES distinct id-shaped strings; authorization runs at fire time. */
+function normalizeExcerptInclude(value: unknown): readonly string[] {
+  if (!Array.isArray(value) || value.length > EXCERPT_MAX_SOURCES
+    || !value.every((id) => typeof id === 'string' && EXCERPT_ID.test(id))) {
+    throw new ScheduledMessageError('invalid_excerptInclude', 400);
+  }
+  return Object.freeze([...new Set(value as string[])]);
+}
+
 export function normalizeScheduledOptions(value: unknown): ScheduledMessageOptions {
   if (value === undefined) return {};
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new ScheduledMessageError('invalid_options', 400);
   }
   const input = value as Record<string, unknown>;
-  const allowed = new Set(['model', 'effort', 'permissionMode', 'mode', 'coordinationLevel']);
+  const allowed = new Set(['model', 'effort', 'permissionMode', 'mode', 'coordinationLevel', 'excerptInclude']);
   if (Object.keys(input).some((key) => !allowed.has(key))) {
     throw new ScheduledMessageError('unsupported_option', 400);
   }
-  const output: Record<string, string> = {};
+  const output: Record<string, string | readonly string[]> = {};
+  if (input.excerptInclude !== undefined) output.excerptInclude = normalizeExcerptInclude(input.excerptInclude);
   if (input.model !== undefined) {
     if (typeof input.model !== 'string' || !input.model.trim() || input.model.length > 128) {
       throw new ScheduledMessageError('invalid_model', 400);

@@ -7,12 +7,17 @@
  * - streamed directory reads (opendir + early break) so an oversized directory
  *   is never read in full once the budget is spent;
  * - no descent into absolute system-critical directories (e.g. `/proc`).
+ * - T-2161 (ADR-244): with `pruneServiceSecrets` (an admin's unlocked protected
+ *   root), an entry classifySecretPath calls 'service' is listed as
+ *   `{ name, path, type, protected: true }`: no metadata, no children, never
+ *   descended. Service-secret files are MARKED (not omitted) so the panel can
+ *   show them as locked; the file routes refuse them anyway.
  */
 
 import path from 'node:path';
 import { promises as fsPromises } from 'node:fs';
 
-import { isSecretFileKind } from '@/shared/secret-path-guard.js';
+import { classifySecretPath, isSecretFileKind } from '@/shared/secret-path-guard.js';
 import { AppError, FORBIDDEN_WORKSPACE_PATHS, normalizeProjectPath } from '@/shared/utils.js';
 
 /** Maximum entries one project file-tree response may contain. */
@@ -184,6 +189,17 @@ async function describeItem(item) {
     }
 }
 
+/**
+ * T-2161: true when the entry at `itemPath` must be listed as a protected,
+ * empty node (pruning on, and the path is a service secret).
+ * @param {string} itemPath
+ * @param {{ pruneServiceSecrets?: boolean }} options
+ * @returns {boolean}
+ */
+export function isPrunedServiceSecret(itemPath, options) {
+    return options?.pruneServiceSecrets === true && classifySecretPath(itemPath) === 'service';
+}
+
 /** Tree order shared by every listing: directories first, then by name. */
 export function compareTreeItems(a, b) {
     if (a.type !== b.type) {
@@ -206,9 +222,11 @@ export function compareTreeItems(a, b) {
  * @param {number} [currentDepth=0]
  * @param {boolean} [showHidden=true] Kept for call-site compatibility (unused).
  * @param {{ value: number, limit: number, exhausted: boolean } | null} [budget=null]
+ * @param {{ pruneServiceSecrets?: boolean }} [options={}] see the module note (T-2161)
  * @returns {Promise<Array<object>>}
  */
-export async function getFileTree(dirPath, maxDepth = 3, currentDepth = 0, showHidden = true, budget = null) {
+export async function getFileTree(dirPath, maxDepth = 3, currentDepth = 0, showHidden = true, budget = null,
+    options = {}) {
     let entries;
     try {
         entries = await readDirectoryEntries(dirPath, budget);
@@ -225,6 +243,7 @@ export async function getFileTree(dirPath, maxDepth = 3, currentDepth = 0, showH
     const items = await Promise.all(entries.map(async (entry) => {
         const itemPath = path.join(dirPath, entry.name);
         const item = { name: entry.name, path: itemPath, type: entry.isDirectory() ? 'directory' : 'file' };
+        if (isPrunedServiceSecret(itemPath, options)) return { ...item, protected: true };
         // B-1593: listed as usual, but marked so the client can show that opening
         // it asks for confirmation (dotenv/SQLite by name; no realpath per entry).
         if (item.type === 'file' && isSecretFileKind(entry.name)) item.secretFile = true;
@@ -236,7 +255,7 @@ export async function getFileTree(dirPath, maxDepth = 3, currentDepth = 0, showH
         if (descend) {
             // The recursive call takes its own bounded permit; holding one for the
             // whole subtree could deadlock sibling directories.
-            item.children = await getFileTree(itemPath, maxDepth, currentDepth + 1, showHidden, budget);
+            item.children = await getFileTree(itemPath, maxDepth, currentDepth + 1, showHidden, budget, options);
         }
         return item;
     }));
@@ -256,11 +275,13 @@ export const PROJECT_FILE_TREE_DEPTH = 10;
  *
  * @param {string} projectPath Existing project root.
  * @param {number} [limit=MAX_FILE_TREE_ENTRIES]
+ * @param {{ pruneServiceSecrets?: boolean }} [options={}] T-2161 pruning for an unlocked root
  * @returns {Promise<{ status: number, body: unknown }>}
  */
-export async function buildProjectFileTreeResponse(projectPath, limit = MAX_FILE_TREE_ENTRIES) {
+export async function buildProjectFileTreeResponse(projectPath, limit = MAX_FILE_TREE_ENTRIES, options = {}) {
     try {
-        const files = await getFileTree(projectPath, PROJECT_FILE_TREE_DEPTH, 0, true, createFileTreeBudget(limit));
+        const files = await getFileTree(projectPath, PROJECT_FILE_TREE_DEPTH, 0, true, createFileTreeBudget(limit),
+            options);
         return { status: 200, body: files };
     } catch (error) {
         if (error?.code !== FILE_TREE_TOO_LARGE) throw error;

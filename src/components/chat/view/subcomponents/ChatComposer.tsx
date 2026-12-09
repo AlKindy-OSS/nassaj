@@ -56,6 +56,8 @@ import ComposerShellToggle from './ComposerShellToggle';
 import TeamChatToggle from '../../../internal-session-chat/TeamChatToggle';
 import { TeamComposerPanel, TeamMentionHint, TeamMentionList } from '../../../internal-session-chat/TeamComposerPanel';
 import { useComposerTeamMode } from '../../../internal-session-chat/useComposerTeamMode';
+import ExcerptChips from '../../../session-excerpt/ExcerptChips';
+import type { ExcerptChipItem } from '../../../session-excerpt/useSessionExcerptPreview';
 import type { InternalSessionChatController } from '../../../internal-session-chat/useInternalSessionChat';
 import { COMPOSER_ICON_BUTTON_CLASS } from './composerToolbarStyles';
 import type { RunAgent, RunProgress } from '../../hooks/useRunProgress';
@@ -94,6 +96,8 @@ import InlineModelSwitcher from './InlineModelSwitcher';
 import PermissionRequestsBanner from './PermissionRequestsBanner';
 import ThinkingModeSelector from './ThinkingModeSelector';
 import CredentialNotLinkedNotice from '../../../credential-link/CredentialNotLinkedNotice';
+import CredentialSwitcher from '../../../credential-switch/CredentialSwitcher';
+import { useClaudeCredentialSwitch } from '../../../credential-switch/useClaudeCredentialSwitch';
 import type { CredentialNotLinkedInfo } from '../../../credential-link/credentialNotLinked';
 import TokenUsageSummary from './TokenUsageSummary';
 import AttachmentSendStatus from './AttachmentSendStatus';
@@ -123,6 +127,9 @@ interface MentionablePerson {
 
 const NO_PEOPLE: MentionablePerson[] = [];
 const noopSelectPerson = (_person: MentionablePerson) => undefined;
+const NO_EXCERPTS: ExcerptChipItem[] = [];
+const NO_EXCERPT_IDS: readonly string[] = [];
+const noopRemoveExcerpt = (_id: string) => undefined;
 
 interface SlashCommand {
   name: string;
@@ -253,6 +260,11 @@ interface ChatComposerProps {
   noteAddressees?: string[] | null;
   textareaRef: RefObject<HTMLTextAreaElement>;
   input: string;
+  /** ADR-249: one chip per session pasted in the input (preview from the server). */
+  excerptItems?: ExcerptChipItem[];
+  onRemoveExcerpt?: (sourceSessionId: string) => void;
+  /** ADR-249: the ids a send (or a new scheduled message) attaches. */
+  excerptInclude?: readonly string[];
   /**
    * ADR-097 / B-428: يُدرج النصّ المُتفَرَّغ صوتياً عند مؤشّر الـtextarea عبر
    * طبقة حالة المُؤلِّف (useChatComposerState.insertTextAtCursor) لا عبر
@@ -1166,6 +1178,9 @@ export default function ChatComposer({
   noteAddressees = null,
   textareaRef,
   input,
+  excerptItems = NO_EXCERPTS,
+  onRemoveExcerpt = noopRemoveExcerpt,
+  excerptInclude = NO_EXCERPT_IDS,
   onVoiceInsert,
   onInputChange,
   onTextareaClick,
@@ -1261,9 +1276,14 @@ export default function ChatComposer({
     if (['direct', 'delegate', 'delegate_review'].includes(coordinationLevel)) {
       options.coordinationLevel = coordinationLevel;
     }
+    // ADR-249 §9: the kept sessions are read at fire time under the scheduler's identity.
+    if (excerptInclude.length > 0) options.excerptInclude = [...excerptInclude];
     await scheduled.create(content, scheduledFor, options);
     onClearInput();
-  }, [composerMode, coordinationLevel, onClearInput, permissionMode, scheduled, scheduledEdit, sessionCurrentModel, thinkingMode]);
+  }, [
+    composerMode, coordinationLevel, excerptInclude, onClearInput, permissionMode, scheduled, scheduledEdit,
+    sessionCurrentModel, thinkingMode,
+  ]);
   // T-904: كل قدرات المُؤلِّف (منتقي التفكير، عدّاد التوكنز، تلميح الإرفاق)
   // تُشتق من مزوّد الجلسة المفتوحة (displayProvider) لا الاختيار العام
   // (provider)، فتبقى أدوات جلسة claude ثابتة مهما تغيّر الاختيار العام —
@@ -1338,6 +1358,24 @@ export default function ChatComposer({
   // نطاق مفاتيح التخزين = معرّف المستخدم إن كان جاهزاً من سياق المصادقة القائم؛
   // بلا اعتماديّة جديدة — غيابه يُبقي المفتاح على نطاق المنتَج ونسخته وحدهما.
   const voiceStorageScope = auth?.user?.id != null ? String(auth.user.id) : null;
+
+  // T-2159 m3: whose Claude subscription runs the next message. Pinned to the
+  // session's provider through the capability, so a Codex session never shows it.
+  const credentialSwitch = useClaudeCredentialSwitch(
+    capabilities.credentialSwitch?.supported === true && auth?.user != null,
+  );
+  const refreshCredentialSwitch = credentialSwitch.refresh;
+  const credentialSwitchEnabled = capabilities.credentialSwitch?.supported === true;
+  // A finished turn or a fresh refusal may have changed the quota or the selection.
+  const wasLoadingRef = useRef(isLoading);
+  useEffect(() => {
+    const turnEnded = wasLoadingRef.current && !isLoading;
+    wasLoadingRef.current = isLoading;
+    if (credentialSwitchEnabled && (turnEnded || credentialNotice)) void refreshCredentialSwitch();
+  }, [isLoading, credentialNotice, credentialSwitchEnabled, refreshCredentialSwitch]);
+  const chooseGrant = credentialSwitch.hasGrants ? () => credentialSwitch.setOpen(true) : undefined;
+  // One notice at a time: a 409 refusal already names the lost grant.
+  const selectionLostNotice = credentialNotice ? null : credentialSwitch.lostNotice;
   const voice = useVoiceDictation(onVoiceInsert, { storageScope: voiceStorageScope });
 
   // ── ADR-103 / T-1248 — الوضع «الدقيق»: تسجيل ⇒ رفع ⇒ Whisper بمفتاح المُشغّل ──
@@ -1877,6 +1915,16 @@ export default function ChatComposer({
         <CredentialNotLinkedNotice
           info={credentialNotice}
           onDismiss={onDismissCredentialNotice}
+          onChooseGrant={chooseGrant}
+          className="mx-auto mb-2 max-w-4xl"
+        />
+      )}
+
+      {selectionLostNotice && (
+        <CredentialNotLinkedNotice
+          info={selectionLostNotice}
+          onChooseGrant={chooseGrant}
+          onDismiss={credentialSwitch.dismissLost}
           className="mx-auto mb-2 max-w-4xl"
         />
       )}
@@ -2021,6 +2069,12 @@ export default function ChatComposer({
                 <p className="text-sm font-medium">{t('input.dropFilesHere')}</p>
               </div>
             </div>
+          )}
+
+          {!teamMode.active && !shellMode.active && excerptItems.length > 0 && (
+            <PromptInputHeader>
+              <ExcerptChips items={excerptItems} onRemove={onRemoveExcerpt} />
+            </PromptInputHeader>
           )}
 
           {!teamMode.active && (attachedImages.length > 0 || attachedFiles.length > 0) && (
@@ -2337,6 +2391,10 @@ export default function ChatComposer({
                 onClearSessionModel={onClearSessionModel}
                 engineProvider={sessionEngineProvider}
               />
+            )}
+
+            {credentialSwitchEnabled && credentialSwitch.hasGrants && (
+              <CredentialSwitcher controller={credentialSwitch} className="shrink-0" />
             )}
 
             {coordinationLevelAvailable && (

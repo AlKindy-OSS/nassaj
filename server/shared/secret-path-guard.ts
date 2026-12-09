@@ -190,6 +190,11 @@ export const HARNESS_SECRET_ENTRIES: readonly string[] = Object.freeze([
   'memories',
   'tmp',
   'antigravity-cli',
+  // T-2161: the harness daemon's control socket key (daemon/control.key, an
+  // unprefixed 32-character key no content rule recognises).
+  'daemon',
+  // T-2161 review: Playwright MCP browser console logs may hold tokens.
+  '.playwright-mcp',
   '.credentials.json',
   '.claude.json',
   'auth.json',
@@ -833,4 +838,22 @@ export function findForbiddenProjectRootReason(projectRoot: string): ForbiddenPr
 /** True when `projectRoot` must never be registered or served as a project. */
 export function isForbiddenProjectRoot(projectRoot: string): boolean {
   return findForbiddenProjectRootReason(projectRoot) !== null;
+}
+
+/**
+ * T-2161 (ADR-244): true when a forbidden root may be opened for read-only
+ * browsing by an admin after step-up: its reason is 'secret' only because it
+ * CONTAINS a secret location (nassaj-core, the real directory behind
+ * ~/.claude, holds `.credentials.json`). A root that is or contains a
+ * protected home, or that is itself or lies inside a secret location (any
+ * form, lexical or canonical), is never unlockable. Secret files inside an
+ * unlockable root stay refused by the per-file rules (isSecretPath,
+ * classifySecretPath).
+ */
+export function isUnlockableProtectedRoot(projectRoot: string): boolean {
+  if (findForbiddenProjectRootReason(projectRoot) !== 'secret') return false;
+  const roots = forms(projectRoot);
+  const current = policy();
+  if (roots.some((root) => isSecretForm(root, current))) return false;
+  return roots.some((root) => current.secrets.some((secret) => secret !== root && isAtOrInside(secret, root)));
 }
