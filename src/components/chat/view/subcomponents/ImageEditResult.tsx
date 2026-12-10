@@ -3,7 +3,9 @@ import type { RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Download, Paperclip, X } from 'lucide-react';
 
-import { MAX_ATTACHED_IMAGES, MAX_IMAGE_BYTES, useComposerAttach } from '../../context/ComposerAttachContext';
+import {
+  MAX_ATTACHED_IMAGES, MAX_IMAGE_BYTES, attachOutcomeFor, useComposerAttach,
+} from '../../context/ComposerAttachContext';
 import { prepareImageForAttach } from '../../utils/attachImageEncode';
 
 import { EDIT_PRIMARY_CLASS, EDIT_SECONDARY_CLASS, EditorLayer } from './ImageEditLayer';
@@ -15,6 +17,11 @@ interface ImageEditResultProps {
   /** Called after the picture went into the composer; closes editor and lightbox. */
   onAttached: () => void;
   onCancel: () => void;
+  /**
+   * Set when the picture is a pending composer attachment: Attach then swaps
+   * that attachment for the edit in place instead of adding a new one.
+   */
+  onReplace?: (file: File) => void;
 }
 
 const BYTES_PER_MB = 1024 * 1024;
@@ -35,35 +42,41 @@ async function attachableFile(file: File): Promise<File> {
  * Attach flow: shrink the edit under the composer limit, then hand it over.
  * A refusal stays visible; nothing happens once the screen has closed.
  */
-function useAttach(file: File, onAttached: () => void) {
+function useAttach(file: File, onAttached: () => void, onReplace?: (file: File) => void) {
   const composer = useComposerAttach();
+  const canAttach = Boolean(composer || onReplace);
   const [refusal, setRefusal] = useState<AttachRefusal | null>(null);
   const [busy, setBusy] = useState(false);
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
 
   const attach = async () => {
-    if (!composer || busy) return;
+    if (!canAttach || busy) return;
     setBusy(true);
     const ready = await attachableFile(file);
     if (!mounted.current) return;
     setBusy(false);
-    const outcome = composer.attachImage(ready);
-    if (outcome === 'attached') onAttached();
-    else setRefusal(outcome);
+    // A replacement keeps the image count, so only the size limit applies.
+    const outcome = onReplace || !composer ? attachOutcomeFor(ready, 0) : composer.attachImage(ready);
+    if (outcome !== 'attached') {
+      setRefusal(outcome);
+      return;
+    }
+    onReplace?.(ready);
+    onAttached();
   };
-  return { composer, refusal, busy, attach };
+  return { canAttach, refusal, busy, attach };
 }
 
 /**
- * The edited picture with its two outcomes: Attach (adds a new composer
- * attachment through the paste/drop path, shrunk to fit its size limit) and
- * Download as full-resolution PNG. Attach is hidden when no composer is
- * reachable from here.
+ * The edited picture with its two outcomes: Attach (replaces the pending
+ * attachment it was opened from, otherwise adds a new composer attachment
+ * through the paste/drop path; shrunk to fit the size limit either way) and
+ * Download as full-resolution PNG. Attach is hidden when neither is reachable.
  */
-const ImageEditResult = ({ result, layerRef, onAttached, onCancel }: ImageEditResultProps) => {
+const ImageEditResult = ({ result, layerRef, onAttached, onCancel, onReplace }: ImageEditResultProps) => {
   const { t } = useTranslation('chat');
-  const { composer, refusal, busy, attach } = useAttach(result.file, onAttached);
+  const { canAttach, refusal, busy, attach } = useAttach(result.file, onAttached, onReplace);
   const refusalText = refusal === 'limit'
     ? t('imageEdit.attachLimit', { max: MAX_ATTACHED_IMAGES })
     : t('imageEdit.tooLarge', { maxMb: MAX_IMAGE_BYTES / BYTES_PER_MB });
@@ -82,10 +95,10 @@ const ImageEditResult = ({ result, layerRef, onAttached, onCancel }: ImageEditRe
           <X className="h-4 w-4" aria-hidden="true" />{t('imageEdit.cancel')}
         </button>
         <a href={result.url} download={result.file.name} className={EDIT_SECONDARY_CLASS}
-          {...(composer ? {} : { 'data-autofocus': true })}>
+          {...(canAttach ? {} : { 'data-autofocus': true })}>
           <Download className="h-4 w-4" aria-hidden="true" />{t('imageEdit.download')}
         </a>
-        {composer && (
+        {canAttach && (
           <button type="button" data-autofocus className={`${EDIT_PRIMARY_CLASS} aria-disabled:opacity-60`}
             aria-busy={busy} aria-disabled={busy || undefined} onClick={attach}>
             <Paperclip className="h-4 w-4" aria-hidden="true" />{t('imageEdit.attach')}

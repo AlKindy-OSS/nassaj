@@ -1401,48 +1401,9 @@
     }
   },
   "internalChat": {
-    "button": "Team chat",
-    "title": "Team chat",
-    "unavailable": "Team chat is not available for this session, or you are not allowed to create it.",
-    "createFailed": "Team chat is not available for this session.",
     "unknownAuthor": "Team member",
-    "draftLabel": "Internal message draft",
-    "placeholder": "Write to the team… use @ to mention a member",
-    "notSentNote": "This message is not sent to the model.",
-    "send": "Send to team",
-    "sendFailed": "Could not send the internal message.",
-    "reactivate": "Re-activate room",
-    "reactivateHint": "If the session moved to another project, its creator can re-activate the room and then add members again.",
-    "reactivateFailed": "The room could not be re-activated; only the session's creator can do this.",
-    "exit": "Exit",
-    "toggleWithMentions": "Team chat — {{count}} unread mentions",
-    "mentionList": "Room members to mention",
-    "mentionNotMember": "{{name}} is not a member of this conversation and will not be notified",
     "inlineLabel": "Internal to the team",
-    "bubbleAria": "Team message from {{name}}, not sent to the model",
-    "members": {
-      "toggle": "Members ({{count}})",
-      "heading": "Room members",
-      "roles": {
-        "owner": "Owner",
-        "member": "Member",
-        "viewer": "Read-only"
-      },
-      "roleFor": "Role for {{name}}",
-      "remove": "Remove",
-      "removeNamed": "Remove {{name}}",
-      "confirmRemove": "Confirm removal",
-      "cancel": "Cancel",
-      "addLabel": "Add a project member",
-      "roleLabel": "Role",
-      "choose": "Choose a member…",
-      "loading": "Loading…",
-      "noCandidates": "No other project members",
-      "candidatesFailed": "Project members could not be loaded",
-      "add": "Add",
-      "changeFailed": "The server refused the change; you may not have permission, or the member is no longer eligible.",
-      "refreshFailed": "The change was saved, but the list couldn't refresh; reopen Members later."
-    }
+    "bubbleAria": "Team message from {{name}}, not sent to the model"
   },
   "mentionNotifications": {
     "title": "Mentions",

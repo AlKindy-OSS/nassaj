@@ -26,25 +26,3 @@ export function splitMentions(body: string): Array<{ text: string; mention: bool
   if (last < body.length) parts.push({ text: body.slice(last), mention: false });
   return parts;
 }
-
-const TRAILING_PUNCTUATION = /[^\p{L}\p{N}_]+$/u;
-
-/**
- * B-1878: names written as `@name` that match no room member, so the server
- * will notify no one for them. Mirrors the server's candidates (as written and
- * with trailing punctuation stripped) and its case-insensitive match. A token
- * still open at the end that may complete to a member is not flagged yet.
- */
-export function mentionsOutsideRoom(body: string, members: ReadonlyArray<{ username: string }>): string[] {
-  const names = new Set(members.map((member) => member.username.toLocaleLowerCase()));
-  const open = OPEN_MENTION_PATTERN.exec(body)?.[1]?.toLocaleLowerCase();
-  const outside = new Set<string>();
-  for (const match of body.matchAll(mentionTokenPattern())) {
-    const written = match[1];
-    const candidates = [written, written.replace(TRAILING_PUNCTUATION, '')].map((name) => name.toLocaleLowerCase());
-    if (candidates.some((name) => name && names.has(name))) continue;
-    const typing = written.toLocaleLowerCase() === open && [...names].some((name) => name.startsWith(open));
-    if (!typing) outside.add(written.replace(TRAILING_PUNCTUATION, '') || written);
-  }
-  return [...outside];
-}

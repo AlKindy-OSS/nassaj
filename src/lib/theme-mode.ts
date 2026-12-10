@@ -34,6 +34,21 @@ export function resolveIsDark(mode: string | null | undefined): boolean {
     : false;
 }
 
+/**
+ * The CSS `color-scheme` the root declares for a stored mode, so native
+ * scrollbars, form controls and the canvas match the theme (Gecko otherwise
+ * paints them light; Chrome's "Darken websites" would re-darken a dark page).
+ * 'system' / unknown declares both: the UA then follows the same user preference
+ * that resolveIsDark() reads, and a single value can never pin
+ * `prefers-color-scheme` (the CSSWG lets a page's color-scheme feed that query;
+ * Firefox Nightly already does this for <meta name="color-scheme">).
+ */
+export function colorSchemeFor(mode: string | null | undefined): 'light' | 'dark' | 'light dark' {
+  if (mode === 'dark') return 'dark';
+  if (mode === 'light') return 'light';
+  return 'light dark';
+}
+
 /** Quick-toggle order: light → dark → system → light. */
 const CYCLE_NEXT: Record<ThemeMode, ThemeMode> = {
   light: 'dark',

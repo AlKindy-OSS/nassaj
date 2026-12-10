@@ -404,7 +404,6 @@ function Sidebar({
         bulkLifecycleActions={bulkLifecycleActions}
         onBulkSelectionKindChange={enterBulkSelection}
         onSelectVisibleBulkIds={selectVisibleBulkIds}
-        onClearBulkSelection={exitBulkSelection}
         onRunBulkAction={(action) => { void runBulkAction(action); }}
         onExitBulkSelection={exitBulkSelection}
             t={t}

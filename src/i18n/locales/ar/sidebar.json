@@ -130,21 +130,19 @@
     "selectedCount": "{{count}} محدد",
     "selectedOf": "{{count}} محدد من {{kind}}",
     "exitSelection": "إلغاء التحديد",
-    "selectVisible": "تحديد الظاهر",
-    "clear": "مسح",
+    "selectAll": "تحديد الكل",
+    "deselectAll": "إلغاء تحديد الكل",
     "archive": "أرشفة",
     "close": "إغلاق",
-    "reopen": "فتح",
+    "reopen": "إعادة فتح",
     "restore": "استعادة",
-    "deletePermanently": "حذف نهائي",
+    "delete": "حذف",
     "selectProject": "تحديد المشروع",
     "selectSession": "تحديد المحادثة",
     "confirmPermanentDelete": "حذف {{count}} {{kind}} نهائياً؟ لا يمكن التراجع عن هذا الإجراء.",
     "partialFailure": "تعذّر تحديث {{count}} عنصر/عناصر.",
     "actionFailed": "تعذّر تحديث العناصر المحددة. حاول مجدداً.",
     "actionFailedStatus": "تعذّر تنفيذ الإجراء الجماعي (HTTP {{status}}).",
-    "moreActions": "إجراءات أخرى",
-    "closeMenu": "إغلاق القائمة",
     "unavailable": "الإجراءات الجماعية غير متاحة حتى يكتمل تحديث الخادم."
   },
   "archived": {
@@ -564,8 +562,5 @@
     "copyCommand": "نسخ",
     "copied": "نُسخ",
     "copyCommandAria": "نسخ أمر المشغّل"
-  },
-  "internalChat": {
-    "unreadMention": "منشن فريق غير مقروء"
   }
 }

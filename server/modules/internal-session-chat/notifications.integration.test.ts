@@ -1,7 +1,7 @@
 /**
- * ADR-238 Phase 1 acceptance and integration tests: server-authoritative mention
- * resolution, the notification inbox REST surface, retention, caps, the deep-link
- * lookup and the count-only /ws frame.
+ * ADR-238 notification inbox over stored team-room mentions (T-2166: the room
+ * is read-only, so rows are seeded as they exist in an existing install): the REST
+ * surface, retention, the deep-link lookup and the count-only /ws frame.
  */
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -19,8 +19,8 @@ import { connectedClients } from '@/modules/websocket/index.js';
 // eslint-disable-next-line boundaries/no-unknown -- ADR-210 test hook: install a known secret for the masked-title check.
 import { configureDisplayMaskForTests } from '@/services/display-secret-mask.js';
 
+import { seedRoom, storeRoomMessage } from './__tests__/room-fixtures.js';
 import { configureInternalChatSessionAccess, isInternalChatReady, isMentionNotificationsReady } from './access.js';
-import { resetUsernameIndexProbe } from './mentions.js';
 import { configureNotificationSockets, notificationRealtime, type NotificationSocket } from './notification.realtime.js';
 import { createNotificationsRouter } from './notification.routes.js';
 import { internalNotificationsDb } from './notifications.js';
@@ -31,7 +31,6 @@ const OWNER = 1, MEMBER = 2, OUTSIDER = 3, SARA = 4, GHOST = 5, SPACED = 6;
 let projectPath = '';
 /** Stand-in for trackedSocketsOfUser: every authenticated socket, /ws or not. */
 const tracked = new Map<number, Set<NotificationSocket>>();
-const USERNAME_LOWER_INDEX_SQL = 'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(lower(username))';
 
 async function withDatabase(run: () => void | Promise<void>) {
   const previous = process.env.DATABASE_PATH;
@@ -44,7 +43,6 @@ async function withDatabase(run: () => void | Promise<void>) {
   await initializeDatabase();
   stopReconcileScheduler();
   configureInternalChatSessionAccess(isSessionAccessibleByUser);
-  resetUsernameIndexProbe();
   configureNotificationSockets({
     socketsOfUser: userId => tracked.get(userId) ?? [],
     isChatSocket: socket => connectedClients.has(socket as never),
@@ -81,13 +79,8 @@ function seed() {
   for (const userId of [OWNER, MEMBER, SARA, GHOST, SPACED]) {
     db.prepare('INSERT INTO project_members(project_id,user_id) VALUES(?,?)').run(projectId, userId);
   }
-  for (const sessionId of ['room', 'room2']) {
-    assert.ok(internalSessionChatDb.createRoom(sessionId, OWNER));
-    assert.equal(internalSessionChatDb.addMember(sessionId, OWNER, MEMBER, 'member'), true);
-  }
-  assert.equal(internalSessionChatDb.addMember('room', OWNER, SARA, 'viewer'), true);
-  assert.equal(internalSessionChatDb.addMember('room', OWNER, GHOST, 'member'), true);
-  assert.equal(internalSessionChatDb.addMember('room', OWNER, SPACED, 'member'), true);
+  seedRoom('room', OWNER, [[MEMBER, 'member'], [SARA, 'viewer'], [GHOST, 'member'], [SPACED, 'member']]);
+  seedRoom('room2', OWNER, [[MEMBER, 'member']]);
   userDb.setStatus(GHOST, 'disabled');
 }
 
@@ -118,14 +111,11 @@ function socketOf(userId: number, kind: 'ws' | 'shell' = 'ws') {
   return { frames, close: () => { connectedClients.delete(socket as never); tracked.get(userId)?.delete(socket); } };
 }
 
-const send = (sessionId: string, author: number, body: string, clientMessageId: string) => {
-  const result = internalSessionChatDb.send(sessionId, author, body, clientMessageId);
-  assert.equal(result.kind, 'created', `${clientMessageId} must be created`);
-  return result as Extract<typeof result, { kind: 'created' }>;
-};
+/** A stored room message that mentions (and notified) `mentions`. */
+const send = (sessionId: string, author: number, body: string, mentions: number[] = []) =>
+  storeRoomMessage(sessionId, author, body, { mentions });
 const count = (sql: string, ...args: unknown[]) => (getConnection().prepare(sql).get(...args) as { n: number }).n;
 const notificationsOf = (userId: number) => count('SELECT count(*) n FROM session_internal_notifications WHERE user_id=?', userId);
-const mentionsOf = (messageId: string) => count('SELECT count(*) n FROM session_internal_message_mentions WHERE message_id=?', messageId);
 /** ADR-238 H1: every team-chat and notification time is `YYYY-MM-DDTHH:MM:SSZ`. */
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -148,19 +138,13 @@ function bulkNotifications(sessionId: string, userId: number, actor: number, tot
   db.prepare('UPDATE session_internal_rooms SET next_sequence=? WHERE session_id=?').run(start + total + 1, sessionId);
 }
 
-test('(a) B mentions A in room X: A gets a count frame on /ws within 2 s and the row lists in her panel', async () => {
+test('(a) a stored room mention of A lists in her panel, counts, marks read and frames /ws only', async () => {
   await withDatabase(async () => {
     seed();
     const sara = socketOf(SARA), saraShell = socketOf(SARA, 'shell');
-    const author = await serverFor(MEMBER), reader = await serverFor(SARA);
+    const reader = await serverFor(SARA);
     try {
-      const sent = await author.post('/api/sessions/room/internal-messages', { body: 'hi @sara, look', clientMessageId: 'a-1' });
-      assert.equal(sent.status, 201);
-      const started = Date.now();
-      while (sara.frames.length === 0 && Date.now() - started < 2000) await wait(20);
-      assert.deepEqual(sara.frames, [{ type: 'notifications.count', unreadCount: 1 }]);
-      assert.deepEqual(saraShell.frames, [], 'a /shell or /terminal socket never receives the JSON frame');
-
+      send('room', MEMBER, 'hi @sara, look', [SARA]);
       const listed = await (await reader.get('/api/notifications')).json();
       assert.equal(listed.unreadCount, 1);
       assert.equal(listed.nextCursor, null);
@@ -181,20 +165,20 @@ test('(a) B mentions A in room X: A gets a count frame on /ws within 2 s and the
       assert.deepEqual(await (await reader.post(`/api/notifications/${item.id}/read`)).json(), { unreadCount: 0 }, 'idempotent');
       notificationRealtime.flush();
       assert.deepEqual(sara.frames.at(-1), { type: 'notifications.count', unreadCount: 0 });
+      assert.deepEqual(saraShell.frames, [], 'a /shell or /terminal socket never receives the JSON frame');
     } finally {
       sara.close(); saraShell.close();
-      await Promise.all([author.close(), reader.close()]);
+      await reader.close();
     }
   });
 });
-
 test('a burst of mentions is coalesced into one frame per user', async () => {
   await withDatabase(async () => {
     seed();
     const sara = socketOf(SARA);
     try {
       for (let index = 0; index < 5; index += 1) {
-        send('room', MEMBER, `@Sara ${index}`, `burst-${index}`);
+        send('room', MEMBER, `@Sara ${index}`, [SARA]);
         notificationRealtime.publishCount(SARA);
       }
       await wait(250);
@@ -203,131 +187,50 @@ test('a burst of mentions is coalesced into one frame per user', async () => {
   });
 });
 
-test('(d) a forged mentionUserIds list creates no mention, no notification and no frame; the message is sent', async () => {
-  await withDatabase(async () => {
-    seed();
-    const member = socketOf(MEMBER);
-    const api = await serverFor(OWNER);
-    try {
-      const sent = await api.post('/api/sessions/room/internal-messages', { body: 'no names here', clientMessageId: 'd-1', mentionUserIds: [MEMBER, 999] });
-      assert.equal(sent.status, 201, 'an unknown id no longer refuses the send');
-      const message = await sent.json();
-      assert.equal(mentionsOf(message.id), 0);
-      assert.equal(notificationsOf(MEMBER), 0);
-      notificationRealtime.flush();
-      assert.deepEqual(member.frames, []);
-      const malformed = await api.post('/api/sessions/room/internal-messages', { body: 'x', clientMessageId: 'd-2', mentionUserIds: ['2'] });
-      assert.equal(malformed.status, 404, 'malformed list keeps the uniform 404');
-    } finally {
-      member.close();
-      await api.close();
-    }
-  });
-});
-
-test('(e) a message naming its own author notifies nobody', async () => {
-  await withDatabase(() => {
-    seed();
-    const result = send('room', OWNER, '@owner remember this', 'e-1');
-    assert.deepEqual(result.mentionedUserIds, []);
-    assert.equal(notificationsOf(OWNER), 0);
-  });
-});
-
-test('resolution table: punctuation, unknown, non-member, inactive, a spaced name, case and the 50 cap', async () => {
-  await withDatabase(() => {
-    seed();
-    const resolved = send('room', OWNER,
-      '@member, @MEMBER mail@Sara @outsider @ghost @nobody @owner @sara x', 'r-1');
-    assert.deepEqual(resolved.mentionedUserIds.sort(), [MEMBER, SARA]);
-    assert.deepEqual(resolved.notifiedUserIds.sort(), [MEMBER, SARA]);
-    assert.equal(mentionsOf(resolved.message!.id), 2);
-
-    const filler = Array.from({ length: 50 }, (_, index) => `@nobody${index}`).join(' ');
-    assert.deepEqual(send('room', OWNER, `${filler} @member`, 'r-2').mentionedUserIds, [], 'the 51st name is not read');
-    assert.deepEqual(send('room', OWNER, `@member ${filler}`, 'r-3').mentionedUserIds, [MEMBER]);
-    const punctuated = Array.from({ length: 49 }, (_, index) => `@nobody${index},`).join(' ');
-    assert.deepEqual(send('room', OWNER, `${punctuated} @member,`, 'r-3b').mentionedUserIds, [MEMBER],
-      'B-1873: the 50th token is read although its 49 predecessors yielded 98 names');
-
-    const db = getConnection();
-    db.exec('DROP INDEX idx_users_username_lower');
-    resetUsernameIndexProbe();
-    try {
-      assert.deepEqual(send('room', OWNER, '@MEMBER @Sara', 'r-4').mentionedUserIds, [SARA],
-        'without the index matching is exact');
-    } finally {
-      db.exec(USERNAME_LOWER_INDEX_SQL);
-      resetUsernameIndexProbe();
-    }
-  });
-});
-
-test('a viewer-role member is mentioned and notified', async () => {
+test('a viewer-role member sees a stored mention', async () => {
   await withDatabase(() => {
     seed();
     assert.equal(internalSessionChatDb.activeMember('room', SARA), 'viewer');
-    assert.deepEqual(send('room', MEMBER, '@sara', 'v-1').notifiedUserIds, [SARA]);
+    send('room', MEMBER, '@sara', [SARA]);
     assert.equal(internalNotificationsDb.unreadCount(SARA), 1);
   });
 });
-
-test('a resend with the same clientMessageId keeps one row and a mention-free fingerprint', async () => {
-  await withDatabase(() => {
-    seed();
-    send('room', OWNER, '@member hi', 'u-1');
-    assert.equal(internalSessionChatDb.send('room', OWNER, '@member hi', 'u-1').kind, 'existing');
-    assert.equal(notificationsOf(MEMBER), 1);
-    const stored = getConnection().prepare("SELECT request_fingerprint f FROM session_internal_messages WHERE client_message_id='u-1'")
-      .get() as { f: string };
-    const expected = crypto.createHash('sha256').update(JSON.stringify({ body: '@member hi', mentions: [] })).digest('hex');
-    assert.equal(stored.f, expected);
-  });
-});
-
 test('(c) removal from the room or the project hides row and count; restored access brings them back', async () => {
   await withDatabase(async () => {
     seed();
-    const member = socketOf(MEMBER);
-    const owner = await serverFor(OWNER), reader = await serverFor(MEMBER);
+    const reader = await serverFor(MEMBER);
+    const db = getConnection();
     try {
-      send('room', OWNER, '@member one', 'c-1');
+      send('room', OWNER, '@member one', [MEMBER]);
       assert.equal(internalNotificationsDb.unreadCount(MEMBER), 1);
-      assert.equal((await owner.get('/api/notifications')).status, 200);
-      const removed = await fetch(`${owner.base}/api/sessions/room/internal-room/members/${MEMBER}`, { method: 'DELETE' });
-      assert.equal(removed.status, 204);
-      notificationRealtime.flush();
-      assert.deepEqual(member.frames.at(-1), { type: 'notifications.count', unreadCount: 0 }, 'removed user gets a frame');
+      db.prepare("DELETE FROM session_internal_room_members WHERE session_id='room' AND user_id=?").run(MEMBER);
       const hidden = await (await reader.get('/api/notifications')).json();
       assert.deepEqual(hidden, { items: [], nextCursor: null, unreadCount: 0 });
       assert.equal(notificationsOf(MEMBER), 1, 'the row is kept, not deleted');
 
-      assert.equal(internalSessionChatDb.addMember('room', OWNER, MEMBER, 'member'), true);
+      db.prepare(`INSERT INTO session_internal_room_members(session_id,user_id,role,added_by)
+        VALUES('room',?,'member',?)`).run(MEMBER, OWNER);
       assert.equal((await (await reader.get('/api/notifications')).json()).items.length, 1);
 
       process.env.PROJECT_MEMBERSHIP_ENFORCE = '1';
-      getConnection().prepare('DELETE FROM project_members WHERE user_id=?').run(MEMBER);
+      db.prepare('DELETE FROM project_members WHERE user_id=?').run(MEMBER);
       assert.deepEqual(await (await reader.get('/api/notifications/unread-count')).json(), { unreadCount: 0 });
       assert.equal((await (await reader.get('/api/notifications')).json()).items.length, 0);
-      getConnection().prepare('INSERT INTO project_members(project_id,user_id) VALUES(?,?)').run(projectIdOf('room'), MEMBER);
+      db.prepare('INSERT INTO project_members(project_id,user_id) VALUES(?,?)').run(projectIdOf('room'), MEMBER);
       assert.equal((await (await reader.get('/api/notifications')).json()).items.length, 1);
-    } finally {
-      member.close();
-      await Promise.all([owner.close(), reader.close()]);
-    }
+    } finally { await reader.close(); }
   });
 });
-
 test('cross-room isolation: deep-link lookup is session-bound and a mismatched row is invisible', async () => {
   await withDatabase(async () => {
     seed();
-    const inRoom = send('room', OWNER, 'in room', 'x-1').message!;
-    const inRoom2 = send('room2', OWNER, 'in room2', 'x-2').message!;
+    const inRoom = send('room', OWNER, 'in room');
+    const inRoom2 = send('room2', OWNER, 'in room2');
     const api = await serverFor(MEMBER), outsider = await serverFor(OUTSIDER);
     try {
       const found = await api.get(`/api/sessions/room/internal-messages/${inRoom.id}`);
       assert.equal(found.status, 200);
-      assert.deepEqual(await found.json(), inRoom);
+      assert.deepEqual(await found.json(), internalSessionChatDb.findInRoom('room', MEMBER, inRoom.id));
       for (const response of [
         await api.get(`/api/sessions/room/internal-messages/${inRoom2.id}`),
         await api.get('/api/sessions/room/internal-messages/bad%20id'),
@@ -348,7 +251,7 @@ test('cross-room isolation: deep-link lookup is session-bound and a mismatched r
 test('uniform 404 for another user\'s row, bad parameters and the flag off', async () => {
   await withDatabase(async () => {
     seed();
-    send('room', OWNER, '@member hi', 'f-1');
+    send('room', OWNER, '@member hi', [MEMBER]);
     const id = count('SELECT max(id) n FROM session_internal_notifications');
     const other = await serverFor(SARA), owner = await serverFor(MEMBER);
     try {
@@ -395,25 +298,18 @@ test('readiness requires the notifications table too', async () => {
   });
 });
 
-test('read-all and room markRead: the room cursor marks only rows at or below its sequence', async () => {
+test('read-all marks every unread row of the caller read', async () => {
   await withDatabase(async () => {
     seed();
     const api = await serverFor(MEMBER);
     try {
-      for (const index of [1, 2, 3]) send('room', OWNER, `@member ${index}`, `m-${index}`);
-      const marked = await api.post('/api/sessions/room/internal-read', { sequence: 2 });
-      assert.equal(marked.status, 200);
-      assert.equal((await marked.json()).lastReadSequence, 2, 'the room DTO is unchanged');
-      const rows = getConnection().prepare(`SELECT x.sequence, n.read_at IS NOT NULL read FROM session_internal_notifications n
-        JOIN session_internal_messages x ON x.id=n.message_id WHERE n.user_id=? ORDER BY x.sequence`).all(MEMBER);
-      assert.deepEqual(rows, [{ sequence: 1, read: 1 }, { sequence: 2, read: 1 }, { sequence: 3, read: 0 }]);
+      for (const index of [1, 2, 3]) send('room', OWNER, `@member ${index}`, [MEMBER]);
       assert.equal(internalSessionChatDb.findInRoom('room', MEMBER, 'nope'), undefined);
       assert.deepEqual(await (await api.post('/api/notifications/read-all')).json(), { unreadCount: 0 });
       assert.equal(count('SELECT count(*) n FROM session_internal_notifications WHERE read_at IS NULL'), 0);
     } finally { await api.close(); }
   });
 });
-
 test('the list paginates newest first with a cursor and shows the masked session title only', async () => {
   await withDatabase(async () => {
     seed();
@@ -423,7 +319,7 @@ test('the list paginates newest first with a cursor and shows the masked session
       allUserIds: () => [OWNER], vendorLiterals: () => [secret], sharedVendorLiterals: () => [],
     });
     getConnection().prepare('UPDATE sessions SET custom_name=? WHERE session_id=?').run(`deploy ${secret} now`, 'room');
-    for (let index = 1; index <= 3; index += 1) send('room', OWNER, `@member page ${index}`, `p-${index}`);
+    for (let index = 1; index <= 3; index += 1) send('room', OWNER, `@member page ${index}`, [MEMBER]);
     const api = await serverFor(MEMBER);
     try {
       const first = await (await api.get('/api/notifications?limit=2')).json();
@@ -447,8 +343,8 @@ test('retention: 501 unread kept, read beyond 500 oldest first, unread above 200
     seed();
     const db = getConnection();
     bulkNotifications('room', MEMBER, SARA, 501);
-    send('room', OWNER, '@member trigger prune', 'ret-1');
-    assert.equal(notificationsOf(MEMBER), 502, 'unread is never traded for new');
+    internalNotificationsDb.prune(MEMBER);
+    assert.equal(notificationsOf(MEMBER), 501, 'unread is never traded for new');
 
     db.exec('DELETE FROM session_internal_notifications');
     bulkNotifications('room', MEMBER, SARA, 520, '-1 minutes', true);
@@ -476,53 +372,12 @@ test('retention: 501 unread kept, read beyond 500 oldest first, unread above 200
   });
 });
 
-test('sender caps: the 21st in an hour and the 51st in a day create no row; message and mention still stored', async () => {
-  await withDatabase(() => {
-    seed();
-    bulkNotifications('room', MEMBER, OWNER, 20);
-    const hourly = send('room', OWNER, '@member over hourly cap', 'cap-1');
-    assert.deepEqual(hourly.mentionedUserIds, [MEMBER]);
-    assert.deepEqual(hourly.notifiedUserIds, []);
-    assert.equal(mentionsOf(hourly.message!.id), 1, 'the room badge still counts it');
-    assert.equal(notificationsOf(MEMBER), 20);
-
-    getConnection().exec('DELETE FROM session_internal_notifications');
-    bulkNotifications('room', MEMBER, OWNER, 50, '-3 hours');
-    assert.deepEqual(send('room', OWNER, '@member over daily cap', 'cap-2').notifiedUserIds, []);
-    assert.equal(notificationsOf(MEMBER), 50);
-    assert.deepEqual(send('room', MEMBER, '@Sara other pair', 'cap-3').notifiedUserIds, [SARA],
-      'caps are per sender and recipient pair');
-  });
-});
-
-test('one content-free log line per send that resolved mentions', async () => {
-  await withDatabase(() => {
-    seed();
-    const lines: string[] = [];
-    const original = process.stdout.write.bind(process.stdout);
-    (process.stdout as any).write = (chunk: unknown, ...rest: unknown[]) => {
-      lines.push(String(chunk));
-      return (original as any)(chunk, ...rest);
-    };
-    try {
-      send('room', OWNER, '@member top-secret-body', 'log-1');
-      send('room', OWNER, 'no mention here', 'log-2');
-    } finally { (process.stdout as any).write = original; }
-    const logged = lines.filter(line => line.includes('internal_chat_mentions'));
-    assert.equal(logged.length, 1);
-    const entry = JSON.parse(logged[0]);
-    assert.deepEqual({ mentioned: entry.mentioned, notified: entry.notified, suppressed: entry.suppressed }, { mentioned: 1, notified: 1, suppressed: 0 });
-    assert.equal(logged[0].includes('top-secret-body'), false);
-    assert.equal(logged[0].includes('member'), false, 'no username in the log line');
-  });
-});
-
 test('cascades on message, session and user delete; a deleted actor leaves actor null', async () => {
   await withDatabase(() => {
     seed();
     const db = getConnection(); db.pragma('foreign_keys = ON');
-    const message = send('room', OWNER, '@member @sara', 'del-1').message!;
-    send('room2', OWNER, '@member', 'del-2');
+    const message = send('room', OWNER, '@member @sara', [MEMBER, SARA]);
+    send('room2', OWNER, '@member', [MEMBER]);
     assert.equal(userDb.deleteUser(OWNER), true);
     assert.equal(count('SELECT count(*) n FROM session_internal_notifications WHERE actor_user_id IS NULL'), 3);
     assert.equal(internalNotificationsDb.list(SARA, undefined, 20).items[0].actor, null);
@@ -563,7 +418,7 @@ test('count over 500 rows in 50 sessions stays under 50 ms and calls the predica
 test('times are ISO UTC with Z in the deep-link DTO, the room members and a read notification', async () => {
   await withDatabase(async () => {
     seed();
-    const message = send('room', OWNER, '@member hi', 'z-1').message!;
+    const message = internalSessionChatDb.findInRoom('room', MEMBER, send('room', OWNER, '@member hi', [MEMBER]).id)!;
     assert.match(message.createdAt, ISO_UTC);
     assert.equal(message.editedAt, null);
     const stored = getConnection().prepare('SELECT created_at c FROM session_internal_messages WHERE id=?').get(message.id) as { c: string };
@@ -581,21 +436,17 @@ test('times are ISO UTC with Z in the deep-link DTO, the room members and a read
   });
 });
 
-test('NASSAJ_MENTION_NOTIFICATIONS_ENABLED off: chat and mention rows work, no notification row, 404, no frame', async () => {
+test('NASSAJ_MENTION_NOTIFICATIONS_ENABLED off: notification routes 404 and no frame; the deep link still reads', async () => {
   await withDatabase(async () => {
     seed();
     const member = socketOf(MEMBER);
-    const author = await serverFor(OWNER), reader = await serverFor(MEMBER);
+    const reader = await serverFor(MEMBER);
     try {
+      const message = send('room', OWNER, '@member stored', [MEMBER]);
       for (const value of ['0', 'false', ' FALSE ']) {
         process.env.NASSAJ_MENTION_NOTIFICATIONS_ENABLED = value;
         assert.equal(isMentionNotificationsReady(), false, value);
       }
-      const sent = await author.post('/api/sessions/room/internal-messages', { body: '@member while off', clientMessageId: 'k-1' });
-      assert.equal(sent.status, 201, 'team chat keeps working');
-      const message = await sent.json();
-      assert.equal(mentionsOf(message.id), 1, 'the room mention badge still counts it');
-      assert.equal(notificationsOf(MEMBER), 0, 'no notification row while off');
       for (const response of [
         await reader.get('/api/notifications'),
         await reader.get('/api/notifications/unread-count'),
@@ -614,13 +465,11 @@ test('NASSAJ_MENTION_NOTIFICATIONS_ENABLED off: chat and mention rows work, no n
       assert.equal(isMentionNotificationsReady(), true);
       delete process.env.NASSAJ_MENTION_NOTIFICATIONS_ENABLED;
       assert.equal(isMentionNotificationsReady(), true, 'default on');
-      assert.equal((await author.post('/api/sessions/room/internal-messages', { body: '@member on', clientMessageId: 'k-2' })).status, 201);
-      assert.equal(notificationsOf(MEMBER), 1);
       assert.deepEqual(await (await reader.get('/api/notifications/unread-count')).json(), { unreadCount: 1 });
     } finally {
       delete process.env.NASSAJ_MENTION_NOTIFICATIONS_ENABLED;
       member.close();
-      await Promise.all([author.close(), reader.close()]);
+      await reader.close();
     }
   });
 });

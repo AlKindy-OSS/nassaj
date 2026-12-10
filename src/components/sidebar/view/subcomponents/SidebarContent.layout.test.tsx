@@ -71,7 +71,6 @@ function props(showSidebarSearch: boolean): React.ComponentProps<typeof SidebarC
     bulkLifecycleActions: false,
     onBulkSelectionKindChange: vi.fn(),
     onSelectVisibleBulkIds: vi.fn(),
-    onClearBulkSelection: vi.fn(),
     onRunBulkAction: vi.fn(),
     onExitBulkSelection: vi.fn(),
     t,
@@ -118,6 +117,32 @@ describe('SidebarContent top-rail layout', () => {
     expect(scrollArea.classList.contains('[&>div]:overflow-x-hidden')).toBe(true);
     rerender(<SidebarContent {...normalProps} bulkSelectionKind="sessions" />);
     expect(container.querySelector('[data-sidebar-scroll-area]')!.className).toBe(normalClasses);
+  });
+
+  it('hands the presence strip over to selection controls while selecting', () => {
+    const normalProps = props(false);
+    const { container, rerender } = render(<SidebarContent {...normalProps} />);
+    const strip = () => container.querySelector('[data-presence-panel]')!;
+    expect(strip().querySelectorAll('button').length).toBeGreaterThan(0);
+    rerender(<SidebarContent {...normalProps} bulkSelectionKind="sessions" />);
+    expect(strip().querySelectorAll('button')).toHaveLength(0);
+    const toolbar = container.querySelector('[role="toolbar"]')!;
+    expect(toolbar.querySelectorAll('[aria-label="Exit selection"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[aria-label="Exit selection"]')).toHaveLength(1);
+  });
+
+  it('keeps only the search field in the search row while selecting', () => {
+    const searchProps = props(true);
+    const { container, rerender } = render(<SidebarContent {...searchProps} />);
+    const row = () => container.querySelector('[data-sidebar-search-row]')!;
+    expect(row().querySelector('[aria-label="tooltips.createProject"]')).not.toBeNull();
+    expect(row().querySelector('[aria-label="Archive"]')).not.toBeNull();
+    rerender(<SidebarContent {...searchProps} bulkSelectionKind="sessions" />);
+    expect(row().querySelector('[aria-label="tooltips.createProject"]')).toBeNull();
+    expect(row().querySelector('[aria-label="Archive"]')).toBeNull();
+    const field = row().querySelector('input')!;
+    fireEvent.change(field, { target: { value: 'nassaj' } });
+    expect(searchProps.onSearchFilterChange).toHaveBeenCalledWith('nassaj');
   });
 
   it('measures native gutter changes and reconnects after switching sections', () => {

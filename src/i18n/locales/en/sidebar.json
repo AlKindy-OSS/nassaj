@@ -114,21 +114,19 @@
     "selectedCount": "{{count}} selected",
     "selectedOf": "{{count}} selected {{kind}}",
     "exitSelection": "Exit selection",
-    "selectVisible": "Select visible",
-    "clear": "Clear",
+    "selectAll": "Select all",
+    "deselectAll": "Deselect all",
     "archive": "Archive",
     "close": "Close",
     "reopen": "Reopen",
     "restore": "Restore",
-    "deletePermanently": "Delete permanently",
+    "delete": "Delete",
     "selectProject": "Select project",
     "selectSession": "Select conversation",
     "confirmPermanentDelete": "Permanently delete {{count}} {{kind}}? This cannot be undone.",
     "partialFailure": "{{count}} item(s) could not be updated.",
     "actionFailed": "Could not update all selected items. Please try again.",
     "actionFailedStatus": "Bulk action could not be completed (HTTP {{status}}).",
-    "moreActions": "More actions",
-    "closeMenu": "Close menu",
     "unavailable": "Bulk changes are unavailable until the server update completes."
   },
   "archived": {
@@ -539,8 +537,5 @@
     "copyCommand": "Copy",
     "copied": "Copied",
     "copyCommandAria": "Copy the operator command"
-  },
-  "internalChat": {
-    "unreadMention": "Unread team mention"
   }
 }

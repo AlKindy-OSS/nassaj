@@ -1,3 +1,9 @@
+## 2.3.3.13 — 2026-12-10
+
+اختفى زرّ «محادثة الفريق» من شريط الكتابة؛ لمراسلة زميل ابدأ رسالتك بـ@اسمه فتصله ملاحظة في الجرس ولا يراها النموذج، وتبقى رسائل الفريق القديمة للقراءة. صار تحديد عدة جلسات في الشريط الجانبي أوضح، بأزرار ظاهرة بأسمائها و«تحديد الكل». ولم يعد هناك حدّ لرسائل التوجيه أثناء دور النموذج. وصار وضع «حسب النظام» يتبع تغيّر سمة الجهاز حتى والتبويب في الخلفية، وتعديل صورة لم تُرسَل بعد يستبدلها بدل إضافة نسخة ثانية.
+
+The "team chat" button is gone from the composer; to message a colleague start with @their name, and they get a note in the bell that the model never sees, while old team messages stay readable. Selecting several sessions in the sidebar is clearer, with actions shown by name and "Select all". There is no longer a limit on steering messages during the model's turn. "System" mode now follows the device scheme even when it changes with the tab in the background, and editing a not-yet-sent image replaces it instead of adding a second copy.
+
 ## 2.3.3.10 — 2026-12-08
 
 عادت نافذة «ما الجديد» تظهر بعد التحديث، وتعرض هذه المرة ما فاتك في الإصدارين السابقين: ملاحظات الأشخاص بـ@اسم في محادثة الجلسة، وتمييز الاسم المختار في حقل الكتابة، وعودة زرّ التحديث على كل الخوادم.

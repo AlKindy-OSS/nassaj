@@ -12,7 +12,7 @@ const ImageCropModal = lazy(() => import('./ImageCropModal'));
 interface ImageAttachmentProps {
   file: File;
   onRemove: () => void;
-  /** استبدال الملف الأصلي بالملف المقصوص */
+  /** استبدال الملف الأصلي بالمقصوص أو المعدَّل (زر القص، أو «إرفاق» من محرّر المعاينة) */
   onReplace?: (next: File) => void;
   /**
    * يُستدعى عند فتح المودال (true) وعند إغلاقه (false).
@@ -95,7 +95,8 @@ const ImageAttachment = ({ file, onRemove, onReplace, onCropStateChange, uploadP
         <img src={preview} alt={file.name} className="h-20 w-20 rounded object-cover" />
       </button>
       {isZoomed && preview && (
-        <ImageLightbox src={preview} alt={file.name} onClose={() => setIsZoomed(false)} />
+        <ImageLightbox src={preview} alt={file.name} onClose={() => setIsZoomed(false)}
+          onReplace={onReplace} />
       )}
       {uploadProgress !== undefined && uploadProgress < 100 && (
         <div className="absolute inset-0 flex items-center justify-center bg-black/50">

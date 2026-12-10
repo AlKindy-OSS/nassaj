@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import arSidebar from '../../../../i18n/locales/ar/sidebar.json';
@@ -14,180 +15,102 @@ import trSidebar from '../../../../i18n/locales/tr/sidebar.json';
 import urSidebar from '../../../../i18n/locales/ur/sidebar.json';
 import zhCnSidebar from '../../../../i18n/locales/zh-CN/sidebar.json';
 
+
 import SidebarBulkToolbar from './SidebarBulkToolbar';
 
 afterEach(cleanup);
 
+type ToolbarProps = ComponentProps<typeof SidebarBulkToolbar>;
+
+function renderToolbar(overrides: Partial<ToolbarProps> = {}) {
+  const props: ToolbarProps = {
+    kind: 'sessions',
+    selectedCount: 2,
+    visibleCount: 3,
+    allVisibleSelected: false,
+    isArchived: false,
+    isBusy: false,
+    isAvailable: true,
+    onSelectAll: vi.fn(),
+    onDeselectAll: vi.fn(),
+    onExit: vi.fn(),
+    onAction: vi.fn(),
+    ...overrides,
+  };
+  const view = render(<SidebarBulkToolbar {...props} />);
+  return { ...view, props };
+}
+
+const actionLabels = (container: HTMLElement) => [...container.querySelectorAll<HTMLButtonElement>('[data-bulk-action]')]
+  .map((button) => button.textContent);
+
 describe('SidebarBulkToolbar', () => {
-  it('keeps one selection kind and exposes bulk actions only after selection', () => {
-    const onAction = vi.fn();
-    render(
-      <SidebarBulkToolbar
-        kind="projects"
-        selectedCount={0}
-        visibleCount={2}
-        isArchived={false}
-        isBusy={false}
-        isAvailable={false}
-        onSelectVisible={vi.fn()}
-        onClear={vi.fn()}
-        onAction={onAction}
-      />,
-    );
-
-    expect((screen.getByRole('button', { name: 'Archive' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('button', { name: 'Delete permanently' }) as HTMLButtonElement).disabled).toBe(true);
+  it('shows every session action directly, without a hidden menu', () => {
+    const { container } = renderToolbar();
+    expect(actionLabels(container)).toEqual(['Archive', 'Close', 'Reopen', 'Delete']);
+    expect(screen.queryByRole('button', { name: 'More actions' })).toBeNull();
+    expect(screen.queryByRole('menu')).toBeNull();
   });
 
-  it('uses permanent-delete contract action for a selected batch', () => {
-    const onAction = vi.fn();
-    render(
-      <SidebarBulkToolbar
-        kind="sessions"
-        selectedCount={2}
-        visibleCount={2}
-        isArchived={false}
-        isBusy={false}
-        isAvailable
-        onSelectVisible={vi.fn()}
-        onClear={vi.fn()}
-        onAction={onAction}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }));
-    expect(onAction).toHaveBeenCalledWith('delete_permanently');
+  it('shows restore and delete only for archived items', () => {
+    const { container } = renderToolbar({ isArchived: true });
+    expect(actionLabels(container)).toEqual(['Restore', 'Delete']);
   });
 
-  it('shows the selection utilities in the more sheet without a duplicate selection summary', async () => {
-    render(
-      <SidebarBulkToolbar
-        kind="sessions"
-        selectedCount={2}
-        visibleCount={3}
-        isArchived={false}
-        isBusy={false}
-        isAvailable
-        onSelectVisible={vi.fn()}
-        onClear={vi.fn()}
-        onAction={vi.fn()}
-      />,
-    );
-
-    expect(screen.queryByText('2 selected conversations')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    const selectVisible = screen.getByRole('menuitem', { name: 'Select visible' });
-    expect(selectVisible).not.toBeNull();
-    expect(screen.getByRole('menuitem', { name: 'Close' })).not.toBeNull();
-    await waitFor(() => expect(document.activeElement).toBe(selectVisible));
-
-    const reopen = screen.getByRole('menuitem', { name: 'Reopen' });
-    fireEvent.keyDown(document, { key: 'ArrowDown' });
-    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Clear' }));
-    fireEvent.keyDown(document, { key: 'End' });
-    expect(document.activeElement).toBe(reopen);
-    selectVisible.focus();
-    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
-    expect(document.activeElement).toBe(reopen);
-    fireEvent.keyDown(document, { key: 'Tab' });
-    expect(document.activeElement).toBe(selectVisible);
-
-    fireEvent.keyDown(document, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'More actions' }));
+  it('shows archive and delete for projects', () => {
+    const { container } = renderToolbar({ kind: 'projects' });
+    expect(actionLabels(container)).toEqual(['Archive', 'Delete']);
   });
 
-  it('closes the menu when the user points outside it', async () => {
-    render(
-      <SidebarBulkToolbar
-        kind="projects"
-        selectedCount={1}
-        visibleCount={1}
-        isArchived={false}
-        isBusy={false}
-        isAvailable
-        onSelectVisible={vi.fn()}
-        onClear={vi.fn()}
-        onAction={vi.fn()}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    expect(screen.getByRole('menu')).not.toBeNull();
-    fireEvent.pointerDown(document.body);
-    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+  it('keeps delete last, destructive, and wired to the permanent-delete contract', () => {
+    const { props } = renderToolbar();
+    const remove = screen.getByRole('button', { name: 'Delete' });
+    expect(remove.className).toContain('text-destructive');
+    fireEvent.click(remove);
+    expect(props.onAction).toHaveBeenCalledWith('delete_permanently');
+    fireEvent.click(screen.getByRole('button', { name: 'Reopen' }));
+    expect(props.onAction).toHaveBeenCalledWith('reopen');
   });
 
-  it('uses 44px touch targets below the compact desktop breakpoint', () => {
-    render(
-      <SidebarBulkToolbar
-        kind="sessions"
-        selectedCount={2}
-        visibleCount={3}
-        isArchived={false}
-        isBusy={false}
-        isAvailable
-        onSelectVisible={vi.fn()}
-        onClear={vi.fn()}
-        onAction={vi.fn()}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    const dialog = screen.getByRole('menu');
-    expect(dialog.className).toContain('w-44');
-    expect(dialog.className).toContain('bg-popover');
-    expect(dialog.className).toContain('text-popover-foreground');
-    expect(dialog.className).toContain('absolute');
-    expect(dialog.querySelector('.bulk-more-dialog-grid')?.className).toContain('flex-col');
-    expect(dialog.querySelector('.bulk-more-dialog-grid')?.className).toContain('gap-0.5');
-    expect(screen.getByRole('menuitem', { name: 'Select visible' }).className).toContain('min-h-11');
-    expect(screen.getByRole('menuitem', { name: 'Select visible' }).className).toContain('md:min-h-9');
-    expect(screen.getByRole('menuitem', { name: 'Select visible' }).className).toContain('justify-start');
-    expect(screen.getByRole('menuitem', { name: 'Select visible' }).className).toContain('bulk-more-dialog-button');
-    expect(screen.getByRole('button', { name: 'More actions' }).className).toContain('md:size-8');
+  it('shows the count once with an exit control', () => {
+    const { props } = renderToolbar();
+    expect(screen.getAllByText(/selected$/)).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Exit selection' }));
+    expect(props.onExit).toHaveBeenCalledOnce();
   });
 
-  it('uses a clean 36px desktop rail without doubled separators or shadow', () => {
-    const { container } = render(
-      <SidebarBulkToolbar
-        kind="projects"
-        selectedCount={2}
-        visibleCount={3}
-        isArchived={false}
-        isBusy={false}
-        isAvailable
-        onSelectVisible={vi.fn()}
-        onClear={vi.fn()}
-        onAction={vi.fn()}
-      />,
-    );
+  it('flips the select-all toggle label with the selection state', () => {
+    const first = renderToolbar();
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
+    expect(first.props.onSelectAll).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('button', { name: 'Deselect all' })).toBeNull();
+    first.unmount();
 
-    const toolbar = container.firstElementChild as HTMLElement;
-    expect(toolbar.className).toContain('min-h-11');
-    expect(toolbar.className).toContain('md:h-9');
-    expect(toolbar.className).toContain('md:relative');
-    expect(toolbar.className).not.toContain('border-y');
-    expect(toolbar.className).not.toContain('shadow');
+    const second = renderToolbar({ allVisibleSelected: true, selectedCount: 3 });
+    fireEvent.click(screen.getByRole('button', { name: 'Deselect all' }));
+    expect(second.props.onDeselectAll).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('button', { name: 'Select all' })).toBeNull();
   });
 
-  it('uses a two-action grid for projects', () => {
-    render(
-      <SidebarBulkToolbar
-        kind="projects"
-        selectedCount={2}
-        visibleCount={3}
-        isArchived={false}
-        isBusy={false}
-        isAvailable
-        onSelectVisible={vi.fn()}
-        onClear={vi.fn()}
-        onAction={vi.fn()}
-      />,
-    );
+  it('disables actions with a reason while the server cannot apply them', () => {
+    renderToolbar({ selectedCount: 0, isAvailable: false });
+    const archive = screen.getByRole('button', { name: 'Archive' }) as HTMLButtonElement;
+    expect(archive.disabled).toBe(true);
+    expect(archive.title).toContain('unavailable');
+    expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/Bulk changes are unavailable/)).not.toBeNull();
+  });
 
-    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    expect(screen.getByRole('menu').querySelectorAll('.bulk-more-dialog-button')).toHaveLength(2);
+  it('disables the select-all toggle while busy or with nothing visible', () => {
+    renderToolbar({ visibleCount: 0 });
+    expect((screen.getByRole('button', { name: 'Select all' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('uses 44px touch targets below the desktop breakpoint', () => {
+    renderToolbar();
+    for (const name of ['Exit selection', 'Select all', 'Archive', 'Delete']) {
+      expect(screen.getByRole('button', { name }).className).toContain('min-h-11');
+    }
   });
 
   it('provides every bulk label in every bundled sidebar locale', () => {
@@ -195,5 +118,7 @@ describe('SidebarBulkToolbar', () => {
     for (const locale of locales) {
       expect(Object.keys(locale.bulk ?? {}).sort()).toEqual(Object.keys(enSidebar.bulk).sort());
     }
+    expect(arSidebar.bulk.reopen).toBe('إعادة فتح');
+    expect(arSidebar.bulk.delete).toBe('حذف');
   });
 });

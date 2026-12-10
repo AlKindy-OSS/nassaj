@@ -21,6 +21,11 @@ interface ImageLightboxProps {
   src: string;
   alt?: string;
   onClose: () => void;
+  /**
+   * Given when the picture is a pending composer attachment: an edit's Attach
+   * replaces that attachment instead of adding a new one.
+   */
+  onReplace?: (file: File) => void;
 }
 
 /**
@@ -208,10 +213,11 @@ interface EditLayersProps {
   edit: ReturnType<typeof useImageEditSession>;
   layerRef: RefObject<HTMLDivElement>;
   onAttached: () => void;
+  onReplace?: (file: File) => void;
 }
 
 /** The current editing step, layered above the lightbox (outside its gesture overlay). */
-const EditLayers = ({ edit, layerRef, onAttached }: EditLayersProps) => {
+const EditLayers = ({ edit, layerRef, onAttached, onReplace }: EditLayersProps) => {
   const { phase, finish, cancel } = edit;
   if (phase.kind === 'draw') {
     return <ImageDrawEditor source={phase.source} layerRef={layerRef} onDone={finish} onCancel={cancel} />;
@@ -225,7 +231,10 @@ const EditLayers = ({ edit, layerRef, onAttached }: EditLayersProps) => {
     );
   }
   if (phase.kind === 'result') {
-    return <ImageEditResult result={phase.result} layerRef={layerRef} onAttached={onAttached} onCancel={cancel} />;
+    return (
+      <ImageEditResult result={phase.result} layerRef={layerRef} onAttached={onAttached}
+        onCancel={cancel} onReplace={onReplace} />
+    );
   }
   return null;
 };
@@ -253,7 +262,7 @@ function useEditFocusReturn(kind: EditPhase['kind']) {
  * `overflow-hidden rounded-2xl` prompt box, so an in-place overlay would be
  * clipped to a 80×80 square instead of covering the viewport.
  */
-const ImageLightbox = ({ src, alt, onClose }: ImageLightboxProps) => {
+const ImageLightbox = ({ src, alt, onClose, onReplace }: ImageLightboxProps) => {
   const { t } = useTranslation('chat');
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const onCloseRef = useRef(onClose);
@@ -356,7 +365,7 @@ const ImageLightbox = ({ src, alt, onClose }: ImageLightboxProps) => {
           edit.start(mode);
         }} />
     </div>
-    <EditLayers edit={edit} layerRef={editorRef} onAttached={onClose} />
+    <EditLayers edit={edit} layerRef={editorRef} onAttached={onClose} onReplace={onReplace} />
     </>,
     document.body,
   );

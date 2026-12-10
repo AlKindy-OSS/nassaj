@@ -28,8 +28,8 @@ const { runConnectorPolicyV2GuardedBootstrap } = // eslint-disable-next-line bou
 const access = await import('@/modules/internal-session-chat/access.js');
 // eslint-disable-next-line boundaries/dependencies -- the started-turn hook is the real main-chat mention writer.
 const chatMentions = await import('@/modules/internal-session-chat/chat-mentions.js');
-// eslint-disable-next-line boundaries/dependencies -- the room repository is the real room mention writer.
-const { internalSessionChatDb } = await import('@/modules/internal-session-chat/repository.js');
+// eslint-disable-next-line boundaries/dependencies -- T-2166: the room is read-only; tests seed its rows.
+const { seedRoom, storeRoomMessage } = await import('@/modules/internal-session-chat/__tests__/room-fixtures.js');
 // eslint-disable-next-line boundaries/dependencies -- the username index probe is cached per process.
 const { resetUsernameIndexProbe } = await import('@/modules/internal-session-chat/mentions.js');
 
@@ -129,7 +129,7 @@ async function admittedBoot(): Promise<void> {
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-/** One session with the owner and `member`; the owner mentions the member in the main chat and in the room. */
+/** One session with the owner and `member`: a main-chat mention plus a stored room mention of the member. */
 async function mentionInBothChats(database: Database): Promise<void> {
   const owner = (database.prepare('SELECT id FROM users WHERE username = ?').get(OWNER_NAME) as { id: number }).id;
   const member = Number(database.prepare("INSERT INTO users (username, password_hash) VALUES ('member', 'x')")
@@ -146,9 +146,9 @@ async function mentionInBothChats(database: Database): Promise<void> {
   assert.equal(claimed.action, 'dispatch');
   createStartedTurnAcceptor().accept({ clientMsgId: 'turn-1', userId: owner, provider: 'claude', sessionId: 'admitted-x' });
   await tick(); await tick();
-  assert.ok(internalSessionChatDb.createRoom('admitted-x', owner));
-  assert.equal(internalSessionChatDb.addMember('admitted-x', owner, member, 'member'), true);
-  assert.equal(internalSessionChatDb.send('admitted-x', owner, 'room ping @member', 'room-1').kind, 'created');
+  // T-2166: the room is read-only; a stored room mention stands for rows written before it.
+  seedRoom('admitted-x', owner, [[member, 'member']]);
+  storeRoomMessage('admitted-x', owner, 'room ping @member', { mentions: [member] });
   const kinds = database.prepare(`SELECT kind FROM session_internal_notifications WHERE user_id = ? ORDER BY kind`)
     .all(member) as Array<{ kind: string }>;
   assert.deepEqual(kinds.map(row => row.kind), ['chat_mention', 'internal_mention']);

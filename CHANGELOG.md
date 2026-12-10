@@ -1,3 +1,9 @@
+## 2.3.3.13 — 2026-12-10
+
+إصدار يُلغي وضع «محادثة الفريق» من شريط الكتابة لصالح ملاحظات @اسم، ويُبقي رسائل الغرف القديمة للقراءة فقط (T-2166، T-2168، ADR-238). وشريط تحديد متعدد أوضح في الشريط الجانبي، وإزالة حدّ رسائل التوجيه أثناء الدور (T-2167)، وإصلاح وضع السمة «حسب النظام» حين يتغيّر نظام الجهاز والتبويب في الخلفية، واستبدال الصورة المعلّقة عند إرفاق تعديلها. لا ترحيل ولا متغيّر بيئة جديد ولا خطوة يدوية.
+
+A release that removes the "team chat" composer mode in favour of @name notes and keeps old room messages read-only (T-2166, T-2168, ADR-238). Plus a clearer multi-select bar in the sidebar, no cap on mid-turn steering messages (T-2167), a fix for the "System" theme mode when the device scheme changes while the tab is in the background, and replacing a pending image when its edit is attached. No migration, no new environment variable, and no manual step.
+
 ## 2.3.3.12 — 2026-12-09
 
 إصدار يضيف لصق مقتطف من جلسة في أي محادثة بعد حجب الأسرار (ADR-249)، ومنتقي اشتراك Claude الذي يشغّل الرسالة التالية مع حصة كل اشتراك، وسجلّ استعمال لصاحب الاشتراك (T-2159، ADR-244)، وفتح المجلد المحمي للقراءة فقط بعد تأكيد الهوية (T-2161، T-2162). وإصلاحات تجديد توكن Claude (B-1915، B-1926) وترجمة المشاركة إلى سبع لغات. ترحيل قاعدة إضافي فقط، ولا متغيّر بيئة إلزامي ولا خطوة يدوية.

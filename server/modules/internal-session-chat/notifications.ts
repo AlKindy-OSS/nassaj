@@ -200,7 +200,7 @@ export const internalNotificationsDb = {
     getConnection().prepare(`UPDATE session_internal_notifications SET read_at=CURRENT_TIMESTAMP
       WHERE user_id=? AND read_at IS NULL`).run(userId);
   },
-  /** Retention for one user (normally run inside send for each recipient written). */
+  /** Retention for one user (normally run inside each notification write for its recipients). */
   prune(userId: number): void {
     pruneNotifications(userId);
   },

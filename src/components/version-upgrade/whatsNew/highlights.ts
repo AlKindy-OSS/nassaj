@@ -15,6 +15,28 @@ export interface WhatsNewEntry {
 }
 
 export const WHATS_NEW: Readonly<Record<string, WhatsNewEntry>> = {
+  '2.3.3.13': {
+    ar: [
+      'اختفى زرّ «محادثة الفريق» من شريط الكتابة. لمراسلة زميل ابدأ رسالتك بـ@ ثم اكتب اسمه.',
+      'تظهر هذه الرسالة بلون مختلف كملاحظة، ولا تصل إلى النموذج، ويصل الزميل إشعار بها في الجرس.',
+      'زرّ الإرسال يعمل الآن مع هذه الملاحظة حتى أثناء ردّ النموذج.',
+      'تبقى رسائل محادثة الفريق القديمة ظاهرة للقراءة فقط.',
+      'صار تحديد عدة جلسات في الشريط الجانبي أوضح: شريط علوي فيه الخروج والعدد و«تحديد الكل»، وتحته أزرار الإجراءات ظاهرة باسمها، والحذف آخرها.',
+      'في الوضع «حسب النظام» تتبع الواجهة تغيير الجهاز بين الفاتح والداكن حتى لو حدث والتبويب في الخلفية.',
+      'إن عدّلت صورة لم تُرسَل بعد (قصّ أو رسم) ثم ضغطت «أرفِقها بالرسالة» تحلّ الصورة المعدّلة محلّ الأصلية بدل أن تُضاف صورة ثانية.',
+      'لم يعد هناك حدّ لعدد رسائل التوجيه التي يرسلها زملاؤك أثناء دور النموذج؛ يأخذها النموذج بالترتيب على وتيرته.',
+    ],
+    en: [
+      'The "team chat" button in the composer bar is removed. To message a colleague, start your message with @ and their name.',
+      'It appears as a note in a different colour, does not reach the model, and the colleague gets a notification in the bell.',
+      'The send button now works for such a note even while the model is replying.',
+      'Old team-room messages stay visible, read-only.',
+      'Selecting several sessions in the sidebar is clearer: a top bar with exit, the count and "Select all", and below it the actions shown with their names, delete last.',
+      'In "System" mode the interface follows the device switching between light and dark even when it happens while the tab is in the background.',
+      'If you edit an image you have not sent yet (crop or draw) and press "Attach to message", the edited image replaces the original instead of being added as a second one.',
+      'There is no longer a limit on how many steering messages teammates send during the model\'s turn; the model takes them in order at its own pace.',
+    ],
+  },
   '2.3.3.12': {
     ar: [
       'الصق معرّف جلسة أو رابطها في أي محادثة فيصل النموذجَ مقتطفٌ منها بعد حجب الأسرار؛ تظهر معاينة يمكنك إزالتها قبل الإرسال، ويعمل مع جلسات المشروع نفسه فقط.',

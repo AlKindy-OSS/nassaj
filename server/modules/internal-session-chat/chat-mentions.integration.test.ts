@@ -20,6 +20,7 @@ import { connectedClients } from '@/modules/websocket/index.js';
 // eslint-disable-next-line boundaries/no-unknown -- ADR-210 test hook: install a known secret for the masked excerpt.
 import { configureDisplayMaskForTests } from '@/services/display-secret-mask.js';
 
+import { seedRoom, storeRoomMessage } from './__tests__/room-fixtures.js';
 import { configureInternalChatSessionAccess, isMentionNotificationsReady } from './access.js';
 import {
   cancelChatMentionRetries, installChatMentionHooks, isMainChatMentionsReady, resolveChatMentions,
@@ -29,7 +30,6 @@ import { createMentionableRouter } from './mentionable.routes.js';
 import { resetUsernameIndexProbe } from './mentions.js';
 import { configureNotificationSockets, notificationRealtime, type NotificationSocket } from './notification.realtime.js';
 import { createNotificationsRouter } from './notification.routes.js';
-import { internalSessionChatDb } from './repository.js';
 
 const OWNER = 1, MEMBER = 2, OUTSIDER = 3, SARA = 4, GHOST = 5;
 let projectPath = '';
@@ -238,7 +238,7 @@ test('N1: a turn started while main-chat mentions are off never notifies after t
   });
 });
 
-test('(h) kill switch off: no chat row, mentionable 404, chat rows hidden; room mentions keep working', async () => {
+test('(h) kill switch off: no chat row, mentionable 404, chat rows hidden; stored room mentions still count', async () => {
   await withDatabase(async () => {
     seed();
     await startTurn({ id: 'h-1', text: '@member before' });
@@ -250,12 +250,10 @@ test('(h) kill switch off: no chat row, mentionable 404, chat rows hidden; room 
       assert.equal(chatRowsOf(MEMBER), 1, 'only the row written before the switch');
       assert.equal((await reader.get('/api/sessions/chat-x/mentionable?q=')).status, 404);
       assert.deepEqual(await (await reader.get('/api/notifications/unread-count')).json(), { unreadCount: 0 });
-      assert.ok(internalSessionChatDb.createRoom('chat-x', OWNER));
-      assert.equal(internalSessionChatDb.addMember('chat-x', OWNER, MEMBER, 'member'), true);
-      const sent = internalSessionChatDb.send('chat-x', OWNER, '@member in the room', 'room-1');
-      assert.equal(sent.kind, 'created');
-      assert.equal(count(`SELECT count(*) n FROM session_internal_notifications WHERE user_id=? AND kind='internal_mention'`,
-        MEMBER), 1);
+      seedRoom('chat-x', OWNER, [[MEMBER, 'member']]);
+      storeRoomMessage('chat-x', OWNER, '@member in the room', { mentions: [MEMBER] });
+      assert.deepEqual(await (await reader.get('/api/notifications/unread-count')).json(), { unreadCount: 1 },
+        'a stored room mention is independent of the new switch');
     } finally { await reader.close(); }
   });
 });
@@ -343,15 +341,23 @@ test('exactly once: a second resolver of the same turn writes nothing', async ()
   });
 });
 
-test('caps are shared across kinds: 20 room mentions in an hour suppress the next chat mention', async () => {
+test('caps are shared across kinds: 20 stored room mentions in an hour suppress the next chat mention', async () => {
   await withDatabase(async () => {
     seed();
-    assert.ok(internalSessionChatDb.createRoom('chat-x', OWNER));
-    assert.equal(internalSessionChatDb.addMember('chat-x', OWNER, MEMBER, 'member'), true);
-    for (let index = 0; index < 20; index += 1) {
-      assert.equal(internalSessionChatDb.send('chat-x', OWNER, `@member ${index}`, `cap-${index}`).kind, 'created');
-    }
+    seedRoom('chat-x', OWNER, [[MEMBER, 'member']]);
+    for (let index = 0; index < 20; index += 1) storeRoomMessage('chat-x', OWNER, `@member ${index}`, { mentions: [MEMBER] });
     await startTurn({ id: 'cap-chat', text: '@member one more' });
+    assert.equal(chatRowsOf(MEMBER), 0);
+  });
+});
+
+test('caps: 50 rows from one sender in a day suppress the next; another sender pair is unaffected', async () => {
+  await withDatabase(async () => {
+    seed();
+    seedRoom('chat-x', OWNER, [[MEMBER, 'member']]);
+    for (let index = 0; index < 50; index += 1) storeRoomMessage('chat-x', OWNER, `@member ${index}`, { mentions: [MEMBER] });
+    getConnection().exec("UPDATE session_internal_notifications SET created_at=datetime('now','-3 hours')");
+    await startTurn({ id: 'cap-daily', text: '@member over daily cap' });
     assert.equal(chatRowsOf(MEMBER), 0);
   });
 });

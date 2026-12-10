@@ -1,5 +1,5 @@
 /** Mid-turn steering (T-1903 / ADR-190) — public surface of the module. */
-export { createSteerRun, STEER_PER_TURN_MAX, STEER_QUEUE_MAX } from './steer-run.js';
+export { createSteerRun } from './steer-run.js';
 export type { SteerItem, SteerRun } from './steer-run.js';
 export {
   decideSteerTool, STEER_TAINT_FREE_TOOLS, STEER_TAINT_REFUSED_TOOLS, steerApprovalLevel, steerHookOutput,

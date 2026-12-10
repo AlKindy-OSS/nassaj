@@ -5,7 +5,7 @@ import type { InternalMessage } from '../internal-session-chat/internalSessionCh
 
 import { parseServerTime } from '../internal-session-chat/serverTime';
 
-/** The team room side of a deep link (implemented by `useInternalSessionChat`). */
+/** The team room side of a deep link (implemented by `useTeamRoomHistory`). */
 export type DeepLinkRoom = {
   /** Resolves once this session's room and newest page loaded; false = no room. */
   whenLoaded: (sessionId: string) => Promise<boolean>;

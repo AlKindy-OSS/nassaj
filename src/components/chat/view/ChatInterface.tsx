@@ -31,6 +31,7 @@ import { useChatComposerState } from '../hooks/useChatComposerState';
 import { useQuickReplyInsert } from '../hooks/useQuickReplyInsert';
 import { buildQuickReplyGate } from '../utils/quickReplyEligibility';
 import { classifyPendingQuestions } from '../utils/pendingQuestionState';
+import { replaceAttachedImage } from '../utils/replaceAttachedImage';
 import { hasOutboxDeliveryEvidence, verifyOutboxReceipt } from '../utils/messageOutbox';
 import { authenticatedFetch } from '../../../utils/api';
 import { COMPACT_COMMAND, guardModelSwitch } from '../utils/contextGuard';
@@ -97,7 +98,7 @@ import { withSteerPrefix } from '../utils/steerCommand';
 import CommandResultModal from './subcomponents/CommandResultModal';
 import BtwOverlay from './subcomponents/BtwOverlay';
 import SessionHeaderControls from './subcomponents/SessionHeaderControls';
-import { useInternalSessionChat } from '../../internal-session-chat/useInternalSessionChat';
+import { useTeamRoomHistory } from '../../internal-session-chat/useTeamRoomHistory';
 import { useMentionDeepLink } from '../../mention-notifications/useMentionDeepLink';
 import { useNotifications } from '../../mention-notifications/NotificationsProvider';
 import MentionDeepLinkStatus from '../../mention-notifications/MentionDeepLinkStatus';
@@ -398,8 +399,9 @@ function ChatInterface({
     pendingViewSessionRef,
     sessionStore,
   });
-  // ADR-187: the team room lives in the composer (team mode) and the timeline.
-  const teamChat = useInternalSessionChat({
+  // T-2166: a stored team room is history only (read-only in the timeline);
+  // colleagues are written to with an @name person note (ADR-243).
+  const teamRoom = useTeamRoomHistory({
     sessionId: selectedSession?.id ?? currentSessionId ?? null,
     enabled: internalSessionChatCapability.enabled,
   });
@@ -409,7 +411,7 @@ function ChatInterface({
     sessionId: selectedSession?.id ?? null,
     enabled: internalSessionChatCapability.notifications,
     ready: !isLoadingSessionMessages && Boolean(selectedSession) && currentSessionId === selectedSession?.id,
-    room: teamChat?.deepLink ?? null,
+    room: teamRoom?.deepLink ?? null,
     history: historyReveal,
     scrollContainerRef,
     searchScrollActiveRef,
@@ -1047,13 +1049,7 @@ function ChatInterface({
         return;
       }
 
-      setAttachedImages((prev) => {
-        const idx = prev.indexOf(original);
-        if (idx === -1) return prev; // الصورة غير موجودة — تجاهل
-        const updated = [...prev];
-        updated[idx] = next;
-        return updated;
-      });
+      setAttachedImages((prev) => replaceAttachedImage(prev, original, next));
       // تنظيف حالات الرفع والأخطاء للاسم القديم
       setImageErrors((prev) => {
         if (!prev.has(original.name)) return prev;
@@ -1594,7 +1590,7 @@ function ChatInterface({
           sessionMessagesCount={chatMessages.length}
           visibleMessageCount={visibleMessageCount}
           visibleMessages={visibleMessages}
-          internalMessages={teamChat?.messages}
+          internalMessages={teamRoom?.messages}
           onOpenPeerSession={onNavigateToSession}
           loadEarlierMessages={loadEarlierAndRelease}
           loadMoreMessages={loadOlderAndRelease}
@@ -1806,8 +1802,6 @@ function ChatInterface({
           sessionActiveModelChanged={sessionModelChanged}
           onClearSessionModel={handleClearSessionModel}
           sessionEngineProvider={sessionEngineStamp}
-          teamChat={teamChat}
-          teamProjectId={selectedProject?.projectId ?? null}
         />
       </div>
 

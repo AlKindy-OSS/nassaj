@@ -19,7 +19,8 @@ import type { SteerRun } from './steer-run.js';
 import { buildSteerWrapper, sanitizeSteerText } from './steer-text.js';
 import { isConcreteSteerWriter } from './steer-writers.js';
 
-export const STEER_RATE_PER_MINUTE = 5;
+// Flood guard only, not a usage cap: the sole rate limiter on the steer path (T-2167).
+export const STEER_RATE_PER_MINUTE = 60;
 const RATE_WINDOW_MS = 60_000;
 const CLIENT_MSG_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const TURN_ID = /^[0-9a-f-]{36}$/u;
@@ -128,7 +129,7 @@ function audit(req: Request, sender: number, starter: number | null, mode: strin
  * Admits one steer request. Order: shape → write access → provider capability
  * → live run → known starter → plan mode → policy+consent (per sender) →
  * arming → hook proven (others only, ADR-237 D5) → turn authority → starter
- * connected (others only) → rate/turn/queue limits → text bounds. Never throws.
+ * connected (others only) → rate limit / turn liveness → text bounds. Never throws.
  *
  * The starter may steer his own turn: consent (which is about OTHERS) is
  * skipped for him, the admin policy still applies, his note never taints, and

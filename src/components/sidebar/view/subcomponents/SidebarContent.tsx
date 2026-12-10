@@ -1,5 +1,5 @@
 import { useCallback, useRef } from 'react';
-import { Archive, FolderPlus, TerminalSquare, X } from 'lucide-react';
+import { Archive, FolderPlus, TerminalSquare } from 'lucide-react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 
@@ -87,7 +87,6 @@ type SidebarContentProps = {
   bulkLifecycleActions: boolean;
   onBulkSelectionKindChange: (kind: BulkSelectionKind) => void;
   onSelectVisibleBulkIds: (ids: string[]) => void;
-  onClearBulkSelection: () => void;
   onRunBulkAction: (action: BulkProjectAction | BulkSessionAction) => void;
   onExitBulkSelection: () => void;
   t: TFunction;
@@ -148,7 +147,6 @@ export default function SidebarContent({
   bulkLifecycleActions,
   onBulkSelectionKindChange,
   onSelectVisibleBulkIds,
-  onClearBulkSelection,
   onRunBulkAction,
   onExitBulkSelection,
   t,
@@ -217,6 +215,9 @@ export default function SidebarContent({
         : projectListProps.filteredProjects.flatMap((project) => projectListProps.expandedProjects.has(project.projectId) ? projectListProps.getProjectSessions(project).map((session) => session.id) : [])
       : [];
 
+  const allVisibleBulkSelected = visibleBulkIds.length > 0
+    && visibleBulkIds.every((id) => bulkSelectedIds.has(id));
+
   return (
     <div
       className="flex h-full min-h-0 min-w-0 flex-col bg-background/80 backdrop-blur-sm md:w-72 md:select-none"
@@ -251,24 +252,10 @@ export default function SidebarContent({
         projects={projects}
         onProjectSelect={onProjectSelect}
         trailing={
-          closedFilterInStrip || archiveToggleInStrip || createProjectInStrip || bulkSelectionKind ? (
+          // Selection mode owns its controls in the bulk toolbar; list tools
+          // step aside so the strip never mixes them with selection controls.
+          !bulkSelectionKind && (closedFilterInStrip || archiveToggleInStrip || createProjectInStrip) ? (
             <>
-              {bulkSelectionKind && (
-                <div className="flex items-center gap-1" aria-live="polite">
-                  <span className="rounded-md bg-primary/10 px-1.5 py-0.5 text-[11px] font-semibold text-primary">
-                    {t('bulk.selectedCount', '{{count}} selected', { count: bulkSelectedIds.size })}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={onExitBulkSelection}
-                    className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-lg border border-transparent text-xs font-medium text-muted-foreground transition-all hover:bg-muted/60 hover:text-foreground"
-                    aria-label={t('bulk.exitSelection', 'Exit selection')}
-                    title={t('bulk.exitSelection', 'Exit selection')}
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
               {closedFilterInStrip && (
                 <SidebarClosedFilterToggle
                   hideClosed={hideClosedSessions}
@@ -296,6 +283,7 @@ export default function SidebarContent({
       {searchRowVisible && (
         <SidebarSearchRow
           createProjectControl={createProjectControl}
+          showListTools={!bulkSelectionKind}
           searchFilter={searchFilter}
           onSearchFilterChange={onSearchFilterChange}
           onClearSearchFilter={onClearSearchFilter}
@@ -313,11 +301,13 @@ export default function SidebarContent({
           kind={bulkSelectionKind}
           selectedCount={bulkSelectedIds.size}
           visibleCount={visibleBulkIds.length}
+          allVisibleSelected={allVisibleBulkSelected}
           isArchived={searchMode === 'archived'}
           isBusy={isBulkMutating}
           isAvailable={bulkLifecycleActions}
-          onSelectVisible={() => onSelectVisibleBulkIds(visibleBulkIds)}
-          onClear={onClearBulkSelection}
+          onSelectAll={() => onSelectVisibleBulkIds([...new Set([...bulkSelectedIds, ...visibleBulkIds])])}
+          onDeselectAll={() => onSelectVisibleBulkIds([...bulkSelectedIds].filter((id) => !visibleBulkIds.includes(id)))}
+          onExit={onExitBulkSelection}
           onAction={onRunBulkAction}
         />
       )}

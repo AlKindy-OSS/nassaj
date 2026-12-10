@@ -65,17 +65,19 @@ function makeRun(overrides: Partial<Parameters<typeof createSteerRun>[0]> = {}) 
 const item = (n: number): SteerItem => ({ clientMsgId: `c${n}`, senderUserId: 2, senderName: 'bob', text: `t${n}`,
   wrapped: `w${n}`, uuid: `4111111${n}-2222-4333-8444-555555555555` });
 
-test('run queue: bounds (queue ≤3, 10 per turn), taint on first accept, take order', async () => {
+test('run queue: no queue or per-turn cap (left to the harness), taint on first accept, take order', async () => {
   const { run, events } = makeRun();
   assert.equal(run.isTainted(), false);
-  for (let i = 0; i < 3; i++) assert.deepEqual(run.enqueue(item(i)), { ok: true });
+  for (let i = 0; i < 20; i++) assert.deepEqual(run.enqueue(item(i)), { ok: true }, `steer ${i} accepted`);
   assert.equal(run.isTainted(), true);
-  assert.deepEqual(run.enqueue(item(3)), { ok: false, code: 'steer_queue_full' });
-  assert.equal((await run.take())?.clientMsgId, 'c0');
-  assert.equal(run.hasPendingWork(), true);
-  for (let i = 3; i < 10; i++) { run.enqueue(item(i)); await run.take(); }
-  assert.deepEqual(run.precheck(), 'steer_turn_limit');
-  assert.equal(events.filter(e => e.type === 'steer-queued').length, 10);
+  assert.equal(run.precheck(), null);
+  for (let i = 0; i < 20; i++) assert.equal((await run.take())?.clientMsgId, `c${i}`);
+  assert.equal(run.hasPendingWork(), true, 'taken items stay in flight until a result settles them');
+  for (let i = 20; i < 25; i++) {
+    assert.deepEqual(run.enqueue(item(i)), { ok: true }, `steer ${i} accepted`);
+    await run.take();
+  }
+  assert.equal(events.filter(e => e.type === 'steer-queued').length, 25);
   assert.equal(events[0].text, 't0');
 });
 

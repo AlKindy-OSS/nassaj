@@ -139,17 +139,12 @@ test('rate window counts persisted injections only; key map evicts stale keys, n
   assert.equal(__steerRateKeysForTests(), 10_000, 'all live: bounded by dropping the oldest');
 });
 
-test('limits: queue ≤3 → 429 queue_full; 5/min per sender per session → 429 rate_limited', async () => {
-  for (let i = 0; i < 3; i++) assert.equal(code(handleSessionSteer(req(i), ctx(2))), 'ok:202');
-  assert.equal(code(handleSessionSteer(req(3), ctx(2))), 'steer_queue_full:429');
-  await run.take(); await run.take(); await run.take();
-  assert.equal(code(handleSessionSteer(req(4), ctx(2))), 'ok:202');
-  await run.take();
-  assert.equal(code(handleSessionSteer(req(5), ctx(2))), 'ok:202');
-  await run.take();
-  assert.equal(code(handleSessionSteer(req(6), ctx(2))), 'steer_rate_limited:429');
+test('limits: no queue bound (20 untaken steers admitted); 60/min per sender per session → 429 rate_limited', async () => {
+  for (let i = 0; i < 20; i++) assert.equal(code(handleSessionSteer(req(i), ctx(2))), 'ok:202', `untaken steer ${i}`);
+  for (let i = 20; i < 60; i++) assert.equal(code(handleSessionSteer(req(i), ctx(2))), 'ok:202', `steer ${i}`);
+  assert.equal(code(handleSessionSteer(req(60), ctx(2))), 'steer_rate_limited:429', 'the 61st within a minute');
   now += 61_000;
-  assert.equal(code(handleSessionSteer(req(6), ctx(2))), 'ok:202');
+  assert.equal(code(handleSessionSteer(req(60), ctx(2))), 'ok:202');
 });
 
 test('closed input or abort: later injections refused; abort marks queued rows rejected', () => {

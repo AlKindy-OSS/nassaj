@@ -1752,15 +1752,8 @@ app.use('/api/sessions', authenticateToken, createSessionPermissionFenceRouter({
 configureInternalChatSessionAccess(isSessionAccessibleByUser);
 // ADR-239: started interactive turns queue main-chat mention resolution.
 installChatMentionHooks();
-app.use('/api/sessions', authenticateToken, createInternalSessionChatRouter({
-    // Per-user write budget for room/member/message mutations.
-    writeLimiter: createRateLimiter({
-        windowMs: 60_000,
-        max: 60,
-        key: (req) => `user:${req.user?.id ?? 'anonymous'}`,
-        message: 'Too many requests, please slow down',
-    }),
-}));
+// T-2166: the team room is retired for writing; only its read routes remain.
+app.use('/api/sessions', authenticateToken, createInternalSessionChatRouter());
 // ADR-238 mention notification inbox. The count frame goes to a user's tracked
 // sockets that are also /ws chat clients (never /shell or /terminal).
 configureNotificationSockets({

@@ -15,7 +15,7 @@ import {
 import { onApplyServerPreference } from '../preferences/preferencesSync';
 // resolveIsDark is the single source of truth — also used by theme-presets.ts
 // at boot time (applyStoredThemePreset) to prevent light/dark flash.
-import { nextThemeMode, resolveIsDark, THEME_MODES } from '../lib/theme-mode';
+import { colorSchemeFor, nextThemeMode, resolveIsDark, THEME_MODES } from '../lib/theme-mode';
 
 // Re-export so existing consumers of ThemeContext.jsx keep working.
 export { THEME_MODES };
@@ -81,6 +81,7 @@ export const ThemeProvider = ({ children }) => {
   // inline preset tokens / theme-color still belong to the old one.
   useEffect(() => {
     const resolved = resolveIsDark(themeMode);
+    document.documentElement.style.colorScheme = colorSchemeFor(themeMode);
     applyResolvedTheme(resolved, presetState);
     setIsDarkMode(resolved);
     saveThemePresetState(presetState);
@@ -98,18 +99,34 @@ export const ThemeProvider = ({ children }) => {
     }
   }, [themeMode, presetState]);
 
-  // When themeMode is 'system', listen for OS preference changes and update live.
+  // When themeMode is 'system', follow the OS preference live. The `change`
+  // event alone is not enough: a scheme flip that happens while the tab is
+  // frozen or backgrounded can arrive late or never (Firefox for Android,
+  // Mozilla bug 1871015), leaving the page in the old scheme until a reload.
+  // So the query is re-read whenever the page becomes visible again or is
+  // restored from the back/forward cache.
   useEffect(() => {
-    if (!window.matchMedia || themeMode !== 'system') return;
+    if (!window.matchMedia || themeMode !== 'system') return undefined;
 
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
-    const handleChange = (e) => {
-      const resolved = e.matches;
+    const follow = (resolved) => {
       applyResolvedTheme(resolved, presetState);
       setIsDarkMode(resolved);
     };
+    const handleChange = (e) => follow(e.matches);
+    const resync = () => {
+      if (document.visibilityState === 'hidden') return;
+      const resolved = mediaQuery.matches;
+      if (resolved !== document.documentElement.classList.contains('dark')) follow(resolved);
+    };
     mediaQuery.addEventListener('change', handleChange);
-    return () => mediaQuery.removeEventListener('change', handleChange);
+    document.addEventListener('visibilitychange', resync);
+    window.addEventListener('pageshow', resync);
+    return () => {
+      mediaQuery.removeEventListener('change', handleChange);
+      document.removeEventListener('visibilitychange', resync);
+      window.removeEventListener('pageshow', resync);
+    };
   }, [themeMode, presetState]);
 
   /**

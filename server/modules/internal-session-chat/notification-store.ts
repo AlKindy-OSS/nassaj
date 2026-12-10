@@ -1,10 +1,11 @@
 /**
  * ADR-238 §2 write side of session_internal_notifications. Every function here
- * runs inside the caller's transaction (send / markRead) and stores ids only.
+ * runs inside the caller's transaction and stores ids only. T-2166: the retired
+ * team room writes no new `internal_mention` rows; stored ones stay readable.
  */
 import { getConnection } from '@/modules/database/index.js';
 
-/** A team-room mention (ADR-238). */
+/** A team-room mention (ADR-238); read-only since T-2166. */
 export const MENTION_NOTIFICATION_KIND = 'internal_mention';
 /** A main-chat mention (ADR-239); the row references the started turn's ingress row. */
 export const CHAT_MENTION_NOTIFICATION_KIND = 'chat_mention';
@@ -52,23 +53,6 @@ export function pruneNotifications(userId: number): void {
 }
 
 /**
- * Writes one notification per resolved recipient that is under the sender caps,
- * then prunes each recipient just written. Returns who was notified and how
- * many were suppressed by a cap.
- */
-export function recordMentionNotifications(
-  sessionId: string,
-  messageId: string,
-  actor: number,
-  recipients: number[],
-): { notified: number[]; suppressed: number } {
-  const insert = getConnection().prepare(`INSERT INTO session_internal_notifications(user_id,kind,room_session_id,
-    message_id,actor_user_id) VALUES(?,?,?,?,?) ON CONFLICT(user_id,kind,message_id) DO NOTHING`);
-  return recordEach(actor, recipients,
-    userId => insert.run(userId, MENTION_NOTIFICATION_KIND, sessionId, messageId, actor).changes);
-}
-
-/**
  * ADR-239: one `chat_mention` row per recipient under the shared caps,
  * referencing the turn's ingress row only (no body, excerpt or session copy).
  * Runs inside the resolver's transaction.
@@ -112,12 +96,4 @@ function recordEach(actor: number, recipients: number[], insert: (userId: number
   }
   for (const userId of notified) pruneNotifications(userId);
   return { notified, suppressed };
-}
-
-/** Room cursor (§3): marks the caller's unread rows in the session up to `sequence`; returns the count. */
-export function markSessionNotificationsRead(sessionId: string, userId: number, sequence: number): number {
-  return getConnection().prepare(`UPDATE session_internal_notifications SET read_at=CURRENT_TIMESTAMP
-    WHERE user_id=? AND room_session_id=? AND read_at IS NULL AND message_id IN (
-      SELECT id FROM session_internal_messages WHERE session_id=? AND sequence<=?)`)
-    .run(userId, sessionId, sessionId, sequence).changes;
 }

@@ -11,7 +11,7 @@
  * definitions in `src/index.css` (:root / .dark) take over again.
  */
 
-import { resolveIsDark } from './theme-mode';
+import { colorSchemeFor, resolveIsDark } from './theme-mode';
 
 export type ThemePresetId =
   | 'default'
@@ -847,6 +847,7 @@ export function applyStoredThemePreset(): boolean {
     // The default preset has no inline tokens of its own, so its dark surface
     // depends on this class existing before React (and the first paint).
     document.documentElement.classList.toggle('dark', isDark);
+    document.documentElement.style.colorScheme = colorSchemeFor(savedTheme);
     applyThemePreset(loadThemePresetState(), isDark);
     return isDark;
   } catch {

@@ -14,12 +14,10 @@ import type {
   SteerDeliveryStatus, SteerEvent, SteerImageRef, SteerRejectCode,
 } from '../../../shared/session-steer.contract.js';
 
-// Both bounds are per RUN and SHARED by every sender, the starter's own
-// self-steers included: a busy starter can use up the turn's budget for
-// members and vice versa. Deliberate — the model-facing volume of injected
-// text per turn is what they bound. The per-sender rate (5/min) is separate.
-export const STEER_QUEUE_MAX = 3;
-export const STEER_PER_TURN_MAX = 10;
+// No run-level bound: the owner left steering to the harness (2026-12-10, T-2167),
+// lifting the former 10-per-turn cap and the 3-item queue bound. The CLI takes
+// queued items at its own pace; the only volume guard is the per-sender flood
+// limit in steer-service.ts.
 
 export type SteerItem = {
   clientMsgId: string;
@@ -133,15 +131,13 @@ export function createSteerRun(deps: SteerRunDeps) {
     findByUuid: (uuid: unknown): SteerItem | null => (typeof uuid === 'string' ? byUuid.get(uuid) ?? null : null),
     usage: (): RunUsageAggregate => ({ ...aggregate, usage: { ...aggregate.usage } }),
 
-    /** Turn liveness and queue bounds, without side effects. */
+    /** Turn liveness, without side effects. */
     precheck(): SteerRejectCode | null {
       if (closedReason !== null) return closedReason;
-      if (accepted >= STEER_PER_TURN_MAX) return 'steer_turn_limit';
-      if (queue.length >= STEER_QUEUE_MAX) return 'steer_queue_full';
       return null;
     },
 
-    /** Queues one authorized item; re-checks the bounds itself. */
+    /** Queues one authorized item; re-checks turn liveness itself. */
     enqueue(item: SteerItem): EnqueueResult {
       const refused = this.precheck();
       if (refused) return { ok: false, code: refused };

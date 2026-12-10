@@ -13,6 +13,8 @@
           window.matchMedia('(prefers-color-scheme: dark)').matches;
         const isDark = mode === 'dark' || (mode !== 'light' && followsSystemDark);
       document.documentElement.classList.toggle('dark', isDark);
+      document.documentElement.style.colorScheme =
+        mode === 'dark' || mode === 'light' ? mode : 'light dark';
     </script>
     <link rel="icon" href="/favicon.ico?v=20260616" sizes="48x48" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=20260616" />

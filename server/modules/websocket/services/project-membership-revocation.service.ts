@@ -16,9 +16,6 @@
  *    stopped by stopLaunchedTurns below, as secondary coverage.
  *  - /shell PTYs (shell-websocket.service) inside the project: socket closed,
  *    PTY killed, lease released.
- *  - internal team-chat rooms (ADR-187): their own registry — the user's room
- *    subscriptions in the project's sessions are dropped with a personal
- *    `internal-chat.membership_revoked` frame; delivery also re-checks access.
  *  - standalone terminals: an owner/admin-only surface (ADR-063 amend), and those
  *    roles keep access under canSeeAllProjects — nothing can be revoked there.
  *
@@ -33,7 +30,6 @@ import {
   userCanSeeAllProjects,
 } from '@/modules/database/index.js';
 import type { ProjectVisibilityMode } from '@/modules/database/index.js';
-import { canUseSession, internalChatRealtime } from '@/modules/internal-session-chat/index.js';
 import type { ProjectAccessLostEvent } from '@/modules/projects/index.js';
 import {
   isProjectPathWritableByUser,
@@ -78,8 +74,6 @@ type RevocationDependencies = {
   listRunningSessionIds?: (userId: number) => string[];
   /** Stops one in-flight turn; wired in server/index.js to abortSessionTurn. */
   abortTurn?: (sessionId: string, userId: number) => Promise<unknown> | unknown;
-  /** Drops the user's internal team-chat subscriptions (default: ADR-187 registry). */
-  revokeInternalChat?: (userId: number, sessionIds: string[]) => number;
   /** Ends standalone terminals the predicate refuses (default: the terminal registry). */
   terminateStandaloneTerminals?: typeof terminateStandaloneTerminalsWhere;
 };
@@ -117,7 +111,6 @@ export function revokeProjectLiveAccess(
     mirrorsRemoved = removeSessionMirrorsForUser(revocation.userId, projectSessionIds);
     shellsEnded = terminateShells(revocation.userId, revocation.projectPath, revocation.projectId);
     turnsStopped = stopLaunchedTurns(revocation.userId, projectSessionIds, dependencies);
-    (dependencies.revokeInternalChat ?? internalChatRealtime.revokeUserSessions)(revocation.userId, projectSessionIds);
     // ADR-233 (T-2123): the removed user's standalone terminals that the launch
     // gate now refuses end too (owner/admin always pass it).
     terminalsEnded = (dependencies.terminateStandaloneTerminals ?? terminateStandaloneTerminalsWhere)(
@@ -189,7 +182,6 @@ export type VisibilitySweepCounts = {
   /** Abort REQUESTS issued for running turns; confirmation is asynchronous. */
   turnStopRequests: number;
   standaloneTerminalsEnded: number;
-  internalChatDropped: number;
   socketsNotified: number;
   usersAffected: number;
   pendingStartsStopped: number;
@@ -278,8 +270,8 @@ export function isLateRunProjectAccessLost(run: {
 /**
  * ADR-233 ع2: after a switch to 'members' (in-memory mode already updated),
  * walks the LIVE objects — session mirrors, /shell PTYs, launched turns
- * (websocket and POST /api/agent runs both register in presence), internal
- * team-chat rooms — and re-checks each with the predicate that admitted it,
+ * (websocket and POST /api/agent runs both register in presence) — and
+ * re-checks each with the predicate that admitted it,
  * closing what now fails. Sessions outside any registered project and shells
  * outside registered projects or WORKSPACES_ROOT are covered by the same
  * predicates. Owner/admin objects are never touched. A switch to 'all' revokes
@@ -291,7 +283,7 @@ export function sweepLiveAccessForVisibilityMode(
   dependencies: VisibilitySweepDependencies = {},
 ): VisibilitySweepCounts {
   const counts: VisibilitySweepCounts = {
-    mirrorsRemoved: 0, shellsEnded: 0, turnStopRequests: 0, standaloneTerminalsEnded: 0, internalChatDropped: 0,
+    mirrorsRemoved: 0, shellsEnded: 0, turnStopRequests: 0, standaloneTerminalsEnded: 0,
     socketsNotified: 0, usersAffected: 0, pendingStartsStopped: 0, stageFailures: 0,
   };
   const stages: Array<[string, () => void]> = mode === 'members' ? [
@@ -307,10 +299,6 @@ export function sweepLiveAccessForVisibilityMode(
       counts.standaloneTerminalsEnded = (dependencies.terminateStandaloneTerminals ?? terminateStandaloneTerminalsWhere)(
         (terminal) => !isWorkspacePathStillAllowed(terminal.userId, terminal.cwd),
       ).length;
-    }],
-    ['internalChat', () => {
-      counts.internalChatDropped = internalChatRealtime.revokeWhere((userId, sessionId) => !seesAll(userId)
-        && !canUseSession(sessionId, userId, 'read')).length;
     }],
     ['presence', () => { (dependencies.refreshPresence ?? presenceRefresh)(); }],
   ] : [];

@@ -17,7 +17,7 @@ import { createShareToken } from '../../../services/share-capability.js';
 
 import { verifyWebSocketClient } from './websocket-auth.service.js';
 
-const PATHS = ['/ws', '/shell', '/terminal', '/internal-session-chat'];
+const PATHS = ['/ws', '/shell', '/terminal'];
 let auth: { authenticateWebSocket: (token: string | null) => unknown; JWT_SECRET: string };
 
 before(async () => {

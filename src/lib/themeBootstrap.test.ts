@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import html from '../../index.html?raw';
 
-import { resolveIsDark } from './theme-mode';
+import { colorSchemeFor, resolveIsDark } from './theme-mode';
 
 const bootstrap = html.match(
   /<script id="theme-mode-bootstrap">([\s\S]*?)<\/script>/,
@@ -59,5 +59,19 @@ describe('blocking theme bootstrap', () => {
     expect(() => new Function(bootstrap ?? '')()).not.toThrow();
     expect(document.documentElement.classList.contains('dark')).toBe(false);
     window.matchMedia = originalMatchMedia;
+  });
+});
+
+describe('blocking theme bootstrap color-scheme', () => {
+  it('declares the same root color-scheme as colorSchemeFor before first paint', () => {
+    for (const [mode, prefersDark, expected] of [
+      ['system', true, 'light dark'], [null, false, 'light dark'], ['future-value', true, 'light dark'],
+      ['dark', false, 'dark'], ['light', true, 'light'],
+    ] as const) {
+      document.documentElement.style.colorScheme = '';
+      runBootstrap(mode, prefersDark);
+      expect(document.documentElement.style.colorScheme).toBe(expected);
+      expect(colorSchemeFor(mode)).toBe(expected);
+    }
   });
 });

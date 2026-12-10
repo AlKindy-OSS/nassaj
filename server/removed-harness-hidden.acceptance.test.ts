@@ -301,16 +301,17 @@ describe('(c) hidden conversations are absent from every list; the rows stay', (
   });
 
   it('[guard] membership revocation still tears down every session, hidden ones included', () => {
-    let revoked: string[] = [];
-    revokeProjectLiveAccess(
-      { projectId: active.projectId, projectPath: active.projectPath, userId: requesterId, stillHasAccess: false },
-      {
-        clients: [], refreshPresence: () => {}, terminateShells: () => 0, listRunningSessionIds: () => [],
-        revokeInternalChat: (_userId, sessionIds) => { revoked = sessionIds; return 0; },
-      },
-    );
+    // A turn is reported running in every session; only those revocation sees
+    // as the project's sessions are stopped, so each id is checked on its own.
     for (const id of [...Object.values(active.ids), ...Object.values(archivedSessions.ids)]) {
-      assert.ok(revoked.includes(id), `revocation sees ${id}`);
+      const { turnsStopped } = revokeProjectLiveAccess(
+        { projectId: active.projectId, projectPath: active.projectPath, userId: requesterId, stillHasAccess: false },
+        {
+          clients: [], refreshPresence: () => {}, terminateShells: () => 0,
+          listRunningSessionIds: () => [id], abortTurn: () => undefined,
+        },
+      );
+      assert.equal(turnsStopped, 1, `revocation sees ${id}`);
     }
   });
 });
