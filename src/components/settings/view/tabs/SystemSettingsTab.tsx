@@ -10,7 +10,6 @@ import TmpfsCapSection from './TmpfsCapSection';
 import StoragePolicySection from './StoragePolicySection';
 import PermissionFencesSection from './PermissionFencesSection';
 import ModelRedactionSection from './ModelRedactionSection';
-import SteerPolicySection from './SteerPolicySection';
 
 /**
  * T-1866 (owner-approved IA option B): «النظام» — تبويبٌ جديد يفصل ثلاث
@@ -51,7 +50,6 @@ export default function SystemSettingsTab({ fenceFilter }: SystemSettingsTabProp
         <StoragePolicySection />
         <ModelRedactionSection />
         <PermissionFencesSection fenceFilter={fenceFilter} />
-        <SteerPolicySection />
       </div>
     </SettingsSection>
   );

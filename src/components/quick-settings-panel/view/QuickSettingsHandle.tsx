@@ -8,6 +8,8 @@ import {
   GripVertical,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+
+import { useIsImageOverlayOpen } from '../../../stores/imageOverlayStore';
 import type { QuickSettingsHandleStyle } from '../types';
 
 type QuickSettingsHandleProps = {
@@ -28,6 +30,9 @@ export default function QuickSettingsHandle({
   onTouchStart,
 }: QuickSettingsHandleProps) {
   const { t } = useTranslation('settings');
+  // T-2173: an enlarged image covers the screen; the edge notch steps aside
+  // (the drawer itself, if open, is left alone).
+  const imageOverlayOpen = useIsImageOverlayOpen();
 
   const placementClass = isOpen ? 'end-64' : 'end-0';
   const borderClass = isDragging
@@ -47,6 +52,8 @@ export default function QuickSettingsHandle({
     : t('quickSettings.dragHandle.toggleAndMove');
 
   const { transform: baseTransform, ...positionStyle } = style;
+
+  if (imageOverlayOpen) return null;
 
   return (
     <div

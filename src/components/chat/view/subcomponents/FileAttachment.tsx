@@ -2,8 +2,10 @@ import { useTranslation } from 'react-i18next';
 import { FileTextIcon, FileSpreadsheetIcon, FileIcon, XIcon, AlertCircleIcon } from 'lucide-react';
 
 interface FileAttachmentProps {
-  file: File;
-  onRemove: () => void;
+  /** A composer `File`, or a sent attachment's name and size. */
+  file: { name: string; size?: number };
+  /** Absent for a sent attachment: the chip is read-only. */
+  onRemove?: () => void;
   uploadProgress?: number;
   error?: string;
 }
@@ -11,6 +13,7 @@ interface FileAttachmentProps {
 /**
  * Chip-style attachment preview for non-image files (PDF, Excel, CSV, …).
  * Mirror of ImageAttachment — same remove-button pattern, same RTL-safe structure.
+ * Without `onRemove` it is a read-only chip (a file a sent message carried).
  */
 const FileAttachment = ({ file, onRemove, uploadProgress, error }: FileAttachmentProps) => {
   const { t } = useTranslation('chat');
@@ -38,7 +41,7 @@ const FileAttachment = ({ file, onRemove, uploadProgress, error }: FileAttachmen
   const isUploading = uploadProgress !== undefined && uploadProgress < 100;
 
   return (
-    <div className="group relative flex items-center gap-2 rounded-lg border border-border/60 bg-muted/40 px-3 py-2 pe-7 text-start">
+    <div className={`group relative flex items-center gap-2 rounded-lg border border-border/60 bg-muted/40 px-3 py-2 text-start ${onRemove ? 'pe-7' : ''}`}>
       {/* File-type icon */}
       <span
         className={`shrink-0 ${error ? 'text-destructive' : isUploading ? 'text-muted-foreground' : 'text-primary'}`}
@@ -78,14 +81,16 @@ const FileAttachment = ({ file, onRemove, uploadProgress, error }: FileAttachmen
       )}
 
       {/* Remove button — top-end corner, RTL-safe via `absolute -end-2 -top-2` */}
-      <button
-        type="button"
-        onClick={onRemove}
-        className="absolute -end-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-destructive text-destructive-foreground opacity-100 transition-opacity focus:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
-        aria-label={t('fileAttachment.removeFile')}
-      >
-        <XIcon className="h-3 w-3" />
-      </button>
+      {onRemove && (
+        <button
+          type="button"
+          onClick={onRemove}
+          className="absolute -end-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-destructive text-destructive-foreground opacity-100 transition-opacity focus:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+          aria-label={t('fileAttachment.removeFile')}
+        >
+          <XIcon className="h-3 w-3" />
+        </button>
+      )}
     </div>
   );
 };

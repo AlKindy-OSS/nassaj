@@ -11,9 +11,10 @@
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 
 import { ChatActionsContext, type ChatActionsContextValue } from '../../context/ChatActionsContext';
+
 import { Markdown } from './Markdown';
 
 // ─── محاكاة الاعتماديات ─────────────────────────────────────────────────
@@ -183,5 +184,132 @@ describe('سياج image — تمييز رموز HTTP (loadErrorMessageFor)', ()
     renderFence('/home/operator/img.png');
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.getByRole('img', { name: 'تعذّر تحميل الصورة' })).toBeDefined();
+  });
+});
+
+describe('سياج image — الشكل (T-2170)', () => {
+  function renderMarkdown(md: string, streaming = false) {
+    return render(
+      <ChatActionsContext.Provider value={BASE_CTX}>
+        <Markdown streaming={streaming}>{md}</Markdown>
+      </ChatActionsContext.Provider>,
+    );
+  }
+  const fence = (body: string) => '```image\n' + body + '\n```';
+
+  it('لا صندوق كود حول الصورة: الـfigure خارج أي <pre> ومستثنى من prose', () => {
+    renderFence('/home/operator/x.png\nالنموذج A: صف التبويبات');
+    const fig = document.querySelector('figure');
+    expect(fig?.closest('pre')).toBeNull();
+    expect(fig?.className).toContain('not-prose');
+  });
+
+  it('الوصف بخط الواجهة لا الخط الأحادي، واتجاهه من أول حرف قوي فيه', () => {
+    renderFence('/home/operator/x.png\nالنموذج A: صف التبويبات');
+    const caption = document.querySelector('figcaption')!;
+    expect(caption.closest('pre, code')).toBeNull();
+    expect(caption.className).not.toContain('font-mono');
+    expect(caption.className).toContain('[unicode-bidi:plaintext]');
+    expect(caption.className).toContain('text-start');
+    expect(caption.className).not.toContain('text-center');
+    expect(caption.hasAttribute('dir')).toBe(false);
+  });
+
+  it('النائب يحجز إطار الصورة نفسه فلا قفزة عند التحميل', async () => {
+    mockFetch.mockImplementationOnce(() => new Promise(() => {}));
+    renderFence('/home/operator/x.png');
+    const placeholder = screen.getByTestId('chat-image-placeholder');
+    expect(placeholder.className).toContain('aspect-[4/3]');
+  });
+
+  it('الصورة المحمَّلة في الإطار نفسه، والنقر يفتح العرض المكبَّر ويغلقه Esc', async () => {
+    renderFence('/home/operator/x.png\nلقطة الشاشة');
+    const trigger = await screen.findByRole('button', { name: /لقطة الشاشة/ });
+    expect(trigger.querySelector('img')?.className).toContain('aspect-[4/3]');
+    fireEvent.click(trigger);
+    expect(screen.getByRole('dialog')).toBeDefined();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('النقر خارج الصورة في العرض المكبَّر يغلقه', async () => {
+    renderFence('/home/operator/x.png\nلقطة');
+    fireEvent.click(await screen.findByRole('button', { name: /لقطة/ }));
+    fireEvent.click(screen.getByRole('dialog'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('حالة الخطأ هادئة: أيقونة ونصّ قصير بلا شريط أحمر', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: false, status: 403, blob: () => Promise.resolve(new Blob()) });
+    renderFence('/home/operator/x.png');
+    const notice = await screen.findByRole('img', { name: 'المسار غير مسموح' });
+    expect(notice.className).not.toMatch(/bg-destructive|border-destructive/);
+    expect(notice.className).toContain('text-muted-foreground');
+    expect(notice.querySelector('svg')).not.toBeNull();
+  });
+
+  it('خطأ الرفض قبل الجلب يأخذ الشكل الهادئ نفسه', () => {
+    renderFence('https://example.com/img.png');
+    const notice = screen.getByRole('img', { name: 'الروابط البعيدة معطّلة' });
+    expect(notice.className).not.toMatch(/bg-destructive|border-destructive/);
+  });
+
+  it('سياجان متتاليان يصيران معرضاً واحداً', () => {
+    renderMarkdown(`${fence('/home/operator/a.png\nأ')}\n\n${fence('/home/operator/b.png\nب')}`);
+    const galleries = document.querySelectorAll('[data-image-gallery]');
+    expect(galleries).toHaveLength(1);
+    expect(galleries[0].querySelectorAll('figure')).toHaveLength(2);
+  });
+
+  it('صورة واحدة، أو صورتان يفصلهما نصّ، لا معرض', () => {
+    renderMarkdown(`${fence('/home/operator/a.png')}\n\nفاصل\n\n${fence('/home/operator/b.png')}`);
+    expect(document.querySelector('[data-image-gallery]')).toBeNull();
+    expect(document.querySelectorAll('figure')).toHaveLength(2);
+  });
+
+  it('لا معرض أثناء البثّ', () => {
+    renderMarkdown(`${fence('/home/operator/a.png')}\n\n${fence('/home/operator/b.png')}`, true);
+    expect(document.querySelector('[data-image-gallery]')).toBeNull();
+  });
+});
+
+describe('معرض الصور — العرض المكبَّر والتنقّل (T-2170)', () => {
+  const fence = (body: string) => '```image\n' + body + '\n```';
+  const gallery = [
+    'نموذجان للمقارنة:',
+    '',
+    fence('/home/operator/a.png\nالنموذج A'),
+    '',
+    fence('/home/operator/b.png\nالنموذج B'),
+  ].join('\n');
+
+  it('صور المعرض مربّعات مرقّمة، والوصف مقصوص على سطرين', async () => {
+    render(
+      <ChatActionsContext.Provider value={BASE_CTX}>
+        <Markdown>{gallery}</Markdown>
+      </ChatActionsContext.Provider>,
+    );
+    const tile = await screen.findByRole('button', { name: /النموذج A/ });
+    expect(tile.className).toContain('aspect-square');
+    expect(document.querySelector('figcaption')?.className).toContain('line-clamp-2');
+  });
+
+  it('النقر على صورة يفتح عرضاً واحداً يتنقّل بين صور المعرض باتجاهه (RTL)', async () => {
+    render(
+      <ChatActionsContext.Provider value={BASE_CTX}>
+        <Markdown>{gallery}</Markdown>
+      </ChatActionsContext.Provider>,
+    );
+    await screen.findByRole('button', { name: /النموذج B/ });
+    fireEvent.click(screen.getByRole('button', { name: /النموذج A/ }));
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    const prev = () => screen.getByRole('button', { name: 'images.previous' }) as HTMLButtonElement;
+    const next = () => screen.getByRole('button', { name: 'images.next' }) as HTMLButtonElement;
+    expect(prev().disabled).toBe(true);
+    expect(next().disabled).toBe(false);
+    fireEvent.keyDown(document, { key: 'ArrowLeft' });
+    await waitFor(() => expect(next().disabled).toBe(true));
+    expect(prev().disabled).toBe(false);
+    expect(screen.getByRole('dialog').getAttribute('aria-label')).toBe('النموذج B');
   });
 });

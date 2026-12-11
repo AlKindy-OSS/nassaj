@@ -217,6 +217,8 @@ export default function SidebarContent({
 
   const allVisibleBulkSelected = visibleBulkIds.length > 0
     && visibleBulkIds.every((id) => bulkSelectedIds.has(id));
+  const bulkActive = Boolean(bulkSelectionKind) && activeSection === 'projects';
+  const bulkInPresenceSlot = bulkActive && !searchRowVisible;
 
   return (
     <div
@@ -247,56 +249,49 @@ export default function SidebarContent({
           back no longer unmounts it — the server broadcasts presence on change
           only, so a remount used to leave the strip blank until some brother
           connected or disconnected. */}
-      <PresencePanel
-        compact={Boolean(bulkSelectionKind)}
-        projects={projects}
-        onProjectSelect={onProjectSelect}
-        trailing={
-          // Selection mode owns its controls in the bulk toolbar; list tools
-          // step aside so the strip never mixes them with selection controls.
-          !bulkSelectionKind && (closedFilterInStrip || archiveToggleInStrip || createProjectInStrip) ? (
-            <>
-              {closedFilterInStrip && (
-                <SidebarClosedFilterToggle
-                  hideClosed={hideClosedSessions}
-                  onHideClosedChange={onHideClosedSessionsChange}
-                  sizeClass="h-6 w-6 rounded-lg"
-                  iconClass="h-3.5 w-3.5"
-                  t={t}
-                />
-              )}
-              {createProjectInStrip && createProjectControl}
-              {archiveToggleInStrip && (
-                <SidebarArchiveToggle
-                  searchMode={searchMode}
-                  onSearchModeChange={onSearchModeChange}
-                  sizeClass="h-6 w-6 rounded-lg"
-                  iconClass="h-3.5 w-3.5"
-                  t={t}
-                />
-              )}
-            </>
-          ) : null
-        }
-      />
-
-      {searchRowVisible && (
-        <SidebarSearchRow
-          createProjectControl={createProjectControl}
-          showListTools={!bulkSelectionKind}
-          searchFilter={searchFilter}
-          onSearchFilterChange={onSearchFilterChange}
-          onClearSearchFilter={onClearSearchFilter}
-          searchMode={searchMode}
-          onSearchModeChange={onSearchModeChange}
-          searchScope={searchScope}
-          onSearchScopeChange={onSearchScopeChange}
-          isMessageSearching={isMessageSearching}
-          t={t}
+      {/* Option C (zero movement): selection mode swaps one 44px rail in place
+          and never inserts a row above the list. The search row is that rail;
+          with search turned off, the presence row stands in for it, kept
+          mounted (B-332) but hidden. */}
+      <div data-sidebar-presence-slot className={bulkInPresenceSlot ? 'hidden' : 'contents'}>
+        <PresencePanel
+          projects={projects}
+          onProjectSelect={onProjectSelect}
+          trailing={
+            closedFilterInStrip || archiveToggleInStrip || createProjectInStrip ? (
+              // While selecting, list tools give way to the selection bar but keep
+              // their space, so the strip holds its exact size and avatar position.
+              <span
+                data-presence-list-tools
+                aria-hidden={bulkActive || undefined}
+                className={`flex items-center gap-1${bulkActive ? ' invisible' : ''}`}
+              >
+                {closedFilterInStrip && (
+                  <SidebarClosedFilterToggle
+                    hideClosed={hideClosedSessions}
+                    onHideClosedChange={onHideClosedSessionsChange}
+                    sizeClass="h-6 w-6 rounded-lg"
+                    iconClass="h-3.5 w-3.5"
+                    t={t}
+                  />
+                )}
+                {createProjectInStrip && createProjectControl}
+                {archiveToggleInStrip && (
+                  <SidebarArchiveToggle
+                    searchMode={searchMode}
+                    onSearchModeChange={onSearchModeChange}
+                    sizeClass="h-6 w-6 rounded-lg"
+                    iconClass="h-3.5 w-3.5"
+                    t={t}
+                  />
+                )}
+              </span>
+            ) : null
+          }
         />
-      )}
+      </div>
 
-      {bulkSelectionKind && activeSection === 'projects' && (
+      {bulkSelectionKind && bulkActive ? (
         <SidebarBulkToolbar
           kind={bulkSelectionKind}
           selectedCount={bulkSelectedIds.size}
@@ -309,6 +304,19 @@ export default function SidebarContent({
           onDeselectAll={() => onSelectVisibleBulkIds([...bulkSelectedIds].filter((id) => !visibleBulkIds.includes(id)))}
           onExit={onExitBulkSelection}
           onAction={onRunBulkAction}
+        />
+      ) : searchRowVisible && (
+        <SidebarSearchRow
+          createProjectControl={createProjectControl}
+          searchFilter={searchFilter}
+          onSearchFilterChange={onSearchFilterChange}
+          onClearSearchFilter={onClearSearchFilter}
+          searchMode={searchMode}
+          onSearchModeChange={onSearchModeChange}
+          searchScope={searchScope}
+          onSearchScopeChange={onSearchScopeChange}
+          isMessageSearching={isMessageSearching}
+          t={t}
         />
       )}
 

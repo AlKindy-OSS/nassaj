@@ -145,3 +145,39 @@ test('B-1697: a reloaded steer with images carries store refs, never the path no
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('a reloaded steer with files carries {name,size} refs as steerFiles, never the path note', async () => {
+  const dir = await mkdtemp('/var/tmp/steer-hist-file-');
+  closeConnection();
+  process.env.DATABASE_PATH = path.join(dir, 'auth.db');
+  await initializeDatabase();
+  resetHistorySnapshotCacheForTests();
+  try {
+    const db = getConnection();
+    db.prepare("INSERT INTO users (id, username, password_hash, role) VALUES (1, 'alice', 'h', 'user'), (2, 'bob', 'h', 'user')").run();
+    const absolute = '/srv/proj/.nassaj-uploads/inbox/report.pdf';
+    const wrapped = buildSteerWrapper('bob', `[Files provided at the following paths:]\n1. ${absolute}`)!;
+    assert.equal(messageCoordinationDb.insertSteer({ clientMsgId: 'file-1', userId: 2, provider: 'claude', sessionId: SID,
+      turnId: TURN, text: '', uuid: U1, payloadSha256: claudeTextPayloadHash(wrapped)!,
+      files: [{ name: 'report.pdf', size: 12 }, { name: '../etc/passwd', size: 1 }] }), true, 'a file-only steer row');
+    const lines = [
+      { type: 'user', uuid: 'a1111111-2222-4333-8444-555555555555', sessionId: SID, message: { role: 'user', content: 'start' } },
+      { type: 'user', uuid: U1, sessionId: SID, message: { role: 'user', content: wrapped } },
+    ];
+    const file = path.join(claudeProjectsSandbox('steer-hist-file-'), `${SID}.jsonl`);
+    await writeFile(file, `${lines.map(l => JSON.stringify(l)).join('\n')}\n`);
+    sessionsDb.createSession(SID, 'claude', dir, undefined, undefined, undefined, file);
+    participantsDb.recordSpawn(SID, 1);
+
+    const history = await sessionsService.fetchHistory(SID, 1, {});
+    const steerRow = history.messages.find(m => m.injected);
+    assert.ok(steerRow, 'the injection is stamped');
+    assert.equal(steerRow.content, '');
+    assert.deepEqual(steerRow.steerFiles, [{ name: 'report.pdf', size: 12 }], 'only well-formed refs survive');
+    assert.doesNotMatch(JSON.stringify(steerRow), /\/srv\/proj|Files provided/u, 'no path or note to the client');
+  } finally {
+    resetHistorySnapshotCacheForTests();
+    closeConnection();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -19,6 +19,7 @@
  */
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { constants as flags } from 'node:fs';
 import { open, realpath, lstat } from 'node:fs/promises';
@@ -39,6 +40,36 @@ export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
  * how the harness encodes the session cwd (B-1082).
  */
 export const ASSISTANT_IMAGES_DIRNAME = 'nassaj-assistant-images';
+
+/**
+ * Dir name of the per-working-tree image folder every spawn is TOLD about via
+ * NASSAJ_IMAGE_DIR (B-1930): `<tmpBase>/nassaj-assistant-images-cwd/<cwdKey>/`.
+ * Keyed by the spawn cwd because a brand-new session has no id at spawn time.
+ * It grants nothing beyond the tree itself: it is only a root for a session whose
+ * own project root or overlay tree hashes to the same key.
+ */
+export const ASSISTANT_CWD_IMAGES_DIRNAME = 'nassaj-assistant-images-cwd';
+
+/**
+ * Stable, path-free key for a working tree (hex, single path component).
+ *
+ * @param {string} cwd Absolute working-tree path.
+ * @returns {string}
+ */
+export function cwdImageKey(cwd) {
+  return createHash('sha256').update(path.resolve(cwd)).digest('hex').slice(0, 32);
+}
+
+/**
+ * The announced image dir for a working tree under one tmp base.
+ *
+ * @param {string} tmpBase Absolute tmp base.
+ * @param {string} cwd     Absolute working-tree path.
+ * @returns {string}
+ */
+export function cwdImageDir(tmpBase, cwd) {
+  return path.join(tmpBase, ASSISTANT_CWD_IMAGES_DIRNAME, cwdImageKey(cwd));
+}
 
 /**
  * Identify an image type from its leading bytes (magic-bytes sniff). Only the
@@ -184,8 +215,11 @@ export function deriveOverlayWorkspace(projectRoot, overlayEncoding) {
  *      encoding (project-path encoding is always included; the overlay-cwd
  *      encoding is added when known) — this tolerates the server-vs-CLI TMPDIR
  *      split and the overlay-vs-project encoding split (B-1082);
- *   4. `<tmpBase>/nassaj-assistant-images/<sessionId>` — the announced, stable
- *      drop folder for agents.
+ *   4. `<tmpBase>/nassaj-assistant-images/<sessionId>` — the stable per-session
+ *      drop folder;
+ *   5. `<tmpBase>/nassaj-assistant-images-cwd/<cwdKey>` for the project root and
+ *      the verified overlay tree — the dir announced to every spawn as
+ *      NASSAJ_IMAGE_DIR (B-1930); never granted without the tree itself.
  * B-1919: a forbidden project root (B-1373) grants neither itself nor its
  * overlay, which is a full copy of the same tree; the session-owned roots stay.
  * `/home/<user>` and bare `/tmp` are NEVER roots: every ephemeral root ends with
@@ -209,6 +243,36 @@ function validAbsoluteRoot(value) {
     && path.resolve(value) === value && !/[\\\x00-\x1f\x7f]/.test(value);
 }
 
+/**
+ * Overlay evidence for {@link deriveAllowedRoots} from one session row (T-2175).
+ * A Claude session proves its overlay only by its transcript dir encoding, as
+ * before. Any other provider's transcript path says nothing about the overlay,
+ * so its overlay comes from the session's own strict overlay manifest
+ * (`findOverlay`, bound to this session id); deriveAllowedRoots still accepts it
+ * only when it is this project's overlay instance path. A throwing or empty
+ * lookup grants no overlay (fail closed).
+ *
+ * @param {{ projectRoot: string, provider?: string|null, jsonlPath?: string|null,
+ *   findOverlay?: () => ({ cwd: string }|null) }} args
+ * @returns {{ overlayWorkspace: string|null, encodings: string[] }}
+ */
+export function sessionOverlayEvidence({ projectRoot, provider, jsonlPath, findOverlay }) {
+  const encoding = typeof jsonlPath === 'string' && jsonlPath ? path.basename(path.dirname(jsonlPath)) : null;
+  const encodings = encoding ? [encoding] : [];
+  const fromTranscript = encoding ? deriveOverlayWorkspace(projectRoot, encoding) : null;
+  if (fromTranscript || (provider ?? 'claude') === 'claude' || typeof findOverlay !== 'function') {
+    return { overlayWorkspace: fromTranscript, encodings };
+  }
+  let overlayCwd = null;
+  try { overlayCwd = findOverlay()?.cwd ?? null; } catch { overlayCwd = null; }
+  if (!validAbsoluteRoot(overlayCwd)) return { overlayWorkspace: null, encodings };
+  const overlayEncoding = encodeProjectPathForScratchpad(overlayCwd);
+  return {
+    overlayWorkspace: deriveOverlayWorkspace(projectRoot, overlayEncoding),
+    encodings: [...encodings, overlayEncoding],
+  };
+}
+
 /** Session identifiers are stored single path components, not encoded paths. */
 export function validImageSessionId(value) {
   return typeof value === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(value);
@@ -220,11 +284,15 @@ export function deriveAllowedRoots({ projectRoot, sessionId, overlayWorkspace = 
   if (!validAbsoluteRoot(projectRoot) || !validImageSessionId(sessionId)) return [];
   const servesProjectTree = !isForbiddenProjectRoot(projectRoot);
   const roots = servesProjectTree ? [{ kind: 'project', path: projectRoot }] : [];
+  const servedTrees = servesProjectTree ? [projectRoot] : [];
   const acceptedEncodings = [encodeProjectPathForScratchpad(projectRoot)];
   for (const encoding of encodings) {
     const overlay = deriveOverlayWorkspace(projectRoot, encoding);
     if (overlay && overlay === overlayWorkspace && encodeProjectPathForScratchpad(overlay) === encoding) {
-      if (servesProjectTree) roots.push({ kind: 'overlay', path: overlay, base: projectRoot });
+      if (servesProjectTree) {
+        roots.push({ kind: 'overlay', path: overlay, base: projectRoot });
+        servedTrees.push(overlay);
+      }
       acceptedEncodings.push(encoding);
     }
   }
@@ -236,6 +304,7 @@ export function deriveAllowedRoots({ projectRoot, sessionId, overlayWorkspace = 
   }
   for (const base of (tmpBases ?? defaultTmpBases()).filter(validAbsoluteRoot)) {
     roots.push({ kind: 'ephemeral', base, path: path.join(base, ASSISTANT_IMAGES_DIRNAME, sessionId) });
+    for (const tree of servedTrees) roots.push({ kind: 'ephemeral', base, path: cwdImageDir(base, tree) });
   }
   return [...new Map(roots.map(root => [root.path, Object.freeze(root)])).values()];
 }

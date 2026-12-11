@@ -210,6 +210,9 @@ const ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({
     `${AGY_HOME}; agy ACP auth method ids (oauth-personal, gemini-api-key) and GEMINI_API_KEY`,
   'server/modules/providers/shared/acp/__tests__/fake-acp-agent.mjs':
     `${AGY_HOME}: fake agy ACP agent mirrors its brain path and auth method ids`,
+  // T-2179: vendored upstream tree, pinned by scripts/design-skill-tree-check.mjs; never edit it.
+  'server/assets/design-tools/impeccable/reference/hooks.md':
+    'vendored upstream design-tool doc (pinned tree) naming the Gemini CLI hook path, not a provider trace',
 });
 
 function collectMatchingFiles(): string[] {

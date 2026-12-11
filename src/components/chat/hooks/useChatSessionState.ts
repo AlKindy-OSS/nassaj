@@ -196,6 +196,7 @@ export function chatMessageToNormalized(
     deliveryStatus: msg.deliveryStatus,
     steerClientMsgId: msg.steerClientMsgId,
     steerSenderDisplayName: msg.steerSenderDisplayName,
+    steerFiles: msg.steerFiles,
   } as NormalizedMessage;
 }
 

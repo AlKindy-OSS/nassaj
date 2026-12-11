@@ -21,7 +21,7 @@ import PresencePanel from './PresencePanel';
 describe('PresencePanel layout', () => {
   afterEach(() => { cleanup(); presence.users = []; });
 
-  it('keeps active people first, summarizes overflow, and restores all five avatars', () => {
+  it('keeps active people first and shows all five avatars at one fixed size', () => {
     presence.users = [
       { userId: 'idle', username: 'Idle', active: false, since: 1 },
       { userId: 'later', username: 'Later', active: true, since: 3 },
@@ -29,28 +29,12 @@ describe('PresencePanel layout', () => {
       { userId: 'fourth', username: 'Fourth', active: false, since: 4 },
       { userId: 'fifth', username: 'Fifth', active: false, since: 5 },
     ];
-    const { rerender } = render(<PresencePanel compact />);
-    const list = screen.getByRole('list', { name: 'Online (5)' });
-    const entries = within(list).getAllByRole('listitem');
-    expect(entries).toHaveLength(3);
-    expect(entries[0].querySelector('[aria-label]')?.getAttribute('aria-label')).toMatch(/^First/);
-    expect(entries[1].querySelector('[aria-label]')?.getAttribute('aria-label')).toMatch(/^Later/);
-    expect(within(entries[2]).getByText('+3')).toBeTruthy();
-    expect(screen.getByText('Online').className).toBe('sr-only');
-    rerender(<PresencePanel />);
-    const restored = within(screen.getByRole('list')).getAllByRole('listitem');
-    expect(restored).toHaveLength(5);
-    expect(restored.map((entry) => entry.querySelector('[aria-label]')?.getAttribute('aria-label')?.split(' — ')[0])).toEqual(['First', 'Later', 'Idle', 'Fourth', 'Fifth']);
-    expect(screen.queryByText('+3')).toBeNull();
+    render(<PresencePanel />);
+    const entries = within(screen.getByRole('list', { name: 'Online (5)' })).getAllByRole('listitem');
+    expect(entries.map((entry) => entry.querySelector('[aria-label]')?.getAttribute('aria-label')?.split(' — ')[0]))
+      .toEqual(['First', 'Later', 'Idle', 'Fourth', 'Fifth']);
+    expect(screen.queryByText(/^\+\d/)).toBeNull();
     expect(screen.getByText('Online').className).not.toContain('sr-only');
-  });
-
-  it('reserves the activity counter space for bulk controls and restores it afterwards', () => {
-    const trailing = <button>Exit selection</button>;
-    const { rerender } = render(<PresencePanel compact trailing={trailing} />);
-    expect(screen.queryByRole('button', { name: 'Active conversations' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Exit selection' })).toBeTruthy();
-    rerender(<PresencePanel trailing={trailing} />);
     expect(screen.getByRole('button', { name: 'Active conversations' })).toBeTruthy();
   });
 

@@ -1,0 +1,41 @@
+<!doctype html>
+<!--
+  Fixed RTL Arabic sample for the monthly design-skill review (T-2179, ADR-251).
+  The review runs the old and the new pinned detector on this exact page and compares
+  their findings. It carries deliberate faults (physical margins, low contrast, an
+  overused font, a purple gradient); do not "fix" it, or the comparison loses its baseline.
+-->
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>لوحة الحجوزات</title>
+<style>
+  body { font-family: Inter, sans-serif; margin: 0; background: #f7f7f7; color: #222; }
+  header { background: linear-gradient(135deg, #667eea, #764ba2); color: #9a9a9a; padding: 24px; }
+  .card { border-radius: 16px; box-shadow: 0 4px 6px rgba(0, 0, 0, .1); padding: 16px; margin-left: 24px; }
+  .muted { color: #b5b5b5; background: #ffffff; }
+  .btn { background: #6366f1; color: #fff; font-size: 11px; padding: 6px 10px; border: 0; }
+  .arrow { float: right; text-align: left; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { padding-left: 12px; border-bottom: 1px solid #eee; text-align: left; }
+</style>
+</head>
+<body>
+<header><h1>لوحة الحجوزات</h1><p>كل حجوزاتك في مكان واحد</p></header>
+<main>
+  <section class="card">
+    <h2>حجوزات اليوم</h2>
+    <p class="muted">آخر تحديث قبل خمس دقائق</p>
+    <table>
+      <thead><tr><th>الضيف</th><th>الرحلة</th><th>المبلغ</th></tr></thead>
+      <tbody>
+        <tr><td>سارة الحربي</td><td>العلا، يومان</td><td>1,250 ر.س</td></tr>
+        <tr><td>Omar Khan</td><td>جدة التاريخية</td><td>480 ر.س</td></tr>
+      </tbody>
+    </table>
+    <button class="btn">احجز الآن <span class="arrow">←</span></button>
+  </section>
+</main>
+</body>
+</html>

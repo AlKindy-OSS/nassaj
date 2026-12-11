@@ -1,4 +1,5 @@
 import { getCoordinationDirective, withCoordinationDirective } from './coordinationDirectives.js';
+import { buildDesignSkillBlock, stripDesignSkillBlock } from './designSkillGuidance.js';
 import { PUBLIC_PAGE_TAG, buildPublicPageGuidanceBlock, type PublicPagePlace } from './publicPageGuidance.js';
 
 /**
@@ -44,6 +45,8 @@ const QUICK_BLOCK = `<${QUICK_REPLY_TAG}>\n${QUICK_REPLY_GUIDANCE}\n</${QUICK_RE
 export interface RuntimeInstructionOptions {
   /** Quick-reply guidance block; ON unless the operator turned it off. */
   quickReplies?: boolean;
+  /** T-2179: absolute folder of the pinned design skill; no block when absent. */
+  designSkillDir?: string | null;
 }
 
 /**
@@ -55,16 +58,19 @@ export interface RuntimeInstructionOptions {
  * وهو يختلف بين تثبيتٍ من المصدر وتثبيتٍ من الحزمة.
  *
  * T-2027: كتلةُ الردود السريعة تُلحق **أخيراً**، بعد كتلة النشر، ما لم تُطفأ.
+ * T-2179: كتلةُ مهارة التصميم بين كتلة النشر وكتلة الردود السريعة، حين يُعرف مجلّدها.
  *
  * @param place موضع الناشر وجذر المحتوى والأصل، محلولةً خادميّاً.
- * @param options مفاتيح التركيب (`quickReplies` افتراضيّاً مفعّل).
+ * @param options مفاتيح التركيب (`quickReplies` افتراضيّاً مفعّل، `designSkillDir`).
  */
 export function runtimeInstructionsPrefix(
   place: PublicPagePlace,
-  { quickReplies = true }: RuntimeInstructionOptions = {},
+  { quickReplies = true, designSkillDir = null }: RuntimeInstructionOptions = {},
 ): string {
-  const head = `${SHARING_BLOCK}\n\n${buildPublicPageGuidanceBlock(place)}`;
-  return quickReplies ? `${head}\n\n${QUICK_BLOCK}` : head;
+  const blocks = [SHARING_BLOCK, buildPublicPageGuidanceBlock(place)];
+  if (designSkillDir) blocks.push(buildDesignSkillBlock(designSkillDir));
+  if (quickReplies) blocks.push(QUICK_BLOCK);
+  return blocks.join('\n\n');
 }
 
 /** الموضع الغائب: كلُّ ركنٍ غير متاح، فلا يُوعَد بأمرٍ ولا برابط مطلق. */
@@ -126,7 +132,7 @@ export function stripRuntimeInstructionsPrefix(content: string): string {
   const end = rest.indexOf(close, open.length);
   if (end === -1) return rest;
   const after = rest.slice(end + close.length);
-  return after.startsWith('\n\n') ? stripQuickReplyBlock(after.slice(2)) : after;
+  return after.startsWith('\n\n') ? stripQuickReplyBlock(stripDesignSkillBlock(after.slice(2))) : after;
 }
 
 /**

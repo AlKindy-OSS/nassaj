@@ -13,6 +13,12 @@ import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const apiCalls: Array<{ url: string; init?: RequestInit }> = [];
+const UPLOADED_IMAGE = { name: 'shot.png', data: 'data:image/png;base64,AAAA', mimeType: 'image/png' };
+const UPLOADED_FILE = {
+  name: 'report.pdf', path: '/proj/.nassaj-uploads/inbox/report.pdf',
+  relPath: '.nassaj-uploads/inbox/report.pdf', size: 4, mimeType: 'application/pdf',
+};
+let failAttachmentUpload = false;
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -67,7 +73,12 @@ vi.mock('./useSlashCommands', async (importOriginal) => {
 vi.mock('../../../utils/api', () => ({
   authenticatedFetch: async (url: string, init?: RequestInit) => {
     apiCalls.push({ url, init });
-    return { ok: true, status: 200, json: async () => ({}) };
+    if (url.endsWith('/upload-attachments') && failAttachmentUpload) {
+      return { ok: false, status: 413, json: async () => ({ error: 'too large' }) };
+    }
+    const body = url.endsWith('/upload-images') ? { images: [UPLOADED_IMAGE] }
+      : url.endsWith('/upload-attachments') ? { success: true, files: [UPLOADED_FILE] } : {};
+    return { ok: true, status: 200, json: async () => body };
   },
 }));
 vi.mock('../utils/messageOutbox', async (importOriginal) => {
@@ -149,7 +160,7 @@ describe('/steer interception (steerAvailable=false)', () => {
     act(() => view.result.current.setInput('/steer focus on the bug'));
     await act(async () => view.result.current.handleSubmit(fakeSubmitEvent));
 
-    expect(view.onSteerSend).toHaveBeenCalledWith('focus on the bug', []);
+    expect(view.onSteerSend).toHaveBeenCalledWith('focus on the bug', [], []);
     expect(view.sent).toHaveLength(0);
     expect(apiCalls.find((c) => c.url === '/api/commands/execute')).toBeUndefined();
     expect(view.result.current.input).toBe('');
@@ -161,7 +172,7 @@ describe('/steer interception (steerAvailable=false)', () => {
     act(() => view.result.current.setInput('/steer stop doing that'));
     await act(async () => view.result.current.handleSubmit(fakeSubmitEvent));
 
-    expect(view.onSteerSend).toHaveBeenCalledWith('stop doing that', []);
+    expect(view.onSteerSend).toHaveBeenCalledWith('stop doing that', [], []);
     expect(view.sent).toHaveLength(0);
   });
 
@@ -173,6 +184,103 @@ describe('/steer interception (steerAvailable=false)', () => {
 
     expect(view.onSteerSend).not.toHaveBeenCalled();
     expect(view.sent).toHaveLength(0);
+  });
+
+  it.each(['/steer', '/steer '])('"%s" with an image and no text steers the image alone', async (input) => {
+    const view = renderComposer({ isLoading: true });
+    const image = new File(['x'], 'shot.png', { type: 'image/png' });
+
+    act(() => view.result.current.setAttachedImages([image]));
+    act(() => view.result.current.setInput(input));
+    await act(async () => view.result.current.handleSubmit(fakeSubmitEvent));
+
+    expect(view.onSteerSend).toHaveBeenCalledWith('', [UPLOADED_IMAGE], []);
+    expect(view.sent).toHaveLength(0);
+    expect(view.result.current.attachedImages).toHaveLength(0);
+  });
+
+  it.each(['/steer', '/steer read this'])('"%s" with a file uploads it and steers its inbox name', async (input) => {
+    failAttachmentUpload = false;
+    const view = renderComposer({ isLoading: true });
+    const file = new File(['%PDF'], 'report.pdf', { type: 'application/pdf' });
+
+    act(() => view.result.current.setAttachedFiles([file]));
+    act(() => view.result.current.setInput(input));
+    await act(async () => view.result.current.handleSubmit(fakeSubmitEvent));
+
+    const upload = apiCalls.find((c) => c.url.endsWith('/upload-attachments'));
+    expect(upload).toBeDefined();
+    expect((upload!.init!.body as FormData).getAll('files')).toHaveLength(1);
+    expect(view.onSteerSend).toHaveBeenCalledWith(input === '/steer' ? '' : 'read this', [], [{ name: 'report.pdf' }]);
+    expect(view.sent).toHaveLength(0);
+    expect(view.result.current.attachedFiles).toHaveLength(0);
+    expect(view.result.current.input).toBe('');
+  });
+
+  it('F7: a steer the server refuses keeps its attachments and its text', async () => {
+    const onSteerSend = vi.fn(async () => false);
+    const view = renderComposer({ isLoading: true, onSteerSend });
+    const file = new File(['%PDF'], 'report.pdf', { type: 'application/pdf' });
+    const image = new File(['x'], 'shot.png', { type: 'image/png' });
+
+    act(() => view.result.current.setAttachedFiles([file]));
+    act(() => view.result.current.setAttachedImages([image]));
+    act(() => view.result.current.setInput('/steer read this'));
+    await act(async () => view.result.current.handleSubmit(fakeSubmitEvent));
+
+    expect(onSteerSend).toHaveBeenCalledWith('read this', [UPLOADED_IMAGE], [{ name: 'report.pdf' }]);
+    expect(view.result.current.attachedFiles).toEqual([file]);
+    expect(view.result.current.attachedImages).toEqual([image]);
+    expect(view.result.current.input).toBe('/steer read this');
+  });
+
+  it('F7: attachments and text clear only once the server accepts, sparing anything added meanwhile', async () => {
+    let accept: (ok: boolean) => void = () => {};
+    const onSteerSend = vi.fn(() => new Promise<boolean>((resolve) => { accept = resolve; }));
+    const view = renderComposer({ isLoading: true, onSteerSend });
+    const file = new File(['%PDF'], 'report.pdf', { type: 'application/pdf' });
+    const later = new File(['b'], 'later.txt', { type: 'text/plain' });
+
+    act(() => view.result.current.setAttachedFiles([file]));
+    act(() => view.result.current.setInput('/steer read this'));
+    let submitted: Promise<void> = Promise.resolve();
+    await act(async () => { submitted = view.result.current.handleSubmit(fakeSubmitEvent) as Promise<void>; });
+    expect(onSteerSend).toHaveBeenCalledTimes(1);
+    expect(view.result.current.attachedFiles).toEqual([file]);
+    expect(view.result.current.input).toBe('/steer read this');
+
+    act(() => view.result.current.setAttachedFiles((prev) => [...prev, later]));
+    await act(async () => { accept(true); await submitted; });
+    expect(view.result.current.attachedFiles).toEqual([later]);
+    expect(view.result.current.input).toBe('');
+  });
+
+  it('F7: typing during the wait is kept when the steer is accepted', async () => {
+    let accept: (ok: boolean) => void = () => {};
+    const onSteerSend = vi.fn(() => new Promise<boolean>((resolve) => { accept = resolve; }));
+    const view = renderComposer({ isLoading: true, onSteerSend });
+
+    act(() => view.result.current.setInput('/steer first'));
+    let submitted: Promise<void> = Promise.resolve();
+    await act(async () => { submitted = view.result.current.handleSubmit(fakeSubmitEvent) as Promise<void>; });
+    act(() => view.result.current.setInput('next thought'));
+    await act(async () => { accept(true); await submitted; });
+    expect(view.result.current.input).toBe('next thought');
+  });
+
+  it('a failed file upload sends nothing and keeps the file and the text', async () => {
+    failAttachmentUpload = true;
+    const view = renderComposer({ isLoading: true });
+    const file = new File(['%PDF'], 'report.pdf', { type: 'application/pdf' });
+
+    act(() => view.result.current.setAttachedFiles([file]));
+    act(() => view.result.current.setInput('/steer read this'));
+    await act(async () => view.result.current.handleSubmit(fakeSubmitEvent));
+    failAttachmentUpload = false;
+
+    expect(view.onSteerSend).not.toHaveBeenCalled();
+    expect(view.result.current.attachedFiles).toHaveLength(1);
+    expect(view.result.current.input).toBe('/steer read this');
   });
 });
 
@@ -209,7 +317,7 @@ describe('submit guard while isLoading (B-1469)', () => {
     act(() => view.result.current.setInput('/steer stop doing that'));
     await act(async () => view.result.current.handleSubmit(fakeSubmitEvent));
 
-    expect(view.onSteerSend).toHaveBeenCalledWith('stop doing that', []);
+    expect(view.onSteerSend).toHaveBeenCalledWith('stop doing that', [], []);
     expect(view.sent).toHaveLength(0);
     expect(view.result.current.sendError).toBeNull();
   });

@@ -42,7 +42,7 @@ function renderToolbar(overrides: Partial<ToolbarProps> = {}) {
 }
 
 const actionLabels = (container: HTMLElement) => [...container.querySelectorAll<HTMLButtonElement>('[data-bulk-action]')]
-  .map((button) => button.textContent);
+  .map((button) => button.getAttribute('aria-label'));
 
 describe('SidebarBulkToolbar', () => {
   it('shows every session action directly, without a hidden menu', () => {
@@ -106,11 +106,27 @@ describe('SidebarBulkToolbar', () => {
     expect((screen.getByRole('button', { name: 'Select all' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it('uses 44px touch targets below the desktop breakpoint', () => {
-    renderToolbar();
-    for (const name of ['Exit selection', 'Select all', 'Archive', 'Delete']) {
-      expect(screen.getByRole('button', { name }).className).toContain('min-h-11');
+  it('fits one 44px rail with icon-only actions that keep 44px touch targets', () => {
+    const { container } = renderToolbar();
+    const toolbar = screen.getByRole('toolbar');
+    expect(toolbar.className).toContain('h-11');
+    expect(container.querySelectorAll('[role="toolbar"] > *')).toHaveLength(1);
+    for (const name of ['Exit selection', 'Select all', 'Archive', 'Close', 'Reopen', 'Delete']) {
+      const button = screen.getByRole('button', { name });
+      expect(button.textContent).toBe('');
+      // h-9 (36px) + 4px ::before above and below = 44px; w-10 (40px) + 2px each side = 44px.
+      expect(button.className).toContain('h-9');
+      expect(button.className).toContain('w-10');
+      expect(button.className).toContain('before:-inset-y-1');
+      expect(button.className).toContain('before:-inset-x-0.5');
     }
+  });
+
+  it('keeps the unavailable reason out of the layout but tied to the actions', () => {
+    renderToolbar({ isAvailable: false });
+    const reason = screen.getByText(/Bulk changes are unavailable/);
+    expect(reason.className).toContain('sr-only');
+    expect(screen.getByRole('button', { name: 'Archive' }).getAttribute('aria-describedby')).toBe(reason.id);
   });
 
   it('provides every bulk label in every bundled sidebar locale', () => {

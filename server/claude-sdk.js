@@ -63,21 +63,12 @@ import {
   openSessionArtifactDir,
 } from './modules/providers/shared/session-transcript-reader.js';
 import {
-  buildSteerHookSettings,
   confirmWithRetry,
   createSteerRun,
   createTranscriptScanner,
-  decideSteerTool,
-  getSteerHookServer,
-  getSteerPolicy,
   isSteeringAllowedFor,
   registerMidTurnInjection,
-  STEER_TAINT_FREE_TOOLS,
-  steerApprovalLevel,
-  steerHookOutput,
-  steerHookTimeoutSeconds,
   steerTranscriptOpener,
-  writeSteerHookSettings,
 } from './modules/session-steer/index.js';
 import { claudeCacheSnapshot, claudeCacheTtlMinutes, claudeCompactBoundarySnapshot, claudeContextSnapshot, readClaudeContextSnapshot } from './modules/providers/list/claude/claude-token-usage.js';
 import { messageCoordinationDb, providerRunFailuresDb, auditLogDb, messageAuthorsDb, participantsDb, sessionsDb  } from './modules/database/index.js';
@@ -139,6 +130,7 @@ import { buildVendorDelegateMcp } from './modules/providers/shared/vendor/vendor
 // the seam below is a synchronous no-op (byte-identical critical path).
 import { isChatTurnLockEnabled } from './modules/workflow-supervisor/config.js';
 import { acquireChatTurnLockForLiveTurn } from './modules/workflow-supervisor/chat-turn-lock.js';
+import { buildAttachmentFilesNote, openAttachmentInbox, resolveInOpenInbox } from './utils/attachment-inbox.js';
 import { buildGitAuthorEnv } from './utils/gitIdentity.js';
 import { repairResumeTranscript } from './services/transcript-block-repair.js';
 import { collapseNpxLaunchers } from './services/mcp-npx-direct.js';
@@ -165,6 +157,8 @@ import {
   unregisterSessionProcess
 } from './services/session-process-monitor.js';
 import { SessionRegistry } from './session-registry.js';
+import { applyAssistantImageDir } from './services/assistant-image-dir.js';
+import { applyDesignSkill } from './services/design-skill.js';
 import { probeWorkflowLiveness, resolveWorkflowPid } from './services/workflow-liveness.js';
 // ADR-042 (B-80c) ghost-detach: read-only listener-detection seam. Imported one
 // way only (writer service NEVER imports claude-sdk — verified, no circularity).
@@ -476,9 +470,9 @@ function createClaudeAgentSidecarPoller(dependencies = {}) {
 
 // T-1903: Claude is the first provider with the server-registered
 // `midTurnInjection` capability. A run is steerable only while its entry is
-// active AND it armed a steer controller at start (admin policy on). Starter
-// consent is enforced at admission, per sender (self-steer skips it); another
-// member additionally needs the run's taint hook (registered only on consent).
+// active AND it armed a steer controller at start. Starter
+// consent is enforced at admission, per sender (self-steer skips it); an
+// admitted steer never changes the run's tool permissions (ADR-250).
 registerMidTurnInjection('claude', {
   findRun(sessionId) {
     const session = activeSessions.get(sessionId);
@@ -491,10 +485,6 @@ registerMidTurnInjection('claude', {
   payloadHash: (wrapped) => claudeTextPayloadHash(wrapped),
 });
 
-/** Starter-approval ceiling for a tool in a steered (tainted) turn. */
-function steerApprovalTimeoutMs() {
-  return Number.parseInt(process.env.CLAUDE_STEER_APPROVAL_TIMEOUT_MS, 10) || 120000;
-}
 // Per-connection active-session index (abort robustness, B-ABORT-FALLBACK).
 // Maps a raw WebSocket → an insertion-ordered Set of the claude sessionIds that
 // are currently active on THAT socket. Lets abortClaudeSDKSession fall back to
@@ -673,6 +663,26 @@ const sdkInputCloseGraceMs = () =>
 // hold — the smallest effective value is 1ms (same for the continuation wait below).
 const sdkBackgroundHoldIdleMaxMs = () =>
   parseInt(process.env.CLAUDE_SDK_BACKGROUND_HOLD_IDLE_MAX_MS, 10) || 3600000;
+
+// B-1942: a background Bash may declare a `timeout` up to the harness maximum (2 h),
+// and a silent one (a release watcher) shows no activity, so the 1 h idle cap above
+// closed the channel under it and its notification then cancelled the next Agent or
+// SendMessage call. Such a task holds until its own timeout plus the continuation
+// wait instead. The clamp keeps the hold finite whatever the model declares.
+const BACKGROUND_TASK_TIMEOUT_MAX_MS = 7200000;
+
+/**
+ * The timeout a tool call declares for its background run, clamped to the harness
+ * maximum, or null when the call does not run in the background or declares none.
+ * @param {unknown} input - the tool_use input
+ * @returns {number|null}
+ */
+function declaredBackgroundTimeoutMs(input) {
+  if (!input || typeof input !== 'object' || input.run_in_background !== true) return null;
+  const timeout = Number(input.timeout);
+  if (!Number.isFinite(timeout) || timeout <= 0) return null;
+  return Math.min(timeout, BACKGROUND_TASK_TIMEOUT_MAX_MS);
+}
 
 // B-1120: once a task ends after the main loop went quiet, its notification starts a
 // new cycle (system/init → assistant …). Until that cycle is seen the channel waits
@@ -1126,12 +1136,16 @@ async function emitDelegationExit(foldReady, cause, sessionId, send) {
  * `holdAnchorAt`: last `result` or activity of a pending task — the idle cap counts
  * from here, so unrelated CLI chatter cannot extend the hold.
  * `endedToolUseIds`: tool_use ids whose task this message reported as ended.
+ * `timeoutHoldUntil` (B-1942): the latest moment a pending task's declared background
+ * timeout runs out (start + timeout), or 0 when no pending task declared one.
  * @returns {{ observe: (message: object) => { quiet: boolean, pending: number,
  *   continuationExpected: boolean, backgrounded: boolean, holdAnchorAt: number,
- *   endedToolUseIds: string[] } }}
+ *   endedToolUseIds: string[], timeoutHoldUntil: number } }}
  */
 function createBackgroundTaskTracker() {
   const pendingTasks = new Map();
+  // B-1942: tool_use id → declared background timeout, until its task_started arrives.
+  const declaredTimeouts = new Map();
   let quiet = false;
   let continuationExpected = false;
   let holdAnchorAt = Date.now();
@@ -1175,7 +1189,9 @@ function createBackgroundTaskTracker() {
       // A workflow always runs in the background; is_backgrounded is only set for
       // agent and bash tasks.
       const inBackground = message.is_backgrounded === true || message.task_type === 'local_workflow';
-      pendingTasks.set(taskId, { toolUseId, backgrounded: inBackground });
+      pendingTasks.set(taskId, { toolUseId, backgrounded: inBackground, startedAt: Date.now(),
+        timeoutMs: toolUseId ? declaredTimeouts.get(toolUseId) ?? null : null });
+      if (toolUseId) declaredTimeouts.delete(toolUseId);
       holdAnchorAt = Date.now();
       return message.is_backgrounded === true;
     }
@@ -1208,12 +1224,30 @@ function createBackgroundTaskTracker() {
     holdAnchorAt = Date.now();
     return true;
   };
+  // B-1942: a background call's declared timeout, read from its tool_use block. A
+  // task_started already seen for that call takes it at once; otherwise it waits
+  // (bounded, oldest dropped) for the task_started that names the call.
+  const observeDeclaredTimeouts = (message) => {
+    if (message?.type !== 'assistant' || !Array.isArray(message.message?.content)) return;
+    for (const block of message.message.content) {
+      const timeoutMs = block?.type === 'tool_use' && typeof block.id === 'string'
+        ? declaredBackgroundTimeoutMs(block.input) : null;
+      if (timeoutMs === null) continue;
+      const started = [...pendingTasks.values()].find(t => t.toolUseId === block.id);
+      if (started) { started.timeoutMs = timeoutMs; continue; }
+      declaredTimeouts.set(block.id, timeoutMs);
+      if (declaredTimeouts.size > 64) declaredTimeouts.delete(declaredTimeouts.keys().next().value);
+    }
+  };
+  const timeoutHoldUntil = () => [...pendingTasks.values()].reduce((latest, task) => (task.timeoutMs
+    ? Math.max(latest, task.startedAt + task.timeoutMs) : latest), 0);
   const isPendingTaskActivity = (message) => typeof message?.parent_tool_use_id === 'string'
     && [...pendingTasks.values()].some(t => t.toolUseId === message.parent_tool_use_id);
   return {
     observe(message) {
       let backgrounded = false;
       const endedToolUseIds = [];
+      observeDeclaredTimeouts(message);
       if (message?.type === 'system') backgrounded = observeSystem(message, endedToolUseIds);
       if (observeResumedAgent(message)) backgrounded = true;
       // B-1400: parsing is shared with the history path (claude-progress-fold.ts).
@@ -1230,7 +1264,7 @@ function createBackgroundTaskTracker() {
         continuationExpected = false;
       }
       return { quiet, pending: pendingTasks.size, continuationExpected, backgrounded, holdAnchorAt,
-        endedToolUseIds: [...new Set(endedToolUseIds)] };
+        endedToolUseIds: [...new Set(endedToolUseIds)], timeoutHoldUntil: timeoutHoldUntil() };
     },
   };
 }
@@ -1589,18 +1623,13 @@ function authorizeApprovalDecision({ ownerUserId, requesterUserId, isCollaborato
 
 /**
  * T-1903 and ADR-173 P5 on an authorized verdict (mutated in place):
- *   - a steer-taint prompt, an external-identity (mcp__*) prompt, an AskUserQuestion
- *     prompt (M-c) and a plan approval (ExitPlanMode) belong to the turn STARTER alone; a steer-taint answer is also ALLOW-ONCE for him;
+ *   - an external-identity (mcp__*) prompt, an AskUserQuestion prompt (M-c) and a
+ *     plan approval (ExitPlanMode) belong to the turn STARTER alone;
  *   - any other admitted (collaborator) answer is allow/deny only, its deny text
  *     capped and prefixed with the author's name.
  */
 function applyStarterRules(resolver, verdict, requesterUserId) {
-  const starterOnly = resolver._starterOnly === true || isStarterOnlyTool(resolver._toolName);
-  if (starterOnly && verdict.role !== 'owner') verdict.allowed = false;
-  if (resolver._starterOnly === true && verdict.allowed) {
-    const { rememberEntry: _remember, updatedInput: _input, ...once } = verdict.decision ?? {};
-    verdict.decision = once;
-  }
+  if (isStarterOnlyTool(resolver._toolName) && verdict.role !== 'owner') verdict.allowed = false;
   if (verdict.allowed && verdict.role === 'collaborator') {
     verdict.decision = boundNonStarterDecision(verdict.decision ?? {}, memberDisplayName(requesterUserId));
   }
@@ -3477,26 +3506,48 @@ async function handleImages(command, images, cwd) {
   }
 }
 
+// Characters that could break the one-entry-per-line note (B-1934).
+const NOTE_UNSAFE_CHARS = /[\u0000-\u001F\u007F-\u009F\u2028\u2029]/u;
+
 /**
  * Appends agent attachment paths to the prompt so the model can read them. The
  * files already live on disk (the upload endpoint copied them into the project's
  * .nassaj-uploads/inbox); here we only annotate the prompt with their paths.
  *
+ * B-1934: every entry is confined to that inbox like opencode's (B-1374): an
+ * entry that is not a regular file really inside the inbox (traversal, absolute
+ * path elsewhere, symlink escape), a malformed or null entry, or one whose path
+ * carries a newline or control character is dropped, so no client path reaches
+ * the model and no entry can forge an extra note line. Kept entries are written
+ * project-relative (`.nassaj-uploads/inbox/<name>`), as the composer sends them
+ * and the share-link reader expects them.
+ *
  * Mirrors handleImages: the note is appended AFTER the command text, and an
- * empty/absent file list is a total no-op (returns the command unchanged) so the
- * authorship hash of fileless messages is identical to before this feature.
+ * empty/absent/fully-dropped file list is a total no-op (returns the command
+ * unchanged) so the authorship hash of fileless messages is unchanged.
  *
  * @param {string} command - Prompt text (already image-annotated)
- * @param {Array<{path: string, name?: string}>} files - paths are cwd-relative
+ * @param {unknown} files - `{ path, name? }` entries; paths project-relative or absolute
+ * @param {string|undefined|null} projectRoot - the run's working directory
  * @returns {{ modifiedCommand: string }}
  */
-function handleFiles(command, files) {
-  if (!files || files.length === 0) {
+function handleFiles(command, files, projectRoot) {
+  if (!Array.isArray(files) || files.length === 0) {
     return { modifiedCommand: command };
   }
-
-  const fileNote = `\n\n[Files provided at the following paths:]\n${files.map((f, i) => `${i + 1}. ${f.path}`).join('\n')}`;
-  return { modifiedCommand: command + fileNote };
+  const inbox = openAttachmentInbox(projectRoot);
+  const kept = [];
+  for (const file of files) {
+    const real = inbox ? resolveInOpenInbox(inbox, file?.path) : null;
+    const relative = real ? path.relative(inbox.realRoot, real) : null;
+    if (relative && !NOTE_UNSAFE_CHARS.test(relative)) kept.push(relative);
+  }
+  if (kept.length < files.length) {
+    console.warn('[claude-sdk] dropped attachments outside the project inbox', {
+      dropped: files.length - kept.length,
+    });
+  }
+  return { modifiedCommand: command + buildAttachmentFilesNote(kept) };
 }
 
 /**
@@ -3615,222 +3666,28 @@ async function loadMcpConfig(cwd, configDir) {
 }
 
 /**
- * T-2125: can the starter be asked? `raw` is the socket captured ONCE at run
- * start (armSteerRun) — the same one createSteerStarterApproval binds every
- * approval prompt to (B-1666). It must be open and belong to the starter.
- * Never read `ws.ws` here: after a mid-turn refresh the writer is rebound to
- * the new tab's socket, while approvals still go to the start socket, so the
- * current socket being open says nothing about whether an approval can land.
- */
-function isStarterSocketOpen(raw, starterUserId) {
-  return Boolean(raw && raw.readyState === 1 && Number.isInteger(starterUserId) && isSameUser(raw.userId, starterUserId));
-}
-
-/**
- * ADR-237 D7: sessions whose last run was steered by another member. The next
- * run of the session starts steered (`forced` keeps that run's D4 level); the
- * run after it does not, unless it was steered again. Process memory only: a
- * restart forgets it (documented residual).
- */
-const steerCarriedTaint = new Map();
-
-/** Test seam: forget every carried taint. */
-function resetSteerCarriedTaintForTests() {
-  steerCarriedTaint.clear();
-}
-
-/** qa r1 #1: a tainted run whose steer gate could not be registered is refused. */
-const STEER_GATE_UNAVAILABLE = 'STEER_GATE_UNAVAILABLE';
-
-/**
- * ADR-237 D7: a prompt already pending when another member's steer lands is
- * retagged starter-only, which drops it from the fan-out listing
- * (getPendingApprovalsForSession) and refuses any answer but the starter's.
- * AskUserQuestion / ExitPlanMode are starter-only already and keep their
- * edited-input answer; the read-only allowlist is never gated.
- * T-2126 stage 2: each retagged prompt gets one buffered session frame,
- * `permission_cancelled` with reason `steer_starter_only` and the starter's id,
- * so a mirror that already shows it drops it and the starter keeps it as
- * allow-once (`broadcast` is the run's sendAndBuffer).
- */
-function retagPendingApprovalsStarterOnly(sessionId, starterUserId, broadcast) {
-  if (!sessionId) return 0;
-  let retagged = 0;
-  for (const [requestId, resolver] of pendingToolApprovals) {
-    if (resolver._sessionId !== sessionId || resolver._starterOnly === true) continue;
-    if (TOOLS_REQUIRING_INTERACTION.has(resolver._toolName) || STEER_TAINT_FREE_TOOLS.has(resolver._toolName)) continue;
-    resolver._starterOnly = true;
-    retagged += 1;
-    try {
-      broadcast(createNormalizedMessage({ kind: 'permission_cancelled', requestId, reason: 'steer_starter_only',
-        starterUserId, sessionId, provider: 'claude' }));
-    } catch { /* the retag itself already holds; a lost frame only leaves a mirror's prompt unanswerable */ }
-  }
-  return retagged;
-}
-
-/**
- * T-1903 — asks ONLY the turn starter to approve a gated tool in a steered turn.
- * The prompt is unicast to the starter's own socket (never buffered, never
- * fanned out to mirrors, never listed by get-pending-permissions) and only the
- * starter may answer it (`_starterOnly`). No live socket, a closed socket, a
- * timeout or a cancellation all end in a deny.
- *
- * The prompt is bound to `raw`, the starter's socket armSteerRun captured at RUN
- * START (its offline check reads the same socket). A reconnect (new tab, page refresh) does
- * not move it: the old socket's close settles it as offline and the tool is
- * denied — a safe deny, never an allow. B-1666: it was read at question time,
- * so after a writer reclaim the raw, unmasked tool input reached whichever
- * socket the writer then held; the socket must also belong to the starter.
- */
-function createSteerStarterApproval({ ws, raw, sessionIdRef, waitForApproval, settleApproval }) {
-  return async (toolName, input, signal) => {
-    if (!isStarterSocketOpen(raw, ws?.userId)) return 'offline';
-    const sid = sessionIdRef();
-    const requestId = createRequestId();
-    const send = (payload) => { raw.send(JSON.stringify(payload)); };
-    try {
-      send(createNormalizedMessage({ kind: 'permission_request', requestId, toolName, input, sessionId: sid,
-        provider: 'claude', steerTainted: true }));
-    } catch {
-      return 'offline';
-    }
-    const onClose = () => { settleApproval(requestId, { allow: false, cancelled: true, offline: true }); };
-    raw.once?.('close', onClose);
-    try {
-      const decision = await waitForApproval(requestId, {
-        timeoutMs: steerApprovalTimeoutMs(), signal,
-        metadata: { _sessionId: sid, _ownerUserId: ws.userId, _starterOnly: true, _toolName: toolName,
-          _input: input, _receivedAt: new Date() },
-        onCancel: (reason) => {
-          try { send(createNormalizedMessage({ kind: 'permission_cancelled', requestId, reason, sessionId: sid, provider: 'claude' })); } catch { /* socket gone */ }
-        },
-      });
-      if (!decision) return 'timeout';
-      if (decision.offline) return 'offline';
-      return decision.cancelled || decision.allow !== true ? 'deny' : 'allow';
-    } finally {
-      raw.off?.('close', onClose);
-    }
-  };
-}
-
-/**
  * T-1903 — arms mid-turn steering for one run, or returns null. The steer
- * controller (queue + streaming-input delivery) is armed whenever the global
- * policy is on AT RUN START, so the starter can always steer his own turn.
- * Never in plan mode, never without a persisted session.
- *
- * ADR-237 D2: the steer gate is wanted on EVERY run another member may steer
- * (the starter allows it at start) and on a run that inherits the taint of a
- * steered previous run (D7). It is an http hook registered by
- * registerSteerHook before query(); a self-steer never taints and needs none.
- * Returns `{ run, hookWanted, askStarter, carriedTaint }`.
+ * controller (queue + streaming-input delivery) is armed on every eligible run;
+ * the same armed path carries the starter's own steer and, with his consent,
+ * another member's. Never in plan mode, never without a persisted session.
+ * An admitted steer changes no tool permission (ADR-250).
  */
-function armSteerRun({ ws, sdkOptions, sessionIdRef, sendAndBuffer, injectionArmed, taintHookArmed, hookProven,
-  onQueued, waitForApproval, settleApproval }) {
+function armSteerRun({ ws, sdkOptions, sessionIdRef, sendAndBuffer, injectionArmed, onQueued }) {
   const starterUserId = ws?.userId;
-  // T-2125: captured once; the offline check and every approval prompt use this
-  // same socket, so a steer is never admitted that no approval could reach.
-  const startRaw = ws?.ws;
-  const startSessionId = sessionIdRef() || null;
-  const carriedTaint = startSessionId ? steerCarriedTaint.get(startSessionId) ?? null : null;
-  let hookWanted = false;
-  try {
-    if (!Number.isInteger(starterUserId) || sdkOptions.permissionMode === 'plan'
-      || sdkOptions.persistSession === false || getSteerPolicy().mode === 'off') return null;
-    hookWanted = Boolean(carriedTaint) || isSteeringAllowedFor(starterUserId).allowed;
-  } catch {
-    return null;
-  }
-  // qa r1 #2: consumed only by a run that is actually armed; an unarmed run
-  // (plan mode, unpersisted, policy off) leaves it for the next armed one.
-  if (startSessionId) steerCarriedTaint.delete(startSessionId);
+  if (!Number.isInteger(starterUserId) || sdkOptions.permissionMode === 'plan'
+    || sdkOptions.persistSession === false) return null;
   // ADR-201 A1: the delivery proof reads the run's recorded transcript through
   // the pinned reader, authorised as the starter (no project-derived fallback).
   const scanner = createTranscriptScanner(steerTranscriptOpener(() => sessionIdRef() || '', starterUserId));
-  const run = createSteerRun({
+  return createSteerRun({
     sessionId: sessionIdRef, turnId: crypto.randomUUID(), starterUserId,
     permissionMode: () => sdkOptions.permissionMode || 'default',
     injectionArmed,
-    taintHookArmed,
-    hookProven,
-    carriedTaint,
-    onTainted: () => { retagPendingApprovalsStarterOnly(sessionIdRef(), starterUserId, sendAndBuffer); },
-    // T-2125: the start socket his approval prompts go to must be open (not ws.ws, see above).
-    starterOnline: () => isStarterSocketOpen(startRaw, starterUserId),
     onQueued: (item) => { void scanner.mark(item.uuid); onQueued?.(); },
     broadcast: (event) => sendAndBuffer(event),
     persistStatus: (item, status) => { messageCoordinationDb.updateSteerStatus(item.clientMsgId, item.senderUserId, status); },
     confirmDelivery: (item) => confirmWithRetry(() => scanner.has(item.uuid)),
   });
-  const askStarter = createSteerStarterApproval({ ws, raw: startRaw, sessionIdRef, waitForApproval, settleApproval });
-  return { run, hookWanted, askStarter, carriedTaint };
-}
-
-/**
- * ADR-237 D3: the answer to one PreToolUse of a run carrying the steer hook.
- * `ask_starter` asks the starter alone (allow once for this tool_use_id; deny,
- * timeout, offline or any error → deny). Never throws.
- */
-async function decideSteerHookCall(steerRun, askStarter, sdkOptions, call) {
-  const steered = steerRun.isTainted();
-  const policy = steerApprovalLevel(steerRun.approvalForced());
-  const decision = decideSteerTool({ toolName: call.toolName, steered, approval: policy,
-    permissionMode: sdkOptions.permissionMode || 'default' });
-  if (decision === 'pass' || decision === 'ask') return { output: steerHookOutput(decision), steered, policy, decision };
-  if (decision === 'deny') {
-    return { output: steerHookOutput('deny', 'Another member steered this turn; launching sub-agents is blocked until the turn ends.'),
-      steered, policy, decision };
-  }
-  let verdict = 'deny';
-  try {
-    verdict = await askStarter(String(call.toolName), call.toolInput, call.signal);
-  } catch { /* any failure denies */ }
-  if (verdict === 'allow') return { output: steerHookOutput('allow'), steered, policy, decision: 'allow' };
-  return { output: steerHookOutput('deny', verdict === 'deny'
-    ? 'The turn owner declined this action after another member steered the turn.'
-    : `This turn was steered by another member; ${String(call.toolName)} needs the turn owner's approval (${verdict}).`),
-  steered, policy, decision: `deny-${verdict}` };
-}
-
-/**
- * ADR-237 D2/D6/G8: registers this run with the process listener and hands the
- * CLI its http hooks through a 0600 settings FILE (never inline: the SDK puts
- * an inline object on argv). Must run before query(). Any failure → null: the
- * run carries no gate and other members get steer_unavailable (fail-closed).
- * Returns `{ dispose }`, which revokes the token and deletes the file.
- */
-async function registerSteerHook({ steerRun, askStarter, sdkOptions, ws, sessionIdRef, onProven, abort }) {
-  let registration = null;
-  let file = null;
-  try {
-    if (sdkOptions.settings !== undefined && (typeof sdkOptions.settings !== 'object' || sdkOptions.settings === null)) {
-      return null;
-    }
-    const server = getSteerHookServer();
-    await server.start();
-    registration = server.register({
-      runId: steerRun.turnId.slice(0, 8),
-      sessionId: () => sessionIdRef() || null,
-      onPromptSubmit: onProven,
-      decide: (call) => decideSteerHookCall(steerRun, askStarter, sdkOptions, call),
-      abort,
-    });
-    const settings = buildSteerHookSettings(sdkOptions.settings, {
-      url: server.url(), token: registration.token, timeoutSec: steerHookTimeoutSeconds(steerApprovalTimeoutMs()),
-    });
-    const dir = path.join(path.dirname(mcpConfigDir({ userId: ws?.userId ?? null, env: sdkOptions.env })), 'nassaj-steer-hook');
-    file = writeSteerHookSettings(dir, settings);
-    sdkOptions.settings = file.path;
-  } catch (error) {
-    registration?.revoke();
-    file?.dispose();
-    console.warn(`[STEER-HOOK] not registered: ${error?.message || error}`);
-    return null;
-  }
-  const { revoke } = registration;
-  return { dispose: () => { revoke(); file.dispose(); } };
 }
 
 /**
@@ -4082,21 +3939,17 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
   // the reason: `result-immediate` (no continuation predicted), `grace-expired` (the
   // prediction was wrong and the run kept going), `background-idle-cap` (B-1120:
   // background tasks never reported back within the idle ceiling),
+  // `background-timeout-cap` (B-1942: a task's declared background timeout plus the
+  // continuation wait ran out, beyond the idle ceiling),
   // `scheduled-wakeup-expired` / `scheduled-wakeup-cap` (B-1699: a held wake-up passed
   // its time plus the margin, or lay beyond the idle cap), `abort`, or
   // `run-ended` (the finally).
   let inputReleasedAt = null;
-  // T-1903: the run-owned steer controller (null unless the admin policy allowed
-  // steering when this run started), whether it may inject at all, and whether
-  // its taint hook (registered only on starter consent) actually reached the
-  // CLI. Declared before releaseInput, which closes it.
+  // T-1903: the run-owned steer controller (null when the run is not eligible:
+  // plan mode, unpersisted, unknown starter) and whether it may inject at all.
+  // Declared before releaseInput, which closes it.
   let steerRun = null;
   let steerInjectionArmed = false;
-  let steerTaintHookArmed = false;
-  // ADR-237 D5: the CLI's first UserPromptSubmit through the hook proved it live.
-  let steerHookProven = false;
-  // ADR-237 D6: revokes the run's token and deletes its settings file.
-  let steerHookHandle = null;
   // B-1694: set once the steerable turn was announced; re-announces it as no
   // longer steerable when input closes while the run is still working.
   let announceSteerClosed = null;
@@ -4122,8 +3975,6 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     turnResultWaitAnchorAt = null;
     const steerWasOpen = Boolean(steerRun && !steerRun.isClosed());
     steerRun?.close(reason === 'abort' ? 'turn_aborted' : 'input_closed');
-    // ADR-237 D6: a stopped run's hook token is revoked at once.
-    if (reason === 'abort') { steerHookHandle?.dispose(); steerHookHandle = null; }
     if (steerWasOpen && reason !== 'abort' && reason !== 'run-ended') announceSteerClosed?.();
     if (inputReleasedAt === null) {
       inputReleasedAt = Date.now();
@@ -4179,8 +4030,13 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     if (taskState.pending > 0) {
       // B-1400: idle counted from the last result or pending-task activity, not from
       // this message — unrelated CLI chatter no longer re-arms a full hour.
-      const idleLeftMs = taskState.holdAnchorAt + sdkBackgroundHoldIdleMaxMs() - Date.now();
-      return { holds: true, delayMs: Math.max(0, idleLeftMs), reason: 'background-idle-cap' };
+      // B-1942: a task that declared a longer background timeout holds until that
+      // timeout plus the continuation wait (its notification cycle), never longer.
+      const idleUntil = taskState.holdAnchorAt + sdkBackgroundHoldIdleMaxMs();
+      const timeoutUntil = taskState.timeoutHoldUntil ? taskState.timeoutHoldUntil + sdkContinuationWaitMs() : 0;
+      return timeoutUntil > idleUntil
+        ? { holds: true, delayMs: Math.max(0, timeoutUntil - Date.now()), reason: 'background-timeout-cap' }
+        : { holds: true, delayMs: Math.max(0, idleUntil - Date.now()), reason: 'background-idle-cap' };
     }
     if (taskState.continuationExpected) {
       return { holds: true, delayMs: sdkContinuationWaitMs(), reason: 'continuation-wait-expired' };
@@ -4383,6 +4239,14 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     // ADR-203: point <CLAUDE_CONFIG_DIR>/skills at the shared or private skills the
     // resolver chose (deferred while another session of that tree is live). Never throws.
     reconcileClaudeSkillsForEnv(sdkOptions.env);
+
+    // B-1930: announce the one image dir the assistant-images route serves for this
+    // working tree (NASSAJ_IMAGE_DIR + one system-prompt line), so image fences
+    // stop pointing at guessed paths the route refuses. Set BEFORE the iron-rule
+    // guard below so the guard stays the last check on the final env (B-1930 review B5).
+    applyAssistantImageDir(sdkOptions, sdkOptions.cwd ?? options.cwd ?? options.projectPath ?? null);
+    // T-2179: the pinned design skill folder (its pointer rides systemPrompt.append via the facade).
+    applyDesignSkill(sdkOptions);
 
     // Iron-rule re-check on the FINAL env actually handed to the subprocess.
     // resolveProviderEnv spreads the base env (ANTHROPIC_BASE_URL included) and
@@ -4750,7 +4614,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     // Handle attachment files - append their paths after the image annotation.
     // No-op (returns the same string) when options.files is empty, so the
     // authorship hash for fileless messages is unchanged.
-    const fileResult = handleFiles(imageResult.modifiedCommand, options.files);
+    const fileResult = handleFiles(imageResult.modifiedCommand, options.files, sdkOptions.cwd ?? options.cwd);
     // Ultracode (UI intensity 4): besides the SDK effort='max' set above, the
     // CLI's "deeper reasoning + multi-agent workflow" super-modes are activated
     // by magic keywords in the prompt text. Append them here so ultracode takes
@@ -4927,12 +4791,10 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       ];
     }
 
-    const armedSteer = armSteerRun({
+    steerRun = armSteerRun({
       ws, sdkOptions, sessionIdRef: () => capturedSessionId || sessionId || null,
       sendAndBuffer: (payload) => bufferThenSend(ws, capturedSessionId || sessionId || null, payload),
       injectionArmed: () => steerInjectionArmed,
-      taintHookArmed: () => steerTaintHookArmed,
-      hookProven: () => steerHookProven,
       // M2: a steer landing while a close is ARMED (the run went quiet) must
       // not be cut off by that timer — swap it for the steer hold.
       onQueued: () => {
@@ -4941,35 +4803,8 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
           armInputClose(sdkBackgroundHoldIdleMaxMs(), 'steer-hold-cap');
         }
       },
-      waitForApproval: waitForToolApproval,
-      settleApproval: settleToolApproval,
     });
-    steerRun = armedSteer?.run ?? null;
     steerInjectionArmed = Boolean(steerRun);
-    // ADR-237 D2/D6: the http gate, registered before query(); losing the
-    // listener tears this run down (an orphan CLI could only be blocked).
-    steerHookHandle = armedSteer?.hookWanted ? await registerSteerHook({
-      steerRun, askStarter: armedSteer.askStarter, sdkOptions, ws,
-      sessionIdRef: () => capturedSessionId || sessionId || null,
-      onProven: () => { steerHookProven = true; },
-      abort: () => {
-        try { releaseInput('abort'); } catch { /* teardown continues */ }
-        runAbortController?.abort();
-      },
-    }) : null;
-    steerTaintHookArmed = Boolean(steerHookHandle);
-    // qa r1 #1: a run inheriting the taint (D7) is steered from its first tool
-    // call; without its gate an allow rule or bypassPermissions would run a
-    // changing tool unapproved. Refuse the turn and keep the taint carried.
-    if (armedSteer?.carriedTaint && !steerHookHandle) {
-      const carriedSid = capturedSessionId || sessionId || null;
-      if (carriedSid) steerCarriedTaint.set(carriedSid, armedSteer.carriedTaint);
-      steerRun = null;
-      throw Object.assign(new Error('This conversation was steered by another member in its last turn, and the '
-        + 'safety check that guards this turn could not start. Nothing was run; please try again.'),
-      { code: STEER_GATE_UNAVAILABLE });
-    }
-    const steeredTurn = () => Boolean(steerRun?.isTainted());
 
     // Caveat: in 'auto' and 'bypassPermissions' modes the SDK resolves approval
     // at the permission-mode step and skips this callback, so interactive tools
@@ -5054,18 +4889,6 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       });
       if (!publicPageVerdict.ok) {
         return denyWithLog(publicPageVerdict.message, 'public-page-build-output');
-      }
-
-      // ADR-237 D3/D7: in a steered turn (another member's text entered it, or the
-      // previous turn) every gated tool that reaches this callback — through the
-      // hook's `ask` or the CLI's own prompt, subagents included — is put to the
-      // STARTER alone, allow-once, ahead of the bypass and allow-rule shortcuts
-      // below. AskUserQuestion / ExitPlanMode keep their own starter-only prompt.
-      if (!requiresInteraction && steeredTurn() && !STEER_TAINT_FREE_TOOLS.has(toolName)) {
-        const verdict = await armedSteer.askStarter(toolName, input, context?.signal).catch(() => 'deny');
-        if (verdict === 'allow') return { behavior: 'allow', updatedInput: input };
-        return denyWithLog(`This turn was steered by another member; ${toolName} needs the turn owner's approval (${verdict}).`,
-          `steer-${verdict}`);
       }
 
       if (!requiresInteraction) {
@@ -5230,19 +5053,17 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       entry.steerRun = steerRun;
       if (steerTurnAnnounced) return;
       steerTurnAnnounced = true;
-      // `steerable` = others may steer (taint hook armed + policy + consent);
-      // `starterSteerable` = the starter may steer (injection armed + policy;
-      // a plan-mode run is never armed).
+      // `steerable` = others may steer (injection armed + starter consent);
+      // `starterSteerable` = the starter may steer (injection armed; a
+      // plan-mode run is never armed).
       let othersAllowed = false;
-      let starterAllowed = false;
       try {
         othersAllowed = isSteeringAllowedFor(steerRun.starterUserId).allowed;
-        starterAllowed = isSteeringAllowedFor(steerRun.starterUserId, steerRun.starterUserId).allowed;
       } catch { /* fail-closed: not steerable */ }
       const frame = {
         type: 'steer-turn-state', sessionId: sid, turnId: steerRun.turnId,
-        starterUserId: steerRun.starterUserId, steerable: steerRun.taintHookArmed() && othersAllowed,
-        starterSteerable: steerRun.injectionArmed() && steerRun.permissionMode() !== 'plan' && starterAllowed,
+        starterUserId: steerRun.starterUserId, steerable: steerRun.injectionArmed() && othersAllowed,
+        starterSteerable: steerRun.injectionArmed() && steerRun.permissionMode() !== 'plan',
         forViewerUserId: null, capability: { midTurnInjection: true },
       };
       bufferThenSend(ws, sid, frame);
@@ -5320,8 +5141,6 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
         delete sdkOptions.hooks;
         // ADR-219: no relay hook → the relay tools are removed rather than left unrouted.
         if (peerRun.relayMode === 'relay') denyPeerToolsWithoutHook(sdkOptions);
-        // ADR-237: the steer gate is an http hook in the settings file, not an SDK
-        // callback, so this retry keeps it (and with it steering by other members).
         // The logical execution permit covers this broker-managed retry. It is
         // intentionally not consumed a second time.
         queryInstance = query({
@@ -5479,7 +5298,6 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
           `[DELEGATION-CANCELLED] session=${capturedSessionId || sessionId || 'NEW'} `
           + `matchedBy=${cancelKind} sinceControlStreamClose=${sinceRelease} `
           + `permissionMode=${sdkOptions.permissionMode || 'default'} `
-          + `steerHook=${steerTaintHookArmed ? 'http' : 'none'} `
           + `messagesSoFar=${wsDiagMessageCount} — NOT a human refusal`
         );
       }
@@ -5685,7 +5503,8 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
           // T-1903: the CLI echoed an injection — it is the SENDER's, never the starter's.
           Object.assign(msg, { injected: true, userId: steerEcho.senderUserId, content: steerEcho.text,
             steerClientMsgId: steerEcho.clientMsgId, deliveryStatus: 'delivered',
-            ...(steerEcho.images?.length ? { images: steerEcho.images } : {}) });
+            ...(steerEcho.images?.length ? { images: steerEcho.images } : {}),
+            ...(steerEcho.files?.length ? { steerFiles: steerEcho.files } : {}) });
         } else {
           stampHumanUserId(msg, ws?.userId);
         }
@@ -6071,8 +5890,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
 
     // Check if Claude CLI is installed for a clearer error message
     // B-32: map spawn/runtime errors to structured codes.
-    const steerGateRefused = error?.code === STEER_GATE_UNAVAILABLE;
-    const installed = engineRefused || steerGateRefused || await providerAuthService.isProviderInstalled('claude');
+    const installed = engineRefused || await providerAuthService.isProviderInstalled('claude');
     let errorCode;
     let errorContent;
     if (!installed) {
@@ -6080,9 +5898,6 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       errorContent = 'Claude Code is not installed. Please install it first: https://docs.anthropic.com/en/docs/claude-code';
     } else if (engineRefused) {
       errorCode = 'spawn_failed';
-      errorContent = error.message;
-    } else if (steerGateRefused) {
-      errorCode = 'steer_gate_unavailable';
       errorContent = error.message;
     } else if (engineQuotaMessage) {
       errorCode = engineFailure.kind === 'quota_exhausted' ? 'usage_limit' : 'rate_limited';
@@ -6164,14 +5979,6 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     if (mcpConfigFile) {
       mcpConfigFile.dispose();
       mcpConfigFile = null;
-    }
-    // ADR-237 D6: the run's token is revoked and its settings file deleted;
-    // D7: a run another member steered taints the next run of its session.
-    steerHookHandle?.dispose();
-    steerHookHandle = null;
-    const endedSessionId = capturedSessionId || sessionId || null;
-    if (endedSessionId && steerRun?.steeredThisRun()) {
-      steerCarriedTaint.set(endedSessionId, { forced: steerRun.approvalForced() });
     }
   }
 }
@@ -6614,22 +6421,12 @@ function cancelAllPendingApprovals() {
 /**
  * Get pending tool approvals for a specific session.
  * @param {string} sessionId - The session ID
- * @param {string|number|null} [starterUserId] - When given, that user's own
- *   starter-only prompts are included (flagged `starterOnly`); never pass it
- *   for a listing that fans out to other members.
  * @returns {Array} Array of pending permission request objects
  */
-function getPendingApprovalsForSession(sessionId, starterUserId = null) {
+function getPendingApprovalsForSession(sessionId) {
   const pending = [];
   for (const [requestId, resolver] of pendingToolApprovals.entries()) {
     if (resolver._sessionId !== sessionId) continue;
-    // T-1903: starter-only prompts never reach the shared listing (it fans out to
-    // every mirror). qa r1 #6: the starter's own listing includes them, so a
-    // refresh does not lose a prompt retagged starter-only (ADR-237 D7).
-    const starterOnly = resolver._starterOnly === true;
-    if (starterOnly && (starterUserId === null || starterUserId === undefined
-      || resolver._ownerUserId === null || resolver._ownerUserId === undefined
-      || String(resolver._ownerUserId) !== String(starterUserId))) continue;
     pending.push({
       requestId,
       toolName: resolver._toolName || 'UnknownTool',
@@ -6641,7 +6438,6 @@ function getPendingApprovalsForSession(sessionId, starterUserId = null) {
       context: resolver._context,
       sessionId,
       receivedAt: resolver._receivedAt || new Date(),
-      ...(starterOnly ? { starterOnly: true } : {}),
     });
   }
   return pending;
@@ -6744,6 +6540,7 @@ function attachClaudeSDKSession(sessionId, lastSeq, send) {
 // Export public API
 export {
   createClaudeAgentSidecarPoller,
+  declaredBackgroundTimeoutMs,
   queryClaudeSDK,
   abortClaudeSDKSession,
   authorizeClaudeTurnStop,
@@ -6795,8 +6592,6 @@ export {
   // B-1401 review: test seam for the post-complete workflow settle signal.
   announceUnresolvedWorkflows,
   settleAnnouncedWorkflows,
-  // ADR-237 D7 test seam.
-  resetSteerCarriedTaintForTests,
   // Pure helpers — exported for unit testing only (no side effects, no I/O).
   handleFiles,
   resultAnswersTurn

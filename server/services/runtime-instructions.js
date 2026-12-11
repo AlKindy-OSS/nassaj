@@ -13,6 +13,7 @@ import {
   withRuntimeInstructions as composeWithRuntimeInstructions,
 } from '../../shared/documentSharingInstructions.js';
 
+import { availableDesignSkillDir } from './design-skill.js';
 import {
   resolvePublicPageContentRoot, resolvePublicPageOrigin, resolvePublicPagePublisher,
 } from './public-page-agent-guidance.js';
@@ -39,9 +40,9 @@ export function quickReplyGuidanceEnabled(env = process.env) {
   return !(value === '0' || value === 'off');
 }
 
-/** مفاتيح التركيب الخاصّة بهذا الجهاز، منفصلةً عن الموضع. */
+/** مفاتيح التركيب الخاصّة بهذا الجهاز، منفصلةً عن الموضع (T-2179: مجلّد مهارة التصميم). */
 function options() {
-  return { quickReplies: quickReplyGuidanceEnabled() };
+  return { quickReplies: quickReplyGuidanceEnabled(), designSkillDir: availableDesignSkillDir() };
 }
 
 /** التعليمات لقناةٍ أصيلة (system/developer)، بمسار ناشر هذا الجهاز. */

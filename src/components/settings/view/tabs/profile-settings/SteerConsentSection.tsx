@@ -2,8 +2,7 @@ import { useEffect, useState } from 'react';
 import { Compass, Loader2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { getSteerConsent, getSteerPolicy, putSteerConsent } from '../../../../session-steer/sessionSteerApi';
-import SettingsCard from '../../SettingsCard';
+import { getSteerConsent, putSteerConsent } from '../../../../session-steer/sessionSteerApi';
 import SettingsGroup from '../../SettingsGroup';
 import SettingsRow from '../../SettingsRow';
 import SettingsSection from '../../SettingsSection';
@@ -20,8 +19,9 @@ import type { Feedback } from './FeedbackBanner';
  * يُخبر هل القيمة اختيارٌ محفوظ أم الافتراضي (`source`) فتظهر شارة «افتراضي».
  *
  * T-2126 (ADR-237): هذا هو الإعداد الشخصي الوحيد للتوجيه، بشرحٍ واحد بلغة بسيطة.
- * القرار يسري من الدور التالي (الخطّاف يُركَّب عند بدء الدور). وحين يكون وضع
- * الخادم العام `off` يبقى المفتاح **معطَّلاً** بملاحظة صريحة. فشل التحميل أو
+ * ADR-250: الإذن يُفحص عند كل إرسال توجيه فيسري التبديل فوراً، والتوجيه يعمل كدور
+ * البادئ نفسه بوضع أذوناته وباسمه واشتراكه، بلا خطوة موافقة. هذا الإذن الشخصي
+ * وحده يحكم توجيه أدوار العضو؛ لا مفتاح عامّ على مستوى الخادم. فشل التحميل أو
  * الحفظ يظهر خطأً صريحاً بحالته، والمفتاح يعود لقيمته السابقة ولا يبقى مقفولاً.
  */
 export default function SteerConsentSection() {
@@ -31,7 +31,6 @@ export default function SteerConsentSection() {
   const [loaded, setLoaded] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
-  const [globallyDisabled, setGloballyDisabled] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>(null);
 
   // The status is appended outside the translation so it always reaches the member.
@@ -47,7 +46,7 @@ export default function SteerConsentSection() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [consent, policy] = await Promise.all([getSteerConsent(), getSteerPolicy()]);
+      const consent = await getSteerConsent();
       if (cancelled) return;
       if (consent.ok && consent.data) {
         setAllowSteer(consent.data.allowSteerOnMyRuns);
@@ -56,7 +55,6 @@ export default function SteerConsentSection() {
       } else {
         setFeedback(failure('loadFailed', consent.status));
       }
-      setGloballyDisabled(policy.data?.mode === 'off');
       setIsLoading(false);
     })();
     return () => {
@@ -90,35 +88,25 @@ export default function SteerConsentSection() {
 
   return (
     <SettingsSection boxed icon={Compass} title={t('steer.consent.title', { defaultValue: 'Mid-turn steering' })}>
-      {globallyDisabled && (
-        <SettingsCard tone="warning">
-          <p className="text-[13px] leading-relaxed text-warning">
-            {t('steer.consent.globallyDisabledNote', {
-              defaultValue: 'The owner/admin turned this feature off for everyone.',
-            })}
-          </p>
-        </SettingsCard>
-      )}
       <SettingsGroup>
         <SettingsRow
           label={toggleLabel}
           description={t('steer.consent.explanation', {
             defaultValue: 'Project members can send Claude a note while it works on your turn. '
-              + 'Reading and searching happen right away; any change (editing a file, running a command, '
-              + 'a connector) waits for your approval. It runs in your name and on your subscription. '
-              + 'Applies from your next turn.',
+              + 'Claude acts on it exactly as on your own message, under your turn\'s permission mode, '
+              + 'in your name and on your subscription. Turning this off takes effect immediately.',
           })}
         >
           <div className="flex items-center gap-2">
             {isSaving && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-hidden="true" />}
-            {isDefault && !globallyDisabled && (
+            {isDefault && (
               <StatusBadge>{t('steer.consent.defaultBadge', { defaultValue: 'Default' })}</StatusBadge>
             )}
             <SettingsToggle
-              checked={allowSteer && !globallyDisabled}
+              checked={allowSteer}
               onChange={(value) => void handleChange(value)}
               ariaLabel={toggleLabel}
-              disabled={isLoading || isSaving || globallyDisabled || !loaded}
+              disabled={isLoading || isSaving || !loaded}
             />
           </div>
         </SettingsRow>

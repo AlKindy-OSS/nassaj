@@ -116,6 +116,30 @@ describe('useSteerQueuedInsertion', () => {
     ]);
   });
 
+  it('inserts a file-only steer with its file refs', () => {
+    const addMessage = vi.fn();
+    renderHook(() => useSteerQueuedInsertion({
+      events: [{ ...queued, clientMsgId: 'steer-file-only', text: '', files: [{ name: 'report.pdf', size: 12 }] }],
+      sessionId: SESSION_ID, addMessage, trackedInjections: new Map(),
+    }));
+    expect(addMessage).toHaveBeenCalledTimes(1);
+    expect(addMessage.mock.calls[0][0]).toMatchObject({
+      content: '', injected: true, steerFiles: [{ name: 'report.pdf', size: 12 }],
+    });
+  });
+
+  it('inserts an image-only steer that carries no text', () => {
+    const addMessage = vi.fn();
+    const bucket = 'cd'.repeat(16);
+    renderHook(() => useSteerQueuedInsertion({
+      events: [{ ...queued, clientMsgId: 'steer-image-only', text: '', images: [{ bucket, name: 'image_0.png' }] }],
+      sessionId: SESSION_ID, addMessage, trackedInjections: new Map(),
+    }));
+    expect(addMessage).toHaveBeenCalledTimes(1);
+    expect(addMessage.mock.calls[0][0]).toMatchObject({ content: '', injected: true });
+    expect(addMessage.mock.calls[0][0].images).toHaveLength(1);
+  });
+
   it('B-1697: a text-only steer gets no images field', () => {
     const addMessage = vi.fn();
     renderHook(() => useSteerQueuedInsertion({

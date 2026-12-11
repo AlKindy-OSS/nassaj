@@ -67,4 +67,21 @@ describe('SteerBubble', () => {
     const { container } = render(<SteerBubble senderName="Sara" content="text only" images={[]} />);
     expect(container.querySelector('[data-steer-images]')).toBeNull();
   });
+
+  it('renders the steer files as name chips without a remove button', () => {
+    const { container } = render(
+      <SteerBubble senderName="Sara" content="" files={[{ name: 'report.pdf', size: 2048 }, { name: 'data.csv', size: 0 }]} />,
+    );
+    const list = container.querySelector('[data-steer-files="true"]');
+    expect(list).not.toBeNull();
+    expect(list!.textContent).toContain('report.pdf');
+    expect(list!.textContent).toContain('2 KB');
+    expect(list!.textContent).toContain('data.csv');
+    expect(list!.querySelector('button')).toBeNull();
+  });
+
+  it('renders no file list for a steer without files', () => {
+    const { container } = render(<SteerBubble senderName="Sara" content="text only" files={[]} />);
+    expect(container.querySelector('[data-steer-files]')).toBeNull();
+  });
 });

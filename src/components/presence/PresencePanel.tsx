@@ -80,11 +80,9 @@ type PresencePanelProps = {
    * control never disappears with the presence list.
    */
   trailing?: ReactNode;
-  /** Reserve space for bulk actions while keeping connected people visible. */
-  compact?: boolean;
 };
 
-export default function PresencePanel({ projects = [], onProjectSelect, trailing = null, compact = false }: PresencePanelProps) {
+export default function PresencePanel({ projects = [], onProjectSelect, trailing = null }: PresencePanelProps) {
   const { t, i18n } = useTranslation('presence');
   const { user: currentUser } = useAuth();
   const { users: presenceUsers, activeConversations } = usePresence();
@@ -121,9 +119,8 @@ export default function PresencePanel({ projects = [], onProjectSelect, trailing
     return a.since - b.since; // earlier join first
   });
 
-  const visibleLimit = compact ? 2 : MAX_VISIBLE;
-  const visible = sorted.slice(0, visibleLimit);
-  const overflow = sorted.slice(visibleLimit);
+  const visible = sorted.slice(0, MAX_VISIBLE);
+  const overflow = sorted.slice(MAX_VISIBLE);
 
   // Badge: derive counts from the same presenceUsers list shown by the avatars.
   // All entries in the list are human users (the server sends one entry per
@@ -148,7 +145,7 @@ export default function PresencePanel({ projects = [], onProjectSelect, trailing
         <>
         {/* "Online" label only — the avatar stack conveys who is connected. */}
         {/* بلا tracking: اللصيقة تُترجَم للعربية، والتباعد الحرفي يفكّ التحام حروفها. */}
-        <span className={compact ? 'sr-only' : 'min-w-0 truncate text-[10px] font-semibold uppercase text-muted-foreground'}>
+        <span className="min-w-0 truncate text-[10px] font-semibold uppercase text-muted-foreground">
           {t('title', { defaultValue: 'Online' })}
         </span>
 
@@ -243,12 +240,12 @@ export default function PresencePanel({ projects = [], onProjectSelect, trailing
         * navigates to it. Renders nothing until the first snapshot arrives
         * (activeConversations === null), and lists each visible project from
         * byProject plus a «N elsewhere» line so total equals the badge count. */}
-      {!compact && <ActiveConversationsMenu
+      <ActiveConversationsMenu
         activeConversations={activeConversations}
         projects={projects}
         onProjectSelect={onProjectSelect}
         placement="bottom"
-      />}
+      />
       {trailing}
       </div>
     </div>

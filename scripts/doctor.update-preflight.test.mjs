@@ -24,12 +24,22 @@ function stubBin(t, { pm2Account, gitExit = 1, pm2Unavailable = false }) {
     return bin;
 }
 
+/** Token variables doctor reports; each case sets them explicitly, never inherits them. */
+const OPERATOR_TOKENS = ['GH_TOKEN', 'GITHUB_TOKEN'];
+
+/** The runner's environment without operator tokens, so a release shell cannot skew a case. */
+function inheritedEnv() {
+    const env = { ...process.env };
+    for (const key of OPERATOR_TOKENS) delete env[key];
+    return env;
+}
+
 const runDoctor = (bin, extraEnv = {}) => spawnSync(process.execPath, [DOCTOR, '--update-preflight'], {
     cwd: ROOT,
     encoding: 'utf8',
     timeout: 120_000,
     env: {
-        ...process.env,
+        ...inheritedEnv(),
         PATH: `${bin}:${process.env.PATH}`,
         NASSAJ_RELEASE_DISCOVERY_TIMEOUT_MS: '2000',
         ...extraEnv,
@@ -69,6 +79,12 @@ test('an operator token in the environment is called out explicitly', (t) => {
     const result = runDoctor(stubBin(t, { pm2Account: os.userInfo().username }), { GH_TOKEN: 'x' });
     assert.match(result.stdout, /GH_TOKEN present in this shell/);
     assert.match(result.stdout, /env -u GH_TOKEN/);
+});
+
+test('a shell with no operator token reports a clean fetch environment', (t) => {
+    const result = runDoctor(stubBin(t, { pm2Account: os.userInfo().username }));
+    assert.match(result.stdout, /no GH_TOKEN\/GITHUB_TOKEN to mask a missing deploy credential/);
+    assert.doesNotMatch(result.stdout, /present in this shell/);
 });
 
 test('every code prints one reason and one action in Arabic and English', (t) => {

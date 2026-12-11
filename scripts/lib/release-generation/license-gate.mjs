@@ -10,7 +10,8 @@
  * The only ways past a failure are reviewed override entries, keyed by exact
  * `name@version` so an upgrade forces a new review:
  *   - `license`: the SPDX expression for a package whose package.json has no
- *     usable string (never allowed to contradict a declared string);
+ *     usable string — none, a legacy form, or `SEE LICENSE IN …` (T-2179) — and
+ *     never allowed to contradict a declared SPDX string;
  *   - `suppliedText`: a canonical text shipped by us (sha256-pinned in the
  *     policy) for a package that ships no license file;
  *   - `excerpt`: a line range of a file inside the package (e.g. a README
@@ -174,7 +175,9 @@ function resolveLicense(pkg, installed, override, policy) {
     if (declared && typeof pkg.license === 'string' && pkg.license !== installed.license) {
         return error(CODES.LICENSE_MISMATCH, 'lockfile and installed package.json declare different licenses');
     }
-    if (override?.license && declared && declared !== override.license) {
+    // T-2179: `SEE LICENSE IN …` names a file, not a license, so a reviewed override may read it.
+    const seeFile = declared !== null && SEE_LICENSE.test(declared);
+    if (override?.license && declared && !seeFile && declared !== override.license) {
         return error(CODES.OVERRIDE_CONFLICT, 'override contradicts the declared license');
     }
     const expression = override?.license ?? declared;

@@ -6,7 +6,11 @@ import SidebarContent from './SidebarContent';
 
 const authRole = vi.hoisted(() => ({ value: 'owner' }));
 vi.mock('../../../auth', () => ({ useAuth: () => ({ user: { role: authRole.value } }) }));
-vi.mock('../../../presence/PresencePanel', () => ({ default: ({ trailing }: { trailing: React.ReactNode }) => <div data-presence-panel>{trailing}</div> }));
+vi.mock('../../../presence/PresencePanel', () => ({
+  default: ({ trailing, compact }: { trailing: React.ReactNode; compact?: boolean }) => (
+    <div data-presence-panel data-compact={String(Boolean(compact))}>{trailing}</div>
+  ),
+}));
 vi.mock('./SidebarHeader', () => ({ default: () => <div data-sidebar-header /> }));
 vi.mock('./SidebarSearchScopeMenu', () => ({ default: () => null }));
 vi.mock('./SidebarProjectList', () => ({ default: () => <div data-project-list /> }));
@@ -119,30 +123,51 @@ describe('SidebarContent top-rail layout', () => {
     expect(container.querySelector('[data-sidebar-scroll-area]')!.className).toBe(normalClasses);
   });
 
-  it('hands the presence strip over to selection controls while selecting', () => {
+  /** Visible rails stacked above the list: everything before the scroll area. */
+  const railsAboveList = (container: HTMLElement) => {
+    const root = container.querySelector<HTMLElement>('[data-app-chrome-surface]')!;
+    const children = [...root.children] as HTMLElement[];
+    const listIndex = children.findIndex((child) => child.matches('[data-sidebar-scroll-area]'));
+    expect(listIndex).toBeGreaterThan(0);
+    return children.slice(0, listIndex).filter((child) => !child.classList.contains('hidden'));
+  };
+
+  it.each([true, false])('enters selection with zero movement above the list (search row %s)', (search) => {
+    const normalProps = props(search);
+    const { container, rerender } = render(<SidebarContent {...normalProps} />);
+    const before = railsAboveList(container);
+    const slotIndex = before.findIndex((rail) => rail.querySelector(search ? '[data-sidebar-search-row]' : '[data-presence-panel]')
+      || rail.matches(search ? '[data-sidebar-search-row]' : '[data-presence-panel]'));
+    expect(slotIndex).toBeGreaterThanOrEqual(0);
+
+    rerender(<SidebarContent {...normalProps} bulkSelectionKind="sessions" />);
+    const after = railsAboveList(container);
+    expect(after).toHaveLength(before.length);
+    const toolbars = container.querySelectorAll('[role="toolbar"]');
+    expect(toolbars).toHaveLength(1);
+    const slot = after[slotIndex];
+    expect(slot.matches('[role="toolbar"]') || slot.contains(toolbars[0])).toBe(true);
+    expect(slot.classList.contains('h-11')).toBe(true);
+    expect(container.querySelector('[data-sidebar-search-row]')).toBeNull();
+    // Rails other than the slot are the very same nodes, not re-inserted ones.
+    after.forEach((rail, index) => { if (index !== slotIndex) expect(rail).toBe(before[index]); });
+  });
+
+  it('keeps the presence strip full size and its list tools in place but hidden while selecting', () => {
     const normalProps = props(false);
     const { container, rerender } = render(<SidebarContent {...normalProps} />);
     const strip = () => container.querySelector('[data-presence-panel]')!;
-    expect(strip().querySelectorAll('button').length).toBeGreaterThan(0);
-    rerender(<SidebarContent {...normalProps} bulkSelectionKind="sessions" />);
-    expect(strip().querySelectorAll('button')).toHaveLength(0);
-    const toolbar = container.querySelector('[role="toolbar"]')!;
-    expect(toolbar.querySelectorAll('[aria-label="Exit selection"]')).toHaveLength(1);
-    expect(container.querySelectorAll('[aria-label="Exit selection"]')).toHaveLength(1);
-  });
+    const normalButtons = strip().querySelectorAll('button').length;
+    expect(normalButtons).toBeGreaterThan(0);
+    expect(strip().getAttribute('data-compact')).toBe('false');
 
-  it('keeps only the search field in the search row while selecting', () => {
-    const searchProps = props(true);
-    const { container, rerender } = render(<SidebarContent {...searchProps} />);
-    const row = () => container.querySelector('[data-sidebar-search-row]')!;
-    expect(row().querySelector('[aria-label="tooltips.createProject"]')).not.toBeNull();
-    expect(row().querySelector('[aria-label="Archive"]')).not.toBeNull();
-    rerender(<SidebarContent {...searchProps} bulkSelectionKind="sessions" />);
-    expect(row().querySelector('[aria-label="tooltips.createProject"]')).toBeNull();
-    expect(row().querySelector('[aria-label="Archive"]')).toBeNull();
-    const field = row().querySelector('input')!;
-    fireEvent.change(field, { target: { value: 'nassaj' } });
-    expect(searchProps.onSearchFilterChange).toHaveBeenCalledWith('nassaj');
+    rerender(<SidebarContent {...normalProps} bulkSelectionKind="sessions" />);
+    expect(strip().getAttribute('data-compact')).toBe('false');
+    const tools = strip().querySelector<HTMLElement>('[data-presence-list-tools]')!;
+    expect(tools.classList.contains('invisible')).toBe(true);
+    expect(tools.getAttribute('aria-hidden')).toBe('true');
+    expect(container.querySelectorAll('[aria-label="Exit selection"]')).toHaveLength(1);
+    expect(strip().querySelector('[aria-label="Exit selection"]')).toBeNull();
   });
 
   it('measures native gutter changes and reconnects after switching sections', () => {

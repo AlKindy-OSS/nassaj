@@ -1,5 +1,5 @@
 import { authenticatedFetch } from '../../utils/api';
-import type { SteerConsent, SteerConsentState, SteerPolicy } from '../../../shared/session-steer.contract';
+import type { SteerConsent, SteerConsentState } from '../../../shared/session-steer.contract';
 
 const json = { 'Content-Type': 'application/json' };
 
@@ -35,14 +35,6 @@ async function call<T>(url: string, init?: RequestInit): Promise<SteerApiResult<
   return response.ok
     ? { ok: true, status: response.status, data: body as T, code: null }
     : { ok: false, status: response.status, data: null, code: errorCode(body) };
-}
-
-export function getSteerPolicy(): Promise<SteerApiResult<SteerPolicy>> {
-  return call<SteerPolicy>('/api/session-steer/policy');
-}
-
-export function putSteerPolicy(policy: SteerPolicy): Promise<SteerApiResult<SteerPolicy>> {
-  return call<SteerPolicy>('/api/session-steer/policy', { method: 'PUT', headers: json, body: JSON.stringify(policy) });
 }
 
 export function getSteerConsent(): Promise<SteerApiResult<SteerConsentState>> {

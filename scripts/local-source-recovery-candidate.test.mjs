@@ -9,6 +9,9 @@ import { readCandidatePlan, hashTree } from './source-update-candidate.mjs';
 
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+/** Prepare with a quiet host: the real CPU/memory gate must not make these tests depend on host load. */
+const prepare = (value, injected = {}) => prepareLocalSourceRecoveryCandidate(value, { resourcesSafe: () => true, ...injected });
+
 function removeFixture(root) {
     const writable = directory => {
         fs.chmodSync(directory, 0o700);
@@ -75,11 +78,11 @@ test('local snapshot preserves dirty source/index and resumes one sealed candida
     fs.writeFileSync(path.join(value.root, 'package.json'), '{"version":"9.9.9.9"}');
     const indexBefore = fs.readFileSync(path.join(value.root, '.git/index'));
     const modulesBefore = hashTree(path.join(value.root, 'node_modules'));
-    const prepared = await prepareLocalSourceRecoveryCandidate(value);
+    const prepared = await prepare(value);
     const plan = readCandidatePlan(prepared.planFile, { root: value.root });
     assert.equal(plan.version, '2.2.0.1');
     assert.equal(plan.localSource.ref, 'refs/heads/main');
-    assert.equal((await prepareLocalSourceRecoveryCandidate(value)).reused, true);
+    assert.equal((await prepare(value)).reused, true);
     const operations = builds(value);
     const first = await buildLocalSourceRecoveryCandidate(prepared.planFile, operations);
     const replay = await buildLocalSourceRecoveryCandidate(prepared.planFile, operations);
@@ -97,7 +100,7 @@ const loadedValidator = path.join(project, 'dist-server/scripts/lib/source-updat
 test('intent binds operation before installation and on every sealed replay', async t => {
     for (const mode of ['before-build', 'after-build', 'manifest', 'missing-intent', 'changed-intent']) {
         const value = { ...fixture(t), operationBinding: { approvalReference: 'fixture-approved' } };
-        const prepared = await prepareLocalSourceRecoveryCandidate(value), operations = builds(value);
+        const prepared = await prepare(value), operations = builds(value);
         const plan = readCandidatePlan(prepared.planFile, { root: value.root });
         if (mode === 'after-build' || mode === 'manifest') await buildLocalSourceRecoveryCandidate(prepared.planFile, operations);
         if (mode === 'missing-intent') fs.unlinkSync(path.join(plan.candidateRoot, 'local-source-intent.json'));
@@ -113,7 +116,7 @@ test('intent binds operation before installation and on every sealed replay', as
 });
 
 test('the actually loaded source-activation validator accepts truthful local worktree provenance', { skip: !fs.existsSync(loadedValidator) }, async t => {
-    const value = fixture(t), prepared = await prepareLocalSourceRecoveryCandidate(value);
+    const value = fixture(t), prepared = await prepare(value);
     const receipt = await buildLocalSourceRecoveryCandidate(prepared.planFile, builds(value));
     const { validateCandidate } = await import(loadedValidator);
     const validation = validateCandidate({ projectRoot: value.root, candidateRoot: path.dirname(prepared.planFile),
@@ -125,7 +128,7 @@ test('the actually loaded source-activation validator accepts truthful local wor
 
 test('the Git metadata exception admits only its regular .git file, not extra files or aliases', async t => {
     for (const mode of ['extra', 'symlink']) {
-        const value = fixture(t), prepared = await prepareLocalSourceRecoveryCandidate(value);
+        const value = fixture(t), prepared = await prepare(value);
         const plan = readCandidatePlan(prepared.planFile, { root: value.root });
         if (mode === 'extra') fs.writeFileSync(path.join(plan.sourceRoot, 'foreign-input'), 'not a Git blob');
         else {
@@ -138,7 +141,7 @@ test('the Git metadata exception admits only its regular .git file, not extra fi
 
 test('worktree backpointer, common repository and detached HEAD are mandatory before npm', async t => {
     for (const mode of ['backpointer', 'commondir', 'branch', 'foreign-gitdir']) {
-        const value = fixture(t), prepared = await prepareLocalSourceRecoveryCandidate(value);
+        const value = fixture(t), prepared = await prepare(value);
         const plan = readCandidatePlan(prepared.planFile, { root: value.root });
         const gitDir = execFileSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: plan.sourceRoot, encoding: 'utf8' }).trim();
         if (mode === 'backpointer') fs.writeFileSync(path.join(gitDir, 'gitdir'), `${value.root}/.git\n`);
@@ -152,7 +155,7 @@ test('worktree backpointer, common repository and detached HEAD are mandatory be
 });
 
 test('failed installation leaves live trees untouched and refuses to rebuild interrupted candidate outputs', async t => {
-    const value = fixture(t), prepared = await prepareLocalSourceRecoveryCandidate(value);
+    const value = fixture(t), prepared = await prepare(value);
     const before = hashTree(path.join(value.root, 'node_modules'));
     await assert.rejects(buildLocalSourceRecoveryCandidate(prepared.planFile, builds(value, { failAfterInstall: true })), /fixture_install_failed/);
     assert.deepEqual(hashTree(path.join(value.root, 'node_modules')), before);
@@ -161,7 +164,7 @@ test('failed installation leaves live trees untouched and refuses to rebuild int
 
 test('local candidate refuses source mutations and advancement of main during installation', async t => {
     for (const mode of ['source', 'main']) {
-        const value = fixture(t), prepared = await prepareLocalSourceRecoveryCandidate(value);
+        const value = fixture(t), prepared = await prepare(value);
         const operations = builds(value, { afterInstall(source) {
             if (mode === 'source') fs.writeFileSync(path.join(source, 'package-lock.json'), '{"changed":true}');
             else value.git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '-qm', 'advanced']);
@@ -171,7 +174,7 @@ test('local candidate refuses source mutations and advancement of main during in
 });
 
 test('sealed candidate replay refuses altered trees or immutable registration receipt', async t => {
-    const value = fixture(t), prepared = await prepareLocalSourceRecoveryCandidate(value);
+    const value = fixture(t), prepared = await prepare(value);
     await buildLocalSourceRecoveryCandidate(prepared.planFile, builds(value));
     const plan = readCandidatePlan(prepared.planFile, { root: value.root });
     const file = path.join(plan.outputs.client, 'index.html');
@@ -184,9 +187,9 @@ test('sealed candidate replay refuses altered trees or immutable registration re
 
 test('invalid authority markers, resource pressure and target changes fail before installation', async t => {
     const value = fixture(t);
-    await assert.rejects(prepareLocalSourceRecoveryCandidate({ ...value, expectedOid: 'a'.repeat(40) }), /target_changed/);
-    await assert.rejects(prepareLocalSourceRecoveryCandidate(value, { resourcesSafe: () => false }), /resources_busy/);
-    const prepared = await prepareLocalSourceRecoveryCandidate(value);
+    await assert.rejects(prepare({ ...value, expectedOid: 'a'.repeat(40) }), /target_changed/);
+    await assert.rejects(prepare(value, { resourcesSafe: () => false }), /resources_busy/);
+    const prepared = await prepare(value);
     const raw = JSON.parse(fs.readFileSync(prepared.planFile));
     raw.localSource.ref = 'refs/heads/unmerged';
     fs.writeFileSync(prepared.planFile, JSON.stringify(raw));

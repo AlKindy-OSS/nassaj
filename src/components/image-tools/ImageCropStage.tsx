@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import CropOverlay from './CropOverlay';
 import CropToolbar from './CropToolbar';
+import ZoomableImage from './ZoomableImage';
 import { croppedFileName, toNaturalRect, type CropRect } from './cropMath';
 import { cropImageToBlob, downloadBlob } from './imageExport';
 import { useCropSelection, type ImageBox } from './useCropSelection';
@@ -40,7 +41,8 @@ const useEscapeToCancel = (active: boolean, cancel: () => void) => {
 };
 
 /**
- * The displayed image plus, in crop mode, the selection overlay and toolbar.
+ * The displayed image: zoomable and pannable while viewing, and in crop mode
+ * the fitted image with the selection overlay and toolbar.
  * The cropped copy is rendered on a canvas at the image's natural resolution
  * and downloaded in the browser; nothing is saved to the project.
  */
@@ -80,32 +82,36 @@ export default function ImageCropStage({
     }
   }, [natural, tools]);
 
+  if (!active) {
+    return (
+      <div className={`flex flex-col items-center ${className}`}>
+        <ZoomableImage src={src} alt={alt} className={imageAreaClassName} />
+      </div>
+    );
+  }
+
   return (
     <div className={`flex flex-col items-center ${className}`}>
       <div className={`relative flex items-center justify-center ${imageAreaClassName}`}>
-        <img ref={imageRef} src={src} alt={alt} draggable={!active} className={imgClassName} />
-        {active && (
-          <CropOverlay
-            box={box}
-            rect={rect}
-            aspect={aspect}
-            onChange={setRect}
-            label={t('imageTools.selection')}
-            selectionRef={selectionRef}
-          />
-        )}
-      </div>
-      {active && (
-        <CropToolbar
+        <img ref={imageRef} src={src} alt={alt} draggable={false} className={imgClassName} />
+        <CropOverlay
+          box={box}
+          rect={rect}
           aspect={aspect}
-          onAspectChange={setAspect}
-          outputSize={natural ?? { width: 0, height: 0 }}
-          busy={busy}
-          failed={failed}
-          onConfirm={confirm}
-          onCancel={tools.cancelCrop}
+          onChange={setRect}
+          label={t('imageTools.selection')}
+          selectionRef={selectionRef}
         />
-      )}
+      </div>
+      <CropToolbar
+        aspect={aspect}
+        onAspectChange={setAspect}
+        outputSize={natural ?? { width: 0, height: 0 }}
+        busy={busy}
+        failed={failed}
+        onConfirm={confirm}
+        onCancel={tools.cancelCrop}
+      />
     </div>
   );
 }

@@ -42,6 +42,8 @@ import { resolveHarnessBinary } from './shared/harness-binaries.js';
 import { checkCwdExists, buildCwdMissingPayload } from './shared/cwd-check.js';
 import { mapSpawnError } from './shared/spawn-error.js';
 import { resolveProviderEnv } from './services/isolation/resolve-provider-env.js';
+import { withAssistantImageDir } from './services/assistant-image-dir.js';
+import { withDesignSkill } from './services/design-skill.js';
 import { assertModelRunActor } from './services/isolation/credential-actor.js';
 import { resolveCagedLaunch } from './services/isolation/provider-cage-wiring.js';
 import { SessionRegistry } from './session-registry.js';
@@ -1005,7 +1007,9 @@ function spawnAgyPrintProcess(turn, run, args, freeDiscoveryLock) {
             // Single source of truth for the spawn env: the resolver points HOME
             // at the member's own root (or grant home) so the brain store lands
             // in their tree. No member ⇒ refused (ADR-152 A1 §3.4).
-            env: resolveProviderEnv(assertModelRunActor(userId), 'agy', process.env),
+            // T-2175: plus the same servable image dir a Claude spawn gets (B-1930).
+            // T-2179: plus the pinned design skill folder.
+            env: withDesignSkill(withAssistantImageDir(resolveProviderEnv(assertModelRunActor(userId), 'agy', process.env), cleanCwd)),
             stdio: ['ignore', 'pipe', 'pipe'],
         });
     } catch (err) {

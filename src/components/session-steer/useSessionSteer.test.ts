@@ -254,6 +254,26 @@ describe('useSessionSteer', () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
+  it('sends a file-only steer with each file reduced to its inbox name', () => {
+    const sendMessage = vi.fn(() => ({ ok: true }));
+    const view = renderHook(() =>
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage: null, controlEvents: logOf(turnState()), sendMessage }),
+    );
+    void view.result.current.sendSteer('', [], [{ name: 'report.pdf' }]);
+    expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'session-steer', text: '', files: [{ name: 'report.pdf' }] }));
+    expect(sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ images: expect.anything() }));
+  });
+
+  it('sends an image-only steer with empty text', () => {
+    const sendMessage = vi.fn(() => ({ ok: true }));
+    const view = renderHook(() =>
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage: null, controlEvents: logOf(turnState()), sendMessage }),
+    );
+    const image = { name: 'shot.png', data: 'data:image/png;base64,AAAA' };
+    void view.result.current.sendSteer('  ', [image]);
+    expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'session-steer', text: '', images: [image] }));
+  });
+
   /**
    * Backend fix 44e8ccc4e — turnId is now nullable (a non-steerable run still
    * reports the starter, but has no turn to send text against).
@@ -295,11 +315,11 @@ describe('useSessionSteer', () => {
 
   /**
    * T-1904 e2e (bug 3) — a rejection that means "the feature was turned off"
-   * (policy off mid-run, or consent revoked) must hide the Steer button for
+   * (consent revoked mid-run) must hide the Steer button for
    * the rest of THIS turn immediately, without waiting for a fresh
    * steer-turn-state that may never arrive before the turn ends.
    */
-  it('hides canSteer for the rest of the turn after a steer_disabled rejection', async () => {
+  it('hides canSteer for the rest of the turn after a steer_not_consented rejection', async () => {
     const sendMessage = vi.fn((_msg: unknown) => ({ ok: true }));
     const view = renderHook(({ latestMessage }) =>
       useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage, controlEvents: logOf(turnState()), sendMessage }),
@@ -322,7 +342,7 @@ describe('useSessionSteer', () => {
           clientMsgId: sentClientMsgId,
           ok: false,
           status: 403,
-          code: 'steer_disabled',
+          code: 'steer_not_consented',
         } as any,
       });
     });

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { buildOidTripleCandidate } from './oid-update-candidate.mjs';
 import { prepareLocalUpdate, confirmLocalUpdate, cancelLocalUpdate, readLocalUpdate, authorizeLocalUpdateByPolicy } from './lib/local-update-control.mjs';
 import { consumeNewestPreview, invokeCandidateExecutable } from './preview-oid-consumer.mjs';
@@ -11,6 +12,8 @@ import { verifyOidDependencyCandidate } from './lib/oid-dependency-candidate.mjs
 import { writeLocalUpdatePolicy } from './lib/local-update-policy-write.mjs';
 import { DEV_FULL_CAPABILITY } from './lib/local-update-policy.mjs';
 import { canonicalTripleJson } from './lib/oid-triple-target.mjs';
+
+const QUIET_HOST_PRELOAD = pathToFileURL(path.resolve('tests/helpers/quiet-host-preload.mjs')).href;
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const git = (root, ...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
@@ -118,8 +121,11 @@ test('missing build profile and insufficient measured space do not claim a heavy
     const v = await fixture(t), claim = path.join(v.root, '.git/nassaj-local-update-build-attempt-v1.json');
     await assert.rejects(buildOidTripleCandidate(v, { ...v.operations, readBuildProfile: undefined }), /profile_required/);
     assert.equal(fs.existsSync(claim), false);
+    // The real CLI samples host load before the profile; an idle-host preload keeps this about the profile.
+    const quietHost = { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${QUIET_HOST_PRELOAD}`.trim() };
     assert.throws(() => invokeCandidateExecutable(v.root, path.resolve('scripts/oid-update-candidate.mjs'),
-        ['--oid', v.oid, '--sequence', String(v.event.sequence)]), error => error.code === 'local_update_build_profile_required');
+        ['--oid', v.oid, '--sequence', String(v.event.sequence)], quietHost),
+    error => error.code === 'local_update_build_profile_required');
     await assert.rejects(buildOidTripleCandidate(v, { ...v.operations,
         readBuildProfile: () => ({ phaseAdditionalBytes: { prepare: Number.MAX_SAFE_INTEGER } }),
     }), /capacity_wait/);

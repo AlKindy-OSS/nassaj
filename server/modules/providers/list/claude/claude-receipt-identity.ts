@@ -220,6 +220,8 @@ type SteerRow = {
   clientMsgId: string; userId: number; uuid: string; payloadSha256: string; text: string;
   /** B-1697: store refs of the steer's images; the path note itself stays in the transcript only. */
   images?: ReadonlyArray<{ bucket: string; name: string }>;
+  /** Inbox names and sizes of the steer's files; the path note stays in the transcript only. */
+  files?: ReadonlyArray<{ name: string; size: number }>;
 };
 
 /**
@@ -243,6 +245,7 @@ export function applyClaudeSteerInjections(messages: NormalizedMessage[], rows: 
     message.deliveryStatus = 'delivered';
     message.steerClientMsgId = row.clientMsgId;
     if (row.images?.length) message.images = row.images.map(({ bucket, name }) => ({ bucket, name }));
+    if (row.files?.length) message.steerFiles = row.files.map(({ name, size }) => ({ name, size }));
     return true;
   });
 }

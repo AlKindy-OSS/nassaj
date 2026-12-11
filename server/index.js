@@ -22,7 +22,7 @@ import { buildPartialProjectFileTreeResponse } from './utils/file-tree-partial.j
 import { claudeUsageService, closeSessionsWatcher, primeGrantBearerCliVersion, configureClaudeResumeBridge, configureClaudeSharedTurnAuthority, configureSessionAgents, forkSessionAtMessage, forkSessionFromSideQuery, initializeSessionsWatcher, isSessionAccessibleByUser, notifyProjectMetadataChanged, isSessionOwnProjectOwner, isSessionTurnStopPrivileged, readSessionWorkflowAgents, registerActiveSessionSource, sendSessionAgentsSnapshot, setEngineSwitchLivenessProbe, setSessionLivenessProbes, startCostLedgerScheduler, startParkedTranscriptSweep, stopCostLedgerScheduler } from '@/modules/providers/index.js';
 import { broadcastToSessionMirrors, countLiveMirrors, createWebSocketServer } from '@/modules/websocket/index.js';
 import {
-    abortSessionTurn, dispatchProviderCommand, isConcreteSessionSteerWriter, isModelActivityFrame,
+    abortSessionTurn, dispatchProviderCommand, isModelActivityFrame,
     isSessionWritableByUser, isSharedSessionWriter, isSharedSessionWritingEnabled,
 } from '@/modules/websocket/services/chat-websocket.service.js';
 import { terminateAllShellSessionsForUpdate } from '@/modules/websocket/services/shell-websocket.service.js';
@@ -52,6 +52,7 @@ import {
 } from '@/modules/execution-permissions/runtime-gateway.js';
 import { createHostContainment } from '@/modules/execution-permissions/index.js';
 
+import { ATTACHMENT_MAX_FILES } from '../shared/attachment-limits.js';
 import { getConnectableHost } from '../shared/networkHosts.js';
 import {
     exchangeGenerations, readBootstrapActivationAction, validateCandidate, verifyRuntimeIdentities,
@@ -128,7 +129,7 @@ import {
 } from './services/session-file-root.js';
 import { findSessionOverlayWorkspace } from './modules/session-workspaces/index.js';
 import { isDirectLocalRequest } from './utils/direct-local-request.js';
-import { createAssistantImagesRouter, deriveAllowedRoots, defaultScratchpadBases, defaultTmpBases, deriveOverlayWorkspace } from './routes/assistant-images.js';
+import { createAssistantImagesRouter, deriveAllowedRoots, defaultScratchpadBases, defaultTmpBases, sessionOverlayEvidence } from './routes/assistant-images.js';
 import {
     queryClaudeSDK,
     spawnClaudeSideQuery,
@@ -253,8 +254,6 @@ import providerRoutes from './modules/providers/provider.routes.js';
 import { CLAUDE_HOME_READY } from './modules/providers/list/claude/claude-projects-roots.js';
 import harnessUpdateRoutes from './modules/providers/harness-update/harness-update.routes.js';
 import sessionSteerRoutes from './modules/session-steer/steer.routes.js';
-import { registerSteerWriterProbe } from './modules/session-steer/steer-writers.js';
-import { closeSteerHookServer } from './modules/session-steer/steer-hook-server.js';
 import {
     startHarnessAutoUpdateScheduler,
     stopHarnessAutoUpdateScheduler,
@@ -875,7 +874,7 @@ const MAX_FILE_UPLOAD_SIZE_BYTES = MAX_FILE_UPLOAD_SIZE_MB * 1024 * 1024;
 const MAX_FILE_UPLOAD_COUNT = 20;
 // The per-file cap for agent attachment uploads is an owner setting read per
 // request (services/attachment-limits.js), separate from MAX_FILE_UPLOAD_SIZE_BYTES.
-const MAX_ATTACHMENT_COUNT = 20;
+const MAX_ATTACHMENT_COUNT = ATTACHMENT_MAX_FILES;
 
 console.log('SERVER_PORT from env:', process.env.SERVER_PORT);
 
@@ -1797,9 +1796,6 @@ app.use('/api/git', authenticateToken, (req, res, next) => {
     if (req.method === 'GET') return next();
     return applicationWriterLeaseMiddleware('git-write')(req, res, next);
 }, gitRoutes);
-
-// ADR-237 D4: a steerer who is not a concrete writer of the session forces starter approval.
-registerSteerWriterProbe(({ sessionId, userId }) => isConcreteSessionSteerWriter(sessionId, userId));
 
 // Cursor API Routes (protected)
 app.use('/api/cursor', authenticateToken, cursorRoutes);
@@ -3899,12 +3895,17 @@ app.use('/api/assistant-images', createAssistantImagesRouter({
             })
             : null;
         if (isProjectMembershipEnforced() && !accessFence) return null;
-        const encoding = session.jsonl_path ? path.basename(path.dirname(session.jsonl_path)) : null;
+        // T-2175: non-Claude sessions prove their overlay by its manifest, not a transcript dir.
+        const overlayEvidence = sessionOverlayEvidence({
+            projectRoot: session.project_path,
+            provider: session.provider,
+            jsonlPath: session.jsonl_path,
+            findOverlay: () => findSessionOverlayWorkspace({ projectPath: session.project_path, sessionId }),
+        });
         const roots = deriveAllowedRoots({
             projectRoot: session.project_path,
             sessionId: session.session_id,
-            overlayWorkspace: deriveOverlayWorkspace(session.project_path, encoding),
-            encodings: encoding ? [encoding] : [],
+            ...overlayEvidence,
             scratchpadBases: assistantImagesScratchpadBases,
             tmpBases: assistantImagesTmpBases,
         });
@@ -4932,8 +4933,6 @@ async function startServer() {
             finalCleanup: async () => {
                 // T-2094: no long-lived agy ACP process outlives the server.
                 shutdownAgyAcp();
-                // ADR-237 D6: revoke every steer hook token; runs still alive are torn down.
-                await closeSteerHookServer();
                 peerRelayDispatcher.stop();
                 stopHarnessAutoUpdateScheduler();
                 await stopDshProcesses();

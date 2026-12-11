@@ -29,12 +29,20 @@ export function useCropSelection(imageRef: React.RefObject<HTMLImageElement | nu
   const boxRef = useRef<ImageBox>(EMPTY_BOX);
 
   useLayoutEffect(() => {
-    if (!active) return;
-    const first = measure(imageRef.current);
-    boxRef.current = first;
-    setBox(first);
-    setAspectState(null);
-    setRect(initialCropRect(first, null));
+    if (!active) return undefined;
+    const image = imageRef.current;
+    const start = () => {
+      const first = measure(image);
+      boxRef.current = first;
+      setBox(first);
+      setAspectState(null);
+      setRect(initialCropRect(first, null));
+    };
+    start();
+    // Crop mode mounts its own <img>; measure again once its bitmap is laid out.
+    if (!image || image.complete) return undefined;
+    image.addEventListener('load', start, { once: true });
+    return () => image.removeEventListener('load', start);
   }, [active, imageRef]);
 
   useEffect(() => {

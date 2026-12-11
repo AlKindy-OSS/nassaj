@@ -597,6 +597,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
           formattedTime={formattedTime}
           isContinuation={isSteerContinuation}
           images={message.images}
+          files={message.steerFiles}
         />
       ) : isSystemOriginMessage ? (
         /* ── System / automated message (peer / channel / task-notification) ─

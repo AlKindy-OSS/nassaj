@@ -13,6 +13,8 @@ import { createNormalizedMessage, stampCoordinatorId } from './shared/utils.js';
 import { resolveHarnessBinary } from './shared/harness-binaries.js';
 import { checkCwdExists, buildCwdMissingPayload } from './shared/cwd-check.js';
 import { resolveProviderEnv } from './services/isolation/resolve-provider-env.js';
+import { withAssistantImageDir } from './services/assistant-image-dir.js';
+import { withDesignSkill } from './services/design-skill.js';
 import { assertModelRunActor } from './services/isolation/credential-actor.js';
 import { mapSpawnError } from './shared/spawn-error.js';
 import { beginProviderRun } from './services/provider-run-presence.js';
@@ -207,7 +209,9 @@ async function spawnCursor(command, options = {}, ws) {
       try {
         cursorProcess = spawnFunction(cursorLaunch.cmd, cursorLaunch.args, {
           cwd: workingDir, stdio: ['pipe', 'pipe', 'pipe'],
-          env: resolveProviderEnv(assertModelRunActor(ws?.userId), 'cursor', { ...process.env }),
+          // T-2175: the same servable image dir a Claude spawn gets (B-1930).
+          // T-2179: plus the pinned design skill folder.
+          env: withDesignSkill(withAssistantImageDir(resolveProviderEnv(assertModelRunActor(ws?.userId), 'cursor', { ...process.env }), workingDir)),
         });
       } catch (error) {
         releaseHarnessLaunch();

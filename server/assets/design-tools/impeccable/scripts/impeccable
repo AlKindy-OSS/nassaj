@@ -1,0 +1,41 @@
+#!/usr/bin/env node
+// Modified by Nassaj (Apache-2.0 §4(b)): replaces upstream's launcher, which could download an
+// engine. Runs ONLY the engine pinned in Nassaj's node_modules, offline, with a minimal env and
+// an empty per-run HOME; refuses verbs that install, update or rewrite harness or skill files.
+// Format-neutral on purpose (no import/require statements): it runs as CJS or ESM alike.
+const fs = process.getBuiltinModule('node:fs');
+const os = process.getBuiltinModule('node:os');
+const path = process.getBuiltinModule('node:path');
+const { spawnSync } = process.getBuiltinModule('node:child_process');
+const { createRequire } = process.getBuiltinModule('node:module');
+const ENGINES = { x64: '@impeccable/cli-linux-x64', arm64: '@impeccable/cli-linux-arm64' };
+const REFUSED = new Set(['install', 'update', 'link', 'pin', 'unpin', 'uninstall']);
+const fail = (why) => { process.stderr.write(`impeccable: detector unavailable (${why})\n`); process.exit(127); };
+const args = process.argv.slice(2);
+// Which word the engine takes as the verb depends on its own flag parsing (a flag value such
+// as `--target x` is a word too), so a refused verb is refused wherever it appears in argv.
+const refused = args.find((arg) => REFUSED.has(arg));
+if (refused) fail(`"${refused}" is managed by Nassaj releases`);
+// Only `hooks ignore-value` (it writes the project's own .impeccable config); every other
+// hooks verb installs into harness settings.
+const hooksAt = args.indexOf('hooks');
+if (hooksAt !== -1 && args[hooksAt + 1] !== 'ignore-value') fail('hooks are not available in this Nassaj copy');
+if (args.includes('doctor') && args.some((arg) => arg === '--fix' || arg.startsWith('--fix='))) {
+  fail('"doctor --fix" rewrites project files; run doctor without --fix');
+}
+const self = fs.realpathSync(process.argv[1]);
+let bin;
+try {
+  if (process.platform !== 'linux' || !ENGINES[process.arch]) throw new Error('unsupported platform');
+  const manifest = createRequire(self).resolve(`${ENGINES[process.arch]}/package.json`);
+  bin = path.join(path.dirname(manifest), 'bin', 'impeccable');
+  fs.accessSync(bin, fs.constants.X_OK);
+} catch { fail(`no pinned engine for ${process.platform}-${process.arch}`); }
+const pass = ['PATH', 'LANG', 'LC_ALL', 'TERM', 'TMPDIR'].filter((key) => process.env[key] !== undefined);
+const env = Object.fromEntries(pass.map((key) => [key, process.env[key]]));
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nassaj-impeccable-home-'));
+Object.assign(env, { HOME: home, IMPECCABLE_OFFLINE: '1', DO_NOT_TRACK: '1', IMPECCABLE_BIN: bin,
+  IMPECCABLE_SKILL_DIR: path.dirname(path.dirname(self)), IMPECCABLE_SELF: self });
+const run = spawnSync(bin, args, { stdio: 'inherit', env });
+fs.rmSync(home, { recursive: true, force: true });
+process.exit(run.status ?? 1);

@@ -1,7 +1,7 @@
 /**
  * T-1903 unit coverage: text bounds and wrapper neutralization, the run-owned
  * queue (bounds, abort drain, multi-result aggregation), and transcript
- * delivery proof. The steered-turn gate is covered by steer-taint.decision.test.ts.
+ * delivery proof.
  */
 import assert from 'node:assert/strict';
 import { realpathSync } from 'node:fs';
@@ -53,7 +53,7 @@ function makeRun(overrides: Partial<Parameters<typeof createSteerRun>[0]> = {}) 
   const statuses: Array<[string, string]> = [];
   const run = createSteerRun({
     sessionId: () => 'sess-1', turnId: UUID, starterUserId: 1,
-    permissionMode: () => 'bypassPermissions', injectionArmed: () => true, taintHookArmed: () => true,
+    permissionMode: () => 'bypassPermissions', injectionArmed: () => true,
     broadcast: event => { events.push(event as unknown as Record<string, unknown>); },
     persistStatus: (item, status) => { statuses.push([item.clientMsgId, status]); },
     confirmDelivery: async () => true,
@@ -65,11 +65,9 @@ function makeRun(overrides: Partial<Parameters<typeof createSteerRun>[0]> = {}) 
 const item = (n: number): SteerItem => ({ clientMsgId: `c${n}`, senderUserId: 2, senderName: 'bob', text: `t${n}`,
   wrapped: `w${n}`, uuid: `4111111${n}-2222-4333-8444-555555555555` });
 
-test('run queue: no queue or per-turn cap (left to the harness), taint on first accept, take order', async () => {
+test('run queue: no queue or per-turn cap (left to the harness), take order', async () => {
   const { run, events } = makeRun();
-  assert.equal(run.isTainted(), false);
   for (let i = 0; i < 20; i++) assert.deepEqual(run.enqueue(item(i)), { ok: true }, `steer ${i} accepted`);
-  assert.equal(run.isTainted(), true);
   assert.equal(run.precheck(), null);
   for (let i = 0; i < 20; i++) assert.equal((await run.take())?.clientMsgId, `c${i}`);
   assert.equal(run.hasPendingWork(), true, 'taken items stay in flight until a result settles them');
@@ -81,16 +79,12 @@ test('run queue: no queue or per-turn cap (left to the harness), taint on first 
   assert.equal(events[0].text, 't0');
 });
 
-test('run queue: a self-steer (sender = starter) never taints; another member still does', () => {
+test('run queue: a self-steer and a member steer are queued alike (ADR-250: no taint state)', () => {
   const { run } = makeRun();
   assert.deepEqual(run.enqueue({ ...item(0), senderUserId: 1, senderName: 'alice' }), { ok: true });
-  assert.equal(run.isTainted(), false);
   assert.equal(run.everInjected(), true);
   assert.deepEqual(run.enqueue(item(1)), { ok: true });
-  assert.equal(run.isTainted(), true);
-  const { run: unknownStarter } = makeRun({ starterUserId: null });
-  unknownStarter.enqueue({ ...item(2), senderUserId: 1 });
-  assert.equal(unknownStarter.isTainted(), true, 'unknown starter: any steer taints (fail-closed)');
+  assert.equal('isTainted' in run, false, 'the run carries no steered-turn state');
 });
 
 test('wrapper: a self-steer is tagged role="owner" and still unwraps for display', () => {

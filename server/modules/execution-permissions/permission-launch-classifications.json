@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reviewedSiteDigest": "sha256:d613e4c0deb7c461c73565fb25d2919306b6436589a5f920b9fe451e2c3992c8",
+  "reviewedSiteDigest": "sha256:4ad85dc97a98e4074f9b297aa16978bc4696ecd94633e955ce610b0e6e9279aa",
   "exact": {
     "server/services/document-share-preview.js#child_process.spawn#1": {
       "classification": "bounded_local_compute",
@@ -1050,6 +1050,26 @@
       "gate": "fixed code-owned URL only: npm registry URL built from the descriptor package id, or the descriptor's fixed https://api.github.com/ releases/latest URL (prefix-checked); no auth, abort-controller timeout, response used only as a version string and never executed",
       "adapter": "defaultFetchNpmLatest / defaultFetchGithubLatest",
       "test": "version-status.service.test.ts"
+    },
+    {
+      "prefix": "server/assets/design-tools/impeccable/scripts/live-browser.js#",
+      "classification": "vendored_browser_asset",
+      "owner": "vendored design skill (T-2179, ADR-251)",
+      "purpose": "browser_page_script",
+      "actorSource": "none: the Nassaj server never imports or runs these files",
+      "gate": "page scripts the pinned offline design engine injects into a member's own page; no server process loads them, and the vendored tree is scanned for downloaders by the design-skill fast check; exact file only (qa M1): a fetch in any other vendored file stays unreviewed",
+      "adapter": "none",
+      "test": "design-skill.acceptance.test.js"
+    },
+    {
+      "prefix": "server/assets/design-tools/impeccable/scripts/modern-screenshot.umd.js#",
+      "classification": "vendored_browser_asset",
+      "owner": "vendored design skill (T-2179, ADR-251)",
+      "purpose": "browser_page_script",
+      "actorSource": "none: the Nassaj server never imports or runs these files",
+      "gate": "page scripts the pinned offline design engine injects into a member's own page; no server process loads them, and the vendored tree is scanned for downloaders by the design-skill fast check; exact file only (qa M1): a fetch in any other vendored file stays unreviewed",
+      "adapter": "none",
+      "test": "design-skill.acceptance.test.js"
     }
   ]
 }

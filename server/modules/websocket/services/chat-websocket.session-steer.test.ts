@@ -193,7 +193,7 @@ beforeEach(() => {
   policyValue = null; starterConsents = true; armedRun = true;
   run = steer.createSteerRun({
     sessionId: () => SID, turnId: TURN, starterUserId: STARTER, permissionMode: () => 'bypassPermissions',
-    injectionArmed: () => true, taintHookArmed: () => true, hookProven: () => true, starterOnline: () => true, broadcast: (e) => { events.push(e as never); }, persistStatus: () => {},
+    injectionArmed: () => true, broadcast: (e) => { events.push(e as never); }, persistStatus: () => {},
     confirmDelivery: async () => true,
   });
   steer.registerMidTurnInjection('claude', {
@@ -226,7 +226,6 @@ test('the starter steers his own turn as himself: payload identity cannot pose a
   const result = ws.sent.find(m => m.type === 'session-steer-result');
   assert.deepEqual([result?.ok, result?.status], [true, 202], JSON.stringify(result));
   assert.equal(inserts[0].userId, STARTER, 'bound to the JWT principal, never the payload');
-  assert.equal(run.isTainted(), false, 'a self-steer never taints the turn');
 });
 
 test('a non-writer is refused not_writable before any run lookup or disclosure', async () => {
@@ -276,9 +275,9 @@ test('late joiner during the first turn learns the starter; steerable is compute
   assert.deepEqual([noConsent.steerable, noConsent.starterSteerable], [false, true], 'starter consent off: others only');
   assert.equal((await join(STARTER, SID, 'claude'))[0].steerable, true, 'consent never gates the starter');
   starterConsents = true; policyValue = '{"mode":"off"}';
-  assert.equal((await join(WRITER, SID, 'claude'))[0].steerable, false, 'global policy off');
+  assert.equal((await join(WRITER, SID, 'claude'))[0].steerable, true, 'a stored policy off row is ignored');
   const [starterOff] = await join(STARTER, SID, 'claude');
-  assert.deepEqual([starterOff.steerable, starterOff.starterSteerable], [false, false], 'policy off gates the starter too');
+  assert.deepEqual([starterOff.steerable, starterOff.starterSteerable], [true, true], 'no system policy gates the starter');
 });
 
 test('every provider run announces its starter; non-steerable runs say so', async () => {

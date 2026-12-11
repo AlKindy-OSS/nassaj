@@ -178,3 +178,46 @@ test('author formatting', () => {
     assert.equal(formatAuthor({ email: 'x' }), null);
     assert.equal(formatAuthor(undefined), null);
 });
+
+/* T-2179: the pinned design-skill engine declares `SEE LICENSE IN LICENSE`; a reviewed
+ * per-version override naming the SPDX id is the only way past, the real policy carries one
+ * per shipped arch, and without it the declaration is still refused. */
+const IMPECCABLE_ENGINES = ['@impeccable/cli-linux-x64@0.1.41', '@impeccable/cli-linux-arm64@0.1.41'];
+
+function seeLicenseEngine(key) {
+    const name = key.slice(0, key.lastIndexOf('@'));
+    const spec = withLicense('SEE LICENSE IN LICENSE');
+    spec.manifest.name = name;
+    spec.manifest.version = '0.1.41';
+    spec.lock.version = '0.1.41';
+    spec.files = { LICENSE: fs.readFileSync(new URL('../../../server/assets/design-tools/impeccable/LICENSE', import.meta.url)) };
+    return spec;
+}
+
+test('SEE LICENSE IN is passed only by a reviewed override for that exact name@version', t => {
+    const [key] = IMPECCABLE_ENGINES;
+    const name = key.slice(0, key.lastIndexOf('@'));
+    const override = { package: key, license: 'Apache-2.0', evidence: 'LICENSE is Apache-2.0', reviewed: REVIEWED };
+    const ok = evaluate(t, `node_modules/${name}`, seeLicenseEngine(key), { overrides: [override] });
+    assert.deepEqual(ok.findings, []);
+    assert.equal(ok.record.license, 'Apache-2.0');
+    assert.deepEqual(findingCode(evaluate(t, `node_modules/${name}`, seeLicenseEngine(key))), ['license_see_file']);
+    const otherVersion = { ...override, package: `${name}@0.1.42` };
+    assert.deepEqual(findingCode(evaluate(t, `node_modules/${name}`, seeLicenseEngine(key), { overrides: [otherVersion] })),
+        ['license_see_file']);
+    const plain = withLicense('ISC');
+    assert.deepEqual(findingCode(evaluate(t, 'node_modules/p', plain, { overrides: [{ ...override, package: 'p@1.0.0' }] })),
+        ['license_override_conflict']);
+});
+
+test('the shipped policy passes both pinned engine packages', t => {
+    const real = JSON.parse(fs.readFileSync(new URL('../../release-license-allowlist.json', import.meta.url), 'utf8'));
+    const overrides = real.overrides.filter(entry => IMPECCABLE_ENGINES.includes(entry.package));
+    assert.deepEqual(overrides.map(entry => entry.package).sort(), [...IMPECCABLE_ENGINES].sort());
+    for (const key of IMPECCABLE_ENGINES) {
+        const name = key.slice(0, key.lastIndexOf('@'));
+        const outcome = evaluate(t, `node_modules/${name}`, seeLicenseEngine(key), { overrides });
+        assert.deepEqual(outcome.findings, [], key);
+        assert.equal(outcome.record.license, 'Apache-2.0', key);
+    }
+});

@@ -185,30 +185,6 @@ test('pending-permissions-response: the run owner keeps raw input, every other v
   assert.ok(!mirror.raw.join('').includes(SK), 'a mirror never sees a raw secret');
 });
 
-test('qa r1 #6: a starter-only prompt is listed to its starter\'s socket, never to a mirror', async () => {
-  const sessionId = 'display-mask-starter-only';
-  sessionsDb.createSession(sessionId, 'claude', PROJECT_PATH);
-  const shared = [{ requestId: 'r-shared', toolName: 'Bash', ownerUserId: 1, input: { command: 'ls' }, sessionId }];
-  const mine = { requestId: 'r-mine', toolName: 'Write', ownerUserId: 1, input: { file_path: '/x' }, sessionId, starterOnly: true };
-  const deps = makeDeps({ getPendingApprovalsForSession: (_sid: string, starter?: unknown) => (
-    starter !== undefined && starter !== null && String(starter) === '1' ? [...shared, mine] : shared) });
-  const starter = makeFakeWs();
-  const mirror = makeFakeWs();
-  handleChatConnection(mirror as never, { user: { id: 2 } } as never, deps);
-  mirror.emit('message', JSON.stringify({ type: 'check-session-status', provider: 'claude', sessionId, lastSeq: 0 }));
-  await settle();
-  handleChatConnection(starter as never, { user: { id: 1 } } as never, deps);
-  starter.emit('message', JSON.stringify({ type: 'get-pending-permissions', sessionId }));
-  await settle();
-  const own = starter.sent.find((m) => m.type === 'pending-permissions-response');
-  assert.deepEqual(own.data.map((e: Record<string, unknown>) => e.requestId), ['r-shared', 'r-mine']);
-  const mirrored = mirror.sent.find((m) => m.type === 'pending-permissions-response');
-  assert.deepEqual(mirrored.data.map((e: Record<string, unknown>) => e.requestId), ['r-shared'], 'never fanned out');
-  mirror.emit('message', JSON.stringify({ type: 'get-pending-permissions', sessionId }));
-  await settle();
-  assert.ok(!mirror.raw.join('').includes('r-mine'), 'another member asking gets no starter-only prompt');
-});
-
 test('H2: a mid-stream agy joiner never sees a raw key prefix (seq stamped, live tail not flushed twice)', async () => {
   process.env.SESSION_REGISTRY_agy = '1';
   const registry = new SessionRegistry('SESSION_REGISTRY_agy');

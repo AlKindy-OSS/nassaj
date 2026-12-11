@@ -2,16 +2,25 @@ import { lazy, Suspense, useEffect, useRef } from 'react';
 import type { CSSProperties, MouseEvent, RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
-import { Crop, Download, ExternalLink, Maximize2, Pencil, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { Crop, Download, ExternalLink, Pencil, X } from 'lucide-react';
 
-import { isSameWidth } from './lightboxZoomMath';
+import { useImageOverlayRegistration } from '../../../../stores/imageOverlayStore';
+
 import { originalLinkFor } from './lightboxOriginalLink';
+import ImageZoomControls, { ZOOM_CONTROL_CLASS } from './ImageZoomControls';
 import { ZOOM_STEP, useLightboxZoom } from './useLightboxZoom';
 import type { ZoomView } from './useLightboxZoom';
 import ImageDrawEditor from './ImageDrawEditor';
 import ImageEditResult from './ImageEditResult';
 import { useImageEditSession } from './useImageEditSession';
+import { isTextEntryTarget, sideForKey } from './lightboxNav';
+import type { VisualSide } from './lightboxNav';
+import { useLightboxNav } from './useLightboxNav';
+import type { LightboxNav } from './useLightboxNav';
+import LightboxNavControls from './LightboxNavControls';
 import type { EditMode, EditPhase } from './useImageEditSession';
+
+export type { LightboxNav };
 
 /** react-easy-crop stays out of the main bundle until Crop is pressed. */
 const ImageCropModal = lazy(() => import('./ImageCropModal'));
@@ -26,6 +35,8 @@ interface ImageLightboxProps {
    * replaces that attachment instead of adding a new one.
    */
   onReplace?: (file: File) => void;
+  /** T-2170 — the gallery this picture belongs to: prev/next, counter and caption. */
+  nav?: LightboxNav;
 }
 
 /**
@@ -34,9 +45,7 @@ interface ImageLightboxProps {
  */
 const OVERLAY_TOUCH: CSSProperties = { touchAction: 'pan-x pan-y' };
 const FOCUSABLE = 'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
-const CONTROL_CLASS = 'rounded-full p-2 text-white transition-colors hover:bg-white/15 '
-  + 'focus:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:cursor-not-allowed disabled:opacity-40 '
-  + 'aria-disabled:cursor-not-allowed aria-disabled:opacity-40';
+const CONTROL_CLASS = ZOOM_CONTROL_CLASS;
 
 /** Move focus to the next / previous enabled control inside `container`, wrapping. */
 function cycleFocus(container: HTMLElement, backwards: boolean) {
@@ -57,6 +66,8 @@ interface KeyboardActions {
   editKind: () => EditPhase['kind'];
   closeEditor: () => void;
   editorRoot: () => HTMLElement | null;
+  /** Steps the gallery toward a visual side; false when there is nowhere to go. */
+  navigate: (side: VisualSide) => boolean;
 }
 
 /**
@@ -86,7 +97,10 @@ function handleEditorKey(event: KeyboardEvent, actions: KeyboardActions): boolea
   return true;
 }
 
-/** Escape, Tab cycle and the +/-/0 shortcuts. ctrl/meta/alt combos stay the browser's. */
+/**
+ * Escape, Tab cycle, ←/→ gallery steps and the +/-/0 shortcuts. ctrl/meta/alt
+ * combos stay the browser's; ↑/↓ and arrows typed into a text field are left alone.
+ */
 function handleLightboxKey(event: KeyboardEvent, dialog: HTMLElement | null, actions: KeyboardActions) {
   if (handleEditorKey(event, actions)) return;
   if (event.key === 'Escape') {
@@ -100,6 +114,11 @@ function handleLightboxKey(event: KeyboardEvent, dialog: HTMLElement | null, act
     return;
   }
   if (event.ctrlKey || event.metaKey || event.altKey) return;
+  const side = sideForKey(event.key);
+  if (side) {
+    if (!isTextEntryTarget(event.target) && actions.navigate(side)) event.preventDefault();
+    return;
+  }
   const shortcuts: Record<string, () => void> = {
     '+': () => actions.zoomBy(ZOOM_STEP),
     '=': () => actions.zoomBy(ZOOM_STEP),
@@ -110,10 +129,6 @@ function handleLightboxKey(event: KeyboardEvent, dialog: HTMLElement | null, act
   if (!action) return;
   event.preventDefault();
   action();
-}
-
-function zoomPercent(view: ZoomView): string {
-  return view.ready ? `${Math.round((view.width / view.natural.width) * 100)}%` : '—';
 }
 
 interface ToolbarProps {
@@ -160,21 +175,7 @@ const LightboxToolbar = ({ src, view, zoomBy, reset, onEdit, editBusy }: Toolbar
       style={OVERLAY_TOUCH}
       className="absolute inset-x-4 bottom-4 z-10 mx-auto flex w-fit items-center gap-1 rounded-full bg-black/70 p-1 text-white shadow-lg"
     >
-      <button type="button" className={CONTROL_CLASS} aria-label={t('images.zoomOut')}
-        disabled={!view.ready || view.width <= view.min + 0.5} onClick={() => zoomBy(1 / ZOOM_STEP)}>
-        <ZoomOut className="h-5 w-5" aria-hidden="true" />
-      </button>
-      <span aria-live="polite" className="min-w-14 text-center text-sm tabular-nums">
-        <bdi>{zoomPercent(view)}</bdi>
-      </span>
-      <button type="button" className={CONTROL_CLASS} aria-label={t('images.zoomIn')}
-        disabled={!view.ready || view.width >= view.max - 0.5} onClick={() => zoomBy(ZOOM_STEP)}>
-        <ZoomIn className="h-5 w-5" aria-hidden="true" />
-      </button>
-      <button type="button" className={CONTROL_CLASS} aria-label={t('images.resetZoom')}
-        disabled={!view.ready || isSameWidth(view.width, view.fit)} onClick={reset}>
-        <Maximize2 className="h-5 w-5" aria-hidden="true" />
-      </button>
+      <ImageZoomControls view={view} zoomBy={zoomBy} reset={reset} />
       {original?.kind === 'open' && (
         <a href={original.href} target="_blank" rel="noopener noreferrer"
           className={CONTROL_CLASS} aria-label={t('images.openOriginal')}>
@@ -262,7 +263,7 @@ function useEditFocusReturn(kind: EditPhase['kind']) {
  * `overflow-hidden rounded-2xl` prompt box, so an in-place overlay would be
  * clipped to a 80×80 square instead of covering the viewport.
  */
-const ImageLightbox = ({ src, alt, onClose, onReplace }: ImageLightboxProps) => {
+const ImageLightbox = ({ src, alt, onClose, onReplace, nav }: ImageLightboxProps) => {
   const { t } = useTranslation('chat');
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const onCloseRef = useRef(onClose);
@@ -270,6 +271,8 @@ const ImageLightbox = ({ src, alt, onClose, onReplace }: ImageLightboxProps) => 
     onCloseRef.current = onClose;
   }, [onClose]);
   const zoom = useLightboxZoom();
+  // T-2173: edge chrome (the quick-settings handle) hides while this is open.
+  useImageOverlayRegistration();
   const { overlayRef, scrollerRef, imgRef, didDragRef, view, zoomBy, resetZoom } = zoom;
   const edit = useImageEditSession(src, alt);
   const editorRef = useRef<HTMLDivElement>(null);
@@ -280,6 +283,7 @@ const ImageLightbox = ({ src, alt, onClose, onReplace }: ImageLightboxProps) => 
     cancelEditRef.current = edit.cancel;
   }, [edit.phase.kind, edit.cancel]);
   const editTriggerRef = useEditFocusReturn(edit.phase.kind);
+  const { stepBy, navigate, touchHandlers } = useLightboxNav(nav, editKindRef, view);
   // Loading is not editing yet: the lightbox (and its status line) stays exposed.
   const editing = edit.phase.kind !== 'idle' && edit.phase.kind !== 'error' && edit.phase.kind !== 'loading';
 
@@ -294,6 +298,7 @@ const ImageLightbox = ({ src, alt, onClose, onReplace }: ImageLightboxProps) => 
       editKind: () => editKindRef.current,
       closeEditor: () => cancelEditRef.current(),
       editorRoot: () => editorRef.current,
+      navigate,
     };
     const onKeyDown = (event: KeyboardEvent) => handleLightboxKey(event, overlayRef.current, actions);
     document.addEventListener('keydown', onKeyDown);
@@ -307,7 +312,7 @@ const ImageLightbox = ({ src, alt, onClose, onReplace }: ImageLightboxProps) => 
       document.body.style.overflow = previousOverflow;
       previouslyFocused?.focus();
     };
-  }, [overlayRef, zoomBy, resetZoom]);
+  }, [overlayRef, zoomBy, resetZoom, navigate]);
 
   return createPortal(
     <>
@@ -323,6 +328,7 @@ const ImageLightbox = ({ src, alt, onClose, onReplace }: ImageLightboxProps) => 
         if (didDragRef.current) return;
         if (event.target === event.currentTarget || event.target === scrollerRef.current) onClose();
       }}
+      {...touchHandlers}
       role="dialog"
       aria-modal="true"
       aria-label={alt || t('images.previewFallback')}
@@ -357,6 +363,7 @@ const ImageLightbox = ({ src, alt, onClose, onReplace }: ImageLightboxProps) => 
             : 'm-auto block max-h-[90vh] max-w-[95vw] flex-none object-contain shadow-2xl'}
         />
       </div>
+      {nav && <LightboxNavControls nav={nav} onStep={stepBy} />}
       <EditStatus phase={edit.phase} />
       <LightboxToolbar src={src} view={view} zoomBy={zoomBy} reset={resetZoom}
         editBusy={edit.phase.kind === 'loading'}

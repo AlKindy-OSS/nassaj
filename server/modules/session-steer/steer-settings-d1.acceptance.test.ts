@@ -1,7 +1,7 @@
 /**
- * T-2126 / ADR-237 D1 — the settings: system policy off|on (a stored legacy
- * `per_user` reads `on`, anything corrupt reads `off`) and the member's
- * allowSteerOnMyRuns (default on, unchanged) — the only member setting: a
+ * T-2126 / ADR-237 D1 — the settings: the member's allowSteerOnMyRuns
+ * (default on) is the only steering setting. The system policy and its
+ * /policy routes were removed (owner 2026-12-10). A
  * steered turn's changing tools reach the starter alone either way (stage 2
  * removed requireApprovalAfterSteer, which had no visible effect).
  * Real database and the real router.
@@ -15,10 +15,10 @@ import test, { afterEach, beforeEach } from 'node:test';
 
 import express from 'express';
 
-import { appConfigDb, closeConnection, getConnection, initializeDatabase } from '@/modules/database/index.js';
+import { closeConnection, getConnection, initializeDatabase } from '@/modules/database/index.js';
 
 import * as steerPolicy from './steer-policy.js';
-import { getSteerConsentState, getSteerPolicy, setSteerConsent, setSteerPolicy } from './steer-policy.js';
+import { getSteerConsentState, setSteerConsent } from './steer-policy.js';
 import steerRouter from './steer.routes.js';
 
 let dir = '';
@@ -39,24 +39,9 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-test('policy: missing → on; legacy per_user → on; off → off; corrupt → off', () => {
-  assert.deepEqual(getSteerPolicy(), { mode: 'on' });
-  appConfigDb.set('session_steer_policy', JSON.stringify({ mode: 'per_user' }));
-  assert.deepEqual(getSteerPolicy(), { mode: 'on' });
-  appConfigDb.set('session_steer_policy', JSON.stringify({ mode: 'off' }));
-  assert.deepEqual(getSteerPolicy(), { mode: 'off' });
-  for (const bad of ['{', '[]', '{"mode":"sometimes"}', 'null']) {
-    appConfigDb.set('session_steer_policy', bad);
-    assert.deepEqual(getSteerPolicy(), { mode: 'off' }, bad);
-  }
-});
-
-test('policy write: on/off accepted; legacy per_user is stored as on; anything else refused', () => {
-  assert.deepEqual(setSteerPolicy({ mode: 'on' }, 1), { ok: true, policy: { mode: 'on' } });
-  assert.deepEqual(setSteerPolicy({ mode: 'per_user' }, 1), { ok: true, policy: { mode: 'on' } });
-  assert.equal(JSON.parse(appConfigDb.get('session_steer_policy')!).mode, 'on');
-  assert.equal(setSteerPolicy({ mode: 'maybe' }, 1).ok, false);
-  assert.equal(setSteerPolicy({ mode: 'on', extra: 1 }, 1).ok, false);
+test('the system policy is gone: no getter/setter is exported', () => {
+  assert.equal('getSteerPolicy' in steerPolicy, false);
+  assert.equal('setSteerPolicy' in steerPolicy, false);
 });
 
 test('the member settings are consent alone; requireApprovalAfterSteer is gone', () => {
@@ -78,7 +63,7 @@ test('consent write: allowSteerOnMyRuns only, strict boolean, nothing else', () 
   assert.deepEqual(JSON.parse(rows[0].metadata), { allowSteerOnMyRuns: false, previous: 'default' });
 });
 
-test('route: GET/PUT /consent carry the consent setting only', async () => {
+test('route: GET/PUT /consent carry the consent setting only; /policy is gone', async () => {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => { (req as any).user = { id: 1, role: 'admin' }; next(); });
@@ -92,8 +77,10 @@ test('route: GET/PUT /consent carry the consent setting only', async () => {
     const bad = await fetch(`${base}/consent`, { method: 'PUT', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ requireApprovalAfterSteer: true }) });
     assert.equal(bad.status, 400);
-    const policy = await (await fetch(`${base}/policy`)).json();
-    assert.deepEqual(policy, { mode: 'on' });
+    assert.equal((await fetch(`${base}/policy`)).status, 404, 'GET /policy removed');
+    const put = await fetch(`${base}/policy`, { method: 'PUT', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'off' }) });
+    assert.equal(put.status, 404, 'PUT /policy removed');
   } finally {
     srv.close();
   }

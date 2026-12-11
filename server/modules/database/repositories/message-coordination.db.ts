@@ -7,8 +7,8 @@ import {
 } from '@/modules/database/schema-catchup-registry.js';
 import type { SessionExcerptRef } from '@/shared/types.js';
 
-import { readSteerImageRefs } from '../../../../shared/session-steer.contract.js';
-import type { SteerImageRef } from '../../../../shared/session-steer.contract.js';
+import { readSteerFileRefs, readSteerImageRefs } from '../../../../shared/session-steer.contract.js';
+import type { SteerFileRef, SteerImageRef } from '../../../../shared/session-steer.contract.js';
 
 /** Structural view of the providers-module HistoryReadLease; no cross-module import (T-1632). */
 type HistoryReadLease = {
@@ -41,32 +41,64 @@ export type SteerIngressInput = {
   text: string; uuid: string; payloadSha256: string;
   /** B-1697: store refs of the steer's images (never absolute paths). */
   images?: SteerImageRef[];
+  /** Inbox names and sizes of the steer's non-image files (never paths). */
+  files?: SteerFileRef[];
 };
 export type SteerIngressRow = {
   clientMsgId: string; userId: number; uuid: string; payloadSha256: string; text: string;
   turnId: string; deliveryStatus: SteerStatus; createdAt: string;
   /** B-1697: present only when the steer carried images. */
   images?: SteerImageRef[];
+  /** Present only when the steer carried non-image files. */
+  files?: SteerFileRef[];
 };
+
+/** The read-side cap on a steer's attachments JSON; the write side never exceeds it (B-1932). */
+export const STEER_ATTACHMENTS_JSON_MAX = 16_384;
 
 /**
  * B-1697: a steer row never receives a run verdict (recordVerdict/claim key on
  * delivery_kind='message' fingerprints), so its existing `verdict_json` column
- * carries the steer's image refs as `{"steerImages":[...]}` — no schema change.
- * Every verdict reader requires `kind`/`codexUserProof`, which this never has.
+ * carries the steer's attachment refs as `{"steerImages":[...],"steerFiles":[...]}`
+ * — no schema change. Every verdict reader requires `kind`/`codexUserProof`,
+ * which this never has.
  */
-function steerImagesJson(images: SteerImageRef[] | undefined): string | null {
-  const refs = readSteerImageRefs(images);
-  return refs.length > 0 ? JSON.stringify({ steerImages: refs }) : null;
+function attachmentsJson(images: SteerImageRef[], files: SteerFileRef[]): string | null {
+  if (images.length === 0 && files.length === 0) return null;
+  return JSON.stringify({
+    ...(images.length > 0 ? { steerImages: images } : {}), ...(files.length > 0 ? { steerFiles: files } : {}),
+  });
 }
 
-function readSteerImagesJson(json: string | null | undefined): SteerImageRef[] {
-  if (!json || json.length > 16_384) return [];
+/**
+ * The attachments JSON stored with a steer row, bounded by `max`. At today's
+ * limits (50 image refs, 20 file names of at most 255 characters) it always fits
+ * whole; should those limits grow, refs are dropped deterministically from the
+ * end — files first, then images — so a stored row always reads back. Null when
+ * there is nothing to store or nothing fits.
+ */
+export function boundSteerAttachmentsJson(images: SteerImageRef[] | undefined, files: SteerFileRef[] | undefined,
+  max = STEER_ATTACHMENTS_JSON_MAX): string | null {
+  const keptImages = readSteerImageRefs(images);
+  const keptFiles = readSteerFileRefs(files);
+  let json = attachmentsJson(keptImages, keptFiles);
+  while (json && json.length > max) {
+    if (keptFiles.length > 0) keptFiles.pop(); else keptImages.pop();
+    json = attachmentsJson(keptImages, keptFiles);
+  }
+  return json;
+}
+
+function readSteerAttachmentsJson(json: string | null | undefined): { images?: SteerImageRef[]; files?: SteerFileRef[] } {
+  if (!json || json.length > STEER_ATTACHMENTS_JSON_MAX) return {};
   try {
-    const parsed = JSON.parse(json) as { steerImages?: unknown } | null;
-    return readSteerImageRefs(parsed && typeof parsed === 'object' ? parsed.steerImages : null);
+    const parsed = JSON.parse(json) as { steerImages?: unknown; steerFiles?: unknown } | null;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const images = readSteerImageRefs(parsed.steerImages);
+    const files = readSteerFileRefs(parsed.steerFiles);
+    return { ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}) };
   } catch {
-    return [];
+    return {};
   }
 }
 const MAX_EXCERPT_REFS = 3;
@@ -313,7 +345,7 @@ const messageCoordinationDbUnguarded = {
     if (input.provider !== 'claude' || !Number.isSafeInteger(input.userId) || input.userId <= 0
       || !CLIENT_MSG_ID.test(input.clientMsgId) || !UUID_V4.test(input.uuid)
       || !/^[0-9a-f]{64}$/u.test(input.payloadSha256) || !input.sessionId || !input.turnId
-      || !input.text) return false;
+      || (!input.text && !input.images?.length && !input.files?.length)) return false;
     const createdAt = new Date().toISOString();
     const requestFingerprint = crypto.createHash('sha256').update(JSON.stringify([
       'steer', input.userId, input.provider, input.sessionId, input.turnId, input.clientMsgId, input.text,
@@ -326,7 +358,7 @@ const messageCoordinationDbUnguarded = {
        VALUES (?, ?, ?, ?, ?, ?, ?, 'direct', 'started', ?, ?, 'steer', ?, 'queued', ?, ?)`,
     ).run(input.sessionId, input.clientMsgId, input.userId, input.provider, input.text,
       hashMessageAuthorContent(input.text), requestFingerprint, input.uuid, input.payloadSha256,
-      input.turnId, createdAt, steerImagesJson(input.images)).changes === 1;
+      input.turnId, createdAt, boundSteerAttachmentsJson(input.images, input.files)).changes === 1;
   },
 
   /** Moves a steer row forward; a delivered or rejected row is final. */
@@ -344,18 +376,15 @@ const messageCoordinationDbUnguarded = {
     if (!sessionId || Buffer.byteLength(sessionId) > 256) return [];
     const sql = `SELECT client_msg_id AS clientMsgId, user_id AS userId, claude_user_uuid AS uuid,
         claude_payload_sha256 AS payloadSha256, canonical_content AS text, turn_id AS turnId,
-        delivery_status AS deliveryStatus, created_at AS createdAt, verdict_json AS imagesJson
+        delivery_status AS deliveryStatus, created_at AS createdAt, verdict_json AS attachmentsJson
       FROM message_coordination_ingress INDEXED BY idx_coordination_steer_session
       WHERE session_id = ? AND delivery_kind = 'steer' ORDER BY id LIMIT 1001`;
-    type Stored = SteerIngressRow & { imagesJson?: string | null };
+    type Stored = SteerIngressRow & { attachmentsJson?: string | null };
     const db = getConnection();
     const rows = lease ? lease.queryRows<Stored>(db, sql, [sessionId])
       : db.prepare(sql).all(sessionId) as Stored[];
     if (rows.length > 1000) return [];
-    return rows.map(({ imagesJson, ...row }) => {
-      const images = readSteerImagesJson(imagesJson);
-      return images.length > 0 ? { ...row, images } : row;
-    });
+    return rows.map(({ attachmentsJson, ...row }) => ({ ...row, ...readSteerAttachmentsJson(attachmentsJson) }));
   },
 
   /**

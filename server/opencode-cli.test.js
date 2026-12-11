@@ -14,6 +14,7 @@ import {
   userDb,
 } from './modules/database/index.js';
 import { spawnOpenCode } from './opencode-cli.js';
+import { cwdImageDir, defaultTmpBases } from './routes/assistant-images.js';
 
 // B-1761 (ADR-226): every OpenCode spawn attests governance, so the neutral source it copies
 // into the member's opencode config home must exist.
@@ -23,11 +24,11 @@ writeFileSync(path.join(process.env.HOME, '.claude', 'AGENTS.md'), '# neutral go
 const findEnvKey = (name) =>
   Object.keys(process.env).find((key) => key.toLowerCase() === name.toLowerCase()) || name;
 
-async function createFakeOpenCodeExecutable(binDir) {
+async function createFakeOpenCodeExecutable(binDir, textExpression = "'assistant response'") {
   const scriptPath = path.join(binDir, 'opencode.js');
   await writeFile(scriptPath, `${FAKE_OPENCODE_PARITY_PRELUDE}
 const events = [
-  { type: 'text', sessionID: 'open-live-1', text: 'assistant response' },
+  { type: 'text', sessionID: 'open-live-1', text: ${textExpression} },
   { type: 'step_finish', sessionID: 'open-live-1' },
 ];
 
@@ -206,6 +207,34 @@ test('spawnOpenCode emits session_created before normalized live messages for ne
       process.env[pathExtKey] = previousPathExt;
     }
 
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('spawnOpenCode hands the child the same NASSAJ_IMAGE_DIR a Claude spawn gets (T-2175)', { concurrency: false }, async () => {
+  const tempRoot = await mkdtemp('/var/tmp/opencode-cli-imgdir-');
+  const previousOpenCodePath = process.env.OPENCODE_PATH;
+  try {
+    // The fake CLI answers with the image dir it sees in its own process env.
+    await createFakeOpenCodeExecutable(tempRoot, "process.env.NASSAJ_IMAGE_DIR || 'NO_IMAGE_DIR'");
+    process.env.OPENCODE_PATH = path.join(tempRoot, 'opencode');
+    await withIsolatedDatabase(async () => {
+      const userId = userDb.createUser(`u_oc_img_${Date.now()}`, 'hash', 'user').id;
+      installManagedClaudePlugins(process.env.HOME, userId);
+      const messages = [];
+      const writer = {
+        userId, sessionId: null,
+        send(message) { messages.push(message); },
+        setSessionId(sessionId) { this.sessionId = sessionId; },
+      };
+      await spawnOpenCode('Draw it', { cwd: tempRoot }, writer);
+      const seen = messages.find((message) => message.kind === 'stream_delta')?.content;
+      assert.equal(seen, cwdImageDir(defaultTmpBases()[0], tempRoot));
+    });
+  } finally {
+    if (previousOpenCodePath === undefined) delete process.env.OPENCODE_PATH;
+    else process.env.OPENCODE_PATH = previousOpenCodePath;
+    await rm(cwdImageDir(defaultTmpBases()[0], tempRoot), { recursive: true, force: true });
     await rm(tempRoot, { recursive: true, force: true });
   }
 });

@@ -365,8 +365,12 @@ function useSafariGestures(core: ZoomCore) {
   }, [core]);
 }
 
-/** Recompute the fit on resize / orientation change, once per frame. */
-function useViewportRefit(refit: (reset: boolean) => void) {
+/**
+ * Recompute the fit on resize / orientation change, once per frame. The
+ * scroller is observed too, so a viewer inside a resizable panel refits when
+ * only the panel changes size.
+ */
+function useViewportRefit(core: ZoomCore, refit: (reset: boolean) => void) {
   useEffect(() => {
     let id = 0;
     const onResize = () => {
@@ -375,24 +379,29 @@ function useViewportRefit(refit: (reset: boolean) => void) {
     };
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
+    const scroller = core.scrollerRef.current;
+    const observer = scroller && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
+    if (scroller) observer?.observe(scroller);
     return () => {
       cancelAnimationFrame(id);
+      observer?.disconnect();
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);
     };
-  }, [refit]);
+  }, [core, refit]);
 }
 
 /**
- * Zoom/pan controller for the lightbox. The rendered image width is the zoom;
- * native scrolling is the pan, so inertia and scrollbars keep working.
+ * Zoom/pan controller for the lightbox and the file image previews. The
+ * rendered image width is the zoom; native scrolling is the pan, so inertia
+ * and scrollbars keep working.
  */
 export function useLightboxZoom() {
   const { core, view, refit } = useZoomCore();
   usePointerGestures(core);
   useCtrlWheelZoom(core);
   useSafariGestures(core);
-  useViewportRefit(refit);
+  useViewportRefit(core, refit);
 
   const centre = useCallback((): Point => {
     const scroller = core.scrollerRef.current;

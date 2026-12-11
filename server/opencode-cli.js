@@ -23,6 +23,8 @@ import { mapSpawnError } from './shared/spawn-error.js';
 import { resolveInboxAttachment } from './utils/attachment-inbox.js';
 import { provisionUserDirs } from './services/isolation/provision-user-dirs.js';
 import { resolveProviderEnv } from './services/isolation/resolve-provider-env.js';
+import { withAssistantImageDir } from './services/assistant-image-dir.js';
+import { withDesignSkill } from './services/design-skill.js';
 import { assertModelRunActor } from './services/isolation/credential-actor.js';
 import { beginProviderRun } from './services/provider-run-presence.js';
 import { refuseSpawnIfHarnessUpdating } from './modules/providers/harness-update/spawn-admission.js';
@@ -824,9 +826,13 @@ async function spawnOpenCode(command, options = {}, ws) {
       // B-1551 M1 (owner decision): a spawn-vendor turn is not grantable, so it
       // also runs on the SENDER's own opencode data dir — the sender's key and
       // the session it writes never land in a grantor's opencode.db.
-      let childEnv = spawnVendor
+      // T-2175: the same servable image dir a Claude spawn gets (B-1930), set at the env's
+      // birth so every later sanitizer and launch guard below sees the final env.
+      let childEnv = withAssistantImageDir(spawnVendor
         ? resolveProviderEnv(assertModelRunActor(ws?.userId), 'opencode', process.env, 'chat', { honorGrants: false })
-        : resolveProviderEnv(assertModelRunActor(ws?.userId), 'opencode');
+        : resolveProviderEnv(assertModelRunActor(ws?.userId), 'opencode'), workingDir);
+      // T-2179: the pinned design skill folder (GLM carrier included), also at the env's birth.
+      childEnv = withDesignSkill(childEnv);
 
       // B-1761: GL-5 governance on EVERY spawn, for the config home the child actually reads
       // (grant trees and spawn-vendor own-tree runs included); the carrier branch below runs

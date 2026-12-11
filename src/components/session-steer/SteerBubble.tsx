@@ -1,9 +1,10 @@
 import { Check, Circle, Compass, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import type { SteerDeliveryStatus } from '../../../shared/session-steer.contract';
+import type { SteerDeliveryStatus, SteerFileRef } from '../../../shared/session-steer.contract';
 import type { ChatImage } from '../chat/types/types';
 import ChatMessageImage from '../chat/view/subcomponents/ChatMessageImage';
+import FileAttachment from '../chat/view/subcomponents/FileAttachment';
 
 export interface SteerBubbleProps {
   senderName: string;
@@ -15,6 +16,8 @@ export interface SteerBubbleProps {
   isContinuation?: boolean;
   /** B-1697: صور التوجيه (روابط المسار المصادَق نفسه لصور الرسائل العادية). */
   images?: ChatImage[];
+  /** ملفات التوجيه غير المصوَّرة: الاسم والحجم فقط، بلا مسار. */
+  files?: SteerFileRef[];
 }
 
 /**
@@ -36,6 +39,7 @@ export default function SteerBubble({
   formattedTime,
   isContinuation = false,
   images,
+  files,
 }: SteerBubbleProps) {
   const { t, i18n } = useTranslation('chat');
 
@@ -85,13 +89,22 @@ export default function SteerBubble({
         )}
         {status}
       </div>
-      <div className="whitespace-pre-wrap break-words text-sm text-foreground" dir={contentDir}>
-        {content}
-      </div>
+      {content && (
+        <div className="whitespace-pre-wrap break-words text-sm text-foreground" dir={contentDir}>
+          {content}
+        </div>
+      )}
       {images && images.length > 0 && (
         <div className="mt-2 grid max-w-md grid-cols-2 gap-2" data-steer-images="true">
           {images.map((img, idx) => (
             <ChatMessageImage key={img.data || idx} src={img.data} alt={img.name} />
+          ))}
+        </div>
+      )}
+      {files && files.length > 0 && (
+        <div className="mt-2 flex max-w-md flex-wrap gap-2" data-steer-files="true">
+          {files.map((file) => (
+            <FileAttachment key={file.name} file={file} />
           ))}
         </div>
       )}

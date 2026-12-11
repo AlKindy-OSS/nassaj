@@ -1,6 +1,6 @@
 {
   "name": "nassaj",
-  "version": "2.3.3.13",
+  "version": "2.3.3.14",
   "description": "Nassaj — multi-provider AI coding workspace with RTL Arabic support",
   "type": "module",
   "private": true,
@@ -46,7 +46,6 @@
     "test:client:conversation-closed": "npm run test:client -- src/components/chat/hooks/useConversationClosed.test.tsx src/components/main-content/view/subcomponents/MainContentTitle.workflowStatus.test.tsx src/components/participants/SessionParticipantsBar.closedHeader.integration.test.tsx",
     "test:smoke:btw-hook": "d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; DATABASE_PATH=\"${DATABASE_PATH:-$d/auth.db}\" tsx --tsconfig server/tsconfig.json scripts/smoke/btw-hook-precedence.smoke.mjs",
     "test:smoke:btw-fork": "d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; DATABASE_PATH=\"${DATABASE_PATH:-$d/auth.db}\" tsx --tsconfig server/tsconfig.json scripts/smoke/btw-fork-resume.smoke.mjs",
-    "test:smoke:steer-hook": "TMPDIR=/var/tmp tsx --tsconfig server/tsconfig.json scripts/smoke/steer-hook.smoke.mjs",
     "doctor": "node scripts/doctor.mjs",
     "connectors:doctor": "tsx --tsconfig server/tsconfig.json scripts/connectors-doctor.mjs",
     "connectors:setup": "node scripts/connectors-setup.mjs",
@@ -190,6 +189,10 @@
     "web-push": "^3.6.7",
     "ws": "^8.23.1",
     "yaml": "^2.9.0"
+  },
+  "optionalDependencies": {
+    "@impeccable/cli-linux-arm64": "0.1.41",
+    "@impeccable/cli-linux-x64": "0.1.41"
   },
   "devDependencies": {
     "@commitlint/cli": "^20.5.0",

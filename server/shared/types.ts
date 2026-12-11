@@ -349,6 +349,8 @@ export type NormalizedMessage = {
   deliveryStatus?: 'queued' | 'delivered' | 'unconfirmed' | 'rejected';
   /** T-1903: the sender's clientMsgId of an injected message (pairs the live bubble). */
   steerClientMsgId?: string;
+  /** Inbox names and sizes of the non-image files an injected message carried (never paths). */
+  steerFiles?: Array<{ name: string; size: number }>;
   /**
    * Provenance of a kind:'text' role:'user' message that was NOT typed by a
    * human (mirrors SDKMessageOrigin.kind from the Claude Agent SDK):

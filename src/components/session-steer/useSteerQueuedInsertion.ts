@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 
+import { readSteerFileRefs } from '../../../shared/session-steer.contract';
 import type { SteerEvent } from '../../../shared/session-steer.contract';
 import type { ChatMessage } from '../chat/types/types';
 import { chatImagesFromRefs } from '../chat/utils/chatImageNote';
@@ -58,18 +59,20 @@ export function useSteerQueuedInsertion({
 }: UseSteerQueuedInsertionArgs): void {
   useEffect(() => {
     for (const event of events) {
-      if (event.type !== 'steer-queued' || !event.text) continue;
+      if (event.type !== 'steer-queued' || (!event.text && !event.images?.length && !event.files?.length)) continue;
       if (!claimSteerInsertion(event.clientMsgId)) continue;
       trackedInjections.set(event.clientMsgId, {
-        text: event.text,
+        text: event.text ?? '',
         sessionId: sessionId ?? '',
         at: Date.now(),
       });
       const images = chatImagesFromRefs(event.images);
+      const files = readSteerFileRefs(event.files);
       addMessage({
         type: 'user',
-        content: event.text,
+        content: event.text ?? '',
         ...(images.length > 0 ? { images } : {}),
+        ...(files.length > 0 ? { steerFiles: files } : {}),
         userId: event.sender.userId,
         injected: true,
         deliveryStatus: 'queued',

@@ -44,6 +44,8 @@ import { sanitizeVendorAgentEnv } from '../../../../services/isolation/sanitize-
 import { ensureVendorCliGovernance } from '../../../../services/isolation/vendor-cli-governance.js';
 import { resolveHarnessBinary } from '../../../../shared/harness-binaries.js';
 import { npmLockLaunchRefusal } from '../../harness-update/npm-lock/trust.js';
+// eslint-disable-next-line boundaries/no-unknown
+import { DESIGN_SKILL_ENV_VAR, withDesignSkill } from '../../../../services/design-skill.js';
 import { findAppRoot, getModuleDir } from '../../../../utils/runtime-paths.js';
 
 /** The fixed PATH of a dsh child: no operator or member bin dir is reachable. */
@@ -68,15 +70,18 @@ export const DSH_POLICY_PLUGIN_SHA256 = Object.freeze({
 
 /** The exact env keys a dsh child receives (sorted). */
 export const DSH_ENV_ALLOW_LIST = Object.freeze([
-  'DEEPSEEK_API_KEY', 'DSH_AGENTS_HOME', 'DSH_HOME', 'DSH_TELEMETRY_DISABLED', 'HOME', 'LANG', 'PATH', 'TERM',
-  'TMPDIR',
+  'DEEPSEEK_API_KEY', 'DSH_AGENTS_HOME', 'DSH_HOME', 'DSH_TELEMETRY_DISABLED', 'HOME', 'LANG',
+  'NASSAJ_DESIGN_SKILL', 'PATH', 'TERM', 'TMPDIR',
 ]);
 
 /** The exact env keys of a LOCAL dsh child (sorted): the corrector token, never a DeepSeek key. */
 export const DSH_LOCAL_ENV_ALLOW_LIST = Object.freeze([
-  'DSH_AGENTS_HOME', 'DSH_HOME', 'DSH_TELEMETRY_DISABLED', 'HOME', 'LANG', 'NASSAJ_DSH_LOCAL_TOKEN', 'PATH', 'TERM',
-  'TMPDIR',
+  'DSH_AGENTS_HOME', 'DSH_HOME', 'DSH_TELEMETRY_DISABLED', 'HOME', 'LANG', 'NASSAJ_DESIGN_SKILL',
+  'NASSAJ_DSH_LOCAL_TOKEN', 'PATH', 'TERM', 'TMPDIR',
 ]);
+
+/** Allow-list keys a child may lack: the design skill is absent only from a broken install (T-2179). */
+const DSH_OPTIONAL_ENV = new Set([DESIGN_SKILL_ENV_VAR]);
 
 /** Refusal codes of this seam (credential and governance keep their own codes). */
 export const DSH_LAUNCH_ERROR = Object.freeze({
@@ -155,7 +160,8 @@ export function buildDshLaunchArgv(layerPath) {
 export function buildDshLaunchEnv({ home, apiKey, localToken, serverEnv = process.env }) {
   const { dshHome, agentsHome, tmpDir } = dshPaths(home);
   const locale = (value, fallback) => (typeof value === 'string' && SAFE_LOCALE.test(value) ? value : fallback);
-  return {
+  // T-2179: the pinned design skill folder, the one non-secret key added from outside serverEnv.
+  return withDesignSkill({
     PATH: DSH_CHILD_PATH,
     HOME: home,
     LANG: locale(serverEnv.LANG, 'C.UTF-8'),
@@ -165,13 +171,14 @@ export function buildDshLaunchEnv({ home, apiKey, localToken, serverEnv = proces
     DSH_AGENTS_HOME: agentsHome,
     ...(localToken === undefined ? { DEEPSEEK_API_KEY: apiKey } : { NASSAJ_DSH_LOCAL_TOKEN: localToken }),
     DSH_TELEMETRY_DISABLED: '1',
-  };
+  });
 }
 
-/** Throws unless `env` holds exactly the allow-list keys, each a non-empty string. */
+/** Throws unless `env` holds exactly the allow-list keys (optional ones may be absent), each a non-empty string. */
 export function assertExactDshEnv(env, allowList = DSH_ENV_ALLOW_LIST) {
   const keys = Object.keys(env).sort();
-  const exact = keys.length === allowList.length && keys.every((key, i) => key === allowList[i]);
+  const required = allowList.filter((key) => !DSH_OPTIONAL_ENV.has(key));
+  const exact = keys.every((key) => allowList.includes(key)) && required.every((key) => keys.includes(key));
   if (!exact || keys.some((key) => typeof env[key] !== 'string' || env[key] === '')) {
     throw new DshLaunchError(DSH_LAUNCH_ERROR.ENV_NOT_EXACT, 'dsh launch env is not the exact allow-list.');
   }

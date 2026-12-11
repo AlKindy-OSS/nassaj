@@ -15,6 +15,30 @@ export interface WhatsNewEntry {
 }
 
 export const WHATS_NEW: Readonly<Record<string, WhatsNewEntry>> = {
+  '2.3.3.14': {
+    ar: [
+      'صارت الصور التي يعرضها المساعد في ردّه تظهر في مجموعة مرتّبة؛ اضغط صورة لتفتحها مكبّرة، وتنقّل بين صور المجموعة بالسهمين، أو بالسحب على الجوال.',
+      'صور الملفات في المعاينة الجانبية وفي شجرة الملفات تُكبَّر وتُصغَّر وتُسحب كما تفعل صور المحادثة.',
+      'عند تحديد عدة جلسات في الشريط الجانبي يحلّ شريط التحديد محلّ شريط البحث في مكانه، دون أن تتحرّك القائمة.',
+      'يختفي مقبض الإعدادات السريعة على الحافة حين تكون صورة مكبّرة مفتوحة، فلا يغطّيها.',
+      'صور المساعد تعمل الآن مع كل المساعدين، فلم تعد معاينتها تفشل برسالة «المسار غير مسموح».',
+      'يمكنك توجيه المحادثة الجارية بصورة أو ملف وحده دون نص. وإن رُفضت رسالة التوجيه يبقى نصّك ومرفقاتك في حقل الكتابة.',
+      'المرفقات أكثر أماناً: الملفات التي ترفقها برسالة عادية تبقى داخل مجلد مرفقات المشروع فقط، وحدود مرفقات رسائل التوجيه صارت محكومة وتُفحص قبل قبولها.',
+      'إذا فعّل صاحب المحادثة التوجيه فيها، صار بإمكان أي عضو توجيه الدور الجاري دون موافقة إضافية، ويُنفَّذ الدور كدور لصاحب المحادثة نفسه. وحُذف مفتاح التوجيه العام من الإعدادات، والملاحظة أسفل حقل الكتابة تذكر فقط الاسم الذي يُنفَّذ به التوجيه.',
+      'صار كل المساعدين يعملون بدليل تصميم واحد مُختبَر ومُثبَّت الإصدار، فتأتي واجهاتهم أجود وأكثر تناسقاً، ويُراجَع الدليل كل شهر.',
+    ],
+    en: [
+      'Images the assistant shows in a reply now appear in a tidy gallery. Tap an image to open it enlarged, and move between the gallery images with the arrow keys, or by swiping on a phone.',
+      'Image files in the side preview and the file tree now zoom and pan like the chat image viewer.',
+      'When you select several sessions in the sidebar, the selection bar takes the place of the search row without the list moving.',
+      'The quick-settings handle on the edge hides while an enlarged image is open, so it no longer covers the image.',
+      'Assistant images now work with all assistants: image previews no longer fail with "path not allowed".',
+      'You can steer a running conversation with an image or a file alone, without text. If a steer is refused, your text and attachments stay in the composer.',
+      'Attachments are safer: files you attach to a normal message stay inside the project\'s attachment folder, and the attachments on a steer have size limits and are checked before they are accepted.',
+      'Once the conversation\'s owner turns steering on, any member can steer the running turn without further approval; it runs as the owner\'s own turn. The admin steering switch is gone from settings, and the note under the composer now only says whose name the steer runs under.',
+      'Every assistant now follows one tested, fixed design guide, so the interfaces it builds are better and more consistent. The guide is reviewed every month.',
+    ],
+  },
   '2.3.3.13': {
     ar: [
       'اختفى زرّ «محادثة الفريق» من شريط الكتابة. لمراسلة زميل ابدأ رسالتك بـ@ ثم اكتب اسمه.',

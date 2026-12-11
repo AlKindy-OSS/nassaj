@@ -103,8 +103,12 @@ import {
   type ControlReceipt,
   type TurnAbortOutcome,
 } from '@/modules/websocket/services/turn-scoped-control.js';
-import { describeSteerTurnForViewer, handleSessionSteerWithImages } from '@/modules/session-steer/index.js';
+import {
+  describeSteerTurnForViewer, handleSessionSteerWithImages, resolveSteerFiles,
+} from '@/modules/session-steer/index.js';
 
+// eslint-disable-next-line boundaries/no-unknown -- steer files obey the upload endpoint's size limit.
+import { readAttachmentLimit } from '../../../services/attachment-limits.js';
 // eslint-disable-next-line boundaries/no-unknown -- steer images reuse the normal prompt's chat-image store.
 import { buildChatImageNote, chatImageRefsFromPaths, saveChatImages } from '../../../services/chat-image-store.js';
 // eslint-disable-next-line boundaries/no-unknown -- ADR-210: display masking is a leaf service shared by every viewer egress.
@@ -233,6 +237,17 @@ async function storeSteerImages(images: unknown[]) {
   }
   const note = buildChatImageNote(paths);
   return note ? { note, images: chatImageRefsFromPaths(paths) } : null;
+}
+
+/**
+ * Resolves a steer's file refs inside the inbox of the session's OWN project
+ * (the stored session row, never a client path), bounded by the upload limit.
+ */
+function resolveSessionSteerFiles(sessionId: string, files: unknown[]) {
+  const projectRoot = databaseModule.sessionsDb.getSessionById(sessionId)?.project_path?.trim() || null;
+  const resolved = resolveSteerFiles(projectRoot, files, readAttachmentLimit().maxBytes);
+  if (!resolved) console.warn('[session-steer] rejected file attachments', { count: files.length });
+  return resolved;
 }
 
 function btwUserKey(userId: string | number | null): string {
@@ -616,8 +631,8 @@ export type ChatWebSocketDependencies = {
     lastSeq: number,
     send: (payload: unknown) => void
   ) => number;
-  /** With `starterUserId`, that user's own starter-only prompts are included (never fan that listing out). */
-  getPendingApprovalsForSession: (sessionId: string, starterUserId?: string | number | null) => unknown[];
+  /** Pending permission prompts of a session (ADR-250: no starter-only prompts exist). */
+  getPendingApprovalsForSession: (sessionId: string) => unknown[];
   getActiveClaudeSDKSessions: () => unknown;
   getActiveCursorSessions: () => unknown;
   getActiveCodexSessions: () => unknown;
@@ -966,45 +981,6 @@ export function isSessionWritableByUser(
 
   try {
     return databaseModule.projectsDb.isProjectWritableByUser(projectRow.project_id, numericUserId);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * T-2125 / ADR-235 (owner decision): is `userId` a CONCRETE writer of the run's
- * session — the owning project's creator, an explicit project_members row, a
- * spawner on that project (or on this exact path when no project owns it), or a
- * participant of this session? A platform owner/admin role or an
- * open-visibility grant alone is not. An ambiguous owner throws to the caller,
- * which fails closed.
- */
-function isConcreteSessionWriter(sessionId: string | null, runPath: string, userId: number): boolean {
-  if (sessionId && databaseModule.participantsDb.isParticipant(sessionId, userId)) return true;
-  if (!runPath) return false;
-  const project = databaseModule.findOwningProject(runPath);
-  if (project) {
-    if (databaseModule.projectsDb.getProjectById(project.project_id)?.created_by === userId) return true;
-    if (databaseModule.projectMembersDb.getRole(project.project_id, userId) !== null) return true;
-  }
-  const root = project?.project_path ?? runPath;
-  return databaseModule.participantsDb.getProjectPathsForUser(userId)
-    .some((spawned) => spawned === runPath || spawned === root || spawned.startsWith(`${root}/`));
-}
-
-/**
- * T-2126 / ADR-237 D4: is the member steering a run a concrete writer of its
- * session (`isConcreteSessionWriter` on the session row's path)? A steerer
- * admitted only by platform role or open visibility is not, and forces the
- * starter's approval for that run. Unknown session or any error → false
- * (fail-closed: approval forced).
- */
-export function isConcreteSessionSteerWriter(sessionId: string, userId: number): boolean {
-  if (!sessionId || !Number.isSafeInteger(userId) || userId <= 0) return false;
-  try {
-    const existing = databaseModule.sessionsDb.getSessionById(sessionId);
-    if (!existing) return false;
-    return isConcreteSessionWriter(sessionId, (existing.project_path ?? '').trim(), userId);
   } catch {
     return false;
   }
@@ -3793,7 +3769,7 @@ export function handleChatConnection(
             return typeof provider === 'string' ? provider : null;
           },
           getDisplayName: (userId) => databaseModule.userDb.getUserById(userId)?.username ?? null,
-        }, storeSteerImages));
+        }, storeSteerImages, resolveSessionSteerFiles));
         return;
       }
 
@@ -4729,10 +4705,6 @@ export function handleChatConnection(
         }
         if (sessionId && dependencies.isClaudeSDKSessionActive(sessionId)) {
           const pending = dependencies.getPendingApprovalsForSession(sessionId);
-          // qa r1 #6 (ADR-237 D7): this socket's own listing also carries the
-          // prompts retagged starter-only for its user; mirrors never get them.
-          const own = presenceUserId === null || presenceUserId === undefined
-            ? pending : dependencies.getPendingApprovalsForSession(sessionId, presenceUserId);
           // ADR-210: the run owner's own entries stay raw for this socket (their
           // edited input executes verbatim); every other viewer gets them masked.
           const listing = (rows: readonly unknown[], viewer: string | number | null) => ({
@@ -4740,7 +4712,7 @@ export function handleChatConnection(
             sessionId,
             data: maskPendingPermissionsFor(rows, viewer, sessionId, approvalOwnerOf).map(withoutApprovalOwner),
           });
-          writer.sendViewerFrames(listing(own, presenceUserId), listing(pending, null), sessionId);
+          writer.sendViewerFrames(listing(pending, presenceUserId), listing(pending, null), sessionId);
         }
         return;
       }

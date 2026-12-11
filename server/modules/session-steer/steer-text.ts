@@ -9,6 +9,11 @@
 import { escapePeerWrapperTags } from '../peer-relay/peer-wire.js';
 
 export const STEER_MAX_CHARS = 4000;
+/**
+ * Separate bound for the server-built attachments note (absolute paths of up to
+ * 50 images and 20 files): it never counts toward the typed text's limit.
+ */
+export const STEER_NOTE_MAX_CHARS = 32_000;
 const DISPLAY_NAME_MAX = 64;
 // C0 (minus \t \n), DEL, C1, zero-width/bidi marks, line/paragraph separators,
 // bidi overrides/isolates and BOM (written as escapes: invisible characters in source are a trap).
@@ -16,13 +21,16 @@ const CONTROL_CHARS = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u200B-\u200F\u20
 
 export type SanitizeResult = { ok: true; text: string } | { ok: false; code: 'text_empty' | 'text_too_long' };
 
-/** NFC-normalizes, strips control characters and enforces the length bound. */
-export function sanitizeSteerText(raw: unknown): SanitizeResult {
+/**
+ * NFC-normalizes, strips control characters and enforces the length bound.
+ * `allowEmpty` admits an empty text for a steer that carries attachments.
+ */
+export function sanitizeSteerText(raw: unknown, { allowEmpty = false } = {}): SanitizeResult {
   if (typeof raw !== 'string') return { ok: false, code: 'text_empty' };
   // Bound the work before normalizing an attacker-sized string.
   if (raw.length > STEER_MAX_CHARS * 4) return { ok: false, code: 'text_too_long' };
   const text = raw.normalize('NFC').replace(/\r\n?/gu, '\n').replace(CONTROL_CHARS, '').trim();
-  if (!text) return { ok: false, code: 'text_empty' };
+  if (!text && !allowEmpty) return { ok: false, code: 'text_empty' };
   if (text.length > STEER_MAX_CHARS) return { ok: false, code: 'text_too_long' };
   return { ok: true, text };
 }
@@ -47,15 +55,23 @@ export function escapeDisplayName(name: unknown): string {
 export type SteerAuthorRole = 'owner' | 'member';
 
 /**
- * The exact model-facing payload; `null` when wrapping exceeds the bound.
+ * The exact model-facing payload; `null` when the wrapped TEXT exceeds
+ * STEER_MAX_CHARS or the attachments `note` exceeds STEER_NOTE_MAX_CHARS. The
+ * note (server-built path list) follows the text and never counts toward the
+ * text's bound; with no text it stands alone.
  * `role="owner"` marks a note from the turn's own starter (a self-steer);
  * `role="member"` one from another session member.
  */
-export function buildSteerWrapper(displayName: string, text: string, role: SteerAuthorRole = 'member'): string | null {
+export function buildSteerWrapper(displayName: string, text: string, role: SteerAuthorRole = 'member',
+  note = ''): string | null {
+  if (note.length > STEER_NOTE_MAX_CHARS) return null;
   const tagRole = role === 'owner' ? 'owner' : 'member';
-  const wrapped = `<nassaj-steer from="${escapeDisplayName(displayName)}" role="${tagRole}">\n`
-    + `${escapeMarkup(text)}\n</nassaj-steer>`;
-  return wrapped.length > STEER_MAX_CHARS ? null : wrapped;
+  const head = `<nassaj-steer from="${escapeDisplayName(displayName)}" role="${tagRole}">\n`;
+  const tail = '\n</nassaj-steer>';
+  const escapedText = escapeMarkup(text);
+  if (head.length + escapedText.length + tail.length > STEER_MAX_CHARS) return null;
+  const body = text ? escapedText + escapeMarkup(note) : escapeMarkup(note.trimStart());
+  return head + body + tail;
 }
 
 const WRAPPER = /^<nassaj-steer from="([^"<>]*)" role="(?:member|owner)">\n([^<>]*)\n<\/nassaj-steer>$/u;

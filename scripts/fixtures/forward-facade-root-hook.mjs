@@ -57,22 +57,41 @@ fs.fsyncSync = fd => {
     return result;
 };
 // PID 1 is the isolation launcher, created before the fixture DB and unable to own its handle.
-// Foreign processes on a shared host are equally outside this fixture's view: their FD tables are
-// unreadable, and a 0700 fixture database owned by this user cannot be held by them. Restrict the
-// scan to the processes the fixture can actually observe; every one of those stays real.
-const inspectable = pid => {
-    let descriptors;
-    try { descriptors = original.readdir(`/proc/${pid}/fd`); } catch (error) { return error.code === 'ENOENT'; }
-    for (const descriptor of descriptors) {
-        try { original.stat(`/proc/${pid}/fd/${descriptor}`); }
-        catch (error) { if (error.code !== 'ENOENT') return false; }
-    }
-    return true;
+// Foreign processes on a shared host are outside this fixture's view: a 0700 fixture database
+// owned by this user cannot be held by them, and their FD tables may turn unreadable at any
+// moment (setuid exec, PR_SET_DUMPABLE=0 in ssh/browsers, pid reuse) between the /proc listing
+// and the descriptor read. Only for a process outside the fixture tree (not descended from
+// scanRootPid) is such a refusal mapped to "no descriptors"; every fixture process stays real
+// and an unreadable fixture FD table still fails closed in the production scan.
+const FD_PATH = /^\/proc\/(\d+)\/fd(?:\/\d+)?$/;
+const parentPid = pid => {
+    const stat = original.read(`/proc/${pid}/stat`, 'utf8');
+    return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+};
+const inFixtureTree = pid => {
+    try {
+        for (let current = pid, depth = 0; current > 1 && depth < 256; current = parentPid(current), depth += 1)
+            if (current === fixture.scanRootPid) return true;
+    } catch { /* the process or an ancestor already exited: it is no live fixture holder */ }
+    return false;
+};
+const foreignRefusal = (file, error) => {
+    const match = typeof file === 'string' && FD_PATH.exec(file);
+    return Boolean(match) && (error.code === 'EACCES' || error.code === 'EPERM') && !inFixtureTree(Number(match[1]));
 };
 fs.readdirSync = (directory, ...args) => {
-    const result = original.readdir(directory, ...args);
+    let result;
+    try { result = original.readdir(directory, ...args); }
+    catch (error) { if (foreignRefusal(directory, error)) return []; throw error; }
     if (directory !== '/proc') return result;
-    return result.filter(value => /^\d+$/.test(value) ? value !== '1' && inspectable(value) : true);
+    return result.filter(value => value !== '1');
+};
+fs.statSync = (file, ...args) => {
+    try { return original.stat(file, ...args); }
+    catch (error) {
+        if (!foreignRefusal(file, error)) throw error;
+        throw Object.assign(Error(`ENOENT: foreign fixture-invisible descriptor, stat '${file}'`), { code: 'ENOENT' });
+    }
 };
 process.getuid = () => dropped ? uid : 0; process.geteuid = () => dropped ? uid : 0;
 process.setgroups = value => { if (JSON.stringify(value) !== JSON.stringify(groups)) throw Error('fixture groups'); };

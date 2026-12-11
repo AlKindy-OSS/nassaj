@@ -17,7 +17,7 @@ export default function SteerComposerNote({ starterName }: SteerComposerNoteProp
     <p className="mx-3 mt-1 text-xs text-muted-foreground sm:mx-0" data-testid="steer-composer-note">
       {t('steer.composerNote', {
         starter: starterName,
-        defaultValue: 'Runs under {{starter}}’s name; any change needs their approval.',
+        defaultValue: 'Runs under {{starter}}’s name.',
       })}
     </p>
   );

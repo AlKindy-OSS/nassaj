@@ -86,7 +86,7 @@ describe('ChatMessageImage', () => {
   it('B-1665: a failed fetch with showLoadError still shows the visible error', async () => {
     authenticatedFetch.mockResolvedValue({ ok: false, status: 403 });
     render(<ChatMessageImage src="/api/assistant-images?path=x" showLoadError objectFit="contain" />);
-    expect(screen.getByTestId('chat-image-placeholder').className).toContain('h-40');
+    expect(screen.getByTestId('chat-image-placeholder').className).toContain('aspect-[4/3]');
     expect(await screen.findByRole('img', { name: 'تعذّر تحميل الصورة' })).toBeDefined();
   });
 });

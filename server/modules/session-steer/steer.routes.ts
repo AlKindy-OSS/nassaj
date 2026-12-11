@@ -1,9 +1,8 @@
 /**
  * Steering settings routes (T-1903 / ADR-190, ADR-237 D1). Mounted at /api/session-steer
- * behind authenticateToken. Wire shape: shared/session-steer.contract.ts.
+ * behind authenticateToken. Wire shape: shared/session-steer.contract.ts. The system
+ * policy routes were removed (owner 2026-12-10): the member's consent alone governs.
  *
- *   GET  /policy    (any authenticated user)  → SteerPolicy
- *   PUT  /policy    (owner/admin, audited)     → SteerPolicy
  *   GET  /consent   (self)                     → SteerConsentState
  *   PUT  /consent   (self, audited)            → SteerConsentState (body: SteerConsentUpdate)
  */
@@ -12,11 +11,9 @@ import express, { type Request, type Response } from 'express';
 
 // eslint-disable-next-line boundaries/no-unknown -- shared HTTP rate limiting protects this public module route.
 import { createRateLimiter } from '@/middleware/rate-limit.js';
-// eslint-disable-next-line boundaries/no-unknown -- shared authentication middleware owns the canonical role predicate.
-import { requireRole } from '@/middleware/auth.js';
 import { AppError, asyncHandler } from '@/shared/utils.js';
 
-import { getSteerConsentState, getSteerPolicy, setSteerConsent, setSteerPolicy } from './steer-policy.js';
+import { getSteerConsentState, setSteerConsent } from './steer-policy.js';
 
 const router = express.Router();
 
@@ -34,16 +31,6 @@ function requesterId(req: Request): number {
   }
   return id;
 }
-
-router.get('/policy', asyncHandler(async (_req: Request, res: Response) => {
-  res.json(getSteerPolicy());
-}));
-
-router.put('/policy', requireRole('owner', 'admin'), writeLimiter, asyncHandler(async (req: Request, res: Response) => {
-  const result = setSteerPolicy(req.body, requesterId(req));
-  if (!result.ok) throw new AppError(result.error, { code: 'INVALID_STEER_POLICY', statusCode: 400 });
-  res.json(result.policy);
-}));
 
 router.get('/consent', asyncHandler(async (req: Request, res: Response) => {
   res.json(getSteerConsentState(requesterId(req)));

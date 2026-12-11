@@ -98,7 +98,10 @@ test('packet verification and registration reuse one exact candidate with real l
       actualTrees: { client: hashTree(path.join(root, 'dist')), server: hashTree(path.join(root, 'dist-server')), nodeModules: hashTree(path.join(root, 'node_modules')) } },
     modeTransition: { from: 'release', to: 'local-main', configReceiptId: config.id, configBindingSha256: sha(JSON.stringify(config)),
       originalEnvSha256: config.originalEnvSha256, proposalEnvSha256: config.proposalEnvSha256 } };
-  const prepared = await prepareLocalSourceRecoveryCandidate({ root, expectedOid: oid, txId: 'tx-1', operationBinding });
+  // The host CPU/memory gate is production policy, not under test here; a busy host (the release
+  // itself running suites) must not fail this fixture.
+  const prepared = await prepareLocalSourceRecoveryCandidate(
+    { root, expectedOid: oid, txId: 'tx-1', operationBinding }, { resourcesSafe: () => true });
   const receipt = await buildLocalSourceRecoveryCandidate(prepared.planFile, builds(root));
   const db = new Database(database.path); t.after(() => db.close());
   db.exec("CREATE TABLE fixture_registration_failure (fail INTEGER); INSERT INTO fixture_registration_failure VALUES(1)");

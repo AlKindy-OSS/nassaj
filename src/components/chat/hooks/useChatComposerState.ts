@@ -13,6 +13,7 @@ import { useDropzone, type FileError, type FileRejection } from 'react-dropzone'
 import { useTranslation } from 'react-i18next';
 
 import { validateCodexImageInput } from '../../../../shared/codex-image-input';
+import type { SteerFileUpload } from '../../../../shared/session-steer.contract';
 import { authenticatedFetch } from '../../../utils/api';
 import { describeAttachmentUploadFailure } from '../../../utils/attachmentUpload';
 import {
@@ -148,6 +149,28 @@ const MAX_IMAGES = MAX_ATTACHED_IMAGES;
 // Maximum number of non-image file attachments per message.
 const MAX_FILES = 10;
 
+/**
+ * Uploads non-image attachments to the project inbox (POST /upload-attachments)
+ * and returns the stored files; throws a localized reason when refused.
+ */
+async function uploadChatFiles(
+  projectId: string,
+  files: File[],
+  t: (key: string, options?: Record<string, unknown>) => string,
+): Promise<ChatFile[]> {
+  if (files.length === 0) return [];
+  const formData = new FormData();
+  files.forEach((file) => formData.append('files', file));
+  const response = await authenticatedFetch(`/api/projects/${projectId}/upload-attachments`, {
+    method: 'POST',
+    headers: {},
+    body: formData,
+  });
+  if (!response.ok) throw new Error(await describeAttachmentUploadFailure(response, t));
+  const result = await response.json();
+  return (result.files ?? []) as ChatFile[];
+}
+
 // Allowed non-image MIME types / extensions for the file attachment path.
 const ALLOWED_FILE_TYPES = new Set([
   'application/pdf',
@@ -248,7 +271,7 @@ interface UseChatComposerStateArgs {
    * النصّ هنا بدل مسار الرسائل العادي — يُرسل كإطار `session-steer` لا
    * كرسالة محادثة.
    */
-  onSteerSend?: (text: string, images?: unknown[]) => void;
+  onSteerSend?: (text: string, images?: unknown[], files?: SteerFileUpload[]) => Promise<boolean> | void;
   /** T-1903: أهلية إظهار مدخلة «/steer» — من useSessionSteer.canSteer. */
   steerAvailable?: boolean;
   /**
@@ -946,6 +969,8 @@ export function useChatComposerState({
   const noteAddresseesRef = useRef(noteAddressees);
   noteAddresseesRef.current = noteAddressees;
   const noteSendingRef = useRef(false);
+  // F7: one steer in flight at a time; its composer state clears only on acceptance.
+  const steerSendingRef = useRef(false);
 
   const syncInputOverlayScroll = useCallback((target: HTMLTextAreaElement) => {
     if (!inputHighlightRef.current || !target) {
@@ -1809,34 +1834,59 @@ export function useChatComposerState({
       // العادية. السبب الدقيق (موافقة معطَّلة/سياسة معطَّلة/دور غير جارٍ) من
       // الخادم عبر session-steer-result — onSteerSend/sendSteer يعرضانه.
       if (isReservedSteerCommand(currentInput)) {
+        const clearComposerInput = () => {
+          setInput('');
+          inputValueRef.current = '';
+          resetCommandMenuState();
+          setIsTextareaExpanded(false);
+          if (textareaRef.current) textareaRef.current.style.height = 'auto';
+        };
         const steerText = parseSteerText(currentInput);
-        if (steerText && onSteerSend) {
-          // Images ride the steer the same way they ride a normal prompt:
-          // uploaded first, then sent with it. A failed upload keeps the
-          // composer intact instead of sending a text-only steer.
-          let steerImages: unknown[] = [];
-          if (attachedImages.length > 0) {
-            try {
-              if (!selectedProject) throw new Error('No project selected');
-              steerImages = await uploadChatImages(selectedProject.projectId, attachedImages);
-            } catch (error) {
-              reportAttachmentFailure('upload', describeChatUploadFailure(error, t));
-              setSendError(t('steer.errors.image_rejected'));
-              if (sendErrorTimerRef.current) clearTimeout(sendErrorTimerRef.current);
-              sendErrorTimerRef.current = setTimeout(() => setSendError(null), 6000);
-              return;
-            }
-            setAttachedImages([]);
+        if (!steerText && !hasAttachments) {
+          clearComposerInput();
+          return;
+        }
+        if (!onSteerSend || steerSendingRef.current) return;
+        // Attachments ride the steer the same way they ride a normal prompt:
+        // uploaded first, then sent with it; an attachment alone is a valid
+        // steer. Files travel as their inbox names only; the server resolves
+        // them inside the session's project. F7: nothing leaves the composer
+        // until the server accepts the steer — a failed upload or a refusal
+        // keeps the text and the attachments for another try.
+        const sentInput = inputValueRef.current;
+        const sentImages = attachedImages;
+        const sentFiles = attachedFiles;
+        let steerImages: unknown[] = [];
+        let steerFiles: SteerFileUpload[] = [];
+        steerSendingRef.current = true;
+        try {
+          if (hasAttachments) {
+            if (!selectedProject) throw new Error('No project selected');
+            const [images, files] = await Promise.all([
+              uploadChatImages(selectedProject.projectId, sentImages),
+              uploadChatFiles(selectedProject.projectId, sentFiles, t),
+            ]);
+            steerImages = images;
+            steerFiles = files.map((file) => ({ name: file.name }));
           }
-          onSteerSend(steerText, steerImages);
+        } catch (error) {
+          steerSendingRef.current = false;
+          reportAttachmentFailure('upload', describeChatUploadFailure(error, t));
+          setSendError(t(sentFiles.length > 0 ? 'steer.errors.file_rejected' : 'steer.errors.image_rejected'));
+          if (sendErrorTimerRef.current) clearTimeout(sendErrorTimerRef.current);
+          sendErrorTimerRef.current = setTimeout(() => setSendError(null), 6000);
+          return;
         }
-        setInput('');
-        inputValueRef.current = '';
-        resetCommandMenuState();
-        setIsTextareaExpanded(false);
-        if (textareaRef.current) {
-          textareaRef.current.style.height = 'auto';
+        try {
+          const accepted = (await onSteerSend(steerText, steerImages, steerFiles)) !== false;
+          if (!accepted) return;
+        } finally {
+          steerSendingRef.current = false;
         }
+        // Only what was sent leaves: attachments added or text typed meanwhile stay.
+        if (sentImages.length > 0) setAttachedImages((prev) => prev.filter((file) => !sentImages.includes(file)));
+        if (sentFiles.length > 0) setAttachedFiles((prev) => prev.filter((file) => !sentFiles.includes(file)));
+        if (inputValueRef.current === sentInput) clearComposerInput();
         return;
       }
 
@@ -1984,19 +2034,7 @@ export function useChatComposerState({
       })();
 
       const fileUploadPromise = (async () => {
-        if (attachedFiles.length === 0) return;
-        const formData = new FormData();
-        attachedFiles.forEach((file) => {
-          formData.append('files', file);
-        });
-        const response = await authenticatedFetch(`/api/projects/${selectedProject.projectId}/upload-attachments`, {
-          method: 'POST',
-          headers: {},
-          body: formData,
-        });
-        if (!response.ok) throw new Error(await describeAttachmentUploadFailure(response, t));
-        const result = await response.json();
-        uploadedFiles = (result.files ?? []) as ChatFile[];
+        uploadedFiles = await uploadChatFiles(selectedProject.projectId, attachedFiles, t);
       })();
 
       try {

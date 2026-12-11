@@ -1127,7 +1127,6 @@ export function useChatRealtimeHandlers({
             context: msg.context,
             sessionId: sid || null,
             receivedAt: new Date(),
-            steerTainted: msg.steerTainted === true,
             // ADR-173 P5: connector prompts are the starter's alone (read-only to others).
             ...(msg.externalIdentity === true ? { externalIdentity: true } : {}),
             ...(typeof msg.starterUserId === 'number' ? { starterUserId: msg.starterUserId } : {}),
@@ -1142,9 +1141,9 @@ export function useChatRealtimeHandlers({
       case 'permission_cancelled': {
         // Pending prompts only ever belong to the active view, but gate anyway
         // so a background cancellation can never touch the on-screen list.
-        // T-2126: a starter-only retag keeps the prompt for the starter alone.
+        // ADR-250: no starter-only prompts remain; a cancel always drops it.
         if (isActiveViewSession && msg.requestId) {
-          setPendingPermissionRequests((prev) => applyPermissionCancelled(prev, msg, currentUserId));
+          setPendingPermissionRequests((prev) => applyPermissionCancelled(prev, msg));
         }
         break;
       }

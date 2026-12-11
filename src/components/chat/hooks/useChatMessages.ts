@@ -3,6 +3,8 @@
  * Converts NormalizedMessage[] from the session store into ChatMessage[] for the UI.
  */
 
+import { readSteerFileRefs } from '../../../../shared/session-steer.contract';
+import type { SteerFileRef } from '../../../../shared/session-steer.contract';
 import { isTerminalSubagentState, preferSubagentRecord } from '../../../../shared/subagent-states';
 import type { NormalizedMessage } from '../../../stores/useSessionStore';
 import type {
@@ -16,6 +18,12 @@ import { readExcerptRefs } from '../../session-excerpt/excerptRefs';
 import { userMessageImages } from '../utils/userMessageImages';
 import { isAsyncLaunchAck, isAsyncLaunchAckResult } from '../utils/asyncLaunchAck';
 import { classifyToolResult } from '../utils/toolResultClassification';
+
+/** A steer row's file refs, strictly read; undefined when there are none. */
+function steerFilesOrUndefined(value: unknown): SteerFileRef[] | undefined {
+  const files = readSteerFileRefs(value);
+  return files.length > 0 ? files : undefined;
+}
 
 function formatToolResultContent(content: unknown): string {
   const text =
@@ -373,6 +381,7 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
       deliveryStatus: msg.deliveryStatus,
       steerClientMsgId: msg.steerClientMsgId,
       steerSenderDisplayName: msg.steerSenderDisplayName,
+      steerFiles: steerFilesOrUndefined(msg.steerFiles),
       // ADR-219 S1: provenance of a relayed delivery (row marker + live turn id).
       isSynthetic: msg.isSynthetic,
       // Trusted only from the server's own marker, never from a clientMsgId a client could craft.

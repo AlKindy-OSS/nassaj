@@ -153,6 +153,7 @@ const sdk = (await import('./claude-sdk.js')) as unknown as {
   settleAnnouncedWorkflows: (sessionId: string, ids: string[], reason: string) => void;
   releaseScheduledWakeupHoldsForDrain: () => number;
   resetScheduledWakeupDrainForTests: () => void;
+  declaredBackgroundTimeoutMs: (input: unknown) => number | null;
 };
 const { configureClaudeSharedTurnAuthority } = await import(
   './modules/providers/list/claude/claude-shared-turn-authority.js');
@@ -500,6 +501,37 @@ test('B-1120: a task that never reports back is released at the idle cap', async
   assert.equal(closeReason(), 'background-idle-cap');
   releaseMessageStream();
   await run;
+});
+
+// B-1942: the idle cap (1 h) sat below the harness maximum for a background Bash
+// (2 h), so a release watcher idle for 1 h..2 h lost the channel and its notification
+// cancelled the next delegation. Scaled here: cap 300 ms, declared timeout 1200 ms.
+test('B-1942: a background Bash idle past the cap but inside its declared timeout keeps the channel', async () => {
+  process.env.CLAUDE_SDK_INPUT_CLOSE_GRACE_MS = '100';
+  process.env.CLAUDE_SDK_BACKGROUND_HOLD_IDLE_MAX_MS = '300';
+  process.env.CLAUDE_SDK_CONTINUATION_WAIT_MS = '100';
+  scriptedMessages = [
+    assistantToolUse('Bash', { command: 'watch-release', run_in_background: true, timeout: 1200 }),
+    taskStarted('b1', true, 'local_bash'),
+    launchedToolResult,
+    resultMsg,
+  ];
+  const { run } = await startRun();
+
+  assert.equal(await promptClosedWithin(900), false, 'held past the idle cap, inside the declared timeout');
+  assert.equal(await promptClosedWithin(1500), true, 'released once the timeout plus its margin passed');
+  assert.equal(closeReason(), 'background-timeout-cap');
+  releaseMessageStream();
+  await run;
+});
+
+test('B-1942: a declared timeout is clamped to the harness maximum and needs run_in_background', () => {
+  assert.equal(sdk.declaredBackgroundTimeoutMs({ run_in_background: true, timeout: 7200000 }), 7200000);
+  assert.equal(sdk.declaredBackgroundTimeoutMs({ run_in_background: true, timeout: 9e15 }), 7200000);
+  assert.equal(sdk.declaredBackgroundTimeoutMs({ run_in_background: false, timeout: 7200000 }), null);
+  assert.equal(sdk.declaredBackgroundTimeoutMs({ run_in_background: true }), null);
+  assert.equal(sdk.declaredBackgroundTimeoutMs({ run_in_background: true, timeout: -5 }), null);
+  assert.equal(sdk.declaredBackgroundTimeoutMs(null), null);
 });
 
 test('B-1120: a notification for an unknown task does not extend an ordinary turn', async () => {

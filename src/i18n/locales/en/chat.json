@@ -347,8 +347,7 @@
     "deny": "Deny",
     "allowOnce": "Allow once",
     "allowAndRemember": "Allow & remember",
-    "allowSaved": "Allow (saved)",
-    "steerTaintedNote": "This request follows a colleague’s steer — only allow once or deny."
+    "allowSaved": "Allow (saved)"
   },
   "todo": {
     "updated": "Todo list has been updated successfully",
@@ -1313,6 +1312,9 @@
     "resetZoom": "Fit image to screen",
     "openOriginal": "Open original image in a new tab",
     "download": "Download original image",
+    "previous": "Previous image",
+    "next": "Next image",
+    "position": "{{current}} / {{total}}",
     "omitted": "{{count}} attached image(s) were not loaded to protect memory."
   },
   "questionAnswer": {
@@ -1457,7 +1459,7 @@
       "text": "{{name}} steered this run",
       "stopTurn": "Stop turn"
     },
-    "composerNote": "Runs under {{starter}}’s name; any change needs their approval.",
+    "composerNote": "Runs under {{starter}}’s name.",
     "composerNoteSelf": "Type /steer followed by your message to deliver it into your running turn.",
     "hintLabel": "Steering hint",
     "errors": {
@@ -1468,7 +1470,6 @@
       "starter_unknown": "This turn's owner is unknown, so it can't be steered.",
       "plan_mode": "Steering isn't available in plan mode.",
       "steer_unavailable": "This turn can't be steered right now; try again on the next turn.",
-      "steer_disabled": "Mid-turn steering is disabled for this server.",
       "steer_not_consented": "This session's starter hasn't allowed steering.",
       "steer_rate_limited": "Too many steers — wait a moment and try again.",
       "steer_turn_limit": "This turn already received the maximum number of steers.",
@@ -1476,14 +1477,14 @@
       "text_empty": "Type a message before sending a steer.",
       "text_too_long": "That steer is too long.",
       "image_rejected": "The attached images could not be added to the steer, so it was not sent.",
+      "file_rejected": "The attached files could not be added to the steer, so it was not sent.",
+      "attachments_too_long": "Too many or too long attachment paths for one steer — send fewer attachments.",
       "duplicate": "That steer was already sent.",
       "turn_aborted": "The turn was stopped before your steer arrived.",
       "internal_error": "Couldn't send the steer.",
       "disconnected": "Couldn't send the steer — you're disconnected.",
       "timeout": "Couldn't send the steer — no response from the server.",
-      "sendAsNormalMessage": "Send as normal message",
-      "steer_starter_offline": "The turn's owner isn't connected right now, so their turn can't be steered.",
-      "hook_unproven": "The safety check isn't ready for this turn yet; try again in a moment or on the next turn."
+      "sendAsNormalMessage": "Send as normal message"
     }
   },
   "inlineCode": {

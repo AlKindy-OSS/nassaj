@@ -12,6 +12,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { authenticatedFetch } from '../utils/api';
 import type { LLMProvider } from '../types/app';
 import type { SessionExcerptCardRef } from '../../shared/session-excerpt.contract';
+import type { SteerFileRef } from '../../shared/session-steer.contract';
 import type { SubagentInferredCause, SubagentState } from '../../shared/subagent-states';
 
 import { durablyCoveredSharedTurns, foldSharedTurns, isSharedLiveTurn } from './sharedTurnReconcile';
@@ -210,6 +211,8 @@ export interface NormalizedMessage {
   steerClientMsgId?: string;
   /** T-1904 e2e — see ChatMessage.steerSenderDisplayName. */
   steerSenderDisplayName?: string;
+  /** See ChatMessage.steerFiles. */
+  steerFiles?: SteerFileRef[];
   /** Original command that failed to resume, used to retry as a new session. */
   command?: string;
   text?: string;

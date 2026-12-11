@@ -109,7 +109,10 @@ async function manualFixture(t: test.TestContext) {
         client: hashTree(path.join(root, 'dist')), server: hashTree(path.join(root, 'dist-server')), nodeModules: hashTree(path.join(root, 'node_modules')) } },
     modeTransition: { from: 'release', to: 'local-main', configReceiptId: config.id, configBindingSha256: sha(JSON.stringify(config)),
       originalEnvSha256: config.originalEnvSha256, proposalEnvSha256: config.proposalEnvSha256 } };
-  const prepared = await prepareLocalSourceRecoveryCandidate({ root, expectedOid: oid, txId: binding.transactionId, operationBinding: binding });
+  // The host CPU/memory gate is production policy, not under test here; a busy host (the release
+  // itself running suites) must not fail this fixture.
+  const prepared = await prepareLocalSourceRecoveryCandidate(
+    { root, expectedOid: oid, txId: binding.transactionId, operationBinding: binding }, { resourcesSafe: () => true });
   const receipt = await buildLocalSourceRecoveryCandidate(prepared.planFile, buildTools(root));
   const packet = { schema: 'nassaj-local-source-recovery-packet/v1', operation: 'register-prepared-recovery', root,
     nodeIdentity: os.hostname(), serviceUid: process.getuid(), operationBinding: binding, database, proposalEnvPath, configReceiptPath,

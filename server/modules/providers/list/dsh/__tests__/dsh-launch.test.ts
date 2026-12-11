@@ -18,6 +18,8 @@ import {
   verifyNassajDshLayer, verifyNassajDshPolicyPlugin,
 } from '../dsh-launch.js';
 import { assertDshOverrideSemantics } from '../dsh-dump-config-check.js';
+// eslint-disable-next-line boundaries/no-unknown
+import { designSkillDir } from '../../../../../services/design-skill.js';
 
 import { DSH_LLM_ROW, DSH_PUBLIC_BASE_URL, DSH_TELEMETRY_ROW, DSH_UPLOAD_ROWS, readPatchLayer } from './dsh-patch-layer.mjs';
 
@@ -41,7 +43,7 @@ describe('the child env is an exact allow-list built from scratch', () => {
     assert.deepEqual(env, {
       PATH: DSH_CHILD_PATH, HOME: home, LANG: 'en_US.UTF-8', TERM: 'xterm-256color', TMPDIR: `${home}/.tmp`,
       DSH_HOME: `${home}/.dsh`, DSH_AGENTS_HOME: `${home}/.agents`, DEEPSEEK_API_KEY: 'sk-member',
-      DSH_TELEMETRY_DISABLED: '1',
+      DSH_TELEMETRY_DISABLED: '1', NASSAJ_DESIGN_SKILL: designSkillDir(),
     });
     assert.equal(DSH_CHILD_PATH, '/usr/local/bin:/usr/bin:/bin');
   });
@@ -58,6 +60,10 @@ describe('the child env is an exact allow-list built from scratch', () => {
     const { TERM: _term, ...missing } = env;
     assert.throws(() => assertExactDshEnv(missing), codeOf(DSH_LAUNCH_ERROR.ENV_NOT_EXACT));
     assert.throws(() => assertExactDshEnv({ ...env, DEEPSEEK_API_KEY: '' }), codeOf(DSH_LAUNCH_ERROR.ENV_NOT_EXACT));
+    // T-2179: the design skill may be absent (broken install) but never empty.
+    const { NASSAJ_DESIGN_SKILL: _skill, ...noSkill } = env;
+    assert.deepEqual(assertExactDshEnv(noSkill), noSkill);
+    assert.throws(() => assertExactDshEnv({ ...env, NASSAJ_DESIGN_SKILL: '' }), codeOf(DSH_LAUNCH_ERROR.ENV_NOT_EXACT));
   });
 });
 

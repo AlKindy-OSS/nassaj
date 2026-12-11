@@ -294,7 +294,8 @@ function runtimePrefixChargeChars(): number {
       contentRoot: `/${'r'.repeat(255)}`,
       origin: `https://${'o'.repeat(56)}`,
     },
-    { quickReplies: true },
+    // T-2179: plus the longest design-skill block a host can emit.
+    { quickReplies: true, designSkillDir: `/${'d'.repeat(255)}` },
   ).length;
   return runtimePrefixChargeCache;
 }

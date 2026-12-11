@@ -41,6 +41,8 @@ import { checkCwdExists, buildCwdMissingPayload } from './shared/cwd-check.js';
 import { mapSpawnError } from './shared/spawn-error.js';
 import { auditLogDb, participantsDb } from './modules/database/index.js';
 import { resolveProviderEnv } from './services/isolation/resolve-provider-env.js';
+import { withAssistantImageDir } from './services/assistant-image-dir.js';
+import { withDesignSkill } from './services/design-skill.js';
 import { assertModelRunActor } from './services/isolation/credential-actor.js';
 import { assertLinkModeRunAllowed } from './services/isolation/link-mode-run-gate.js';
 import { materializeCodexHomeHooks } from './services/isolation/codex-home-hooks.js';
@@ -962,6 +964,12 @@ async function queryCodexOwned(invocation) {
           && !(await providerModelsService.getChangedActiveModel('codex', sessionId)).changed,
       }) : null;
       spawnEnv = localRun ? localRun.env : resolveProviderEnv(assertModelRunActor(ws?.userId), 'codex', process.env);
+      // T-2175: the same servable image dir a Claude spawn gets (B-1930). Env only, like
+      // Cursor/agy/OpenCode: developer instructions stay on the runtime-instructions
+      // facade (B-1941); the harness rules already name $NASSAJ_IMAGE_DIR.
+      spawnEnv = withAssistantImageDir(spawnEnv, workingDirectory);
+      // T-2179: the pinned design skill folder; its pointer rides the developer-instructions facade.
+      spawnEnv = withDesignSkill(spawnEnv);
       // B-1790: the CLI runs a hooks.json hook only when config.toml trusts it, so a
       // cloud run trusts nassaj's own hooks (the B-95 service gate) in the member's
       // CODEX_HOME first, or is refused. A local run's derived home carries its own.

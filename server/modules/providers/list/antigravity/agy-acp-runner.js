@@ -19,6 +19,10 @@ import path from 'path';
 import { StringDecoder } from 'string_decoder';
 
 import { resolveProviderEnv } from '../../../../services/isolation/resolve-provider-env.js';
+// eslint-disable-next-line boundaries/no-unknown
+import { withAssistantImageDir } from '../../../../services/assistant-image-dir.js';
+// eslint-disable-next-line boundaries/no-unknown
+import { withDesignSkill } from '../../../../services/design-skill.js';
 import { resolveCagedLaunch } from '../../../../services/isolation/provider-cage-wiring.js';
 import { resolveCredentialPrincipal } from '../../../../services/isolation/credential-principal.js';
 import { registerWarmCredentialProcess } from '../../../../services/isolation/warm-credential-processes.js';
@@ -195,7 +199,9 @@ function isAgyAcpCapable(binaryId, spec) {
 export async function prepareAgyAcpLaunch({ userId, cwd, brainUUID }) {
   // ADR-152 A1 (T-2083): a model run names a real member, as the `-p` path does.
   const member = assertModelRunActor(userId);
-  const env = resolveProviderEnv(member, 'agy', process.env);
+  // T-2175: plus the same servable image dir a Claude spawn gets (B-1930).
+  // T-2179: plus the pinned design skill folder.
+  const env = withDesignSkill(withAssistantImageDir(resolveProviderEnv(member, 'agy', process.env), cwd));
   const cmd = resolveHarnessBinary('antigravity');
   const binaryId = agyBinaryIdentity(cmd);
   const launch = resolveCagedLaunch({ userId: member, provider: 'agy', cmd, args: [...AGY_ACP_ARGS, '--add-dir', cwd], cwd });

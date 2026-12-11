@@ -56,6 +56,7 @@ named('./modules/session-workspaces/index.js', { logicalProjectPathForWorkspace:
 named('./services/isolation/resolve-provider-env.js', { resolveProviderEnv: () => ({ HOME: root }) });
 named('./services/isolation/provider-cage-wiring.js', { resolveCagedLaunch: (value: unknown) => value });
 named('./services/isolation/sanitize-vendor-agent-env.js', { sanitizeVendorAgentEnv: (value: unknown) => value });
+named('./services/assistant-image-dir.js', { withAssistantImageDir: (value: unknown) => value });
 named('./services/provider-run-presence.js', { beginProviderRun: () => ({ end() { }, rekey() { } }) });
 named('./services/notification-orchestrator.js', { notifyRunFailed() { }, notifyRunStopped() { } });
 named('./shared/cwd-check.js', { checkCwdExists: async () => ({ ok: true }), buildCwdMissingPayload: () => ({}) });

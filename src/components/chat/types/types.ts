@@ -2,6 +2,7 @@ import type { DeclaredProgress } from '../hooks/declaredProgress';
 import type { Project, ProjectSession, LLMProvider } from '../../../types/app';
 import type { NormalizedMessage } from '../../../stores/useSessionStore';
 import type { SessionExcerptCardRef } from '../../../../shared/session-excerpt.contract';
+import type { SteerFileRef } from '../../../../shared/session-steer.contract';
 
 /** ADR-199 provider-neutral plan snapshot, as the server emits it. */
 export type ProgressPlan = NonNullable<NormalizedMessage['plan']>;
@@ -117,6 +118,8 @@ export interface ChatMessage {
    * and omits it; renderers must prefer it over the roster lookup when present.
    */
   steerSenderDisplayName?: string;
+  /** Inbox names and sizes of the non-image files a steer carried (never paths). */
+  steerFiles?: SteerFileRef[];
   /**
    * ADR-219 S1: server provenance marker on a `type:'user'` row the CLI framed
    * as non-user input (a cross-session delivery). Never rendered as the user.
@@ -278,14 +281,6 @@ export interface PendingPermissionRequest {
   context?: unknown;
   sessionId?: string | null;
   receivedAt?: Date;
-  /**
-   * T-1903 (ADR-190) — true when this request follows a colleague's mid-turn
-   * steer (the taint gate, server-side). Goes to the starter only. The
-   * persist/"allow and remember" option must be hidden for it: a rule
-   * written under taint would silently pre-approve future UNRELATED runs too
-   * — only once/deny are offered.
-   */
-  steerTainted?: boolean;
   /**
    * ADR-173 P5: a connector (mcp__*) prompt acts under the starter's own
    * identity — only the starter may answer it; other members see it read-only.

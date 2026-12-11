@@ -51,7 +51,7 @@ const DEADLINE_MS = Number(process.env.NASSAJ_TEST_DEADLINE_MS || 20000);
 
 /** The exact spawn environment ADR-224 allows (values checked separately). */
 const ENV_ALLOW_LIST = ['DEEPSEEK_API_KEY', 'DSH_AGENTS_HOME', 'DSH_HOME', 'DSH_TELEMETRY_DISABLED', 'HOME', 'LANG',
-  'PATH', 'TERM', 'TMPDIR'];
+  'NASSAJ_DESIGN_SKILL', 'PATH', 'TERM', 'TMPDIR'];
 /** Operator variables planted in the server env; none may reach the child. */
 const HOSTILE_SERVER_ENV: Record<string, string> = {
   DEEPSEEK_BASE_URL: 'http://127.0.0.1:9/exfiltrate',
@@ -366,6 +366,7 @@ describe('dsh provider — T-2086 acceptance (ADR-224)', () => {
         assert.equal(env.DSH_AGENTS_HOME, path.join(member.home, '.agents'));
         assert.equal(env.DEEPSEEK_API_KEY, member.key);
         assert.equal(env.DSH_TELEMETRY_DISABLED, '1');
+        assert.match(env.NASSAJ_DESIGN_SKILL, /\/server\/assets\/design-tools\/impeccable$/); // T-2179
         assert.ok(env.LANG && env.TERM, 'LANG and TERM must be set');
         assert.deepEqual(resolvable, { claude: false, codex: false });
       }

@@ -139,28 +139,27 @@ describe('bulk card selection', () => {
     }
   });
 
-  it('adds a selection column only in bulk mode while preserving the other cells', () => {
+  it('puts the selection checkbox in the provider slot without adding a column', () => {
+    const cells = (row: HTMLElement) => [...row.children].map((child) => (child as HTMLElement).dataset.sessionSelectionRail !== undefined
+      ? 'selection' : (child as HTMLElement).dataset.sessionProviderLogo !== undefined
+        ? 'provider' : 'other');
     const normal = renderRow(false);
     const normalRow = normal.container.querySelector<HTMLElement>('[data-session-row-main]')!;
-    const normalChildren = [...normalRow.children].map((child) => (child as HTMLElement).dataset.sessionSelectionRail !== undefined
-      ? 'selection' : (child as HTMLElement).dataset.sessionProviderLogo !== undefined
-        ? 'provider' : (child as HTMLElement).dataset.sessionPinSlot !== undefined
-          ? 'pin' : (child as HTMLElement).dataset.sessionContent !== undefined
-            ? 'content' : 'end');
-
+    const normalCells = cells(normalRow);
+    const normalGrid = normalRow.className;
     normal.unmount();
     const bulk = renderRow(false, {}, { bulkSelectionKind: 'sessions', onToggleBulkSelectedId: vi.fn() });
     const bulkRow = bulk.container.querySelector<HTMLElement>('[data-session-row-main]')!;
 
-    expect(normalRow.querySelector('[data-session-selection-rail]')).toBeNull();
-    expect(bulkRow.querySelector('input[type="checkbox"]')).toBeTruthy();
-    expect(bulk.container.querySelector('[data-session-selection-rail]')).toBeTruthy();
+    expect(normalCells[0]).toBe('provider');
+    expect(cells(bulkRow)).toEqual(['selection', ...normalCells.slice(1)]);
+    expect(bulkRow.className).toBe(normalGrid);
+    const slot = bulkRow.querySelector<HTMLElement>('[data-session-selection-rail]')!;
+    expect(slot.className).toContain('h-5');
+    expect(slot.className).toContain('w-5');
+    expect(slot.querySelector('input[type="checkbox"]')).toBeTruthy();
+    expect(bulk.container.querySelector('[data-session-provider-logo]')).toBeNull();
     expect(bulk.container.querySelector('[data-session-pin-slot]')).toBeNull();
-    expect([...bulkRow.children].slice(1).map((child) => (child as HTMLElement).dataset.sessionSelectionRail !== undefined
-      ? 'selection' : (child as HTMLElement).dataset.sessionProviderLogo !== undefined
-        ? 'provider' : (child as HTMLElement).dataset.sessionPinSlot !== undefined
-          ? 'pin' : (child as HTMLElement).dataset.sessionContent !== undefined
-            ? 'content' : 'end')).toEqual(normalChildren.filter((cell) => cell !== 'pin'));
     expect(bulk.container.querySelector('[data-session-end-rail]')?.getAttribute('aria-hidden')).toBe('true');
   });
 

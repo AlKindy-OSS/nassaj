@@ -27,9 +27,9 @@ const asUserId = (value: unknown): number | null => {
 /**
  * The `steer-turn-state` frame for ONE viewer of a live run. `steerable` is
  * true only when every admission precondition that does not depend on the
- * message itself holds for this viewer — for the starter himself that is the
- * admin policy and an armed injection path (consent governs OTHERS); for
- * anyone else policy, the starter's consent AND the run's taint hook.
+ * message itself holds for this viewer — for the starter himself that is an
+ * armed injection path (consent governs OTHERS); for anyone else that same
+ * armed path AND the starter's consent.
  * `starterSteerable` says whether the starter may steer his own turn. Never
  * throws; any doubt → false.
  */
@@ -44,12 +44,11 @@ export function describeSteerTurnForViewer(input: SteerViewInput): SteerTurnStat
   try {
     const live = Boolean(run && !run.isClosed() && run.permissionMode() !== 'plan' && starterUserId !== null);
     starterSteerable = live && Boolean(run?.injectionArmed())
-      && input.isWritable(input.sessionId, starterUserId as number)
-      && isSteeringAllowedFor(starterUserId, starterUserId).allowed;
+      && input.isWritable(input.sessionId, starterUserId as number);
     if (viewer !== null && viewer === starterUserId) {
       steerable = starterSteerable;
     } else {
-      steerable = live && viewer !== null && Boolean(run?.taintHookArmed())
+      steerable = live && viewer !== null && Boolean(run?.injectionArmed())
         && input.isWritable(input.sessionId, viewer) && isSteeringAllowedFor(starterUserId, viewer).allowed;
     }
   } catch {

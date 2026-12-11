@@ -50,8 +50,16 @@ import {
 } from '../../utils/assistantImageSrc';
 import DocumentShareButton from '../../../document-sharing/DocumentShareButton';
 import { shareableReference } from '../../../document-sharing/share-contract';
+import {
+  GALLERY_TAG,
+  galleryIndexOf,
+  isImageFencePre,
+  rehypeImageGallery,
+} from '../../utils/rehypeImageGallery';
 
-import ChatMessageImage from './ChatMessageImage';
+import ChatMessageImage, { ImageNotice } from './ChatMessageImage';
+import AssistantImageGallery from './AssistantImageGallery';
+import { GalleryIndexContext, useGalleryTile } from './assistantImageGalleryContext';
 import { isClosedFenceNode, remarkFenceClosed, richLangOf } from './rich-blocks/richBlockLangs';
 import { SortableHeaderCell, SortableTable } from './rich-blocks/SortableTable';
 
@@ -169,12 +177,26 @@ const InsidePreContext = React.createContext(false);
 /** داخل رابط ماركداون: شارة الكود تُعرَض نصّاً فقط كي لا يتداخل <a> أو زرّ داخل <a>. */
 const InsideLinkContext = React.createContext(false);
 
-/** يمرّر أثناء نزوله عبر `<pre>` الإشارة التي يقرؤها `code` تحته. */
-const PreBlock = ({ children, ...props }: { children?: React.ReactNode; [key: string]: unknown }) => (
-  <InsidePreContext.Provider value={true}>
-    <pre {...props}>{children}</pre>
-  </InsidePreContext.Provider>
-);
+/**
+ * يمرّر أثناء نزوله عبر `<pre>` الإشارة التي يقرؤها `code` تحته.
+ * T-2170: سياج `image` المكتمل لا يُلَفّ بـ`<pre>` أصلاً، فلا يرث صندوق الكود ولا خطّه
+ * الأحادي ولا عزله اللاتيني؛ يبقى `<pre>` أثناء البثّ لأن الجسم يُعرض حينها نصّاً.
+ */
+const PreBlock = ({ children, node, ...props }: { children?: React.ReactNode; node?: unknown; [key: string]: unknown }) => {
+  const streaming = useContext(StreamingContext);
+  if (!streaming && isImageFencePre(node)) {
+    return (
+      <InsidePreContext.Provider value={true}>
+        <GalleryIndexContext.Provider value={galleryIndexOf(node)}>{children}</GalleryIndexContext.Provider>
+      </InsidePreContext.Provider>
+    );
+  }
+  return (
+    <InsidePreContext.Provider value={true}>
+      <pre {...props}>{children}</pre>
+    </InsidePreContext.Provider>
+  );
+};
 PreBlock.displayName = 'MarkdownPreBlock';
 
 const RAW_EXEC_URL = '/api/system/command-board-raw';
@@ -233,10 +255,10 @@ const AssistantImageBlock = ({ raw }: { raw: string }) => {
   const { sessionId } = useChatActions();
   const { source, caption } = parseFenceBody(raw);
   const resolved = resolveAssistantImage(source, sessionId);
-  if (!resolved.ok) return <InlineImageError message={resolved.message} />;
+  if (!resolved.ok) return <ImageNotice message={resolved.message} />;
 
-  // basename للـalt الافتراضي (آخر مقطع من المسار أو النصّ كاملاً)
-  const alt = source.split('/').filter(Boolean).pop() || 'image';
+  // الوصف أدقّ نصّ بديل؛ وإلا فآخر مقطع من المسار.
+  const alt = caption || source.split('/').filter(Boolean).pop() || 'image';
   return <AssistantImageDisplay src={resolved.src} alt={alt} caption={caption} />;
 };
 
@@ -249,7 +271,7 @@ const AssistantImageBlock = ({ raw }: { raw: string }) => {
 const MarkdownImage = ({ src, alt }: { src?: unknown; alt?: string }) => {
   const { sessionId } = useChatActions();
   const resolved = resolveAssistantImage(typeof src === 'string' ? src : '', sessionId);
-  if (!resolved.ok) return <InlineImageError message={resolved.message} />;
+  if (!resolved.ok) return <ImageNotice message={resolved.message} />;
   return (
     <ChatMessageImage
       src={resolved.src}
@@ -272,54 +294,47 @@ function markdownUrlTransform(url: string, key: string, node: { tagName?: string
   return kind === 'data' ? url : defaultUrlTransform(url);
 }
 
-/** غلاف بسيط يجمع ChatMessageImage مع caption اختياري. */
-const AssistantImageDisplay = ({
-  src,
-  alt,
-  caption,
-}: {
-  src: string;
-  alt: string;
-  caption: string;
-}) => (
-  <figure className="my-2">
-    <ChatMessageImage
-      src={src}
-      alt={alt}
-      showLoadError={true}
-      loadErrorMessageFor={resolveAssistantImageError}
-      objectFit="contain"
-    />
-    {caption && (
-      <figcaption className="mt-1 text-center text-xs text-muted-foreground">
-        {caption}
-      </figcaption>
-    )}
-  </figure>
-);
-
-/** رسالة خطأ مرئية صغيرة لحالات الرفض قبل أي جلب. */
-const InlineImageError = ({ message }: { message: string }) => (
-  <div
-    role="img"
-    aria-label={message}
-    className="my-1 flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-  >
-    <svg
-      className="h-4 w-4 flex-shrink-0"
-      viewBox="0 0 20 20"
-      fill="currentColor"
-      aria-hidden="true"
-    >
-      <path
-        fillRule="evenodd"
-        d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z"
-        clipRule="evenodd"
-      />
-    </svg>
-    <span>{message}</span>
-  </div>
-);
+/**
+ * T-2170 — صورة المساعد شكلاً: إطار خفيف ووصف صغير خافت تحته عند بداية الرسالة.
+ * الوصف بخط الواجهة الموروث، واتجاهه من أول حرف قويّ فيه (`unicode-bidi: plaintext`)
+ * فيُقرأ «النموذج A: …» بترتيبه في رسالة لاتينية الاتجاه أيضاً، بلا `dir` مزروع.
+ * داخل معرض: مربّع مرقّم، والوصف سطران، والنقر يفتح عرض المعرض المشترك.
+ */
+const AssistantImageDisplay = ({ src, alt, caption }: { src: string; alt: string; caption: string }) => {
+  const tile = useGalleryTile();
+  const [loaded, setLoaded] = useState(false);
+  const onResolved = useCallback((resolved: string | null) => {
+    setLoaded(resolved !== null);
+    tile?.register(tile.index, resolved ? { src: resolved, alt, caption } : null);
+  }, [tile, alt, caption]);
+  const onOpen = useCallback(() => tile?.open(tile.index), [tile]);
+  return (
+    <figure className={`not-prose flex min-w-0 flex-col items-start ${tile ? 'm-0' : 'my-3'}`}>
+      <div className="relative w-full">
+        <ChatMessageImage
+          src={src}
+          alt={alt}
+          showLoadError={true}
+          loadErrorMessageFor={resolveAssistantImageError}
+          objectFit="contain"
+          tile={Boolean(tile)}
+          onOpen={tile ? onOpen : undefined}
+          onResolved={tile ? onResolved : undefined}
+        />
+        {tile && loaded && (
+          <span aria-hidden="true" className="pointer-events-none absolute top-2 rounded-md border border-border/60 bg-background/80 px-1.5 text-[11px] font-medium tabular-nums leading-5 text-foreground [inset-inline-start:0.5rem]">
+            {tile.index + 1}
+          </span>
+        )}
+      </div>
+      {caption && (
+        <figcaption className={`mt-1.5 max-w-md text-start text-xs leading-relaxed text-muted-foreground [unicode-bidi:plaintext] ${tile ? 'line-clamp-2' : ''}`}>
+          {caption}
+        </figcaption>
+      )}
+    </figure>
+  );
+};
 
 // ─── Inline code pill behavior ─────────────────────────────────────────────
 
@@ -1325,6 +1340,7 @@ const markdownComponents = {
   ),
   a: ProjectFileLink,
   img: MarkdownImage,
+  [GALLERY_TAG]: AssistantImageGallery,
   table: SortableTable,
   thead: ({ children }: { children?: React.ReactNode }) => (
     <thead className="bg-muted">{children}</thead>
@@ -1347,7 +1363,11 @@ export function Markdown({ children, className, streaming = false }: MarkdownPro
     () => [remarkGfm, [remarkMath, REMARK_MATH_OPTIONS], remarkFenceClosed],
     []
   );
-  const rehypePlugins = useMemo(() => [rehypeKatex], []);
+  // T-2170: الصور المتتالية تُجمَع معرضاً بعد انتهاء البثّ فقط (الصورة لا تُرسَم قبله).
+  const rehypePlugins = useMemo<PluggableList>(
+    () => (streaming ? [rehypeKatex] : [rehypeKatex, rehypeImageGallery]),
+    [streaming]
+  );
 
   // اتجاه الحاوية بتصويت الكتل (كتلة = صوت)، لا بأغلبية حروف الرسالة: عدّ
   // الحروف منحاز بنيوياً للاتينية، ففقرة إنجليزية واحدة كانت تقلب الرسالة كلها.

@@ -25,6 +25,8 @@ import {
   deriveAllowedRoots,
   deriveOverlayWorkspace,
   ASSISTANT_IMAGES_DIRNAME,
+  ASSISTANT_CWD_IMAGES_DIRNAME,
+  cwdImageDir,
   hasDotSegment,
   resolveImageWithinRoots,
   createAssistantImagesRouter,
@@ -132,9 +134,10 @@ test('deriveAllowedRoots — B-1082: every scratchpad base × encoding, overlay 
     scratchpadBases: ['/home/operator/.cache/tmp/claude-1000', '/var/tmp/claude-1000'],
     tmpBases: ['/var/tmp', '/home/operator/.cache/tmp'],
   });
-  // 1 project + 1 overlay + (2 bases × 2 encodings) + 2 drop folders = 8.
+  // 1 project + 1 overlay + (2 bases × 2 encodings) + 2 drop folders
+  // + (2 tmp bases × 2 served trees) announced cwd image dirs (B-1930) = 12.
   const paths = roots.map(root => root.path);
-  assert.equal(roots.length, 8);
+  assert.equal(roots.length, 12);
   assert.equal(paths[0], projectRoot);
   assert.equal(paths[1], overlayWorkspace);
   // Both bases and both encodings are present.
@@ -147,8 +150,13 @@ test('deriveAllowedRoots — B-1082: every scratchpad base × encoding, overlay 
   assert.ok(!roots.includes('/var/tmp'));
   assert.ok(!roots.includes('/home/operator/.cache/tmp'));
   assert.ok(!roots.includes('/home/operator'));
-  // Every ephemeral root ends with the session id (isolation invariant).
-  for (const r of roots.slice(2)) {
+  // The announced image dir exists only for a tree the session already serves.
+  for (const tree of [projectRoot, overlayWorkspace]) {
+    assert.ok(paths.includes(cwdImageDir('/var/tmp', tree)));
+    assert.ok(paths.includes(cwdImageDir('/home/operator/.cache/tmp', tree)));
+  }
+  // Every other ephemeral root ends with the session id (isolation invariant).
+  for (const r of roots.slice(2).filter(root => !root.path.includes(ASSISTANT_CWD_IMAGES_DIRNAME))) {
     assert.ok(r.path.split(path.sep).includes('sid'), `root missing session id: ${r}`);
   }
 });

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { ImageOff } from 'lucide-react';
 
 import { authenticatedFetch } from '../../../../utils/api';
 
@@ -31,21 +32,68 @@ interface ChatMessageImageProps {
    * `object-cover` (الافتراضي) يبقى لمرفقات المستخدم المربّعة.
    */
   objectFit?: 'cover' | 'contain';
+  /** T-2170 — a square gallery tile (with `contain`) instead of the single 4:3 frame. */
+  tile?: boolean;
+  /**
+   * T-2170 — given inside a gallery: the click opens the gallery's shared
+   * lightbox instead of this picture's own.
+   */
+  onOpen?: () => void;
+  /** T-2170 — reports the displayable URL once known, or null on failure / unmount. */
+  onResolved?: (src: string | null) => void;
 }
 
 const _defaultLoadErrorMessageFor = () => 'تعذّر تحميل الصورة';
 
 /**
- * B-1665: `cover` thumbnails have a fixed box, so the loading placeholder and
- * the loaded image occupy exactly the same height and no row jumps after paint.
- * `contain` keeps the image's own aspect ratio, which is unknown until it
- * loads; its placeholder is an approximation and the remaining shift is
- * absorbed by useStickToBottom.
+ * B-1665: the loading placeholder and the loaded image occupy exactly the same
+ * box, so no row jumps after paint. `cover` keeps the square user thumbnails.
+ * T-2170: `contain` (assistant images) sits in a fixed 4:3 frame with a hairline
+ * border; the picture is scaled down inside it, never cropped or blown up.
  */
+const CONTAIN_FRAME = 'aspect-[4/3] w-full rounded-lg border border-border/60 bg-muted/30';
+const TILE_FRAME = 'aspect-square w-full rounded-lg border border-border/60 bg-muted/30';
 const BOX_CLASS = {
-  cover: { placeholder: 'h-56 w-full', image: 'h-56 w-full object-cover' },
-  contain: { placeholder: 'h-40 w-full max-w-sm', image: 'h-auto max-h-80 w-auto object-contain' },
+  cover: { placeholder: 'h-56 w-full rounded-md bg-muted/40', image: 'h-56 w-full object-cover', trigger: '' },
+  contain: {
+    placeholder: `${CONTAIN_FRAME} max-w-md`,
+    image: 'aspect-[4/3] w-full object-scale-down',
+    trigger: `${CONTAIN_FRAME} max-w-md overflow-hidden transition-colors hover:border-border`,
+  },
+  tile: {
+    placeholder: TILE_FRAME,
+    image: 'aspect-square w-full object-scale-down',
+    trigger: `${TILE_FRAME} overflow-hidden transition-colors hover:border-border`,
+  },
 } as const;
+
+/**
+ * T-2170 — a calm, compact notice for an image that cannot be shown: a muted
+ * icon and one short line, not a red bar. `role="img"` keeps it announced as
+ * the picture it stands in for.
+ */
+export const ImageNotice = ({ message }: { message: string }) => (
+  <div
+    role="img"
+    aria-label={message}
+    className="my-1 inline-flex max-w-full items-center gap-2 rounded-md border border-dashed border-border bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground"
+  >
+    <ImageOff aria-hidden="true" className="h-3.5 w-3.5 flex-shrink-0 opacity-70" />
+    <span>{message}</span>
+  </div>
+);
+
+/** Calls `report` with the displayable URL as it changes, and with null on unmount. */
+function useResolvedReport(report: ((src: string | null) => void) | undefined, src: string | null) {
+  const reportRef = useRef(report);
+  useEffect(() => {
+    reportRef.current = report;
+  }, [report]);
+  useEffect(() => {
+    reportRef.current?.(src);
+    return () => reportRef.current?.(null);
+  }, [src]);
+}
 
 /**
  * B-430 / T-1235 — one picture inside a sent user message.
@@ -71,7 +119,11 @@ const ChatMessageImage = ({
   showLoadError = false,
   loadErrorMessageFor = _defaultLoadErrorMessageFor,
   objectFit = 'cover',
+  tile = false,
+  onOpen,
+  onResolved,
 }: ChatMessageImageProps) => {
+  const box = BOX_CLASS[tile && objectFit === 'contain' ? 'tile' : objectFit];
   const needsAuth = src.startsWith('/api/');
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(needsAuth ? null : src);
   // null = loading/success; number = HTTP error status; 'network' = fetch threw
@@ -114,39 +166,20 @@ const ChatMessageImage = ({
     };
   }, [src, needsAuth]);
 
-  // حالة الفشل — سلوك مختلف بحسب showLoadError
   const hasFailed = failureStatus !== null;
+  useResolvedReport(onResolved, hasFailed ? null : resolvedSrc);
+
+  // حالة الفشل — سلوك مختلف بحسب showLoadError
   if (hasFailed || !resolvedSrc) {
     if (showLoadError && hasFailed) {
-      const message = loadErrorMessageFor(failureStatus!);
-      return (
-        <div
-          role="img"
-          aria-label={message}
-          className="my-1 flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-        >
-          <svg
-            className="h-4 w-4 flex-shrink-0"
-            viewBox="0 0 20 20"
-            fill="currentColor"
-            aria-hidden="true"
-          >
-            <path
-              fillRule="evenodd"
-              d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z"
-              clipRule="evenodd"
-            />
-          </svg>
-          <span>{message}</span>
-        </div>
-      );
+      return <ImageNotice message={loadErrorMessageFor(failureStatus!)} />;
     }
     if (hasFailed) return null;
     return (
       <div
         data-testid="chat-image-placeholder"
         aria-hidden="true"
-        className={`animate-pulse rounded-md bg-muted/40 ${BOX_CLASS[objectFit].placeholder}`}
+        className={`animate-pulse motion-reduce:animate-none ${box.placeholder}`}
       />
     );
   }
@@ -155,15 +188,15 @@ const ChatMessageImage = ({
     <>
       <button
         type="button"
-        onClick={() => setIsZoomed(true)}
+        onClick={() => (onOpen ? onOpen() : setIsZoomed(true))}
         aria-label={alt ? `Preview ${alt}` : 'Preview image'}
-        className="block max-w-full cursor-zoom-in rounded-none border-0 bg-transparent p-0 shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+        className={`block max-w-full cursor-zoom-in p-0 shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background ${box.trigger || 'rounded-none border-0 bg-transparent'}`}
       >
         <img
           src={resolvedSrc}
           alt={alt || ''}
           decoding="async"
-          className={`max-w-full transition-opacity hover:opacity-90 ${BOX_CLASS[objectFit].image}`}
+          className={`max-w-full transition-opacity hover:opacity-90 ${box.image}`}
         />
       </button>
       {isZoomed && (

@@ -526,13 +526,13 @@ export default function SidebarSessionItem({
           data-session-row-main
           className={cn(
             'grid min-w-0 items-center gap-1',
-            isEditing
-              ? (isBulkSessionSelection ? 'grid-cols-[1rem_auto_minmax(0,1fr)]' : 'grid-cols-[auto_minmax(0,1fr)]')
-              : (isBulkSessionSelection ? 'grid-cols-[1rem_auto_minmax(0,1fr)_auto]' : 'grid-cols-[auto_minmax(0,1fr)_auto]'),
+            isEditing ? 'grid-cols-[auto_minmax(0,1fr)]' : 'grid-cols-[auto_minmax(0,1fr)_auto]',
           )}
         >
-          {isBulkSessionSelection && (
-            <div data-session-selection-rail className="flex h-4 w-4 flex-none items-center justify-center">
+          {/* Option C: في وضع التحديد يسكن المربعُ خانةَ الشعار نفسها (h-5 w-5)،
+              فلا عمود إضافي ولا تغيّر في ارتفاع الصفّ أو موضع العنوان. */}
+          {isBulkSessionSelection ? (
+            <div data-session-selection-rail className="flex h-5 w-5 flex-shrink-0 items-center justify-center">
               <input
                 type="checkbox"
                 aria-label={`${t('bulk.selectSession', 'Select conversation')}: ${sessionView.sessionName}`}
@@ -542,24 +542,25 @@ export default function SidebarSessionItem({
                 className="pointer-events-auto h-4 w-4 flex-none accent-primary"
               />
             </div>
+          ) : (
+            // صندوق الشعار
+            <div
+              data-session-provider-logo
+              className="relative flex h-5 w-5 flex-shrink-0 items-center justify-center overflow-visible rounded-md bg-muted/50"
+            >
+              <SessionProviderLogo
+                provider={session.__provider}
+                className={cn('h-3 w-3', isClosed && 'opacity-40')}
+              />
+              {/* B-824 — الحالة تسكن الشعارَ دائماً، لا الأفاتار أحياناً. كانت
+                  تنتقل إلى رصّة المشاركين متى وُجد مشارك، وتلك الرصّة تذوب إلى
+                  `opacity-0` عند التحويم: فعلى كل تثبيتٍ متعدّد المستخدمين تختفي
+                  حالةُ الصفّ في اللحظة التي يشير إليه المستخدم فيها. وإشارةٌ
+                  واحدة تقفز بين طرفَي الصفّ حسب بياناتٍ لا صلة لها بها ليست
+                  إشارة يُعتمد عليها في مسحٍ سريع لعمودٍ طويل. */}
+              {rowIndicatorState && <SessionRowStatusIndicator state={rowIndicatorState} />}
+            </div>
           )}
-          {/* صندوق الشعار */}
-          <div
-            data-session-provider-logo
-            className="relative flex h-5 w-5 flex-shrink-0 items-center justify-center overflow-visible rounded-md bg-muted/50"
-          >
-            <SessionProviderLogo
-              provider={session.__provider}
-              className={cn('h-3 w-3', isClosed && 'opacity-40')}
-            />
-            {/* B-824 — الحالة تسكن الشعارَ دائماً، لا الأفاتار أحياناً. كانت
-                تنتقل إلى رصّة المشاركين متى وُجد مشارك، وتلك الرصّة تذوب إلى
-                `opacity-0` عند التحويم: فعلى كل تثبيتٍ متعدّد المستخدمين تختفي
-                حالةُ الصفّ في اللحظة التي يشير إليه المستخدم فيها. وإشارةٌ
-                واحدة تقفز بين طرفَي الصفّ حسب بياناتٍ لا صلة لها بها ليست
-                إشارة يُعتمد عليها في مسحٍ سريع لعمودٍ طويل. */}
-            {rowIndicatorState && <SessionRowStatusIndicator state={rowIndicatorState} />}
-          </div>
 
           {isEditing ? (
             <div

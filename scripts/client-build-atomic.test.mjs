@@ -35,6 +35,9 @@ import {
     verifyBuildIdentity,
     verifyAssetClosure,
     viteBuildInvocation,
+    VITE_HEAP_LIMIT_MB,
+    VITE_MEASURED_PEAK_HEAP_MB,
+    VITE_NON_HEAP_OVERHEAD_MB,
 } from './client-build-atomic.mjs';
 import {
     applyPreviewLedgerEvent,
@@ -944,12 +947,35 @@ test('systemd watcher template kills the whole build cgroup and exposes no serve
     assert.match(previewConfig, /shared\/\*\*\/__tests__/);
 });
 
+/** Parse a systemd byte size such as `3G` into MiB (systemd suffixes are base 1024). */
+function systemdSizeMiB(value) {
+    const match = /^(\d+)([KMGT]?)$/.exec(value);
+    assert.ok(match, `unparseable systemd size: ${value}`);
+    const scale = { '': 1 / 1048576, K: 1 / 1024, M: 1, G: 1024, T: 1024 * 1024 }[match[2]];
+    return Number(match[1]) * scale;
+}
+
+test('Vite heap limit clears the measured peak and fits under every build cgroup ceiling', () => {
+    // A limit is only real headroom when it exceeds the measured live peak by at least 20%;
+    // the 2.3.3.14 upgrade-path gate failed at 1536 against a 1665 MB peak.
+    assert.ok(VITE_HEAP_LIMIT_MB >= Math.ceil(VITE_MEASURED_PEAK_HEAP_MB * 1.2),
+        `heap limit ${VITE_HEAP_LIMIT_MB} MB leaves under 20% over the ${VITE_MEASURED_PEAK_HEAP_MB} MB peak`);
+    // At the limit, heap plus measured non-heap memory must stay 10% under each unit's MemoryMax,
+    // so heap exhaustion fails as a V8 error rather than a cgroup OOM kill of the whole unit.
+    for (const unitName of ['nassaj-client-build-watch.service', 'nassaj-preview-oid-consumer.service']) {
+        const unit = readFileSync(new URL(`./systemd/${unitName}`, import.meta.url), 'utf8');
+        const ceiling = systemdSizeMiB(/^MemoryMax=(\S+)$/m.exec(unit)?.[1] ?? '');
+        assert.ok(VITE_HEAP_LIMIT_MB + VITE_NON_HEAP_OVERHEAD_MB <= ceiling * 0.9,
+            `${unitName}: ${VITE_HEAP_LIMIT_MB} + ${VITE_NON_HEAP_OVERHEAD_MB} MB exceeds 90% of ${ceiling} MiB`);
+    }
+});
+
 test('Vite build runs through Node with bounded old-space before the script argv', () => {
     const root = path.join(path.sep, 'srv', 'nassaj');
     assert.deepEqual(viteBuildInvocation(root), {
         command: process.execPath,
         args: [
-            '--max-old-space-size=1536',
+            '--max-old-space-size=2048',
             path.join(root, 'node_modules', 'vite', 'bin', 'vite.js'),
             'build',
             '--configLoader',

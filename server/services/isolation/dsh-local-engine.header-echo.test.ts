@@ -38,7 +38,8 @@ const DUMMY_CWD_ENV = ['sk', 'DUMMY', 'T2108', 'CWDENV'].join('-');
 const SERVER_KEY = 'LOCAL-SERVER-KEY-T2108';
 const ECHO_PORT = 18290;
 const MODEL = 'qwen3:30b';
-const LOCAL_ENV = ['DSH_AGENTS_HOME', 'DSH_HOME', 'DSH_TELEMETRY_DISABLED', 'HOME', 'LANG', 'NASSAJ_DSH_LOCAL_TOKEN', 'PATH', 'TERM', 'TMPDIR'];
+const LOCAL_ENV = ['DSH_AGENTS_HOME', 'DSH_HOME', 'DSH_TELEMETRY_DISABLED', 'HOME', 'LANG', 'NASSAJ_DESIGN_SKILL',
+  'NASSAJ_DSH_LOCAL_TOKEN', 'PATH', 'TERM', 'TMPDIR'];
 
 /** The dsh entry under test: NASSAJ_TEST_DSH_BIN (…/@deepseek-ai/dsh/lib/bin.js), or null. */
 function findDsh(): string | null {

@@ -40,8 +40,6 @@ const FIELD_PADDING = {
 
 type SidebarSearchRowProps = {
   createProjectControl?: ReactNode;
-  /** False while bulk-selecting: list tools step aside, the field stays usable. */
-  showListTools?: boolean;
   searchFilter: string;
   onSearchFilterChange: (value: string) => void;
   onClearSearchFilter: () => void;
@@ -56,7 +54,6 @@ type SidebarSearchRowProps = {
 /** Project search controls, kept outside the fixed 90px top rail. */
 export default function SidebarSearchRow({
   createProjectControl,
-  showListTools = true,
   searchFilter,
   onSearchFilterChange,
   onClearSearchFilter,
@@ -134,15 +131,13 @@ export default function SidebarSearchRow({
           t={t}
         />
       )}
-      {showListTools && createProjectControl}
-      {showListTools && (
-        <SidebarArchiveToggle
-          searchMode={searchMode}
-          onSearchModeChange={onSearchModeChange}
-          sizeClass="h-8 w-8"
-          t={t}
-        />
-      )}
+      {createProjectControl}
+      <SidebarArchiveToggle
+        searchMode={searchMode}
+        onSearchModeChange={onSearchModeChange}
+        sizeClass="h-8 w-8"
+        t={t}
+      />
     </div>
   );
 }

@@ -69,6 +69,7 @@ named('./modules/providers/services/turn-timing.service.js', {
 named('./modules/providers/services/provider-auth.service.js', { providerAuthService: { isProviderInstalled: async () => true } });
 named('./modules/session-workspaces/index.js', { logicalProjectPathForWorkspace: (value: string) => value });
 named('./services/isolation/sanitize-vendor-agent-env.js', { sanitizeVendorAgentEnv: (value: unknown) => value });
+named('./services/assistant-image-dir.js', { withAssistantImageDir: (value: unknown) => value });
 named('./shared/cwd-check.js', { checkCwdExists: async () => ({ ok: true }), buildCwdMissingPayload: () => ({}) });
 named('./services/isolation/provision-user-dirs.js', { userConfigDir: () => root });
 named('./modules/providers/list/antigravity/antigravity-project-registry.js', {

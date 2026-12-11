@@ -15,6 +15,7 @@ import { useSessionExcerptPreview } from '../../session-excerpt/useSessionExcerp
 import { useWebSocket } from '../../../contexts/WebSocketContext';
 import type { ChatInterfaceProps, PendingPermissionRequest, Provider } from '../types/types';
 import type { ActiveBodyProvider, LLMProvider } from '../../../types/app';
+import type { SteerFileUpload } from '../../../../shared/session-steer.contract';
 import { useChatProviderState } from '../hooks/useChatProviderState';
 import {
   bumpSessionActivityEpoch,
@@ -779,12 +780,14 @@ function ChatInterface({
   const latestSteerEventForStarter = steerEvents.length > 0 ? steerEvents[steerEvents.length - 1] : null;
   const [steerSendFeedback, setSteerSendFeedback] = useState<{ code: string; text: string } | null>(null);
   const handleSteerSend = useCallback(
-    (text: string, images?: unknown[]) => {
+    (text: string, images?: unknown[], files?: SteerFileUpload[]): Promise<boolean> => {
       setSteerSendFeedback(null);
-      void sendSteer(text, images).then((outcome) => {
+      // F7: the composer keeps its text and attachments unless this resolves true.
+      return sendSteer(text, images, files).then((outcome) => {
         if (!outcome.ok) {
           setSteerSendFeedback({ code: outcome.code, text });
         }
+        return outcome.ok;
       });
     },
     [sendSteer],

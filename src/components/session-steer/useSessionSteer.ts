@@ -5,6 +5,7 @@ import type {
   SessionSteerResult,
   SteerDeliveryStatus,
   SteerEvent,
+  SteerFileUpload,
   SteerRejectCode,
   SteerTurnState,
 } from '../../../shared/session-steer.contract';
@@ -208,7 +209,6 @@ function steerOutcome(result: SessionSteerResult, resent: boolean): SteerSendOut
  * السابق، بدل تركه ظاهراً حتى إطارٍ تالٍ قد لا يصل قبل انتهاء الدور.
  */
 const POLICY_DISABLED_REJECT_CODES = new Set<SteerRejectCode>([
-  'steer_disabled',
   'steer_not_consented',
   'steer_unsupported',
   'steer_unavailable',
@@ -371,7 +371,7 @@ export function useSessionSteer({
   );
 
   const sendSteer = useCallback(
-    (text: string, images?: unknown[]): Promise<SteerSendOutcome> => {
+    (text: string, images?: unknown[], files?: SteerFileUpload[]): Promise<SteerSendOutcome> => {
       const trimmed = text.trim();
       // T-1903 (ADR-190 §backend fix 44e8ccc4e): turnId صار nullable — null
       // يعني «لا دورَ قابلاً للتوجيه إطلاقاً» (مزوّدٌ غير Claude، أو دورٌ غير
@@ -379,7 +379,9 @@ export function useSessionSteer({
       if (!sessionId || !turnState || !turnState.turnId) {
         return Promise.resolve({ ok: false, code: 'turn_not_active' });
       }
-      if (!trimmed) {
+      const hasImages = Boolean(images && images.length > 0);
+      const hasFiles = Boolean(files && files.length > 0);
+      if (!trimmed && !hasImages && !hasFiles) {
         return Promise.resolve({ ok: false, code: 'text_empty' });
       }
       const clientMsgId = generateClientMsgId();
@@ -389,7 +391,8 @@ export function useSessionSteer({
         turnId: turnState.turnId,
         clientMsgId,
         text: trimmed,
-        ...(images && images.length > 0 ? { images } : {}),
+        ...(hasImages ? { images } : {}),
+        ...(hasFiles ? { files: files!.map(({ name }) => ({ name })) } : {}),
       };
 
       return new Promise<SteerSendOutcome>((resolve) => {

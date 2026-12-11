@@ -262,7 +262,7 @@ const busy=journal?.phase==='supervisor_stop_authorized'&&journal.forwardSupervi
     f.write('approval.json', { ...approval, signature: sign(null, Buffer.from(canonicalForwardValue(approval)), f.keys.privateKey).toString('base64url') });
     f.write('config.json', config);
     if (support) attestFixtureInstalledConfig(f.root,support,path.join(f.root,'config.json'),path.join(f.root,'descriptor.json'));
-    put(path.join(generation, 'facade-map.json'), { configFile: path.join(f.root, 'config.json'), control: f.root, databaseRoot, parent, pm2SocketLocator: observer.socketPath, pm2Port: ready.port, childDiagnostics: path.join(outer, 'worker-errors'), crashPhase: options.crashPhase ?? null, contentionStage: options.contentionStage ?? null, contentionWaiterDelayMs: options.contentionStage === 'target_verified' ? 3000 : 0, contentionEvidence: path.join(outer, 'contention-evidence'), installedOperatorRoot: support?.directory });
+    put(path.join(generation, 'facade-map.json'), { configFile: path.join(f.root, 'config.json'), scanRootPid: process.pid, control: f.root, databaseRoot, parent, pm2SocketLocator: observer.socketPath, pm2Port: ready.port, childDiagnostics: path.join(outer, 'worker-errors'), crashPhase: options.crashPhase ?? null, contentionStage: options.contentionStage ?? null, contentionWaiterDelayMs: options.contentionStage === 'target_verified' ? 3000 : 0, contentionEvidence: path.join(outer, 'contention-evidence'), installedOperatorRoot: support?.directory });
     for (const file of ['first-cutover.json', 'startup-admission.json', 'host-dispatch-state.json', 'first-cutover.lock']) fs.unlinkSync(path.join(f.root, file));
     return { parent, config, saved, systemctl, dispatcher, target, unit, route };
 }
@@ -303,7 +303,8 @@ for (const crashPhase of ['supervisor_stop_deferred', 'retirement_verified', 'mi
     const afterResume = fixture.f.read('first-cutover.json');
     const resumeEvidence = { reconciled, resumed, phase: afterResume.phase, approvalAcceptedAtUnchanged: afterResume.approvalAcceptedAt === acceptedAt,
         migrationResultUnchanged: migrationSha === null || sha(afterResume.forwardMigrationResult) === migrationSha,
-        migrationCalls: fs.readFileSync(path.join(fixture.outer, 'migration-calls'), 'utf8'),
+        // A resume that fails before A runs leaves no audit file; report its error, not an ENOENT.
+        migrationCalls: fs.existsSync(path.join(fixture.outer, 'migration-calls')) ? fs.readFileSync(path.join(fixture.outer, 'migration-calls'), 'utf8') : null,
         childErrors: fs.existsSync(path.join(fixture.outer, 'worker-errors')) ? fs.readFileSync(path.join(fixture.outer, 'worker-errors'), 'utf8') : '' };
     fs.writeFileSync(path.join(process.env.NASSAJ_TEST_TMP, 'forward-facade-resume-last.json'), JSON.stringify(resumeEvidence, null, 2));
     assert.equal(resumed.code, 0, JSON.stringify(resumeEvidence));

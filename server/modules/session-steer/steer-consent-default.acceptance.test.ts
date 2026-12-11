@@ -1,8 +1,10 @@
 /**
  * T-2125 acceptance (owner 2026-12-01): mid-turn steering is ON by default for
- * every member, each member can still opt out, the admin `off` policy wins,
- * anything unreadable reads as "no", and a steer into the run of a starter who
- * is not connected is refused with its own code. Real database, real admission.
+ * every member, each member can still opt out, and anything unreadable reads as
+ * "no". Owner 2026-12-10: the starter's own consent alone governs — there is no
+ * system policy (a stored `off` row is ignored) and no starter-connected gate (a
+ * steer into the run of a starter with no open socket is admitted, queued).
+ * Real database, real admission.
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -14,19 +16,19 @@ import test, { afterEach, beforeEach } from 'node:test';
 
 import express from 'express';
 
-import { closeConnection, getConnection, initializeDatabase, messageCoordinationDb } from '@/modules/database/index.js';
+import { appConfigDb, closeConnection, getConnection, initializeDatabase, messageCoordinationDb } from '@/modules/database/index.js';
 
 import { createSteerRun, type SteerRun } from './steer-run.js';
 import { __resetMidTurnInjectionForTests, registerMidTurnInjection } from './steer-registry.js';
 import { __resetSteerRateLimitForTests, handleSessionSteer } from './steer-service.js';
-import { getSteerConsent, getSteerConsentState, setSteerConsent, setSteerPolicy } from './steer-policy.js';
+import * as steerPolicy from './steer-policy.js';
+import { getSteerConsent, getSteerConsentState, setSteerConsent } from './steer-policy.js';
 import steerRouter from './steer.routes.js';
 
 const TURN = '51111111-2222-4333-8444-555555555555';
 const SID = 'steer-default-session';
 let dir = '';
 let run: SteerRun;
-let starterOnline = true;
 
 const ctx = (senderUserId: number) => ({
   senderUserId,
@@ -48,12 +50,11 @@ beforeEach(async () => {
   for (const [id, name] of [[1, 'starter'], [2, 'member']] as const) {
     getConnection().prepare("INSERT INTO users (id, username, password_hash, role) VALUES (?, ?, 'h', 'user')").run(id, name);
   }
-  starterOnline = true;
   __resetSteerRateLimitForTests();
   __resetMidTurnInjectionForTests();
   run = createSteerRun({
     sessionId: () => SID, turnId: TURN, starterUserId: 1, permissionMode: () => 'default',
-    injectionArmed: () => true, taintHookArmed: () => true, hookProven: () => true, starterOnline: () => starterOnline,
+    injectionArmed: () => true,
     broadcast: () => {}, persistStatus: (item, status) => {
       messageCoordinationDb.updateSteerStatus(item.clientMsgId, item.senderUserId, status);
     },
@@ -94,18 +95,22 @@ test('C: corrupt preferences, a non-boolean value or a malformed collab read as 
   }
 });
 
-test('F: the admin policy off wins over the default', () => {
-  setSteerPolicy({ mode: 'off' }, 1);
-  assert.equal(code(handleSessionSteer(req(1), ctx(2))), 'steer_disabled:403');
+test('F: no system policy — a stored off row is ignored; the starter consent alone governs', () => {
+  assert.equal('getSteerPolicy' in steerPolicy, false);
+  assert.equal('setSteerPolicy' in steerPolicy, false);
+  appConfigDb.set('session_steer_policy', JSON.stringify({ mode: 'off' }));
+  assert.equal(code(handleSessionSteer(req(1), ctx(2))), 'ok:202', 'consent on → admitted');
+  assert.equal(code(handleSessionSteer(req(2), ctx(1))), 'ok:202', 'self-steer → admitted');
+  setSteerConsent(1, { allowSteerOnMyRuns: false });
+  assert.equal(code(handleSessionSteer(req(3), ctx(2))), 'steer_not_consented:403', 'consent off → refused');
 });
 
-test('G: a starter with no live socket cannot be steered by another member; refusal is audited', () => {
-  starterOnline = false;
-  assert.equal(code(handleSessionSteer(req(1), ctx(2))), 'steer_starter_offline:409');
+test('G: another member\'s steer is queued while the starter has no open socket', () => {
+  const result = handleSessionSteer(req(1), ctx(2));
+  assert.deepEqual([result.ok, result.status, result.deliveryStatus], [true, 202, 'queued']);
   const audit = getConnection().prepare("SELECT metadata FROM audit_log WHERE action = 'session_steer_injection'")
     .all() as Array<{ metadata: string }>;
-  assert.equal(JSON.parse(audit.at(-1)!.metadata).result, 'steer_starter_offline');
-  assert.equal(code(handleSessionSteer(req(2), ctx(1))), 'ok:202', 'the starter steering himself is not affected');
+  assert.notEqual(JSON.parse(audit.at(-1)!.metadata).result, 'steer_starter_offline');
 });
 
 test('routes: GET consent reports its source; PUT audits the previous value', async () => {

@@ -7,6 +7,7 @@ import ImageCropStage from '../../image-tools/ImageCropStage';
 import ImageToolsButtons from '../../image-tools/ImageToolsButtons';
 import { useImageTools } from '../../image-tools/useImageTools';
 import { authenticatedFetch } from '../../../utils/api';
+import { useImageOverlayRegistration } from '../../../stores/imageOverlayStore';
 import type { FileTreeImageSelection } from '../types/types';
 
 type ImageViewerProps = {
@@ -21,6 +22,7 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const tools = useImageTools(imageUrl, file.name);
+  useImageOverlayRegistration();
 
   useEffect(() => {
     let objectUrl: string | null = null;
@@ -89,7 +91,7 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
               src={imageUrl}
               alt={file.name}
               className="w-full gap-3"
-              imageAreaClassName="max-w-full"
+              imageAreaClassName="h-[60vh] w-full"
               imgClassName="max-h-[60vh] max-w-full rounded-lg object-contain shadow-md"
             />
           )}

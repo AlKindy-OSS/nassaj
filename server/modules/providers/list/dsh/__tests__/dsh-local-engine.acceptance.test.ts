@@ -33,7 +33,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DEADLINE_MS = 20000;
 const SERVER_KEY = 'LOCAL-SERVER-KEY-T2108-ACC';
-const LOCAL_ENV = ['DSH_AGENTS_HOME', 'DSH_HOME', 'DSH_TELEMETRY_DISABLED', 'HOME', 'LANG', 'NASSAJ_DSH_LOCAL_TOKEN', 'PATH', 'TERM', 'TMPDIR'];
+const LOCAL_ENV = ['DSH_AGENTS_HOME', 'DSH_HOME', 'DSH_TELEMETRY_DISABLED', 'HOME', 'LANG', 'NASSAJ_DESIGN_SKILL',
+  'NASSAJ_DSH_LOCAL_TOKEN', 'PATH', 'TERM', 'TMPDIR'];
 
 type Frame = Record<string, any>;
 type Row = Record<string, any>;

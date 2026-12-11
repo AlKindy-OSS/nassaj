@@ -2,15 +2,14 @@
  * session-steer.contract — WIRE CONTRACT for mid-turn steering (T-1903 / ADR-190).
  *
  * A session member may inject a short message into a running turn. Another
- * member needs the admin policy AND the starter's consent (on by default,
- * ADR-235) AND the starter connected, and his note taints
- * the turn (gated tools need the starter's approval). The starter himself may
- * steer his own turn under the admin policy alone; that never taints and never
- * asks for any approval. Both sides compile against these declarations.
+ * member needs the starter's consent (on by default, ADR-235) — the starter
+ * need not be connected (owner 2026-12-10). Once admitted, a steer changes no
+ * tool permission: the turn runs exactly as the starter's own, in the run's
+ * permission mode (ADR-250). The starter himself may always steer his own
+ * turn. There is no system on/off policy (removed owner 2026-12-10). Both
+ * sides compile against these declarations.
  *
  * REST (all behind authenticateToken):
- *   GET  /api/session-steer/policy   → SteerPolicy                (any authenticated user)
- *   PUT  /api/session-steer/policy   ← SteerPolicy → SteerPolicy   (owner/admin; audited)
  *   GET  /api/session-steer/consent  → SteerConsentState               (self)
  *   PUT  /api/session-steer/consent  ← SteerConsentUpdate → SteerConsentState (self; audited)
  *
@@ -27,8 +26,11 @@
  * VERIFIED injection (ingress uuid + payload hash match, never text parsing):
  *   injected: true, userId: <sender>, deliveryStatus: 'delivered',
  *   steerClientMsgId: <sender's clientMsgId>, content: the sender's text (wrapper stripped),
- *   images: SteerImageRef[] when the steer carried images (B-1697).
+ *   images: SteerImageRef[] when the steer carried images (B-1697),
+ *   steerFiles: SteerFileRef[] when the steer carried non-image files.
  */
+
+import { ATTACHMENT_MAX_FILES } from './attachment-limits.js';
 
 /**
  * B-1697: one image a steer carried, as a reference into the chat-image store.
@@ -72,13 +74,50 @@ export function readSteerImageRefs(value: unknown): SteerImageRef[] {
 }
 
 /**
- * ADR-237 D1: the system switch. A value stored by ADR-235 as `per_user` reads
- * `on`, and PUT still accepts it (stored as `on`).
+ * One non-image file a steer carried: the name the project's attachment inbox
+ * stored it under (`/upload-attachments` returns it) and its size in bytes.
+ * Never a path: the server resolves the name inside the session's own project
+ * inbox and alone builds the model-facing path note.
  */
-export type SteerPolicyMode = 'off' | 'on';
+export interface SteerFileRef {
+  name: string;
+  size: number;
+}
 
-export interface SteerPolicy {
-  mode: SteerPolicyMode;
+/** What a client sends for one file: the inbox name `/upload-attachments` returned, nothing else. */
+export interface SteerFileUpload {
+  name: string;
+}
+
+/** The exact alphabet `/upload-attachments` stores names in (sanitizeAttachmentName); never all dots. */
+const STEER_FILE_NAME = /^(?!\.+$)[A-Za-z0-9._-]{1,255}$/u;
+/** The upload endpoint's per-request ceiling: one shared constant (B-1933). */
+export const STEER_FILES_MAX = ATTACHMENT_MAX_FILES;
+
+/** True for a bare inbox file name: no separator, no `..`, nothing outside the upload alphabet. */
+export function isSteerFileName(value: unknown): value is string {
+  return typeof value === 'string' && STEER_FILE_NAME.test(value);
+}
+
+/**
+ * Strict reader for steer file refs from any untrusted carrier (wire event,
+ * stored JSON): keeps well-formed `{name,size}` pairs, drops everything else,
+ * never throws.
+ */
+export function readSteerFileRefs(value: unknown): SteerFileRef[] {
+  if (!Array.isArray(value)) return [];
+  const refs: SteerFileRef[] = [];
+  const seen = new Set<string>();
+  for (const candidate of value.slice(0, STEER_FILES_MAX)) {
+    const ref = candidate && typeof candidate === 'object' ? candidate as Record<string, unknown> : null;
+    const name = ref?.name;
+    const size = ref?.size;
+    if (!isSteerFileName(name) || typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0
+      || seen.has(name)) continue;
+    seen.add(name);
+    refs.push({ name, size });
+  }
+  return refs;
 }
 
 export interface SteerConsent {
@@ -116,6 +155,13 @@ export interface SessionSteerRequest {
    * note a normal prompt gets, inside the steer wrapper.
    */
   images?: unknown[];
+  /**
+   * Optional non-image files already uploaded through `/upload-attachments`,
+   * each `{ name }` exactly as that endpoint returned it. Only the name is read:
+   * the server resolves it inside the session's project inbox and refuses the
+   * whole steer (`file_rejected`) when any one does not resolve there.
+   */
+  files?: unknown[];
 }
 
 export type SteerRejectCode =
@@ -126,16 +172,15 @@ export type SteerRejectCode =
   | 'starter_unknown'
   | 'plan_mode'
   | 'steer_unavailable'
-  | 'steer_disabled'
   | 'steer_not_consented'
-  | 'steer_starter_offline'
-  | 'hook_unproven'
   | 'steer_rate_limited'
   | 'steer_turn_limit'
   | 'steer_queue_full'
   | 'text_empty'
   | 'text_too_long'
   | 'image_rejected'
+  | 'file_rejected'
+  | 'attachments_too_long'
   | 'duplicate'
   | 'turn_aborted'
   | 'internal_error';
@@ -160,24 +205,21 @@ export interface SessionSteerResult {
  * Two emissions:
  *  - BROADCAST at run start (starter + mirrors) for a steer-armed Claude run:
  *    `forViewerUserId: null`; `steerable` means "a member OTHER than the
- *    starter may steer" (taint hook armed at start + policy + starter consent,
- *    read at announce time); `starterSteerable` means "the starter may steer
- *    his own turn" (injection armed + policy, not plan mode). The starter
+ *    starter may steer" (injection armed + starter consent, read at
+ *    announce time); `starterSteerable` means "the starter may steer his own
+ *    turn" (injection armed, not plan mode). The starter
  *    reads `starterSteerable`, everyone else `steerable`.
  *  - UNICAST to one socket whenever it sends `check-session-status` for a
  *    session with a live run of ANY provider (late joiners included):
  *    `forViewerUserId` = that viewer; `steerable` is computed for THAT viewer
- *    (policy, provider capability, write access, not in plan mode; for the
- *    starter an armed injection path, for anyone else the starter's consent
- *    and the run's taint hook).
+ *    (provider capability, write access, not in plan mode; for the
+ *    starter an armed injection path, for anyone else that path and the
+ *    starter's consent).
  *    Prefer this frame.
  * Admission (`session-steer`) re-checks everything and is the authority.
  * `starter_unknown` (409): the run's starter could not be established, so no
- * one may steer it (fail-closed). `steer_starter_offline` (409): the socket the
- * run's approval prompts go to is not open, so another member's steer is refused
- * (the starter could not approve any gated tool it leads to). `hook_unproven`
- * (409, ADR-237 D5): the run's steer hook has not yet proven itself live (the
- * CLI's first UserPromptSubmit), so another member's steer is refused for now.
+ * one may steer it (fail-closed). An offline starter does not block another
+ * member's steer.
  *
  * `starterUserId` is the run's launcher (null only when unknown); a viewer whose
  * id differs from it is NOT the starter and must not be offered Stop/Esc-abort
@@ -190,7 +232,7 @@ export interface SteerTurnState {
   starterUserId: number | null;
   steerable: boolean;
   /**
-   * The starter may steer his own turn (policy on, run armed, not plan mode).
+   * The starter may steer his own turn (run armed, not plan mode).
    * Always sent by this server; optional only so older frames still parse (absent → false).
    */
   starterSteerable?: boolean;
@@ -211,14 +253,7 @@ export interface SteerEvent {
   text?: string;
   /** B-1697: present on steer-queued when the steer carried images. */
   images?: SteerImageRef[];
+  /** Present on steer-queued when the steer carried non-image files. */
+  files?: SteerFileRef[];
   reason?: SteerRejectCode;
 }
-
-/**
- * Steered-turn gate (ADR-237 D3, default-deny): once a turn is steered, only
- * these tools run without the STARTER's say; Agent/Task/Workflow are refused
- * outright and every other tool is put to the starter alone (the next turn
- * too). The approval prompt is bound to the starter's socket at run start —
- * after a reconnect it cannot be answered and ends in a (safe) deny.
- */
-export const STEER_TAINT_FREE_TOOLS: readonly string[] = Object.freeze(['Read', 'Grep', 'Glob', 'TodoWrite']);

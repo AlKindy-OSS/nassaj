@@ -1757,15 +1757,7 @@
   },
   "systemSettings": {
     "title": "System",
-    "description": "Automatic updates, storage caps, and permission fences — owner settings for the whole server.",
-    "steer": {
-      "title": "Mid-turn steering",
-      "description": "Server-wide switch for letting session members inject text into a running turn.",
-      "modeLabel": "Mode",
-      "modeOn": "On",
-      "modeOff": "Off",
-      "onHint": "When on, each member can turn it off for themselves in Settings → Profile."
-    }
+    "description": "Automatic updates, storage caps, and permission fences — owner settings for the whole server."
   },
   "commandBoardSettings": {
     "title": "Command Board",
@@ -2756,8 +2748,7 @@
     "consent": {
       "title": "Mid-turn steering",
       "toggleLabel": "Allow others to steer my running turns",
-      "explanation": "Project members can send Claude a note while it works on your turn. Reading and searching happen right away; any change (editing a file, running a command, a connector) waits for your approval. It runs in your name and on your subscription. Applies from your next turn.",
-      "globallyDisabledNote": "The owner/admin turned this feature off for everyone.",
+      "explanation": "Project members can send Claude a note while it works on your turn. Claude acts on it exactly as on your own message, under your turn's permission mode, in your name and on your subscription. Turning this off takes effect immediately.",
       "defaultBadge": "Default",
       "loadFailed": "Could not load this setting.",
       "saveFailed": "Could not save this setting; it was left as it was.",
