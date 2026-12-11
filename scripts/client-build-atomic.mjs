@@ -28,6 +28,9 @@ import { releaseBuiltAt } from './lib/release-generation/source-date.mjs';
 import { readMutableWatcherInhibit } from './client-isolated-publish.mjs';
 import { gitControlPath } from './git-control-root.mjs';
 import { supportsAtomicExchange } from './lib/atomic-exchange-capability.mjs';
+import {
+    VITE_HEAP_LIMIT_MB, VITE_MEASURED_PEAK_HEAP_MB, VITE_NON_HEAP_OVERHEAD_MB,
+} from './lib/vite-build-memory.mjs';
 
 export { supportsAtomicExchange, verifyAssetClosure };
 
@@ -48,24 +51,9 @@ export const CLIENT_ENV_FILES = ['.env', '.env.local', '.env.production', '.env.
 const DEFAULT_ASSET_MAX_BYTES = 1024 * 1024 * 1024;
 // Cap on the dropped-commit list the base guard names in a refusal and audits.
 const PUBLISH_BASE_DROPPED_CAP = 20;
-// Vite heap sizing. Every client build path (update-button candidate, watcher,
-// OID preview consumer) uses viteBuildInvocation. Without a flag Node derives
-// its heap from host or cgroup memory (1728 MB measured under MemoryMax=3G),
-// which leaves no reliable headroom for the current Vite graph.
-//
-// Measured peak, --trace-gc, 2026-12-11: 0d9196b1f reached ~1665 MB live heap
-// with no limit (1765 MB before GC); v2.3.3.13 reached 1628 and 1645 MB. The
-// former 1536 limit left the build alive only when GC squeezed it ~20 MB under
-// the cap, so the 2.3.3.14 upgrade-path gate died with "Ineffective
-// mark-compacts near heap limit".
-export const VITE_MEASURED_PEAK_HEAP_MB = 1665;
-// Non-heap memory of the same build (anon RSS minus committed V8 heap):
-// 628 MB at a 2560 limit (2414 anon - 1786 committed), 381 MB at 1536.
-export const VITE_NON_HEAP_OVERHEAD_MB = 640;
-// The limit must clear the peak by >=20% and, with the non-heap overhead, stay
-// 10% under MemoryMax=3G so heap exhaustion fails as a V8 error, not an OOM
-// kill of the whole unit. Pinned by client-build-atomic.test.mjs.
-export const VITE_HEAP_LIMIT_MB = 2048;
+// Vite heap sizing and its measurements live in lib/vite-build-memory.mjs so the
+// update memory pre-flight (B-1948) can read them without importing Vite.
+export { VITE_HEAP_LIMIT_MB, VITE_MEASURED_PEAK_HEAP_MB, VITE_NON_HEAP_OVERHEAD_MB };
 
 /** Build the fixed Node command used to run Vite with bounded heap headroom. */
 export function viteBuildInvocation(root = ROOT) {

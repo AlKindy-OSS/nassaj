@@ -10,12 +10,16 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { buildMutexHolder, tryAcquireBuildMutex } from './source-update-build-mutex.js';
-import { createSourceUpdater } from './source-updater.js';
+import { createSourceUpdater as createHostSourceUpdater } from './source-updater.js';
 import { buildPrestageIdentityKey } from './update-prestage-identity.js';
 import { PRESTAGE_BUILD_MUTEX_KIND, createPrestageSlot, newPrestageTransactionId } from './update-prestage-slot.js';
 import {
     PRESTAGE_POLICY_DEFAULT, createUpdatePrestager, prestageBlocker, evaluatePrestagePolicy, prestageModeRefusal, resolvePrestageConfig,
 } from './update-prestager.js';
+
+// B-1948: free memory is a host fact; pin it ample so no test reads /proc/meminfo.
+const AMPLE_MEMORY = () => 64 * 1024 * 1024 * 1024;
+const createSourceUpdater = (options = {}) => createHostSourceUpdater({ readMemAvailable: AMPLE_MEMORY, ...options });
 
 const H = (c) => c.repeat(64);
 const COMMIT_1 = '1'.repeat(40);

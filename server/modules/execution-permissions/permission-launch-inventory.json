@@ -2290,7 +2290,7 @@
     {
       "id": "server/services/source-updater.js#child_process.spawn#1",
       "file": "server/services/source-updater.js",
-      "line": 350,
+      "line": 351,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "release_infrastructure_effect",
@@ -2304,7 +2304,7 @@
     {
       "id": "server/services/source-updater.js#child_process.spawnSync#1",
       "file": "server/services/source-updater.js",
-      "line": 229,
+      "line": 230,
       "primitive": "child_process.spawnSync",
       "expression": "spawnSync",
       "classification": "read_only_process_query",
@@ -2318,7 +2318,7 @@
     {
       "id": "server/services/source-updater.js#child_process.spawnSync#2",
       "file": "server/services/source-updater.js",
-      "line": 459,
+      "line": 460,
       "primitive": "child_process.spawnSync",
       "expression": "spawnSync",
       "classification": "read_only_process_query",

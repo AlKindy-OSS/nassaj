@@ -1229,6 +1229,7 @@ describe('i18n coverage — all mapped error codes have ar+en keys', () => {
     'release_fetch_failed', 'release_identity_mismatch', 'gitlink_change_unsupported',
     'activation_gitlink_unsupported', 'exchange_capability', 'activation_filesystem_mismatch',
     'candidate_build_failed', 'candidate_manifest_invalid', 'restart_queue_failed',
+    'candidate_memory_insufficient',
     'tmpfs_candidate_root', 'tmpfs_build_tmpdir', 'tmpfs_database_root',
     'insufficient_disk', 'storage_probe_failed', 'update_database_state_unknown',
     'runtime_verification_failed', 'release_layout_retired', 'sealed_release_identity_mismatch',

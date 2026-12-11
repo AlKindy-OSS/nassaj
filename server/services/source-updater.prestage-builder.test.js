@@ -70,9 +70,9 @@ function fakeRunner({ candidateCode = 0 } = {}) {
     return { calls, runner };
 }
 
-function builder(env, runner) {
+function builder(env, runner, { readMemAvailable = () => 64 * 1024 * 1024 * 1024 } = {}) {
     return createPrestageCandidateBuilder({
-        appRoot: env.root, controlRoot: env.controlRoot, commandRunner: runner, env: {},
+        appRoot: env.root, controlRoot: env.controlRoot, commandRunner: runner, env: {}, readMemAvailable,
         statfs: () => ({ type: EXT4_MAGIC, bavail: 4_000_000, bsize: 4096 }), exchangeProbe: () => true,
         probeRuntime: async () => ({ version: 'v24.0.0', modules: '137', napi: '10', platform: 'linux', arch: 'x64',
             binary: { realpath: '/usr/bin/node', dev: 1, ino: 2, size: 3, mtimeMs: 4 } }),
@@ -132,6 +132,19 @@ test('S3 builder: a failed build removes its candidate and plan and drops its re
     }), { code: 'candidate_build_failed' });
     assert.equal(fs.existsSync(path.join(env.controlRoot, 'candidates', transactionId)), false);
     assert.deepEqual(fs.readdirSync(env.controlRoot).filter((name) => name.startsWith('plan-')), []);
+    assert.equal(fake.calls.filter((call) => call.args.includes('update-ref') && call.args.includes('-d')).length, 2);
+});
+
+test('B-1948 (S3): too little free memory refuses the prestage before the build, leaving no candidate', async (t) => {
+    const env = fixture(t);
+    const fake = fakeRunner();
+    const transactionId = newPrestageTransactionId();
+    await assert.rejects(builder(env, fake.runner, { readMemAvailable: () => 512 * 1024 * 1024 })({
+        expectedVersion: VERSION, transactionId, refPrefix: prestageRefPrefix(transactionId), builderBuildId: H('e'),
+        beforeCandidate: async () => {}, onBuildEffect: async () => {},
+    }), { code: 'candidate_memory_insufficient' });
+    assert.equal(fake.calls.some((call) => call.command === process.execPath), false);
+    assert.equal(fs.existsSync(path.join(env.controlRoot, 'candidates', transactionId)), false);
     assert.equal(fake.calls.filter((call) => call.args.includes('update-ref') && call.args.includes('-d')).length, 2);
 });
 

@@ -18,7 +18,11 @@ import { execFileSync } from 'child_process';
 import test from 'node:test';
 
 import { createSourceUpdateWorker } from './source-update-worker.js';
-import { createSourceUpdater } from './source-updater.js';
+import { createSourceUpdater as createHostSourceUpdater } from './source-updater.js';
+
+// B-1948: free memory is a host fact; pin it ample so no test reads /proc/meminfo.
+const AMPLE_MEMORY = () => 64 * 1024 * 1024 * 1024;
+const createSourceUpdater = (options = {}) => createHostSourceUpdater({ readMemAvailable: AMPLE_MEMORY, ...options });
 
 const EXT4_MAGIC = 0xef53;
 const ORIGINAL = 'a'.repeat(40);
@@ -331,7 +335,7 @@ const SCENARIOS = [
 const refuseWith = (error) => ({ updater: { exchangeProbe: () => { throw error; } } });
 const coded = (code) => Object.assign(new Error(code), { code });
 
-for (const code of ['resource_ceiling', 'insufficient_disk', 'update_lock_contended']) {
+for (const code of ['resource_ceiling', 'insufficient_disk', 'update_lock_contended', 'candidate_memory_insufficient']) {
     SCENARIOS.push([`${code} after the waiter is reserved: the waiter is NOT failed`, refuseWith(coded(code)), {
         result: code, events: `${FETCH} ${DROP_GUARDED}`,
         candidatesLeft: 0, plansLeft: 0, waiter: 'waiting', queued: 0, removed: 0, beforeQueue: 0, settled: 0,

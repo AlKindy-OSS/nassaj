@@ -24,6 +24,7 @@ import { verifyAssetClosure } from '../../scripts/lib/client-publication-artifac
 import { reserveFullUpdateWaiter, failReleaseUpdateWaiter } from '../../scripts/lib/client-publication-control.mjs';
 import { UPDATE_RUNTIME_CAPABILITY } from '../../scripts/lib/update-runtime-bundle.mjs';
 
+import { assertCandidateBuildMemory, readMemAvailableBytes } from './candidate-memory-preflight.js';
 import { createUpdateMaintenanceGate } from './update-maintenance-gate.js';
 import { buildMutexHolder, tryAcquireBuildMutex } from './source-update-build-mutex.js';
 import { PRESTAGE_BUILD_MUTEX_KIND } from './update-prestage-slot.js';
@@ -1165,7 +1166,8 @@ async function removeFailedCandidate(ctx) {
  * ADR-207 §3.1: the HEAD-independent build. It runs only the release identity
  * (fetch, tag on branch, version, not loaded / not older — skipped when the
  * caller already resolved it), the writer lease, candidate creation, the build
- * and the manifest verification. It reads nothing of the live tree's HEAD,
+ * and the manifest verification, after the free-memory pre-flight (B-1948).
+ * It reads nothing of the live tree's HEAD,
  * index or sessions and reserves no release waiter: those are click-time
  * checks owned by updateSource(). Publishes no client generation and queues
  * nothing. Holds the writer lease in `ctx.run` for the caller to release.
@@ -1180,6 +1182,9 @@ async function removeFailedCandidate(ctx) {
 async function buildCandidate(ctx, release = null) {
     const { releaseCommit } = release
         ?? await resolveReleaseIdentity(ctx, { runtimeRemote: await verifyReleaseRemote(ctx) });
+    // B-1948: refuse before the slot, the checkout and the build exist.
+    assertCandidateBuildMemory(ctx.readMemAvailable, ctx.onOutput,
+        (code, message, status, details) => new SourceUpdateError(code, message, status, details));
     const slot = { ...await reserveCandidateSlot(ctx), releaseCommit };
     ctx.run.transactionId = slot.transactionId;
     const staged = await stageCandidate(ctx, slot);
@@ -1337,11 +1342,17 @@ async function sealAndQueue(ctx, built) {
  * waiter for every code-less error whose message happens to match, which the
  * characterization goldens pin as it is. Changing it is a separate, reviewed
  * behaviour change, not part of the build/seal split.
+ *
+ * B-1948: a memory refusal is transient like `resource_ceiling`; it is raised
+ * only on this path, so the OID list has no counterpart for it.
  */
+const DEFERRABLE_REFUSALS = Object.freeze([
+    'resource_ceiling', 'insufficient_disk', 'update_lock_contended', 'candidate_memory_insufficient',
+]);
 async function releaseWaiterOnFailure(ctx, error) {
     const { run, jobIdentity, appRoot } = ctx;
     if (run.publicationWaiter && !run.candidatePersisted && !run.activationEverQueued && !run.restartQueued && !jobIdentity.signal?.aborted
-        && !['resource_ceiling', 'insufficient_disk', 'update_lock_contended'].includes(error.code)) {
+        && !DEFERRABLE_REFUSALS.includes(error.code)) {
         await failReleaseUpdateWaiter(appRoot, run.publicationWaiter);
     } else if (run.publicationWaiter && jobIdentity.signal?.aborted && !run.sealHandedOff && !run.candidatePersisted
         && !run.activationEverQueued && !run.restartQueued) {
@@ -1400,12 +1411,13 @@ export function createSourceUpdater({
     builderBuildId = () => null,
     probeRuntime = probeRuntimeIdentity,
     probeNpm = probeNpmIdentity,
+    readMemAvailable = readMemAvailableBytes,
 } = {}) {
     if (!appRoot || typeof activeSessionCount !== 'function') throw new TypeError('Updater dependencies are required');
     const deps = createUpdaterDeps({
         appRoot, activeSessionCount, commandRunner, env, remote, branch, queueRestartAction, removeRestartAction,
         statfs, stat, exchangeProbe, sourcePlanner, loadedRuntimeCommit,
-        prestageAdoption, builderBuildId, probeRuntime, probeNpm,
+        prestageAdoption, builderBuildId, probeRuntime, probeNpm, readMemAvailable,
     });
     /**
      * ADR-207 §3.4 (qa S3 condition 3): the job always wins. A prestage
@@ -1493,7 +1505,7 @@ export function createPrestageCandidateBuilder({
     remote = env.NASSAJ_UPDATE_REMOTE || 'origin', branch = env.NASSAJ_UPDATE_BRANCH || 'main',
     statfs = fs.statfsSync, stat = fs.statSync, exchangeProbe = supportsAtomicExchange,
     loadedRuntimeCommit = () => null, probeRuntime = probeRuntimeIdentity, probeNpm = probeNpmIdentity,
-    assertTransition = assertLegacyTransitionAllowed,
+    assertTransition = assertLegacyTransitionAllowed, readMemAvailable = readMemAvailableBytes,
 } = {}) {
     if (!appRoot || !controlRoot) throw new TypeError('Prestage builder dependencies are required');
     const effectGateRoot = path.join(controlRoot, 'prestage', 'effects');
@@ -1508,7 +1520,7 @@ export function createPrestageCandidateBuilder({
             : commandRunner(command, args, options));
         const deps = createUpdaterDeps({
             appRoot, activeSessionCount: () => 0, commandRunner: runner, env, remote, branch,
-            statfs, stat, exchangeProbe, loadedRuntimeCommit, probeRuntime, probeNpm,
+            statfs, stat, exchangeProbe, loadedRuntimeCommit, probeRuntime, probeNpm, readMemAvailable,
         });
         const ctx = createUpdateContext(deps, expectedVersion, { signal, onOutput });
         ctx.maintenance = assertUpdateEntry(ctx);

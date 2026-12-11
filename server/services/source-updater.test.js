@@ -21,9 +21,11 @@ const benignStatfs = () => ({ type: EXT4_MAGIC, bavail: 4_000_000, bsize: 4096 }
 // about the updater rather than about the coreutils version of the test machine.
 // The source planner reads real git trees; the fixtures here are fake-git, so
 // it is pinned to "no conflict" except where a test exercises it (H1).
+// B-1948: free memory is a HOST fact too; ample by default so no test reads /proc/meminfo.
+const ampleMemory = () => 64 * 1024 * 1024 * 1024;
 const createSourceUpdater = (options) => createSourceUpdaterImpl({
     queueRestartAction: async () => true, statfs: benignStatfs, exchangeProbe: () => true,
-    sourcePlanner: () => ({ paths: 0 }), ...options,
+    sourcePlanner: () => ({ paths: 0 }), readMemAvailable: ampleMemory, ...options,
 });
 
 function fixture() {
@@ -429,6 +431,32 @@ test('a release that drops a submodule gitlink is refused before any build (WI-1
     // this node could not have activated — and activation is never entered.
     assert.equal(fake.calls.some(({ command }) => command === process.execPath), false);
     assert.equal(fake.calls.some(({ args }) => args.includes('worktree')), false);
+});
+
+test('ACCEPTANCE B-1948: on a node with too little free memory, pressing update refuses with a clear memory message and leaves the running version untouched, without starting the build', async (t) => {
+    const appRoot = fixture();
+    t.after(() => fs.rmSync(appRoot, { recursive: true, force: true }));
+    const fake = governedRunner();
+    const queued = [];
+    const update = createSourceUpdater({
+        appRoot, activeSessionCount: () => 0, commandRunner: fake.runner,
+        readMemAvailable: () => 1200 * 1024 * 1024,
+        queueRestartAction: async (action) => { queued.push(action); return true; },
+    });
+    await assert.rejects(update('1.42.0.1'), (error) => {
+        assert.equal(error.code, 'candidate_memory_insufficient');
+        assert.match(error.message, /1200 MiB free/);
+        assert.match(error.message, /2688 MiB needed/);
+        assert.match(error.message, /retry later/);
+        return true;
+    });
+    // The build never started: no node child, no private worktree, no candidate.
+    assert.equal(fake.calls.some(({ command }) => command === process.execPath), false);
+    assert.equal(fake.calls.some(({ args }) => args.includes('worktree')), false);
+    const candidates = path.join(appRoot, '.git', 'nassaj-source-update', 'candidates');
+    assert.deepEqual(fs.existsSync(candidates) ? fs.readdirSync(candidates) : [], []);
+    // The running version is untouched: nothing was queued for activation.
+    assert.deepEqual(queued, []);
 });
 
 test('an unchanged gitlink in the release diff is not a blocker (WI-11)', async (t) => {

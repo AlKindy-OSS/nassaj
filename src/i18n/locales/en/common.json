@@ -602,6 +602,10 @@
         "title": "Build failed",
         "hint": "The release candidate build failed. Check server logs for details."
       },
+      "candidate_memory_insufficient": {
+        "title": "Not enough free memory",
+        "hint": "The server does not have enough free memory to build the update, so the build was not started and the running version is unchanged. The free and needed amounts are shown below. Free memory (close idle sessions or programs) or retry later."
+      },
       "candidate_manifest_invalid": {
         "title": "Invalid candidate manifest",
         "hint": "The staged candidate manifest is invalid. Retry; contact support if this persists."

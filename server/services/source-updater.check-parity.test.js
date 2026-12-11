@@ -13,7 +13,11 @@ import path from 'path';
 import { execFileSync } from 'child_process';
 import test from 'node:test';
 
-import { createSourceUpdater, __test__ } from './source-updater.js';
+import { createSourceUpdater as createHostSourceUpdater, __test__ } from './source-updater.js';
+
+// B-1948: free memory is a host fact; pin it ample so no test reads /proc/meminfo.
+const AMPLE_MEMORY = () => 64 * 1024 * 1024 * 1024;
+const createSourceUpdater = (options = {}) => createHostSourceUpdater({ readMemAvailable: AMPLE_MEMORY, ...options });
 
 const EXT4_MAGIC = 0xef53;
 const ORIGINAL = 'a'.repeat(40);

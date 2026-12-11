@@ -18,9 +18,16 @@ import test from 'node:test';
 
 import { hashTree } from '../../scripts/lib/source-update-tree-identity.mjs';
 import { tryAcquireBuildMutex } from './source-update-build-mutex.js';
-import { __test__, createPrestageCandidateBuilder, createSourceUpdater, runFile } from './source-updater.js';
+import {
+    __test__, createPrestageCandidateBuilder as createHostPrestageBuilder, createSourceUpdater as createHostSourceUpdater, runFile,
+} from './source-updater.js';
 import { PRESTAGE_BUILD_MUTEX_KIND, createPrestageSlot, newPrestageTransactionId } from './update-prestage-slot.js';
 import { createUpdatePrestager } from './update-prestager.js';
+
+// B-1948: free memory is a host fact; pin it ample so no test reads /proc/meminfo.
+const AMPLE_MEMORY = () => 64 * 1024 * 1024 * 1024;
+const createSourceUpdater = (options = {}) => createHostSourceUpdater({ readMemAvailable: AMPLE_MEMORY, ...options });
+const createPrestageCandidateBuilder = (options = {}) => createHostPrestageBuilder({ readMemAvailable: AMPLE_MEMORY, ...options });
 
 const EXT4_MAGIC = 0xef53;
 const ORIGINAL = 'a'.repeat(40);

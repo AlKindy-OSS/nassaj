@@ -15,6 +15,18 @@ export interface WhatsNewEntry {
 }
 
 export const WHATS_NEW: Readonly<Record<string, WhatsNewEntry>> = {
+  '2.3.3.15': {
+    ar: [
+      'قبل أن يبني التحديث على الجهاز، يتحقّق نسّاج الآن من أن فيه ذاكرة حرة تكفي لذلك.',
+      'إذا لم تكن الذاكرة الحرة كافية، لا يبدأ البناء، وتظهر رسالة واضحة تذكر الذاكرة المتاحة الآن والذاكرة التي يحتاجها التحديث.',
+      'بدل أن يتوقّف التحديث في منتصفه دون تفسير، يبقى الإصدار الحالي كما هو، ويمكنك إعادة المحاولة لاحقاً بعد أن تحرّر بعض الذاكرة بإغلاق الجلسات أو البرامج غير المستخدمة.',
+    ],
+    en: [
+      'Before an update is built on the device, Nassaj now checks that there is enough free memory for the build.',
+      'If free memory is not enough, the build does not start, and a clear message shows the memory available now and the memory the update needs.',
+      'Instead of stopping halfway through without explanation, the update leaves the current version as it is, and you can try again later after freeing some memory by closing idle sessions or programs.',
+    ],
+  },
   '2.3.3.14': {
     ar: [
       'صارت الصور التي يعرضها المساعد في ردّه تظهر في مجموعة مرتّبة؛ اضغط صورة لتفتحها مكبّرة، وتنقّل بين صور المجموعة بالسهمين، أو بالسحب على الجوال.',
