@@ -14,7 +14,7 @@
 
 import { effectiveHop, nextHop, PEER_SCHEDULING_TOOLS, schedulingDenied } from './peer-policy.js';
 import { classifyRecipient, readRecipient, type ListedSession, type RecipientClass } from './peer-recipient.js';
-import { isUnverifiedCli, type PeerRunState } from './peer-run.js';
+import type { PeerRunState } from './peer-run.js';
 import type { PeerSendOutcome, PeerSendRequest } from './peer-relay.service.js';
 
 export const PEER_HOOK_MATCHER = 'SendMessage|ListAgents|ListPeers|CronCreate|ScheduleWakeup|RemoteTrigger|Workflow';
@@ -66,7 +66,6 @@ function readMessage(toolInput: unknown): { text: string | null; structured: boo
 
 /** The relayed send: identity from the run entry, hop from the run (never the input). */
 function relaySend(ctx: CallContext, target: { sessionId: string }, toolInput: unknown, deps: PeerHookDependencies): PreToolUseDecision {
-  if (isUnverifiedCli(ctx.run)) return denyWith('relay unavailable: unverified CLI');
   const message = readMessage(toolInput);
   if (message.structured) return denyWith('refused: structured messages (shutdown or plan approval) cannot be relayed to a session');
   if (!message.text || !message.text.trim()) return denyWith('refused: an empty message cannot be relayed');

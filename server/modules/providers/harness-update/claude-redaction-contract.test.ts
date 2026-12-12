@@ -3,9 +3,8 @@
  * exact-shape adapters and replaceable-tool list, re-run against every Claude Code version.
  *
  * Bump checklist: Claude updates only through the owner's update button (DISABLE_AUTOUPDATER=1),
- * which does not run this contract. At runtime the hook logs `redaction_claude_unverified` when the
- * running Claude is not a version in host.fp's verified list (CLAUDE_REDACTION_VERIFIED_VERSIONS,
- * generated from the passing fixtures below). Here, the first test SKIPS with the checklist when the
+ * which does not run this contract. At runtime no Claude version is flagged (owner 2026-12-12:
+ * nassaj works with every harness version); this contract is the maintainer's check. Here, the first test SKIPS with the checklist when the
  * installed claude is none of the recorded versions (so unrelated releases are not blocked); with
  * NASSAJ_TEST_CLAUDE_CONTRACT_STRICT=1 it fails instead. To verify a new version run, on it,
  *   TMPDIR=/var/tmp node server/assets/claude-hooks/__tests__/claude-redaction-live.mjs \

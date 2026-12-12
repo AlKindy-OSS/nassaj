@@ -3306,7 +3306,7 @@
   },
   "modelRedaction": {
     "title": "Hide secrets from AI models",
-    "description": "When this is on, Nassaj replaces passwords, keys and tokens with a placeholder in what tools return, before any AI model reads it. Only the owner can change it.",
+    "description": "Nassaj replaces passwords and keys with a placeholder before the AI reads tool results. Some agents cannot do this fully; here you can see what each agent protects.",
     "switchLabel": "Hide secrets from AI models",
     "stateOn": "On: known secrets are replaced before a model reads tool output.",
     "stateOff": "Off: tool output reaches models as it is, secrets included.",
@@ -3316,31 +3316,41 @@
     "never": "not yet",
     "lastRefresh": "Last refresh of the secret list: {{when}} · {{count}} known values",
     "events": {
-      "title": "Claude hook, last {{hours}} hours",
+      "title": "Secret hiding, last {{hours}} hours",
       "redacted": "Outputs with secrets hidden: {{count}}",
       "withheld": "Outputs withheld from the model: {{count}}",
       "deadline": "Of those, withheld for running out of time: {{count}}",
       "writeDenied": "Writes refused for carrying a hiding marker: {{count}}"
     },
     "warnings": {
-      "unprovisioned": "Protection is not set up on this server yet, so nothing is hidden. It is set up when the server starts or when you save this switch.",
-      "stale": "The secret list has not been refreshed recently. New secrets may not be hidden until it refreshes.",
-      "integrity": "The secret list failed its integrity check. Claude sessions withhold tool output until it is rewritten.",
-      "switchMac": "The stored switch value failed its integrity check, so it is treated as on. Save the switch again to repair it.",
-      "claudeUnverified": "{{count}} Claude calls in the last 24 hours ran on a Claude version that was not verified with this protection.",
-      "eventsUnreadable": "The Claude hook log could not be read safely, so the counts may be incomplete.",
+      "unprovisioned": "Secret hiding is not set up on this server yet, so nothing is hidden. To fix: save the switch below again, or restart the server.",
+      "stale": "The secret list has not been refreshed for a while, so new secrets may not be hidden. It usually refreshes on its own; if this stays, restart the server.",
+      "integrity": "The secret list could not be verified, so Claude tool results are withheld until it is rewritten. To fix: save the switch below again.",
+      "switchMac": "The saved switch value could not be verified, so it is treated as on. To fix: save the switch again.",
+      "eventsUnreadable": "The secret-hiding log could not be read safely, so the counts below may be incomplete. If this stays, restart the server.",
+      "nativeHook": "Secret hiding for {{harnesses}} is not installed on this server, so it hides nothing right now. To fix: update the shared Nassaj tools (nassaj-core) on this server.",
+      "coreGuards": "Some Nassaj checks for Codex commands are missing on this server ({{guards}}). To fix: update the shared Nassaj tools (nassaj-core) on this server.",
       "claudeHook": {
-        "not_installed": "The Claude hook is not installed on this server, so Claude sessions reach the model without hiding.",
-        "drift": "The Claude hook was changed or is incomplete, so Claude sessions may reach the model without hiding.",
-        "unknown": "The Claude hook could not be checked, so its protection is not confirmed."
+        "not_installed": "Secret hiding for Claude is not installed on this server, so Claude sessions reach the AI without hiding. To fix: update Nassaj with the update button, or restart the server.",
+        "drift": "The secret-hiding files for Claude were changed or are incomplete, so Claude sessions may reach the AI without hiding. To fix: update Nassaj with the update button, or restart the server.",
+        "unknown": "Secret hiding for Claude has not been checked yet. It is checked when the first Claude session starts."
       }
     },
     "coverage": {
-      "title": "Protection per agent",
+      "title": "What each agent protects",
       "levels": {
         "enforced": "Protected",
         "best_effort": "Partly protected",
         "unenforced": "Not protected"
+      },
+      "explain": {
+        "enforced": "Hides secrets before the AI reads them.",
+        "best_effort": "Hides most secrets, not all. Avoid showing it passwords or keys.",
+        "unenforced": "Does not hide secrets from the AI."
+      },
+      "guardGaps": {
+        "agy_unjudged_tools": "Some of its tools (run_workflow, swarm and task input) run without a Nassaj check.",
+        "codex_write_stdin": "Typing into an interactive shell (write_stdin) runs without a Nassaj check."
       }
     },
     "gaps": {
@@ -3364,7 +3374,7 @@
       "failed": "The change was not saved. Try again."
     },
     "claudeHook": {
-      "title": "Claude hook",
+      "title": "Secret hiding for Claude",
       "checkedAt": "Last checked: {{when}}",
       "problems": "Problems found",
       "states": {

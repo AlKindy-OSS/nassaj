@@ -190,7 +190,7 @@ export const peerHoldsDb = {
 
   /**
    * ت-9: the promoted message ended for a reason unrelated to the approval
-   * (unverified CLI, unknown mode, no transcript, delivery failed): the hold goes
+   * (unknown mode, no transcript, delivery failed): the hold goes
    * back to `held` with that cause, approval cleared, version + 1, a fresh expiry.
    */
   releaseDeadPromotion(holdId: string, messageId: string, cause: string, nowMs: number, ttlMs: number): boolean {

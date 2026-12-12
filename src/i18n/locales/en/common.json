@@ -1300,26 +1300,28 @@
     "ackFailed": "The notice could not be dismissed. Try again."
   },
   "modelRedactionWarning": {
-    "short": "Secret hiding incomplete",
-    "title": "Secrets in this session may reach the AI model",
-    "reasons": {
-      "claude_hook_inactive": "The Claude secret-hiding hook is not active on this server (not installed, changed, or not checked yet).",
-      "harness_unenforced": "This agent cannot hide secrets from its model.",
-      "harness_best_effort": "This agent hides secrets from most tool output, but some output (still-running or background commands, tool errors) can reach its model.",
-      "harness_unverified": "This agent's installed version was not verified with secret hiding; it may pass some output unhidden.",
-      "unprovisioned": "Secret hiding is not set up on this server yet.",
-      "stale": "The secret list has not been refreshed recently; new secrets may not be hidden.",
-      "integrity": "The secret list failed its integrity check.",
-      "claude_unverified": "This Claude version was not verified with secret hiding."
+    "fault": {
+      "title": "Secret hiding is off on this server",
+      "body": "The AI may read passwords and keys that appear in this session.",
+      "member": "Tell the server owner, and don't paste passwords or keys until it is fixed.",
+      "ownerAction": "Fix in Settings"
     },
-    "guardGaps": {
-      "short": "Some tools unguarded",
-      "title": "Some tool input in this session runs without nassaj guard checks",
-      "reasons": {
-        "agy_unjudged_tools": "run_workflow, swarm and task input run without guard checks.",
-        "codex_write_stdin": "Interactive shell input (write_stdin) runs without guard checks.",
-        "codex_core_guards_incomplete": "nassaj guards incomplete on this server: update nassaj-core. Missing: {{guards}}."
-      }
+    "dotLabel": "Secret hiding status",
+    "degraded": {
+      "member": "Secret hiding works; the server owner has a small notice about it.",
+      "owner": "Secret hiding works; there is a small notice about it in Settings.",
+      "ownerAction": "View in Settings"
+    },
+    "unknown": "Secret hiding has not been checked yet.",
+    "unavailable": "Secret hiding could not be checked right now.",
+    "nativeHookMissing": {
+      "member": "This agent isn't hiding secrets on this server right now. Tell the server owner.",
+      "owner": "This agent isn't hiding secrets on this server right now. The details and the fix are in Settings."
+    },
+    "limits": {
+      "harness_best_effort": "This agent hides most secrets, not all. Avoid showing it passwords or keys.",
+      "harness_unenforced": "This agent does not hide secrets from the AI.",
+      "guard_gap": "Some of this agent's commands run without a Nassaj check first."
     }
   },
   "hardDelete": {

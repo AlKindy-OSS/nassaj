@@ -30,7 +30,7 @@ import { usePeerTimeline } from '../../../peer-relay/usePeerTimeline';
 import type { EngineProvider } from '../../hooks/engineProviderSession';
 
 import MessageComponent from './MessageComponent';
-import { getHiddenErrorIndexes } from './hideErrors';
+import { getHiddenErrorIndexes, showsErrorSurfaces } from './hideErrors';
 import ProviderSelectionEmptyState from './ProviderSelectionEmptyState';
 import DateSeparator from './DateSeparator';
 import SessionIdleWarning from './SessionIdleWarning';
@@ -132,7 +132,7 @@ interface ChatMessagesPaneProps {
   showRawParameters?: boolean;
   showThinking?: boolean;
   showToolCalls?: boolean;
-  /** "Hide errors" preference: drops errored tool cards and error rows (see hideErrors.ts). */
+  /** "Hide errors" preference: drops error rows, errored tool cards and the history error banner. */
   hideErrors?: boolean;
   selectedProject: Project;
   /** true = بثّ جارٍ (يُمرَّر لـSessionIdleWarning لإخفائه أثناء التشغيل). */
@@ -410,7 +410,7 @@ export default function ChatMessagesPane({
         {/* T-1821: حُذف زرّ التحديث من هنا — الزرّ الموحَّد (jump-down) في ChatComposer
               يتولّى دور retryHistory عند وجود historyError. النصّ يبقى للإعلام، إلا «revision»
               فحلّه التحديث وحده، فيكفي ظهور السهم. */}
-        {historyError && historyFailureKey !== 'revision' && (
+        {historyError && historyFailureKey !== 'revision' && showsErrorSurfaces(hideErrors) && (
           <div role="alert" className="sticky top-0 z-10 mx-3 rounded-lg border border-border bg-muted p-3 text-sm sm:mx-0">
             <p>{t(`session.historyError.${historyFailureKey}`)}</p>
             {chatMessages.length > 0 && <p className="mt-1 text-muted-foreground">{t('session.historyError.retained')}</p>}

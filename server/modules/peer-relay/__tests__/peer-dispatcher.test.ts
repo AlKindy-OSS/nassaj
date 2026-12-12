@@ -29,7 +29,7 @@ after(async () => { await world.close(); });
 
 type Turn = (turn: PeerDeliveryTurn, mode: string) => PeerTurnOutcome | Promise<PeerTurnOutcome>;
 type Seams = {
-  live?: boolean | (() => boolean); version?: string | null; percent?: number; ledgerUsd?: number[]; turn?: Turn;
+  live?: boolean | (() => boolean); reachable?: boolean; percent?: number; ledgerUsd?: number[]; turn?: Turn;
   env?: NodeJS.ProcessEnv;
 };
 
@@ -58,7 +58,7 @@ function dispatcher(seams: Seams = {}) {
   return createPeerDispatcher(buildPeerDispatcherDependencies({
     env: seams.env ?? world.env,
     isSessionRunLive: () => (typeof live === 'function' ? live() : live ?? false),
-    cliVersion: async () => (seams.version === undefined ? '2.1.306' : seams.version),
+    harnessReachable: async () => seams.reachable ?? true,
     readUsage: async () => ({ session: { utilization: seams.percent ?? 10 }, weeklyAllModels: { utilization: 5 } }),
     ledgerCostUsd: async () => (ledger.length > 0 ? ledger.shift()! : null),
     runTurn: async (_row, turn, mode) => { turns++; modes.push(mode); return (seams.turn ?? deliveringTurn)(turn, mode); },
@@ -139,7 +139,7 @@ test('test 8: ledger written but row still delivering ⇒ repaired from the ledg
   const id = queue();
   peerMessagesDb.claim(id, Date.now(), 0);
   const deps = buildPeerDispatcherDependencies({ env: world.env, isSessionRunLive: () => false,
-    cliVersion: async () => '2.1.306', readUsage: async () => ({ session: null, weeklyAllModels: null }),
+    harnessReachable: async () => true, readUsage: async () => ({ session: null, weeklyAllModels: null }),
     ledgerCostUsd: async () => null, runTurn: async () => ({ started: false, code: null, permanent: false }) });
   deps.ledgerCommit(world.b, peerMessagesDb.get(id)!);
   createPeerDispatcher(deps).repairOnBoot();
@@ -166,15 +166,21 @@ test('test 14: target quota ≥ 90 % defers (deferred_quota with a retry time), 
   assert.equal(turns, 0);
 });
 
-test('a live target run, an unreadable CLI version: the row waits; an unverified CLI refuses it', async () => {
+test('a live target run waits; an unreachable harness waits (T-2188: no version gate)', async () => {
   const id = queue();
   await dispatcher({ live: true }).tick();
-  await dispatcher({ version: null }).tick();
+  await dispatcher({ reachable: false }).tick();
   assert.equal(peerMessagesDb.get(id)!.state, 'queued');
-  await dispatcher({ version: '2.1.400' }).tick();
-  assert.equal(peerMessagesDb.get(id)!.state, 'refused');
-  assert.equal(peerMessagesDb.get(id)!.cause, 'unverified_cli');
   assert.equal(turns, 0);
+});
+
+test('T-2188: a reachable harness is delivered, never refused on version', async () => {
+  const id = queue();
+  await dispatcher().tick();
+  const row = peerMessagesDb.get(id)!;
+  assert.notEqual(row.cause, 'unverified_cli');
+  assert.equal(row.state, 'delivered');
+  assert.equal(turns, 1);
 });
 
 test('test 11: a budget stop is delivered with cause budget_stop; a negative delta falls back to the cost ledger', async () => {

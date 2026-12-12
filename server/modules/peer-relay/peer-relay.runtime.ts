@@ -14,7 +14,7 @@ import {
   ledgerHasDelivery, readLedger, scanJsonlForProofFrom, transcriptByteSize, writeDeliveryLedgerEntries,
 } from '@/modules/workflow-supervisor/index.js';
 
-import { createCliVersionReader } from './peer-cli-version.js';
+import { createHarnessReachabilityProbe } from './peer-harness-probe.js';
 import {
   createPeerDispatcher, isPeerDeliveryEnabled, type PeerDispatcher, type PeerDispatcherDependencies,
 } from './peer-dispatcher.js';
@@ -55,7 +55,7 @@ function log(level: 'info' | 'warn' | 'error', msg: string, meta: Record<string,
 export type PeerDispatcherSeams = {
   env: NodeJS.ProcessEnv;
   isSessionRunLive: (sessionId: string) => boolean;
-  cliVersion: () => Promise<string | null>;
+  harnessReachable: () => Promise<boolean>;
   readUsage: PeerRelayRuntimeInput<TurnWriter>['readUsage'];
   ledgerCostUsd: PeerRelayRuntimeInput<TurnWriter>['ledgerCostUsd'];
   runTurn: PeerDispatcherDependencies['runTurn'];
@@ -72,7 +72,7 @@ export function buildPeerDispatcherDependencies(seams: PeerDispatcherSeams): Pee
     transition: (id, from, to, change) => peerMessagesDb.transition(id, from, to, change),
     getRow: (id) => peerMessagesDb.get(id),
     isSessionRunLive: seams.isSessionRunLive,
-    cliVersion: seams.cliVersion,
+    harnessReachable: seams.harnessReachable,
     quotaPercent: async (userId) => {
       const usage = await seams.readUsage(userId);
       return quotaPercent([usage.session, usage.weeklyAllModels]);
@@ -104,7 +104,7 @@ export function createPeerRelayRuntime<W extends TurnWriter>(input: PeerRelayRun
   const dispatcher = createPeerDispatcher(buildPeerDispatcherDependencies({
     env,
     isSessionRunLive: input.isSessionRunLive,
-    cliVersion: createCliVersionReader(input.resolveClaudeBinary),
+    harnessReachable: createHarnessReachabilityProbe(input.resolveClaudeBinary),
     readUsage: input.readUsage,
     ledgerCostUsd: input.ledgerCostUsd,
     runTurn,

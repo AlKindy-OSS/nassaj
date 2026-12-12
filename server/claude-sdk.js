@@ -1496,61 +1496,102 @@ function settleToolApproval(requestId, decision) {
   return true;
 }
 
+// Reconnect grace for the listener-loss watcher below. Incident 2026-12-12
+// (session a8508e27): a mobile tab's socket closed with 1006 two seconds after an
+// AskUserQuestion was asked, and the instant cancel returned "cancelled by the
+// runtime" to the model; the tab came back and the re-asked prompt was answered.
+// A pending prompt survives a reconnect anyway (B-515 buffer + the
+// get-pending-permissions replay), so only a run that stays listener-less past
+// this window is cancelled. Drain still cancels every approval at once
+// (cancelAllPendingApprovals), so the window never delays a restart.
+const APPROVAL_LISTENER_LOSS_GRACE_MS =
+  parseInt(process.env.CLAUDE_APPROVAL_LISTENER_GRACE_MS, 10) || 10 * 60 * 1000;
+
+/** True when the run still has a listener: a live primary socket or a live mirror. */
+function approvalHasLiveListener(writer, sessionKey) {
+  if (writer.isPrimarySocketAlive?.() === true) {
+    return true;
+  }
+  try {
+    return sessionKey ? countLiveMirrors(sessionKey) > 0 : false;
+  } catch {
+    return false;
+  }
+}
+
+/** Removes a `close` listener from a socket, whichever EventEmitter API it has. */
+function offSocketClose(rawWs, listener) {
+  try {
+    if (typeof rawWs.off === 'function') {
+      rawWs.off('close', listener);
+    } else if (typeof rawWs.removeListener === 'function') {
+      rawWs.removeListener('close', listener);
+    }
+  } catch {
+    /* detaching must never break the permission path */
+  }
+}
+
 /**
- * B-SEC-APPROVAL-WEDGE: cancels a pending approval the moment the run loses its
- * LAST listener, so a closed tab can no longer wedge the SDK generator forever.
+ * B-SEC-APPROVAL-WEDGE: cancels a pending approval once the run has had NO
+ * listener for a grace window, so a closed tab can no longer wedge the SDK
+ * generator until the hard ceiling.
  *
- * Registers a one-shot `close` listener on the raw socket the writer is bound to
- * NOW. When it fires we re-check the run's CURRENT listeners with the same seam
- * ADR-042's ghost sweep uses — the writer's live socket (which may have been
- * swapped to a reconnecting tab in the meantime) plus the read-only mirrors — and
- * only cancel when there is genuinely nobody left to answer. That keeps the
- * documented mirror behaviour intact: a second viewer can still answer an
- * approval whose originating socket is gone.
+ * Listens for `close` on the raw socket the writer is bound to. On close it
+ * re-checks the run's CURRENT listeners with the seam ADR-042's ghost sweep uses
+ * (the writer's live socket, which a reconnecting tab may have swapped in, plus
+ * the read-only mirrors). With nobody left it waits `graceMs` and checks again:
+ * a listener that came back keeps the prompt (and the watch moves to the
+ * writer's new socket); otherwise the approval settles as cancelled. That keeps
+ * the documented mirror behaviour: a second viewer can still answer.
  *
- * Returns a detach function (call it once the approval settles so the listener is
- * never accumulated on a long-lived socket), or null when the writer exposes no
- * EventEmitter surface (SSE writers, test doubles) — in which case the hard
- * timeout ceiling remains the backstop.
+ * Returns a detach function (call it once the approval settles so neither the
+ * listener nor the timer outlives it), or null when the writer exposes no
+ * EventEmitter surface (SSE writers, test doubles) — the hard timeout ceiling
+ * remains the backstop then.
  */
-function watchApprovalListenerLoss(requestId, writer, sessionKey) {
-  const rawWs = writer && typeof writer === 'object' ? writer.ws : null;
-  if (!rawWs || typeof rawWs.once !== 'function') {
+function watchApprovalListenerLoss(requestId, writer, sessionKey, options = {}) {
+  const { graceMs = APPROVAL_LISTENER_LOSS_GRACE_MS } = options;
+  let watchedWs = writer && typeof writer === 'object' ? writer.ws : null;
+  if (!watchedWs || typeof watchedWs.once !== 'function') {
     return null;
   }
+  let graceTimer = null;
 
-  const onClose = () => {
-    if (writer.isPrimarySocketAlive?.() === true) {
-      return; // the writer already moved to a live socket (reconnect)
-    }
-    let liveMirrors = 0;
-    try {
-      liveMirrors = sessionKey ? countLiveMirrors(sessionKey) : 0;
-    } catch {
-      liveMirrors = 0;
-    }
-    if (liveMirrors > 0) {
-      return; // another viewer is still watching and can answer
+  const follow = (rawWs) => {
+    if (rawWs === watchedWs || !rawWs || typeof rawWs.once !== 'function') return;
+    offSocketClose(watchedWs, onClose);
+    watchedWs = rawWs;
+    watchedWs.once('close', onClose);
+  };
+
+  const cancelIfStillAbandoned = () => {
+    graceTimer = null;
+    if (approvalHasLiveListener(writer, sessionKey)) {
+      follow(writer.ws);
+      return;
     }
     if (settleToolApproval(requestId, { allow: false, cancelled: true })) {
       console.log(
         `[SEC-APPROVAL] cancelled pending approval requestId=${requestId} `
-        + `session=${sessionKey || 'none'} reason=no-listener-left`
+        + `session=${sessionKey || 'none'} reason=no-listener-left graceMs=${graceMs}`
       );
     }
   };
 
-  rawWs.once('close', onClose);
-  return () => {
-    try {
-      if (typeof rawWs.off === 'function') {
-        rawWs.off('close', onClose);
-      } else if (typeof rawWs.removeListener === 'function') {
-        rawWs.removeListener('close', onClose);
-      }
-    } catch {
-      /* detaching must never break the permission path */
+  function onClose() {
+    if (graceTimer || approvalHasLiveListener(writer, sessionKey)) {
+      return; // already counting down, or a reconnect / another viewer is present
     }
+    graceTimer = setTimeout(cancelIfStillAbandoned, graceMs);
+    graceTimer.unref?.();
+  }
+
+  watchedWs.once('close', onClose);
+  return () => {
+    if (graceTimer) clearTimeout(graceTimer);
+    graceTimer = null;
+    offSocketClose(watchedWs, onClose);
   };
 }
 
@@ -6556,6 +6597,8 @@ export {
   // (same discipline as the addSession/sweepGhostSessions ghost-detach seam).
   authorizeApprovalDecision,
   waitForToolApproval,
+  // Test seam: the listener-loss watcher and its reconnect grace window.
+  watchApprovalListenerLoss,
   markPeerDeliverySessionForTests,
   reconnectSessionWriter,
   isSessionPrimarySocketAlive,

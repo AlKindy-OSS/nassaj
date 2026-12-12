@@ -1,11 +1,11 @@
 /**
- * ADR-219 S1 policy and CLI version gate — pure decisions (tests 10, 11, 13, 14).
+ * ADR-219 S1 policy and harness reachability probe — pure decisions (tests 10, 11, 13, 14).
  */
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createCliVersionReader, defaultExec, parseCliVersion } from '../peer-cli-version.js';
+import { createHarnessReachabilityProbe, defaultExec } from '../peer-harness-probe.js';
 import {
   chargeFromTotals, decideIntake, effectiveHop, isThrottled, modeCategory, nextHop, quotaPercent, schedulingDenied,
 } from '../peer-policy.js';
@@ -55,26 +55,25 @@ test('test 11: the charge is the total_cost_usd delta; negative or missing is un
   assert.equal(chargeFromTotals(2.0, null), null);
 });
 
-test('CLI version reader: parses, caches a success, never caches a failure', async () => {
-  assert.equal(parseCliVersion('2.1.306 (Claude Code)\n'), '2.1.306');
-  assert.equal(parseCliVersion('garbage'), null);
-  assert.equal(parseCliVersion('warning: node 1.2.3 is old\n2.1.306 (Claude Code)\n'), '2.1.306');
-  assert.equal(parseCliVersion('v1.2.3-x 4.5.6'), null);
+test('T-2188 harness probe: any version or output is reachable; caches a success, never a failure', async () => {
   let calls = 0;
   let fail = true;
-  const read = createCliVersionReader(() => '/bin/claude', async () => {
+  const outputs = ['9.9.999 (Claude Code)', 'not a version at all'];
+  const reach = createHarnessReachabilityProbe(() => '/bin/claude', async () => {
     calls++;
     if (fail) throw new Error('ENOENT');
-    return '2.1.306 (Claude Code)';
+    return outputs.shift() ?? '';
   });
-  assert.equal(await read(), null);
+  assert.equal(await reach(), false);
   fail = false;
-  assert.equal(await read(), '2.1.306');
-  assert.equal(await read(), '2.1.306');
+  assert.equal(await reach(), true);
+  assert.equal(await reach(), true);
   assert.equal(calls, 2);
+  const fresh = createHarnessReachabilityProbe(() => '/bin/claude', async () => 'garbage');
+  assert.equal(await fresh(), true, 'the output is never parsed as a version gate');
 });
 
-test('B-1713: the CLI version child runs under cleanSpawnEnv (secrets stripped, PATH kept)', async () => {
+test('B-1713: the harness probe child runs under cleanSpawnEnv (secrets stripped, PATH kept)', async () => {
   const saved = process.env.JWT_SECRET;
   process.env.JWT_SECRET = 'b1713-sentinel-secret';
   try {

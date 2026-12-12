@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { installCodexImageOnlyTestFixture } from './lib/codex-image-only-test-fixture.mjs';
+import { discoverScriptTests } from './lib/script-test-discovery.mjs';
 import fs from 'node:fs';
 import { builtinModules, syncBuiltinESMExports } from 'node:module';
 import { execFileSync, spawn } from 'node:child_process';
@@ -939,7 +940,11 @@ test('package build contract uses only the atomic server publisher', () => {
     assert.equal(pkg.scripts['build:server:watch'], 'node scripts/server-build-watch.mjs');
     assert.equal(Object.hasOwn(pkg.scripts, 'prebuild:server'), false);
     assert.equal(Object.hasOwn(pkg.scripts, 'postbuild:server'), false);
-    assert.match(pkg.scripts['test:scripts'], /scripts\/server-build-atomic\.test\.mjs/);
+    // T-2182: test:scripts no longer lists its files; its runner discovers them. The default
+    // run (no file after `--`) must reach this file through that discovery.
+    assert.match(pkg.scripts['test:scripts'], /node scripts\/run-script-tests\.mjs "\$scratch" [^']*-- "\$@"/);
+    assert.ok(discoverScriptTests(path.join(ROOT, 'scripts'))
+        .includes(path.join(ROOT, 'scripts', 'server-build-atomic.test.mjs')), 'test:scripts discovers this file');
 
     const watcher = readFileSync(path.join(ROOT, 'scripts/server-build-watch.mjs'), 'utf8');
     assert.doesNotMatch(watcher, /safe-restart|pm2\s+(?:restart|reload|stop|delete)/i);

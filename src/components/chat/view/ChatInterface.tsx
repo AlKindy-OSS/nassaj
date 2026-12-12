@@ -94,6 +94,7 @@ import { buildTurnsMap } from './subcomponents/conversationCostFormat';
 import ChatMessagesPane from './subcomponents/ChatMessagesPane';
 import ChatComposer from './subcomponents/ChatComposer';
 import { resolveEffectiveEngine } from './subcomponents/engineGuard';
+import { showsErrorSurfaces } from './subcomponents/hideErrors';
 import WsConnectionBadge from './subcomponents/WsConnectionBadge';
 import { withSteerPrefix } from '../utils/steerCommand';
 import CommandResultModal from './subcomponents/CommandResultModal';
@@ -1638,7 +1639,7 @@ function ChatInterface({
           />
         )}
 
-        {steerSendFeedback && (
+        {steerSendFeedback && showsErrorSurfaces(hideErrors) && (
           <div
             role="alert"
             className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive sm:mx-0"
@@ -1783,7 +1784,7 @@ function ChatInterface({
           sendByCtrlEnter={sendByCtrlEnter}
           isWsConnected={isConnected}
           executingCommand={executingCommand}
-          sendError={sendError ?? serverError}
+          sendError={showsErrorSurfaces(hideErrors) ? (sendError ?? serverError) : null}
           attachmentSendStatus={attachmentSendStatus}
           onDismissAttachmentAlerts={dismissAttachmentAlerts}
           credentialNotice={credentialNotice}

@@ -146,8 +146,8 @@ export function sweepPeerHolds(): number {
 
 /**
  * ت-9: a promoted row the dispatcher ended for a reason unrelated to the approval
- * (unverified_cli, mode_unknown, no_transcript, a failed delivery) returns its hold
- * to `held` with that cause, so no hold stays promoted with a dead message.
+ * (mode_unknown, no_transcript, a failed delivery) returns its hold to `held` with
+ * that cause, so no hold stays promoted with a dead message.
  */
 export function releaseHoldForEndedRow(row: PeerMessageRow, cause: string): void {
   if (!row.hold_id) return;

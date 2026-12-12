@@ -88,7 +88,7 @@ before(async () => {
   ({ origin, restore: restoreEnv } = useWalletOriginEnv((server.address() as AddressInfo).port));
   dispatcher = createPeerDispatcher(buildPeerDispatcherDependencies({
     env: { ...process.env, WORKFLOW_SUPERVISOR_STATE_DIR: path.join(w.root, 'supervisor') },
-    isSessionRunLive: (id) => live.has(id), cliVersion: async () => '2.1.312',
+    isSessionRunLive: (id) => live.has(id), harnessReachable: async () => true,
     readUsage: async () => ({ session: null, weeklyAllModels: null }), ledgerCostUsd: async () => null, runTurn: fakeTurn,
   }));
 });

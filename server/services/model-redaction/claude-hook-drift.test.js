@@ -153,9 +153,24 @@ describe('T-1801 M6 / T-2147 Claude hook drift check at spawn', () => {
     const ok = check(home());
     recordClaudeHookDrift(1, check(broken()));
     recordClaudeHookDrift(2, ok);
-    assert.equal(claudeHookStateForUser(2), 'ok', 'a healthy member is not warned for another member');
-    assert.equal(claudeHookStateForUser(1), 'drift');
-    assert.equal(claudeHookStateForUser(3), 'drift', 'no spawn of their own yet: the worst known state');
+    assert.deepEqual(claudeHookStateForUser(2), { state: 'ok', source: 'spawn' }, 'a healthy member is not warned for another member');
+    assert.deepEqual(claudeHookStateForUser(1), { state: 'drift', source: 'spawn' });
+    assert.deepEqual(claudeHookStateForUser(3), { state: 'drift', source: 'precheck' },
+      'no spawn of their own yet: the worst known state, marked as a precheck (T-2189 F1)');
+  });
+
+  it('qa I3: another member\'s member-specific drift is unknown for me; a server-wide problem stays drift', () => {
+    resetClaudeHookDriftForTests();
+    const at = new Date().toISOString();
+    recordClaudeHookDrift(1, { state: 'drift', problems: ['hooks_disabled'], checkedAt: at });
+    assert.deepEqual(claudeHookStateForUser(3), { state: 'unknown', source: 'precheck' });
+    recordClaudeHookDrift(2, { state: 'drift', problems: ['binary_missing:node'], checkedAt: at });
+    assert.deepEqual(claudeHookStateForUser(3), { state: 'drift', source: 'precheck' });
+    resetClaudeHookDriftForTests();
+    recordClaudeHookDrift(1, { state: 'drift', problems: ['bundle_tampered'], checkedAt: at });
+    assert.deepEqual(claudeHookStateForUser(3), { state: 'drift', source: 'precheck' });
+    assert.deepEqual(claudeHookStateForUser(1), { state: 'drift', source: 'spawn' }, 'my own spawn is never softened');
+    resetClaudeHookDriftForTests();
   });
 
   it('R2-1: an entry older than the expiry is forgotten (no sticky state)', () => {

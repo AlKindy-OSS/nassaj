@@ -11,7 +11,7 @@ import { guardGapsFor, knownGuardGapCodes } from '../../../shared/model-redactio
 
 import { recordClaudeHookDrift, resetClaudeHookDriftForTests } from './claude-hook-drift.js';
 import {
-  createSessionWarningAudit, defaultRunWarningDeps, runGuardGaps, runWarnings, type RunWarningDeps,
+  createSessionWarningAudit, defaultRunWarningDeps, runAssessment, runGuardGaps, runWarnings, type RunWarningDeps,
 } from './session-warning.js';
 
 const healthy = { enabled: true, provisioned: true, stale: false, macOk: true };
@@ -20,7 +20,6 @@ function deps(overrides: Partial<RunWarningDeps> = {}): RunWarningDeps {
   return {
     status: () => healthy,
     claudeHookState: () => 'ok',
-    claudeUnverified: () => false,
     ...overrides,
   };
 }
@@ -34,16 +33,22 @@ test('T-1801 M7: a Codex or agy run is best-effort when the core ships the hook;
   }
 });
 
-test('qa round 1 M1/H2: the run\'s member is passed to the shipped check; an unverified CLI adds harness_unverified', () => {
+test('qa round 1 M1: the run\'s member is passed to the shipped check', () => {
   const seen: unknown[] = [];
   const result = runWarnings({ provider: 'antigravity', sessionId: 's', userId: 7 }, deps({
     nativeHookShipped: (_provider, userId) => { seen.push(userId); return true; },
-    nativeUnverified: () => true,
   }));
-  assert.deepEqual(result, ['harness_best_effort', 'harness_unverified']);
+  assert.deepEqual(result, ['harness_best_effort']);
   assert.deepEqual(seen, [7]);
-  const failing = deps({ nativeHookShipped: () => true, nativeUnverified: () => { throw new Error('boom'); } });
-  assert.deepEqual(runWarnings({ provider: 'codex', sessionId: 's' }, failing), ['harness_best_effort']);
+});
+
+test('owner 2026-12-12: no harness version adds a warning (the run deps carry no version check)', () => {
+  const legacy = { nativeUnverified: () => true, claudeUnverified: () => true } as Partial<RunWarningDeps>;
+  assert.deepEqual(runWarnings({ provider: 'codex', sessionId: 's' }, deps({ nativeHookShipped: () => true, ...legacy })),
+    ['harness_best_effort']);
+  assert.deepEqual(runWarnings({ provider: 'claude', sessionId: 's-1' }, deps(legacy)), []);
+  assert.equal('claudeUnverified' in defaultRunWarningDeps, false);
+  assert.equal('nativeUnverified' in defaultRunWarningDeps, false);
 });
 
 test('Claude with the hook ok and a healthy node: no warning', () => {
@@ -81,15 +86,6 @@ test('a failing hook check reads as unknown, not ok', () => {
     claudeHookState: () => { throw new Error('boom'); },
   }));
   assert.deepEqual(result, ['claude_hook_inactive']);
-});
-
-test('the unverified Claude check runs only for a Claude session with an id', () => {
-  const seen: string[] = [];
-  const probe = deps({ claudeUnverified: (id) => { seen.push(id); return true; } });
-  assert.deepEqual(runWarnings({ provider: 'claude', sessionId: 's-1' }, probe), ['claude_unverified']);
-  assert.deepEqual(runWarnings({ provider: 'claude', sessionId: null }, probe), []);
-  assert.deepEqual(runWarnings({ provider: 'codex', sessionId: 's-2' }, probe), ['harness_unenforced']);
-  assert.deepEqual(seen, ['s-1']);
 });
 
 test('audit: once per session and warning set; every run without a session id', () => {
@@ -191,4 +187,17 @@ test('fleet lag: the run-start audit row carries the missing guards', () => {
   assert.deepEqual(gaps, [{ userId: 2, metadata: {
     provider: 'codex', sessionId: 's-lag', gaps: ['codex_write_stdin', 'codex_core_guards_incomplete'], missingGuards: ['key-path-guard'],
   } }]);
+});
+
+test('T-2189: the assessment reads hook provenance, unreadable events and a failing hook check', () => {
+  const claude = { provider: 'claude', sessionId: 's' };
+  assert.equal(runAssessment(claude, deps({ claudeHookState: () => ({ state: 'unknown', source: 'precheck' }) })).node, 'unknown');
+  assert.equal(runAssessment(claude, deps({ claudeHookState: () => ({ state: 'unknown', source: 'spawn' }) })).node, 'fault');
+  assert.equal(runAssessment(claude, deps({ claudeHookState: () => 'not_installed' })).node, 'fault',
+    'a bare state has no provenance: the worst case');
+  assert.equal(runAssessment(claude, deps({ claudeHookState: () => { throw new Error('boom'); } })).node, 'fault');
+  assert.deepEqual(runAssessment({ provider: 'dsh', sessionId: 's' }, deps({ eventsReadable: () => false })).nodeReasons,
+    ['events_unreadable']);
+  assert.deepEqual(runWarnings(claude, deps({ claudeHookState: () => ({ state: 'ok', source: 'spawn' }) })), [],
+    'the audit rule reads the state of a reading');
 });

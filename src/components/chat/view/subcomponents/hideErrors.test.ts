@@ -3,11 +3,11 @@ import { describe, it } from 'node:test';
 
 import type { ChatMessage } from '../../types/types';
 
-import { getHiddenErrorIndexes } from './hideErrors.js';
+import { getHiddenErrorIndexes, showsErrorSurfaces } from './hideErrors.js';
 
-// "Hide errors" preference (default OFF). When ON the transcript drops errored
-// tool cards and error-type rows, but never: interactive tools, notices,
-// actionable/auth error codes, or a turn's error when it is that turn's only outcome.
+// "Hide errors" preference (default OFF). When ON no error reaches the chat:
+// errored tool cards and every error-type row are dropped, whatever the turn or
+// error code. Only non-errors stay: interactive tool prompts and notices.
 
 const msg = (over: Partial<ChatMessage>): ChatMessage =>
   ({ type: 'assistant', content: '', timestamp: 1, ...over }) as ChatMessage;
@@ -37,31 +37,36 @@ describe('getHiddenErrorIndexes', () => {
     assert.deepEqual(hidden([user, ask, plan, reply]), []);
   });
 
-  it('hides an error row when the same turn also has an assistant reply', () => {
+  it('hides an error row whether or not its turn has an assistant reply', () => {
     assert.deepEqual(hidden([user, errRow, reply]), [1]);
     assert.deepEqual(hidden([user, reply, errRow]), [2]);
+    assert.deepEqual(hidden([user, errRow]), [1]);
   });
 
-  it('keeps an error row that is the only outcome of its turn', () => {
-    assert.deepEqual(hidden([user, errRow]), []);
-    assert.deepEqual(hidden([user, toolErr, errRow, user, reply]), [1]);
-  });
-
-  it('thinking and tool cards do not count as a reply for that exemption', () => {
+  it('hides a runtime cancellation row while the turn is still running', () => {
+    const cancelled = msg({ type: 'error', content: 'Tool use was cancelled by the runtime' });
     const thinking = msg({ isThinking: true, content: 'hmm' });
-    assert.deepEqual(hidden([user, thinking, toolOk, errRow]), []);
+    assert.deepEqual(hidden([user, thinking, toolOk, cancelled]), [3]);
   });
 
-  it('keeps actionable and auth/connection error codes', () => {
+  it('hides error rows of every code, including actionable and connection codes', () => {
     for (const code of ['conversation_not_found', 'stream_recovery_gap', 'oidc_reauth_required',
-      'credential_revoked', 'disconnected', 'network']) {
+      'credential_revoked', 'disconnected', 'network', undefined]) {
       const row = msg({ type: 'error', content: 'x', errorCode: code });
-      assert.deepEqual(hidden([user, row, reply]), [], code);
+      assert.deepEqual(hidden([user, row]), [1], String(code));
     }
   });
 
   it('never hides notices', () => {
     const notice = msg({ type: 'error', isNotice: true, content: 'n' });
     assert.deepEqual(hidden([user, notice, reply]), []);
+  });
+});
+
+describe('showsErrorSurfaces', () => {
+  it('shows error banners only while the preference is not on', () => {
+    assert.equal(showsErrorSurfaces(undefined), true);
+    assert.equal(showsErrorSurfaces(false), true);
+    assert.equal(showsErrorSurfaces(true), false);
   });
 });

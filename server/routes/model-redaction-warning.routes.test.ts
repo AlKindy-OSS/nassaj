@@ -5,6 +5,8 @@
  * qa round 1: the provider comes from the server's session record, a session the
  * user cannot read is a 404, and the endpoint writes nothing (the audit moved to
  * run start, session-warning.test.ts).
+ * T-2189 (ADR-236 U15): the v2 payload: node tier, its reason codes, the harness limits, and
+ * problem details for the owner only; the legacy `warnings` carry fault codes only.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -20,6 +22,7 @@ import { closeConnection, getConnection, initializeDatabase, userDb } from '@/mo
 import { defaultRedactionDir } from '@/services/model-redaction/host-fingerprint-set.js';
 import { resetModelRedactionRuntimeForTests } from '@/services/model-redaction/known-value-runtime.js';
 import { recordClaudeHookDrift, resetClaudeHookDriftForTests } from '@/services/model-redaction/claude-hook-drift.js';
+import { defaultRunWarningDeps } from '@/services/model-redaction/session-warning.js';
 import { AppError } from '@/shared/utils.js';
 
 import modelRedactionRoutes from './model-redaction.js';
@@ -51,6 +54,10 @@ async function call(method: string, url: string, user: TestUser | null, body?: u
 const sessions = new Map<string, { provider: string; readers: number[] }>();
 /** The guards the (fake) server core lacks (fleet lag). */
 let coreMissing: string[] = [];
+/** Test seams (null: the real reading). */
+let shipped: boolean | null = null;
+let hook: { state: string; source: 'spawn' | 'precheck' } | null = null;
+let status: { enabled: boolean; provisioned: boolean; stale: boolean; macOk: boolean } | 'throw' | null = null;
 
 const warning = (user: TestUser | null, query: string) => call('GET', `/api/model-redaction-warning?${query}`, user);
 
@@ -88,8 +95,17 @@ before(async () => {
     next();
   });
   app.use('/api/model-redaction', modelRedactionRoutes);
+  const real = defaultRunWarningDeps;
   app.use('/api/model-redaction-warning', createModelRedactionWarningRouter({
-    coreGuardsMissing: () => coreMissing,
+    deps: {
+      coreGuardsMissing: () => coreMissing,
+      nativeHookShipped: (provider, userId) => shipped ?? real.nativeHookShipped!(provider, userId),
+      claudeHookState: (userId) => hook ?? real.claudeHookState(userId),
+      status: () => {
+        if (status === 'throw') throw new Error('status unreadable');
+        return status ?? real.status();
+      },
+    },
     lookupSession: (sessionId, userId) => {
       const record = sessions.get(sessionId);
       if (!record) return null;
@@ -125,10 +141,13 @@ after(async () => {
   fs.rmSync(sandboxHome, { recursive: true, force: true });
 });
 
-test('an unprovisioned node warns, and the endpoint writes no audit row', async () => {
+test('an unprovisioned node is a fault, and the endpoint writes no audit row', async () => {
   sessions.set('s-1', { provider: 'claude', readers: [member.id] });
   const first = await warning(member, 'sessionId=s-1');
   assert.equal(first.status, 200);
+  assert.equal(first.json.v, 2);
+  assert.equal(first.json.node, 'fault');
+  assert.deepEqual(first.json.nodeReasons, ['unprovisioned']);
   assert.deepEqual(first.json.warnings, ['unprovisioned']);
   assert.equal(auditRows().length, 0);
 });
@@ -137,11 +156,81 @@ test('the provider comes from the session record, not from the client', async ()
   await provision();
   sessions.set('s-2', { provider: 'codex', readers: [member.id] });
   sessions.set('s-3', { provider: 'claude', readers: [member.id] });
-  assert.deepEqual((await warning(member, 'provider=dsh&sessionId=s-2')).json.warnings, ['harness_unenforced']);
-  assert.deepEqual((await warning(member, 'provider=dsh&sessionId=s-3')).json.warnings, ['claude_hook_inactive'],
-    'no hook installed in the sandbox HOME');
-  assert.deepEqual((await warning(member, 'provider=antigravity')).json.warnings, ['harness_unenforced']);
-  assert.deepEqual((await warning(member, 'provider=dsh')).json.warnings, []);
+  const codex = (await warning(member, 'provider=dsh&sessionId=s-2')).json;
+  assert.deepEqual(codex.nodeReasons, ['native_hook_missing'], 'no nassaj-core in the sandbox');
+  assert.deepEqual(codex.warnings, ['harness_unenforced'], 'qa C1: hiding is really off, old clients keep the pill');
+  assert.ok(codex.limits.includes('harness_unenforced'));
+  assert.notEqual((await warning(member, 'provider=dsh&sessionId=s-3')).json.node, 'ok', 'no hook installed in the sandbox HOME');
+  assert.deepEqual((await warning(member, 'provider=antigravity')).json.nodeReasons, ['native_hook_missing']);
+  const dsh = (await warning(member, 'provider=dsh')).json;
+  assert.equal(dsh.node, 'ok');
+  assert.deepEqual([dsh.warnings, dsh.limits], [[], []]);
+});
+
+test('T-2189: a Codex or agy session with its hook shipped is a limit only (no warning, node ok)', async () => {
+  await provision();
+  shipped = true;
+  try {
+    for (const provider of ['codex', 'antigravity']) {
+      const { json } = await warning(member, `provider=${provider}`);
+      assert.equal(json.node, 'ok', provider);
+      assert.deepEqual(json.warnings, [], provider);
+      assert.ok(json.limits.includes('harness_best_effort'), provider);
+    }
+  } finally { shipped = null; }
+});
+
+test('T-2189 F1: a spawn-measured Claude not_installed is a fault; a precheck-only one is unknown', async () => {
+  await provision();
+  recordClaudeHookDrift(member.id, { state: 'not_installed', problems: ['bundle_missing'], checkedAt: new Date().toISOString() });
+  try {
+    const spawned = (await warning(member, 'provider=claude')).json;
+    assert.equal(spawned.node, 'fault');
+    assert.deepEqual(spawned.warnings, ['claude_hook_inactive']);
+  } finally { resetClaudeHookDriftForTests(); }
+  hook = { state: 'not_installed', source: 'precheck' };
+  try {
+    const guessed = (await warning(member, 'provider=claude')).json;
+    assert.equal(guessed.node, 'unknown');
+    assert.deepEqual(guessed.warnings, []);
+  } finally { hook = null; }
+});
+
+test('T-2189: stale is degraded; a member gets codes only, the owner the details', async () => {
+  status = { enabled: true, provisioned: true, stale: true, macOk: true };
+  coreMissing = ['key-path-guard'];
+  sessions.set('s-st', { provider: 'codex', readers: [member.id, owner.id] });
+  try {
+    const mine = (await warning(member, 'sessionId=s-st')).json;
+    assert.equal(mine.node, 'degraded');
+    assert.ok(mine.nodeReasons.includes('stale'));
+    assert.ok(mine.nodeReasons.includes('codex_core_guards_incomplete'));
+    assert.equal(mine.canManage, false);
+    assert.equal(mine.details, undefined, 'no problem details for a member');
+    assert.equal(mine.missingGuards, undefined);
+    const owners = (await warning(owner, 'sessionId=s-st')).json;
+    assert.equal(owners.canManage, true);
+    assert.deepEqual(owners.details.missingGuards, ['key-path-guard']);
+  } finally { status = null; coreMissing = []; }
+});
+
+test('qa I2-5: canManage needs a verified owner sign-in, like the owner route', async () => {
+  const keyOwner = { ...owner, authenticationKind: 'api_key' };
+  const { json } = await warning(keyOwner, 'provider=dsh');
+  assert.equal(json.canManage, false);
+  assert.equal(json.details, undefined);
+  assert.equal((await warning(owner, 'provider=dsh')).json.canManage, true);
+});
+
+test('T-2189: a failed status read is unknown, not an error and not fine', async () => {
+  status = 'throw';
+  try {
+    const { status: code, json } = await warning(member, 'provider=dsh');
+    assert.equal(code, 200);
+    assert.equal(json.node, 'unknown');
+    assert.deepEqual(json.nodeReasons, ['status_unreadable']);
+    assert.deepEqual(json.warnings, []);
+  } finally { status = null; }
 });
 
 test('R2-1: each member sees their own Claude hook state', async () => {
@@ -152,7 +241,7 @@ test('R2-1: each member sees their own Claude hook state', async () => {
   try {
     const mine = await warning(member, 'provider=claude');
     assert.deepEqual(mine.json.warnings, []);
-    assert.equal(mine.json.coverage, 'enforced');
+    assert.equal(mine.json.node, 'ok');
     assert.deepEqual((await warning(owner, 'provider=claude')).json.warnings, ['claude_hook_inactive']);
   } finally {
     resetClaudeHookDriftForTests();
@@ -164,44 +253,63 @@ test('a session the user cannot read is a 404', async () => {
   assert.equal((await warning(member, 'sessionId=s-4')).status, 404);
 });
 
-test('an unknown session id uses the given provider and never its hook events', async () => {
+test('an unknown session id uses the given provider', async () => {
   await provision();
+  recordClaudeHookDrift(member.id, { state: 'drift', problems: ['bundle_tampered'], checkedAt: new Date().toISOString() });
+  try {
+    const result = await warning(member, 'provider=claude&sessionId=s-new');
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.json.warnings, ['claude_hook_inactive']);
+  } finally { resetClaudeHookDriftForTests(); }
+});
+
+test('owner 2026-12-12: an unlisted Claude version (2.1.400) logged by the session adds no warning', async () => {
+  await provision();
+  sessions.set('s-ver', { provider: 'claude', readers: [member.id] });
+  recordClaudeHookDrift(member.id, { state: 'ok', problems: [], checkedAt: new Date().toISOString() });
   const dir = defaultRedactionDir(sandboxHome);
   fs.appendFileSync(path.join(dir, 'hook-events.jsonl'), `${JSON.stringify({
-    at: new Date().toISOString(), harness: 'claude', session: 's-new', event: 'redaction_claude_unverified',
+    at: new Date().toISOString(), harness: 'claude', session: 's-ver', event: 'redaction_claude_unverified', version: '2.1.400',
   })}\n`);
-  const result = await warning(member, 'provider=claude&sessionId=s-new');
-  assert.equal(result.status, 200);
-  assert.deepEqual(result.json.warnings, ['claude_hook_inactive']);
+  try {
+    const { json } = await warning(member, 'sessionId=s-ver');
+    assert.deepEqual(json.warnings, []);
+    assert.equal(json.node, 'ok');
+  } finally {
+    resetClaudeHookDriftForTests();
+  }
 });
 
 test('switch OFF: no warning', async () => {
   await call('PUT', '/api/model-redaction', owner, { enabled: false });
-  assert.deepEqual((await warning(member, 'provider=codex')).json.warnings, []);
+  const { json } = await warning(member, 'provider=codex');
+  assert.deepEqual(json.warnings, []);
+  assert.equal(json.node, 'ok');
 });
 
-test('T-2128 item 3: Codex and agy sessions name the tool input no guard checks, whatever the switch', async () => {
+test('T-2128 item 3 / T-2189: guard gaps are limits (not a pill), whatever the switch', async () => {
   sessions.set('s-codex', { provider: 'codex', readers: [member.id] });
   sessions.set('s-agy', { provider: 'antigravity', readers: [member.id] });
   sessions.set('s-claude', { provider: 'claude', readers: [member.id] });
-  assert.deepEqual((await warning(member, 'sessionId=s-codex')).json.guardGaps, ['codex_write_stdin']);
-  assert.deepEqual((await warning(member, 'sessionId=s-agy')).json.guardGaps, ['agy_unjudged_tools']);
-  assert.deepEqual((await warning(member, 'sessionId=s-claude')).json.guardGaps, []);
+  assert.ok((await warning(member, 'sessionId=s-codex')).json.limits.includes('codex_write_stdin'));
+  assert.ok((await warning(member, 'sessionId=s-agy')).json.limits.includes('agy_unjudged_tools'));
+  assert.deepEqual((await warning(member, 'sessionId=s-claude')).json.limits, []);
   await call('PUT', '/api/model-redaction', owner, { enabled: false });
   const off = await warning(member, 'sessionId=s-agy');
   assert.deepEqual(off.json.warnings, [], 'the redaction switch is off');
-  assert.deepEqual(off.json.guardGaps, ['agy_unjudged_tools'], 'a guard gap is not a redaction setting');
+  assert.deepEqual(off.json.limits, ['agy_unjudged_tools'], 'a guard gap is not a redaction setting');
+  assert.equal(off.json.guardGaps, undefined, 'old clients lose the guard-gap pill');
 });
 
-test('fleet lag: a Codex session on a lagging core shows the incomplete guards and names them', async () => {
-  sessions.set('s-lag', { provider: 'codex', readers: [member.id] });
+test('fleet lag: a Codex session on a lagging core is degraded; only the owner sees the guard names', async () => {
+  sessions.set('s-lag', { provider: 'codex', readers: [member.id, owner.id] });
   coreMissing = ['key-path-guard', 'harness-catalog-guard'];
   try {
-    const { json } = await warning(member, 'sessionId=s-lag');
-    assert.deepEqual(json.guardGaps, ['codex_write_stdin', 'codex_core_guards_incomplete']);
-    assert.deepEqual(json.missingGuards, ['key-path-guard', 'harness-catalog-guard']);
+    assert.ok((await warning(member, 'sessionId=s-lag')).json.nodeReasons.includes('codex_core_guards_incomplete'));
+    const { json } = await warning(owner, 'sessionId=s-lag');
+    assert.deepEqual(json.details.missingGuards, ['key-path-guard', 'harness-catalog-guard']);
   } finally { coreMissing = []; }
-  assert.deepEqual((await warning(member, 'sessionId=s-lag')).json.missingGuards, []);
+  assert.deepEqual((await warning(owner, 'sessionId=s-lag')).json.details.missingGuards, []);
 });
 
 test('bad input is a 400', async () => {
@@ -236,4 +344,5 @@ test('the owner view adds 24 h event counts, harness coverage and declared gaps'
   assert.equal(level('antigravity'), 'unenforced');
   assert.ok(json.gaps.includes('claude_failed_bash'));
   assert.ok(json.gaps.includes('opencode_pure'));
+  assert.ok(Array.isArray(json.missingGuards), 'T-2189: the owner fix line for core lag');
 });

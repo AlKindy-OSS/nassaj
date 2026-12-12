@@ -25,7 +25,7 @@
 import type { PeerMessageRow } from '@/modules/database/index.js';
 
 import { chargeFromTotals, modeCategory, PEER_QUOTA_DEFER_PERCENT } from './peer-policy.js';
-import { createPeerDeliveryTurn, isVerifiedRelayCliVersion, type PeerDeliveryTurn, type PeerTurnResult } from './peer-run.js';
+import { createPeerDeliveryTurn, type PeerDeliveryTurn, type PeerTurnResult } from './peer-run.js';
 import { buildPeerWrapper, isPeerDeliveryProof } from './peer-wire.js';
 
 const TICK_MS = 5000;
@@ -58,8 +58,8 @@ export type PeerDispatcherDependencies = {
   transition: Transition;
   getRow: (id: string) => PeerMessageRow | undefined;
   isSessionRunLive: (sessionId: string) => boolean;
-  /** Version of the claude CLI a resume turn would run; null when unreadable. */
-  cliVersion: () => Promise<string | null>;
+  /** True when the harness binary a resume turn would run can be launched (T-2188: any version). */
+  harnessReachable: () => Promise<boolean>;
   /** Highest usage percent on the target user's own CLAUDE_CONFIG_DIR; null when unknown. */
   quotaPercent: (userId: number) => Promise<number | null>;
   /** The target's recorded effective mode for its owner, read once per delivery (null = unknown). */
@@ -143,9 +143,9 @@ function end(deps: PeerDispatcherDependencies, row: PeerMessageRow, to: RowState
 type GateVerdict = { go: false } | { go: true; mode: string; jsonlPath: string };
 
 /**
- * Pre-claim gates. A live target or an unreadable CLI version leaves the row
- * queued; no transcript fails it (no proof possible); an unverified CLI refuses
- * it; a target mode no longer in the sender's category refuses it (ح-2); ≥ 90 %
+ * Pre-claim gates. A live target or an unreachable harness leaves the row
+ * queued; no transcript fails it (no proof possible); the harness version is never
+ * a gate (T-2188: reaching the harness is enough); a target mode no longer in the sender's category refuses it (ح-2); ≥ 90 %
  * quota defers it; no recorded mode refuses it (mode_unknown). The mode returned —
  * the target's recorded effective mode, never the transcript — is the ONE the turn runs under.
  */
@@ -153,9 +153,7 @@ async function gate(deps: PeerDispatcherDependencies, row: PeerMessageRow): Prom
   if (deps.isSessionRunLive(row.to_session_id)) return { go: false };
   const jsonlPath = deps.transcriptPath(row.to_session_id);
   if (!jsonlPath) { end(deps, row, 'failed', 'no_transcript'); return { go: false }; }
-  const version = await deps.cliVersion().catch(() => null);
-  if (version === null) return { go: false };
-  if (!isVerifiedRelayCliVersion(version)) { end(deps, row, 'refused', 'unverified_cli'); return { go: false }; }
+  if (!(await deps.harnessReachable().catch(() => false))) return { go: false };
   const mode = deps.sessionMode(row.to_session_id, row.to_user_id);
   if (mode === null) { end(deps, row, 'refused', 'mode_unknown'); return { go: false }; }
   if (row.hold_id) {

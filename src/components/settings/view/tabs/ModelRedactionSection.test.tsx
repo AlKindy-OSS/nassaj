@@ -2,6 +2,8 @@
  * ModelRedactionSection.test.tsx (T-1801 M5, ADR-236 decision 2): the owner
  * switch «إخفاء الأسرار عن نماذج الذكاء». Owner only, default ON, a confirmation
  * before turning it OFF, and the R1 warnings (unprovisioned, stale, MAC) shown.
+ * T-2189 (ADR-236 U15): owner lines with a fix step for the degraded reasons, and a plain
+ * per-harness coverage explanation (limits live here, never as a header badge).
  *
  * RUNNER: vitest (jsdom).
  */
@@ -43,14 +45,15 @@ const status = {
 const view = (overrides: Record<string, unknown> = {}, statusOverrides: Record<string, unknown> = {}) => ({
   enabled: true, switchMacOk: true, updatedAt: null,
   status: { ...status, ...statusOverrides },
-  events: { windowHours: 24, withheld: 2, deadline: 1, unverified: 0, redacted: 5, writeDenied: 4, lastAt: null, readable: true },
+  events: { windowHours: 24, withheld: 2, deadline: 1, redacted: 5, writeDenied: 4, lastAt: null, readable: true },
   claudeHook: { state: 'ok', problems: [], checkedAt: '2026-12-04T10:00:00.000Z' },
   coverage: [
     { harness: 'claude', level: 'enforced' },
-    { harness: 'codex', level: 'unenforced' },
-    { harness: 'antigravity', level: 'unenforced' },
+    { harness: 'codex', level: 'best_effort' },
+    { harness: 'antigravity', level: 'best_effort' },
   ],
   gaps: ['claude_failed_bash', 'mcp_errors'],
+  missingGuards: [],
   ...overrides,
 });
 
@@ -83,7 +86,7 @@ describe('<ModelRedactionSection />', () => {
     expect(screen.getByText(/modelRedaction\.events\.withheld \{"count":2\}/)).toBeTruthy();
     expect(screen.getByText(/modelRedaction\.events\.deadline \{"count":1\}/)).toBeTruthy();
     expect(screen.getByText(/modelRedaction\.events\.writeDenied \{"count":4\}/)).toBeTruthy();
-    expect(screen.getAllByText('modelRedaction.coverage.levels.unenforced')).toHaveLength(2);
+    expect(screen.getAllByText('modelRedaction.coverage.levels.best_effort')).toHaveLength(2);
     expect(screen.getByText('modelRedaction.claudeHook.states.ok')).toBeTruthy();
     expect(screen.getByText('modelRedaction.gaps.claude_failed_bash')).toBeTruthy();
   });
@@ -130,9 +133,7 @@ describe('<ModelRedactionSection />', () => {
     [{}, { stale: true }, 'modelRedaction.warnings.stale'],
     [{}, { macOk: false }, 'modelRedaction.warnings.integrity'],
     [{ switchMacOk: false }, {}, 'modelRedaction.warnings.switchMac'],
-    [{ events: { windowHours: 24, withheld: 0, deadline: 0, unverified: 3, redacted: 0, writeDenied: 0, lastAt: null,
-      readable: true } }, {}, 'modelRedaction.warnings.claudeUnverified {"count":3}'],
-    [{ events: { windowHours: 24, withheld: 0, deadline: 0, unverified: 0, redacted: 0, writeDenied: 0, lastAt: null,
+    [{ events: { windowHours: 24, withheld: 0, deadline: 0, redacted: 0, writeDenied: 0, lastAt: null,
       readable: false } }, {}, 'modelRedaction.warnings.eventsUnreadable'],
     [{ claudeHook: { state: 'not_installed', problems: [], checkedAt: '' } }, {}, 'modelRedaction.warnings.claudeHook.not_installed'],
     [{ claudeHook: { state: 'drift', problems: ['bundle_mismatch'], checkedAt: '' } }, {}, 'modelRedaction.warnings.claudeHook.drift'],
@@ -143,11 +144,40 @@ describe('<ModelRedactionSection />', () => {
     expect(screen.getByText(text)).toBeTruthy();
   });
 
+  it('T-2189: a missing Codex / agy hook and lagging core guards are owner lines with a fix step', async () => {
+    await renderLoaded(view({
+      coverage: [{ harness: 'codex', level: 'unenforced' }, { harness: 'antigravity', level: 'unenforced' }],
+      missingGuards: ['key-path-guard'],
+    }));
+    expect(screen.getByText('modelRedaction.warnings.nativeHook {"harnesses":"Codex, Antigravity"}')).toBeTruthy();
+    expect(screen.getByText('modelRedaction.warnings.coreGuards {"guards":"key-path-guard"}')).toBeTruthy();
+  });
+
+  it('T-2189: explains in plain words what each agent protects, with its unchecked tools', async () => {
+    await renderLoaded();
+    expect(screen.getByText('modelRedaction.coverage.explain.enforced')).toBeTruthy();
+    expect(screen.getAllByText('modelRedaction.coverage.explain.best_effort')).toHaveLength(2);
+    expect(screen.getByText('modelRedaction.coverage.guardGaps.codex_write_stdin')).toBeTruthy();
+    expect(screen.getByText('modelRedaction.coverage.guardGaps.agy_unjudged_tools')).toBeTruthy();
+  });
+
+  it('T-2189: the owner copy is plain Arabic with the agreed intro and no jargon', () => {
+    const block = (arSettings as Record<string, any>).modelRedaction;
+    expect(block.description).toBe('يستبدل نسّاج كلمات المرور والمفاتيح بعلامة بديلة قبل أن يقرأ الذكاء الاصطناعي نتائج الأدوات. بعض الوكلاء لا يستطيعون ذلك كاملاً، وتجد هنا ما يحميه كل وكيل.');
+    expect(JSON.stringify(block)).not.toContain('خطّاف');
+  });
+
   it('lists the hook check problems as codes', async () => {
     await renderLoaded(view({ claudeHook: { state: 'drift', problems: ['bundle_mismatch', 'entry_missing'], checkedAt: '' } }));
     expect(screen.getByText('modelRedaction.claudeHook.states.drift')).toBeTruthy();
     expect(screen.getByText('bundle_mismatch')).toBeTruthy();
     expect(screen.getByText('entry_missing')).toBeTruthy();
+  });
+
+  it('owner 2026-12-12: an unverified-version count from an older server shows no warning', async () => {
+    await renderLoaded(view({ events: { windowHours: 24, withheld: 0, deadline: 0, unverified: 3, redacted: 0, writeDenied: 0,
+      lastAt: null, readable: true } }));
+    expect(screen.queryByText(/modelRedaction\.warnings\./)).toBeNull();
   });
 
   it('shows no warning card on a healthy node', async () => {

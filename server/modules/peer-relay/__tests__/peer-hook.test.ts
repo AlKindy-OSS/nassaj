@@ -13,7 +13,7 @@ import { buildPeerRelayHookMatcher, decidePeerToolUse, PEER_HOOK_MATCHER, type P
 import { classifyRecipient } from '../peer-recipient.js';
 import type { PeerSendRequest } from '../peer-relay.service.js';
 import { createPeerRunState, createPeerDeliveryTurn, type PeerRunState } from '../peer-run.js';
-import { formatSessionList } from '../peer-relay.service.js';
+import { formatSessionList, observePeerRunMessage } from '../peer-relay.service.js';
 
 const fixture = JSON.parse(readFileSync(path.join(import.meta.dirname, '../__fixtures__/peer-relay.real.json'), 'utf8'));
 const [listAgentsInput, sendMessageInput] = fixture.preToolUseInputs as Array<Record<string, unknown>>;
@@ -145,12 +145,12 @@ test('test 13: a subagent in a peerHop=4 run is refused; an agent born at origin
   assert.equal(h.sends.at(-1)?.run.chainId, 'pc', 'the chain continues');
 });
 
-test('CLI version gate: an unverified CLI gets "relay unavailable" and nothing is queued', () => {
+test('T-2188: any harness version relays; reaching the harness is enough (no CLI allowlist)', () => {
   const run = relayRun();
-  run.cliVersion = '2.1.999';
+  observePeerRunMessage(run, null, run.sessionId, { type: 'system', subtype: 'init', claude_code_version: '9.9.999' });
   const h = harness();
-  assert.equal(reasonOf(decidePeerToolUse(run, sendMessageInput, h.deps)), 'relay unavailable: unverified CLI');
-  assert.equal(h.sends.length, 0);
+  assert.equal(reasonOf(decidePeerToolUse(run, sendMessageInput, h.deps)), 'SUCCESS (not an error): queued');
+  assert.equal(h.sends.length, 1);
 });
 
 test('the SDK callback never throws: a routing failure fails closed', async () => {

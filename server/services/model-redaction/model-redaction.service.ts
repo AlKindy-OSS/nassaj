@@ -36,9 +36,15 @@ export type ModelRedactionView = {
 /** Interactive sign-ins only; an unverified platform principal is never the owner. */
 const VERIFIED_KINDS = new Set(['session', 'device_session']);
 
+/** True for the owner on an interactive sign-in (the rule of every owner-only redaction read). */
+export function isVerifiedOwner(actor: Pick<ModelRedactionActor, 'userId' | 'role' | 'authenticationKind'>): boolean {
+  return actor.role === 'owner' && VERIFIED_KINDS.has(actor.authenticationKind ?? '')
+    && Number.isInteger(Number(actor.userId));
+}
+
 function requireOwner(actor: ModelRedactionActor): number {
   const id = Number(actor.userId);
-  if (actor.role !== 'owner' || !VERIFIED_KINDS.has(actor.authenticationKind ?? '') || !Number.isInteger(id)) {
+  if (!isVerifiedOwner(actor)) {
     throw new AppError('Only the owner may read or change this setting.', {
       code: 'MODEL_REDACTION_FORBIDDEN', statusCode: 403,
     });

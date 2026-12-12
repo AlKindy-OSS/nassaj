@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reviewedSiteDigest": "sha256:4ad85dc97a98e4074f9b297aa16978bc4696ecd94633e955ce610b0e6e9279aa",
+  "reviewedSiteDigest": "sha256:bbfdd0c6974b42cf3254386bdeed5fc85673769094b8467da23b63044920519c",
   "exact": {
     "server/services/document-share-preview.js#child_process.spawn#1": {
       "classification": "bounded_local_compute",
@@ -518,12 +518,12 @@
       "adapter": "defaultRunGit",
       "test": "update-prestage-slot.test.js"
     },
-    "server/modules/peer-relay/peer-cli-version.ts#child_process.execFile#1": {
+    "server/modules/peer-relay/peer-harness-probe.ts#child_process.execFile#1": {
       "classification": "read_only_process_query",
-      "owner": "cross-session peer relay CLI version check (T-2072, ADR-219 S1)",
-      "purpose": "claude_cli_version_query",
+      "owner": "cross-session peer relay harness reachability probe (T-2188, ADR-219 S1)",
+      "purpose": "claude_harness_reachability_query",
       "actorSource": "peer dispatcher before a resume turn; executable is resolveHarnessBinary('claude') (server-env absolute override or the measured install path); no caller-controlled executable or arguments",
-      "gate": "execFile without a shell; fixed --version argv; env is cleanSpawnEnv() (PATH/HOME/locale passthrough only, no server secrets); 5000 ms timeout; output matched against a line-anchored X.Y.Z only and never executed; failures fail closed to null and are not cached; 10 min cache; no host mutation",
+      "gate": "execFile without a shell; fixed --version argv; env is cleanSpawnEnv() (PATH/HOME/locale passthrough only, no server secrets); 5000 ms timeout; only a clean exit is read, output is never parsed or executed; failures report unreachable and are not cached; 10 min cache of a success; no host mutation",
       "adapter": "defaultExec",
       "test": "peer-policy.test.ts and permission inventory classification gate"
     },

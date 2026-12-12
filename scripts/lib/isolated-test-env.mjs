@@ -79,7 +79,10 @@ function runIsolated(argv) {
   const home = path.join(root, 'home');
   mkdirSync(home, { mode: 0o700 });
   try {
-    return spawnSync(argv[0], argv.slice(1), { env: buildIsolatedTestEnv(process.env, home), stdio: 'inherit' });
+    // NASSAJ_TEST_HOME_ROOT: a runner that gives each test file its own HOME creates it
+    // here, beside this home and outside the checkout (scripts/run-script-tests.mjs).
+    const env = { ...buildIsolatedTestEnv(process.env, home), NASSAJ_TEST_HOME_ROOT: root };
+    return spawnSync(argv[0], argv.slice(1), { env, stdio: 'inherit' });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

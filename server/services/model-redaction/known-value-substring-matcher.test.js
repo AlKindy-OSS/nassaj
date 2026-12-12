@@ -10,6 +10,9 @@ import { createSubstringMatcher } from './known-value-substring-matcher.js';
 
 const secret = (bytes = 24) => crypto.randomBytes(bytes).toString('base64url');
 const spans = (matcher, text) => matcher.findAll(text).map(({ start, end }) => text.slice(start, end));
+const ranges = (matcher, text) => matcher.findAll(text).map(({ start, end }) => [start, end]);
+/** A char that is not `ch`, so a glued neighbour can never extend a genuine match (B-1950). */
+const differentFrom = (ch) => (ch === 'X' ? 'Y' : 'X');
 
 test('finds values glued without a separator and values with symbols outside the token class', () => {
   const glued = secret(24);
@@ -150,11 +153,22 @@ test('round 2 (7): 16 planted rotations of a period-16 block stay linear', () =>
 
 test('round 2 (8): only the last 512 chars present → exactly those are redacted, nothing before', () => {
   const value = secret(1050);
-  const unrelated = secret(675);
+  // The char glued before the tail must differ from value.at(-513), or a genuine 513-char match
+  // starts one earlier and is rightly redacted (pinned by the next test).
+  const unrelated = `${secret(675).slice(0, -1)}${differentFrom(value.at(-513))}`;
   const m = createSubstringMatcher([value]);
   const text = `${unrelated}${value.slice(-512)} tail`;
-  const found = m.findAll(text);
-  assert.deepEqual(found.map(({ start, end }) => [start, end]), [[unrelated.length, unrelated.length + 512]]);
+  assert.deepEqual(ranges(m, text), [[unrelated.length, unrelated.length + 512]]);
+});
+
+test('round 2 (8): a glued char equal to the value\'s 513th-from-last is redacted too', () => {
+  const value = secret(1050);
+  // Exactly one shared char: the one before it differs, so the match stops at 899.
+  const unrelated = `${secret(675).slice(0, -2)}${differentFrom(value.at(-514))}${value.at(-513)}`;
+  const m = createSubstringMatcher([value]);
+  const text = `${unrelated}${value.slice(-512)} tail`;
+  assert.equal(unrelated.length, 900);
+  assert.deepEqual(ranges(m, text), [[899, 1412]]);
 });
 
 test('round 2 (8): a long value with spaces is redacted whole, start included', () => {
@@ -169,8 +183,8 @@ test('round 2 (8): a partial prefix is matched char by char, never past the firs
   const value = secret(900);
   const m = createSubstringMatcher([value]);
   const keep = value.length - 600;
-  const text = `X${value.slice(keep)}`;
-  assert.deepEqual(m.findAll(text).map(({ start, end }) => [start, end]), [[1, text.length]]);
+  const text = `${differentFrom(value[keep - 1])}${value.slice(keep)}`;
+  assert.deepEqual(ranges(m, text), [[1, text.length]]);
 });
 
 test('round 2 (9): base64 of a file holding the value at byte offsets 0, 1 and 2 is caught', () => {

@@ -1,6 +1,6 @@
 {
   "name": "nassaj",
-  "version": "2.3.3.15",
+  "version": "2.3.3.16",
   "description": "Nassaj — multi-provider AI coding workspace with RTL Arabic support",
   "type": "module",
   "private": true,
@@ -36,7 +36,7 @@
     "server:dev-watch": "tsx watch --tsconfig server/tsconfig.json server/index.js",
     "test": "npm run test:server; s=$?; npm run test:src; c=$?; npm run test:scripts; k=$?; if [ $s -ne 0 ] || [ $c -ne 0 ] || [ $k -ne 0 ]; then exit 1; fi",
     "test:all": "npm run test:server; s=$?; npm run test:src; c=$?; npm run test:scripts; k=$?; npm run test:client; v=$?; if [ $s -ne 0 ] || [ $c -ne 0 ] || [ $k -ne 0 ] || [ $v -ne 0 ]; then exit 1; fi",
-    "test:scripts": "bash scripts/run-without-core.sh bash -c 'scratch=$(mktemp -d \"$PWD/.test-scripts-scratch.XXXXXX\") || exit 1; trap '\"'\"'node scripts/cleanup-test-scratch.mjs \"$scratch\"'\"'\"' EXIT; export TMPDIR=\"$scratch\" NASSAJ_TEST_TMP=\"$scratch\"; test -f scripts/server-build-atomic.test.mjs || exit 1; mapfile -d \"\" -t script_tests < <(find scripts -type f -name \"*.test.mjs\" -print0 | LC_ALL=C sort -z); test_files=(\"${script_tests[@]}\" shared/release-version-policy.test.js); status=0; for test_file in \"${test_files[@]}\"; do printf \"## test:scripts:%s\\n\" \"$test_file\"; node \"$test_file\"; rc=$?; printf \"## test file %s exited %s\\n\" \"$test_file\" \"$rc\"; [ \"$rc\" -eq 0 ] || status=1; done; node scripts/check-crash-artifacts.mjs || status=1; exit $status'",
+    "test:scripts": "bash scripts/run-without-core.sh bash -c 'scratch=$(mktemp -d \"$PWD/.test-scripts-scratch.XXXXXX\") || exit 1; trap '\"'\"'node scripts/cleanup-test-scratch.mjs \"$scratch\"'\"'\"' EXIT; export TMPDIR=\"$scratch\" NASSAJ_TEST_TMP=\"$scratch\"; node scripts/run-script-tests.mjs \"$scratch\" shared/release-version-policy.test.js -- \"$@\"; exit $?' test-scripts",
     "test:server": "bash scripts/run-without-core.sh node scripts/run-isolated-node-tests.mjs server",
     "pretest:server": "node scripts/permission-launch-inventory.mjs --check && node scripts/permission-launch-inventory.mjs --mutation-test",
     "permission:inventory:check": "node scripts/permission-launch-inventory.mjs --check && node scripts/permission-launch-inventory.mjs --mutation-test",

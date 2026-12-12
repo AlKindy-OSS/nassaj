@@ -5,12 +5,14 @@
  * مجموعة البصمات (آخر تحديث، غير مهيّأة، قديمة، فشل التحقق) وعدّادات الخطّاف في
  * آخر 24 ساعة، ومدى الحماية لكل جسد والثغرات المعلنة كما هي. لا قيمة سرّية تصل
  * الواجهة: الخادم يعيد أعداداً ورموزاً فقط.
+ * T-2189 (ADR-236 U15): هنا وحده تفاصيل التنبيهات البسيطة مع خطوة الإصلاح، وشرح ما يحميه
+ * كل وكيل (حدود الوكيل لا تظهر شارةً في رأس الجلسة).
  */
 import { useState } from 'react';
 import { AlertTriangle, ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import type { RedactionCoverage } from '../../../../../shared/model-redaction-coverage';
+import { guardGapsFor, type RedactionCoverage } from '../../../../../shared/model-redaction-coverage';
 import { Alert, AlertDescription } from '../../../../shared/view/ui';
 import { useAuth } from '../../../auth';
 import { useModelRedaction } from '../../hooks/useModelRedaction';
@@ -41,8 +43,24 @@ const LEVEL_TONE: Record<RedactionCoverage, 'success' | 'warning' | 'danger'> = 
   enforced: 'success', best_effort: 'warning', unenforced: 'danger',
 };
 
+type Translate = (key: string, options?: Record<string, unknown>) => string;
+
+/** Codex / agy whose redaction hook does not ship here (they are best effort only when it does). */
+const NATIVE_HOOK_HARNESSES = ['codex', 'antigravity'];
+
+/** T-2189: owner lines for the degraded reasons the header only marks with a quiet dot. */
+function degradedLines(view: ModelRedactionView, t: Translate): string[] {
+  const lines: string[] = [];
+  const missingHook = (view.coverage ?? [])
+    .filter(({ harness, level }) => NATIVE_HOOK_HARNESSES.includes(harness) && level === 'unenforced')
+    .map(({ harness }) => HARNESS_LABEL[harness] ?? harness);
+  if (view.enabled && missingHook.length > 0) lines.push(t('modelRedaction.warnings.nativeHook', { harnesses: missingHook.join(', ') }));
+  if (view.missingGuards?.length) lines.push(t('modelRedaction.warnings.coreGuards', { guards: view.missingGuards.join(', ') }));
+  return lines;
+}
+
 /** The warning lines for the node state, in reading order. */
-function warningLines(view: ModelRedactionView, t: (key: string, options?: Record<string, unknown>) => string) {
+function warningLines(view: ModelRedactionView, t: Translate) {
   const lines: string[] = [];
   if (!view.status.provisioned) lines.push(t('modelRedaction.warnings.unprovisioned'));
   else if (view.status.stale) lines.push(t('modelRedaction.warnings.stale'));
@@ -50,10 +68,8 @@ function warningLines(view: ModelRedactionView, t: (key: string, options?: Recor
   if (!view.switchMacOk) lines.push(t('modelRedaction.warnings.switchMac'));
   const state = hookState(view);
   if (state !== 'ok') lines.push(t(`modelRedaction.warnings.claudeHook.${state}`));
-  const unverified = view.events?.unverified ?? 0;
-  if (unverified > 0) lines.push(t('modelRedaction.warnings.claudeUnverified', { count: unverified }));
   if (view.events?.readable === false) lines.push(t('modelRedaction.warnings.eventsUnreadable'));
-  return lines;
+  return [...lines, ...degradedLines(view, t)];
 }
 
 function WarningCard({ lines }: { lines: string[] }) {
@@ -120,20 +136,31 @@ function ClaudeHook({ view }: { view: ModelRedactionView }) {
   );
 }
 
-/** Per-harness level and the declared gaps (ADR-236 §5). */
+/** One harness: its level, a plain sentence on what it protects, and the tools no guard checks. */
+function CoverageRow({ harness, level }: { harness: string; level: RedactionCoverage }) {
+  const { t } = useTranslation('settings');
+  const known = Object.prototype.hasOwnProperty.call(LEVEL_TONE, level) ? level : 'unenforced';
+  return (
+    <li className="space-y-0.5">
+      <p className="flex items-center gap-1.5 text-[13px] text-foreground">
+        <span>{HARNESS_LABEL[harness] ?? harness}</span>
+        <StatusBadge tone={LEVEL_TONE[known]}>{t(`modelRedaction.coverage.levels.${known}`)}</StatusBadge>
+      </p>
+      <p className={NOTE_CLASS}>{t(`modelRedaction.coverage.explain.${known}`)}</p>
+      {guardGapsFor(harness).map((gap) => <p key={gap} className={NOTE_CLASS}>{t(`modelRedaction.coverage.guardGaps.${gap}`)}</p>)}
+    </li>
+  );
+}
+
+/** Per-harness level and explanation, and the declared gaps (ADR-236 §5, T-2189). */
 function Coverage({ view }: { view: ModelRedactionView }) {
   const { t } = useTranslation('settings');
   if (!view.coverage?.length) return null;
   return (
     <div className="space-y-2">
       <p className="text-[13px] font-medium text-foreground">{t('modelRedaction.coverage.title')}</p>
-      <ul className="flex flex-wrap gap-2">
-        {view.coverage.map(({ harness, level }) => (
-          <li key={harness} className="flex items-center gap-1.5 text-[13px] text-foreground">
-            <span>{HARNESS_LABEL[harness] ?? harness}</span>
-            <StatusBadge tone={LEVEL_TONE[level] ?? 'danger'}>{t(`modelRedaction.coverage.levels.${level}`)}</StatusBadge>
-          </li>
-        ))}
+      <ul className="space-y-2">
+        {view.coverage.map(({ harness, level }) => <CoverageRow key={harness} harness={harness} level={level} />)}
       </ul>
       {view.gaps && view.gaps.length > 0 && (
         <div>

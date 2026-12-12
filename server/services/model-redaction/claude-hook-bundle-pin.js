@@ -7,7 +7,6 @@
  * NATIVE_HOOK_BUNDLE_SHA256 is their digest, which must be in KNOWN_NATIVE_BUNDLE_SHA256 (RELEASING inv. 6).
  * NATIVE_REDACT_ENTRIES (M7): the Codex and agy PostToolUse entries nassaj-core ships (native-entries.json,
  * `@NASSAJ_CORE@` unrendered); the Codex trust check accepts the Codex one byte for byte.
- * NATIVE_REDACT_VERIFIED_VERSIONS: the CLI versions the channels were measured on.
  */
 export const REDACTION_BUNDLE_FILES = Object.freeze({
   "claude-shapes.js": "ac0ef7a7b845b43fec41ae87e7ab92668fbf2e829ef1c50581d13752b002c147",
@@ -81,4 +80,3 @@ export const NATIVE_REDACT_ENTRIES = Object.freeze({
     "timeout": 10
   }
 });
-export const NATIVE_REDACT_VERIFIED_VERSIONS = Object.freeze({"codex":["0.169.0"],"agy":["1.5.24"]});

@@ -410,14 +410,14 @@ export function readAgentOriginHop(sessionId: string, agentId: string): number {
 }
 
 type RunMessage = {
-  type?: unknown; subtype?: unknown; parent_tool_use_id?: unknown; claude_code_version?: unknown;
+  type?: unknown; subtype?: unknown; parent_tool_use_id?: unknown;
   task_id?: unknown; total_cost_usd?: unknown; is_error?: unknown;
 };
 
 /**
- * Live hook for every raw SDK message of a Claude run: records the CLI version
- * (init), agents born in a peer-woken run (task_started), the session's running
- * cost total (each top-level result) and hands a delivery turn its results.
+ * Live hook for every raw SDK message of a Claude run: records agents born in a
+ * peer-woken run (task_started), the session's running cost total (each top-level
+ * result) and hands a delivery turn its results.
  * Never throws.
  */
 export function observePeerRunMessage(run: PeerRunState, delivery: PeerDeliveryTurn | null,
@@ -426,9 +426,6 @@ export function observePeerRunMessage(run: PeerRunState, delivery: PeerDeliveryT
   if (!message) return;
   try {
     if (sessionId && !run.sessionId) run.sessionId = sessionId;
-    if (message.type === 'system' && message.subtype === 'init' && typeof message.claude_code_version === 'string') {
-      run.cliVersion = message.claude_code_version;
-    }
     if (message.type === 'system' && message.subtype === 'task_started') notePeerAgentBirth(run, sessionId, message.task_id);
     if (message.type !== 'result' || message.parent_tool_use_id) return;
     notePeerSessionCost(sessionId, message.total_cost_usd);

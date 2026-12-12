@@ -220,12 +220,25 @@ export function getClaudeHookDriftStatus({ now = Date.now(), operatorHome = os.h
   return { ...worstOf(Object.values(perUser)), byUser: perUser };
 }
 
+/** Problems every launch on this server shares (the deployed bundle, the wrapper's fixed binaries). */
+const isServerWide = (problem) => problem.startsWith('bundle_') || problem.startsWith('binary_missing:');
+
 /**
- * The hook state that applies to one member's run (qa R2-1): their own latest spawn, else the
- * node-wide worst state (they have not spawned Claude yet, so no own result exists).
+ * The hook state that applies to one member's run (qa R2-1): their own latest spawn (`source:
+ * 'spawn'`), else the node-wide worst state (`source: 'precheck'`: they have not spawned Claude
+ * yet, so no own result exists). T-2189 F1: the header treats a precheck guess as unverified.
+ * qa I3: other members' spawns say nothing certain about this member's own settings, so their
+ * drift counts here only when a problem is server-wide; otherwise this member's state is `unknown`.
+ * The pre-launch check (no spawn recorded yet) reads the launch trees themselves and stands.
+ * @returns {{state: string, source: 'spawn'|'precheck'}}
  */
 export function claudeHookStateForUser(userId, { now = Date.now(), ...fallback } = {}) {
-  return (getClaudeHookDriftForUser(userId, { now }) ?? getClaudeHookDriftStatus({ now, ...fallback })).state;
+  const own = getClaudeHookDriftForUser(userId, { now });
+  if (own) return { state: own.state, source: 'spawn' };
+  const node = getClaudeHookDriftStatus({ now, ...fallback });
+  const othersOnly = Object.keys(node.byUser ?? {}).length > 0;
+  const memberSpecific = node.state === 'drift' && othersOnly && !node.problems.some(isServerWide);
+  return { state: memberSpecific ? 'unknown' : node.state, source: 'precheck' };
 }
 
 /** Test hook: forgets every stored result. */

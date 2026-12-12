@@ -68,10 +68,10 @@ const approveAs = (userId: number, id: string, version = peerHoldsDb.get(id)!.ho
   holdId: id, caller: caller(userId), expectedHoldVersion: version, expectedTextHash: peerHoldsDb.get(id)!.body_sha256,
   expectedTargetMode: 'default' });
 
-function dispatcher(opts: { version?: string; noTranscript?: boolean } = {}) {
+function dispatcher(opts: { noTranscript?: boolean } = {}) {
   const deps = buildPeerDispatcherDependencies({
     env: { ...process.env, WORKFLOW_SUPERVISOR_STATE_DIR: path.join(w.root, 'supervisor') },
-    isSessionRunLive: () => false, cliVersion: async () => opts.version ?? '2.1.312',
+    isSessionRunLive: () => false, harnessReachable: async () => true,
     readUsage: async () => ({ session: null, weeklyAllModels: null }), ledgerCostUsd: async () => null,
     runTurn: async () => { turns++; return { started: false, code: 'not_started', permanent: false }; },
   });
@@ -191,7 +191,7 @@ test('qa r2 #3c: a promoted row whose delivery fails permanently (settle → fai
   const version = peerHoldsDb.get(id)!.hold_version;
   const deps = buildPeerDispatcherDependencies({
     env: { ...process.env, WORKFLOW_SUPERVISOR_STATE_DIR: path.join(w.root, 'supervisor') },
-    isSessionRunLive: () => false, cliVersion: async () => '2.1.312',
+    isSessionRunLive: () => false, harnessReachable: async () => true,
     readUsage: async () => ({ session: null, weeklyAllModels: null }), ledgerCostUsd: async () => null,
     runTurn: async () => { turns++; return { started: false, code: 'session_unavailable', permanent: true }; },
   });
@@ -229,7 +229,6 @@ test('ت-6: re-hold aborts (message untouched) when the hold is no longer promot
 });
 
 for (const [label, overrides, cause] of [
-  ['unverified_cli', { version: '9.9.9' }, 'unverified_cli'],
   ['mode_unknown', { dropMode: true }, 'mode_unknown'],
   ['no_transcript', { noTranscript: true }, 'no_transcript'],
 ] as const) {
@@ -238,8 +237,7 @@ for (const [label, overrides, cause] of [
     const res = approveAs(w.A, id);
     const version = peerHoldsDb.get(id)!.hold_version;
     if ('dropMode' in overrides) getConnection().prepare('DELETE FROM session_permission_modes WHERE session_id = ?').run(w.a1);
-    await dispatcher({ version: 'version' in overrides ? overrides.version : '2.1.312',
-      noTranscript: 'noTranscript' in overrides }).tick();
+    await dispatcher({ noTranscript: 'noTranscript' in overrides }).tick();
     const msg = peerMessagesDb.get(res.messageId!)!;
     assert.equal(msg.cause, cause);
     assert.ok(['refused', 'failed'].includes(msg.state));

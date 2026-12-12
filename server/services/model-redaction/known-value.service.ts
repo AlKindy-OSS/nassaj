@@ -40,7 +40,7 @@ import {
   writeHostSet,
   writeProvisionedMarker,
 } from './host-fingerprint-set.js';
-import { CLAUDE_HOOK_LIB_DIGEST, CLAUDE_REDACTION_VERIFIED_VERSIONS } from './claude-hook-lib-digest.js';
+import { CLAUDE_HOOK_LIB_DIGEST } from './claude-hook-lib-digest.js';
 import { createSubstringMatcher } from './known-value-substring-matcher.js';
 import type { WatchTarget } from './known-value-sources.js';
 
@@ -331,7 +331,7 @@ function refreshOnce(options: KnownValueServiceOptions, previous: Snapshot, atMs
   const fingerprints = unchanged ? previous.fingerprints : fingerprintValues(key, values);
   try {
     writeHostSet(options.dir, buildHostSetDocument({ key, fingerprints, enabled: sw.enabled, now: atMs,
-      hookLibDigest: options.hookLibDigest ?? CLAUDE_HOOK_LIB_DIGEST, claudeVerifiedVersions: [...CLAUDE_REDACTION_VERIFIED_VERSIONS] }));
+      hookLibDigest: options.hookLibDigest ?? CLAUDE_HOOK_LIB_DIGEST }));
     ensureProvisioned(options, atMs, reason);
   } catch (error) {
     throw new RefreshError('write_failed', { cause: error });

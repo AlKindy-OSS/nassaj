@@ -19,7 +19,6 @@ export type ModelRedactionEvents = {
   windowHours: number;
   withheld: number;
   deadline: number;
-  unverified: number;
   redacted: number;
   /** Writes refused for carrying a redaction marker (M6 write guard). */
   writeDenied?: number;
@@ -41,6 +40,8 @@ export type ModelRedactionView = {
   events?: ModelRedactionEvents;
   coverage?: Array<{ harness: string; level: RedactionCoverage }>;
   gaps?: DeclaredGap[];
+  /** T-2189: the Codex guards this server's nassaj-core lacks (fleet lag). */
+  missingGuards?: string[];
 };
 
 export type ModelRedactionFailure = 'forbidden' | 'rate_limited' | 'failed';

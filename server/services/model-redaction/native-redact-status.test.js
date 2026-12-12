@@ -1,8 +1,8 @@
 /**
  * T-1801 M7: whether the Codex / agy redaction hook really runs for a session (the badge reads
- * best-effort only then), and whether the installed CLI is a verified version.
+ * best-effort only then). No CLI version is checked (owner 2026-12-12).
  * qa round 1: M1 (agy: the member's installed plugin, not the core file), M2 (the installed bundle
- * must match the pin), H2 (unverified CLI version → warning). Throwaway cores and homes only.
+ * must match the pin). Throwaway cores and homes only.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,7 +11,7 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 
 import { NATIVE_HOOK_FILES, NATIVE_REDACT_ENTRIES, REDACTION_BUNDLE_FILES } from './claude-hook-bundle-pin.js';
-import { nativeHarnessUnverified, nativeRedactHookShipped, resetNativeVersionCacheForTests } from './native-redact-status.js';
+import { nativeRedactHookShipped } from './native-redact-status.js';
 
 const repo = path.resolve(import.meta.dirname, '..', '..', '..');
 const BUNDLE_SRC = path.join(repo, 'server/assets/claude-hooks/model-secret-redact');
@@ -91,17 +91,4 @@ test('unreadable or missing core, and other providers: not shipped', () => {
   assert.equal(nativeRedactHookShipped('codex', { coreRoot: path.join(root, 'missing') }), false);
   assert.equal(nativeRedactHookShipped('codex', { coreRoot: null }), false);
   assert.equal(nativeRedactHookShipped('claude', { coreRoot: core() }), false);
-});
-
-test('H2: an unverified installed CLI version is flagged; a verified or unknown one is not', async () => {
-  resetNativeVersionCacheForTests();
-  const versions = { codex: '0.170.0', antigravity: '1.5.24' };
-  const read = async (id) => versions[id] ?? null;
-  assert.equal(nativeHarnessUnverified('codex', { read }), false, 'unknown until the first read lands');
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(nativeHarnessUnverified('codex', { read }), true);
-  assert.equal(nativeHarnessUnverified('antigravity', { read }), false);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(nativeHarnessUnverified('antigravity', { read }), false);
-  assert.equal(nativeHarnessUnverified('claude', { read }), false);
 });

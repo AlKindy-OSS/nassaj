@@ -80,7 +80,6 @@ function spawnClaude(node) {
 const warningsFor = (userId) => runWarnings({ provider: 'claude', sessionId: null, userId }, {
   status: () => ({ enabled: true, provisioned: true, stale: false, macOk: true }),
   claudeHookState: (id) => claudeHookStateForUser(id),
-  claudeUnverified: () => false,
 });
 
 test('stale-bundle node: after server start a new Claude session has no warning, no manual step, core untouched', () => {

@@ -3,8 +3,9 @@
  * of one run, and their audit at run start.
  *
  * The warnings combine the node's host-set status, the Claude hook check of M6
- * (`claudeHook.state`; a failing check reads as `unknown`) and, for a Claude
- * session, an unverified-version event of that session. The audit is written by
+ * (`claudeHook.state`; a failing check reads as `unknown`) and, for Codex and
+ * agy, whether their redaction hook ships. No harness version is ever a warning
+ * (owner 2026-12-12: nassaj works with every harness version). The audit is written by
  * the server when a turn is admitted (chat and REST, headless included), once
  * per session and warning set, and on every run that has no session id yet.
  * T-2128 item 3: a Codex or agy run also leaves a `harness_guard_gap` row naming the tool input
@@ -17,27 +18,30 @@ import os from 'node:os';
 import { auditLogDb } from '@/modules/database/index.js';
 
 import {
-  guardGapsFor, sessionWarnings, type GuardGapCode, type RedactionStatusInput, type SessionWarningCode,
+  assessSession, guardGapsFor, sessionWarnings, type GuardGapCode, type HookReading,
+  type RedactionStatusInput, type SessionAssessment, type SessionWarningCode,
 } from '../../../shared/model-redaction-coverage.js';
 import { codexCoreGuardsMissing } from '../isolation/codex-core-guard-status.js';
 
 import { claudeHookStateForUser } from './claude-hook-drift.js';
+import { hookEventsReadable } from './hook-events-summary.js';
 import { defaultRedactionDir } from './host-fingerprint-set.js';
-import { sessionHasClaudeUnverified } from './hook-events-summary.js';
 import { getKnownValueService } from './known-value-runtime.js';
-import { nativeHarnessUnverified, nativeRedactHookShipped } from './native-redact-status.js';
+import { nativeRedactHookShipped } from './native-redact-status.js';
 
 export type RunWarningDeps = {
   status: () => RedactionStatusInput;
-  /** The hook state for this member's run (their own spawn, else the node-wide worst). */
-  claudeHookState: (userId: unknown) => string;
-  claudeUnverified: (sessionId: string) => boolean;
+  /**
+   * The hook state for this member's run (their own spawn, else the node-wide worst). T-2189 F1: a
+   * reading with its source; a bare state has no provenance and counts as measured (worst case).
+   */
+  claudeHookState: (userId: unknown) => HookReading | string;
   /** Fleet lag: pinned Codex guards this server's nassaj-core does not ship (default none). */
   coreGuardsMissing?: () => string[];
   /** T-1801 M7: the Codex / agy redaction hook runs for this member's session (default: core and member home). */
   nativeHookShipped?: (provider: string, userId: unknown) => boolean;
-  /** T-1801 M7 qa H2: the installed Codex / agy CLI is not a verified version (a warning only). */
-  nativeUnverified?: (provider: string) => boolean;
+  /** T-2189: false when the hook events file exists but cannot be read safely (default: true). */
+  eventsReadable?: () => boolean;
 };
 
 export type RunWarningInput = { provider: string; sessionId: string | null; userId?: unknown };
@@ -45,10 +49,9 @@ export type RunWarningInput = { provider: string; sessionId: string | null; user
 export const defaultRunWarningDeps: RunWarningDeps = {
   status: () => getKnownValueService().getStatus(),
   claudeHookState: (userId) => claudeHookStateForUser(userId),
-  claudeUnverified: (sessionId) => sessionHasClaudeUnverified(defaultRedactionDir(os.homedir()), sessionId),
   coreGuardsMissing: () => codexCoreGuardsMissing(),
   nativeHookShipped: (provider, userId) => nativeRedactHookShipped(provider, { userId }),
-  nativeUnverified: (provider) => nativeHarnessUnverified(provider),
+  eventsReadable: () => hookEventsReadable(defaultRedactionDir(os.homedir())),
 };
 
 export type GuardGaps = { gaps: GuardGapCode[]; missingGuards: string[] };
@@ -64,11 +67,13 @@ export function runGuardGaps(provider: string, deps: Pick<RunWarningDeps, 'coreG
     : { gaps, missingGuards };
 }
 
-function safeHookState(deps: RunWarningDeps, userId: unknown): string {
+/** The hook reading for a run; a failing check is `unknown` with no provenance (worst case). */
+function safeHookReading(deps: RunWarningDeps, userId: unknown): HookReading {
   try {
-    return deps.claudeHookState(userId);
+    const value = deps.claudeHookState(userId);
+    return typeof value === 'string' ? { state: value } : value;
   } catch {
-    return 'unknown';
+    return { state: 'unknown' };
   }
 }
 
@@ -81,24 +86,45 @@ function safeShipped(deps: RunWarningDeps, provider: string, userId: unknown): b
   }
 }
 
-/** Whether the Codex / agy CLI version is unverified; a failing read is "not flagged" (warning only). */
-function safeUnverified(deps: RunWarningDeps, provider: string): boolean {
+/** The warning codes for one run. Throws only when the status read throws. */
+export function runWarnings({ provider, userId = null }: RunWarningInput, deps: RunWarningDeps = defaultRunWarningDeps):
+  SessionWarningCode[] {
+  const isClaude = provider === 'claude';
+  return sessionWarnings(deps.status(), provider, {
+    claudeHookState: isClaude ? safeHookReading(deps, userId).state : null,
+    nativeHookShipped: !isClaude && safeShipped(deps, provider, userId),
+  });
+}
+
+/** A read that throws is treated as false (unshipped hook, unreadable events). */
+function safeFlag(read: (() => boolean) | undefined, fallback: boolean): boolean {
   try {
-    return deps.nativeUnverified?.(provider) === true;
+    return read ? read() === true : fallback;
   } catch {
     return false;
   }
 }
 
-/** The warning codes for one run. Throws only when the status read throws. */
-export function runWarnings({ provider, sessionId, userId = null }: RunWarningInput, deps: RunWarningDeps = defaultRunWarningDeps):
-  SessionWarningCode[] {
+/**
+ * T-2189 (ADR-236 U15): the tiered view of one run for the session header. A status read that
+ * throws is `unknown` (`status_unreadable`), never an error and never fine; the static guard gaps
+ * are still listed as limits.
+ */
+export function runAssessment({ provider, userId = null }: RunWarningInput, deps: RunWarningDeps = defaultRunWarningDeps):
+  SessionAssessment {
+  let status: RedactionStatusInput;
+  try {
+    status = deps.status();
+  } catch {
+    const limits = assessSession({ enabled: false, provisioned: false, stale: false, macOk: false }, provider).limits;
+    return { node: 'unknown', nodeReasons: ['status_unreadable'], limits };
+  }
   const isClaude = provider === 'claude';
-  return sessionWarnings(deps.status(), provider, {
-    claudeHookState: isClaude ? safeHookState(deps, userId) : null,
-    claudeUnverified: isClaude && sessionId !== null && deps.claudeUnverified(sessionId),
+  return assessSession(status, provider, {
+    claudeHook: isClaude ? safeHookReading(deps, userId) : null,
     nativeHookShipped: !isClaude && safeShipped(deps, provider, userId),
-    nativeUnverified: !isClaude && safeUnverified(deps, provider),
+    coreGuardsMissing: runGuardGaps(provider, deps).missingGuards.length > 0,
+    eventsReadable: safeFlag(deps.eventsReadable, true),
   });
 }
 

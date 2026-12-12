@@ -85,7 +85,6 @@ function noEtcNode({ members = ['2'] } = {}) {
 const warningsFor = (node, userId) => runWarnings({ provider: 'claude', sessionId: null, userId }, {
   status: () => ({ enabled: true, provisioned: true, stale: false, macOk: true }),
   claudeHookState: (id) => claudeHookStateForUser(id, node.fallback),
-  claudeUnverified: () => false,
 });
 
 test('node without the /etc managed file, stale operator pair, seeded members → no badge before any launch', () => {

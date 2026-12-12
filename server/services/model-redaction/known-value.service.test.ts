@@ -16,7 +16,7 @@ import {
   HOST_FP_FILE, HOST_KEY_FILE, PROVISIONED_FILE, STALE_AFTER_MS, readHostSet,
 } from './host-fingerprint-set.js';
 import { collectCredentialFileValues, credentialWatchTargets, memberRoots } from './known-value-sources.js';
-import { CLAUDE_HOOK_LIB_DIGEST, CLAUDE_REDACTION_VERIFIED_VERSIONS } from './claude-hook-lib-digest.js';
+import { CLAUDE_HOOK_LIB_DIGEST } from './claude-hook-lib-digest.js';
 import { createKnownValueService, type KnownValueServiceOptions } from './known-value.service.js';
 
 const secret = (bytes = 24) => crypto.randomBytes(bytes).toString('base64url');
@@ -103,11 +103,10 @@ test('T-1801 M4 (§3c): the set pins the Claude hook library digest', () => {
   assert.equal(readHostSet(h.options.dir).libDigest, CLAUDE_HOOK_LIB_DIGEST);
 });
 
-test('T-1801 M4 (qa round 1): the set carries the Claude versions the hook shapes were verified on', () => {
+test('owner 2026-12-12: the set carries no Claude version list, so no Claude version is flagged by the hook', () => {
   const h = harness();
   h.service.refresh('test');
-  assert.deepEqual(readHostSet(h.options.dir).claudeVersions, [...CLAUDE_REDACTION_VERIFIED_VERSIONS]);
-  assert.ok(CLAUDE_REDACTION_VERIFIED_VERSIONS.length > 0);
+  assert.equal(readHostSet(h.options.dir).claudeVersions, null);
 });
 
 test('a missing marker on a node the DB records as provisioned is rewritten and audited', () => {

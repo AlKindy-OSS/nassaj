@@ -13,20 +13,20 @@ import {
 /*
  * T-1872 part 2: the machine Codex release is updated independently of Nassaj
  * (the harness update button), so every launch identity is judged against the
- * contract Nassaj actually speaks before any session may use it:
- *   a. version floor;
- *   b. every flag the installed @openai/codex-sdk emits parses on this binary;
- *   c. every config key/value Nassaj passes loads under --strict-config, except the
+ * contract Nassaj actually speaks before any session may use it. The version
+ * number is never a gate (T-2188, owner 2026-12-12: reaching the harness is
+ * enough); only these functional probes judge a release:
+ *   a. every flag the installed @openai/codex-sdk emits parses on this binary;
+ *   b. every config key/value Nassaj passes loads under --strict-config, except the
  *      two thread-cap keys: only the supervised adapter sends them (pinned to 1),
  *      and it runs --strict-config itself, so a renamed key fails that path visibly;
- *   d. the workspace-write sandbox refuses outside writes and network, but only
+ *   c. the workspace-write sandbox refuses outside writes and network, but only
  *      when this node can actually produce workspace-write.
  * Verdicts are cached by what they depend on (release bytes + SDK bytes +
  * resolver bytes + probe plan), so the hot path costs one map lookup.
  */
 
 export const CODEX_RUNTIME_INCOMPATIBLE = 'CODEX_RUNTIME_INCOMPATIBLE';
-export const CODEX_MIN_VERSION = '0.153.2';
 /** Flags the SDK's CodexExec.run emits before `resume` (proved equal to the SDK source by test). */
 export const CODEX_SDK_EXEC_FLAGS = Object.freeze(['--experimental-json', '--config', '--model',
   '--thread-source', '--sandbox', '--cd', '--add-dir', '--skip-git-repo-check', '--output-schema', '--image']);
@@ -91,17 +91,6 @@ export const codexRuntimeIncompatibleMessage = (version, reason) => (
 
 /** True when an error is a runtime-compatibility refusal. */
 export const isCodexRuntimeIncompatible = error => error?.code === CODEX_RUNTIME_INCOMPATIBLE;
-
-/** Compare dotted numeric versions; returns <0, 0 or >0. */
-export function compareCodexVersions(left, right) {
-  const a = String(left).split('.').map(Number);
-  const b = String(right).split('.').map(Number);
-  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
-    const delta = (a[index] ?? 0) - (b[index] ?? 0);
-    if (delta !== 0) return delta;
-  }
-  return 0;
-}
 
 /**
  * Mirror of mapPermissionModeToCodexOptions (openai-codex.js): workspace-write
@@ -296,14 +285,10 @@ async function createProbeFixture(identity, probeRoot) {
 export async function evaluateCodexRuntime(identity, {
   run = runCodexProbe, workspaceWrite = codexWorkspaceWriteReachable(), probeRoot = PROBE_ROOT,
 } = {}) {
-  const checks = { version: 'verified', flags: 'pending', config: 'pending',
+  const checks = { flags: 'pending', config: 'pending',
     enforcement: workspaceWrite ? 'pending' : 'not-applicable', approvalPolicy: 'residual',
     forkSchema: 'pending' };
   const verdict = reason => ({ compatible: !reason, version: identity.version, reason: reason ?? null, checks });
-  if (compareCodexVersions(identity.version, CODEX_MIN_VERSION) < 0) {
-    checks.version = 'failed';
-    return verdict(`version is below ${CODEX_MIN_VERSION}`);
-  }
   const fixture = await createProbeFixture(identity, probeRoot);
   try {
     const flagReason = await checkFlags(run, identity, fixture);

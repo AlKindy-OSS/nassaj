@@ -112,6 +112,6 @@ test('qa round 2: redaction_lib_drift feeds no badge (the events summary does no
   fs.writeFileSync(path.join(dir, 'hook-events.jsonl'),
     `${JSON.stringify({ at, event: 'redaction_lib_drift', session: 's1', harness: 'codex' })}\n`.repeat(5));
   const summary = summarizeHookEvents(dir);
-  assert.deepEqual({ ...summary, lastAt: null }, { windowHours: summary.windowHours, withheld: 0, deadline: 0, unverified: 0,
+  assert.deepEqual({ ...summary, lastAt: null }, { windowHours: summary.windowHours, withheld: 0, deadline: 0,
     redacted: 0, writeDenied: 0, lastAt: null, readable: true });
 });

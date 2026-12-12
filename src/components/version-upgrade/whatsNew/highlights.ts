@@ -15,6 +15,20 @@ export interface WhatsNewEntry {
 }
 
 export const WHATS_NEW: Readonly<Record<string, WhatsNewEntry>> = {
+  '2.3.3.16': {
+    ar: [
+      'لم تعد شارة «حماية الأسرار ناقصة» تظهر لمجرّد أن إصدار Claude أو Codex أو agy المثبَّت جديد أو غير مُدرَج في قائمة؛ نسّاج يعمل الآن مع كل إصدارات هذه الأدوات.',
+      'صارت رسالة إخفاء الأسرار في رأس الجلسة تظهر فقط حين يكون الإخفاء متوقّفاً فعلاً على الخادم؛ وما سوى ذلك نقطة هادئة تشرح نفسها عند الضغط عليها.',
+      'حين تفعّل «إخفاء الأخطاء» تختفي الآن كل رسائل الخطأ في المحادثة، ومنها رسائل الإلغاء وشريط أخطاء السجلّ وخطأ الإرسال؛ وتبقى التنبيهات وأسئلة الأدوات ظاهرة.',
+      'إذا انقطع اتصال الصفحة لحظياً لم يعد سؤال الموافقة المعلّق يُلغى فوراً؛ ينتظر نسّاج عودة الاتصال ثم يعرض السؤال من جديد.',
+    ],
+    en: [
+      'The "Secret hiding incomplete" badge no longer appears just because the installed Claude, Codex or agy version is new or not on a list; Nassaj now works with every version of these tools.',
+      'The secret-hiding message in the session header now appears only when hiding is really off on the server; anything else is a quiet dot that explains itself when you tap it.',
+      'With "Hide errors" on, every error in the chat is now hidden, including cancellations, the history error banner and send errors; notices and tool questions stay visible.',
+      'A brief connection drop no longer cancels a pending approval question at once; Nassaj waits for the page to reconnect and shows the question again.',
+    ],
+  },
   '2.3.3.15': {
     ar: [
       'قبل أن يبني التحديث على الجهاز، يتحقّق نسّاج الآن من أن فيه ذاكرة حرة تكفي لذلك.',

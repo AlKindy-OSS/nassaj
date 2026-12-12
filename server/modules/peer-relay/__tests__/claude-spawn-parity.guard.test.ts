@@ -28,7 +28,7 @@ const WIRED: Record<string, { evidence: RegExp; spawns: number }> = {
 
 /** Sites that resolve the binary but never start a session that could receive peers. */
 const EXEMPT: Record<string, string> = {
-  'server/index.js': 'passes the resolver to the relay CLI-version reader (`--version` only)',
+  'server/index.js': 'passes the resolver to the relay harness reachability probe (`--version` only)',
   'server/modules/providers/harness-update/install.service.ts': '`--version` of a freshly installed release',
   'server/modules/providers/list/claude/claude-auth.provider.ts': 'names the resolved path in a message; no spawn',
   'server/modules/execution-permissions/capability-registry.ts': '`--version` probe',

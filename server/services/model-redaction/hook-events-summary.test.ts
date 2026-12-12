@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { afterEach, beforeEach } from 'node:test';
 
-import { sessionHasClaudeUnverified, summarizeHookEvents } from './hook-events-summary.js';
+import { hookEventsReadable, summarizeHookEvents } from './hook-events-summary.js';
 
 const NOW = Date.parse('2026-12-04T12:00:00.000Z');
 const HOUR = 3_600_000;
@@ -25,7 +25,7 @@ const write = (name: string, lines: string[]) =>
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mr-events-')); });
 afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
-test('counts withheld, deadline, unverified and redacted events inside 24 h', () => {
+test('counts withheld, deadline, redacted and write-denied events inside 24 h; a harness version event is not counted', () => {
   write('hook-events.jsonl', [
     line(NOW - HOUR, { event: 'redaction_withheld', tool: 'Bash', code: 'deadline' }),
     line(NOW - 2 * HOUR, { event: 'redaction_withheld', tool: 'Read', code: 'oversize' }),
@@ -36,7 +36,7 @@ test('counts withheld, deadline, unverified and redacted events inside 24 h', ()
   ]);
   const summary = summarizeHookEvents(dir, { now: NOW });
   assert.deepEqual(summary, {
-    windowHours: 24, withheld: 2, deadline: 1, unverified: 1, redacted: 1, writeDenied: 1,
+    windowHours: 24, withheld: 2, deadline: 1, redacted: 1, writeDenied: 1,
     lastAt: new Date(NOW - HOUR).toISOString(), readable: true,
   });
 });
@@ -67,6 +67,7 @@ test('no file or no directory is an empty, readable summary', () => {
   const missing = summarizeHookEvents(path.join(dir, 'nope'), { now: NOW });
   assert.equal(missing.withheld, 0);
   assert.equal(missing.readable, true);
+  assert.equal(hookEventsReadable(path.join(dir, 'nope')), true, 'T-2189: the cheap check agrees');
 });
 
 test('a symlinked events file is not followed', () => {
@@ -76,6 +77,7 @@ test('a symlinked events file is not followed', () => {
   const summary = summarizeHookEvents(dir, { now: NOW });
   assert.equal(summary.withheld, 0);
   assert.equal(summary.readable, false);
+  assert.equal(hookEventsReadable(dir), false, 'T-2189: the cheap check agrees');
 });
 
 test('reads only the tail of an oversized file', () => {
@@ -90,10 +92,4 @@ test('reads only the tail of an oversized file', () => {
 test('the summary carries no value, tool or version', () => {
   write('hook-events.jsonl', [line(NOW - HOUR, { event: 'redaction_claude_unverified', version: 'SECRET-9.9.9' })]);
   assert.equal(JSON.stringify(summarizeHookEvents(dir, { now: NOW })).includes('SECRET'), false);
-});
-
-test('sessionHasClaudeUnverified matches the session id only', () => {
-  write('hook-events.jsonl', [line(NOW - HOUR, { event: 'redaction_claude_unverified', version: '9.9.9' })]);
-  assert.equal(sessionHasClaudeUnverified(dir, 's-1', { now: NOW }), true);
-  assert.equal(sessionHasClaudeUnverified(dir, 's-2', { now: NOW }), false);
 });

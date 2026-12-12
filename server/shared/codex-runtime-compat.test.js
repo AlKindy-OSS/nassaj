@@ -10,7 +10,6 @@ import {
   assertCodexRuntimeCompatible,
   clearCodexRuntimeCompatCache,
   CODEX_CONFIG_VALUE_VARIANTS,
-  CODEX_MIN_VERSION,
   CODEX_NASSAJ_CONFIG_TOML,
   CODEX_RUNTIME_INCOMPATIBLE,
   CODEX_SDK_EXEC_FLAGS,
@@ -20,7 +19,6 @@ import {
   codexRuntimeCacheKey,
   codexRuntimeIncompatibleMessage,
   codexWorkspaceWriteReachable,
-  compareCodexVersions,
   evaluateCodexRuntime,
   getCodexRuntimeVerdict,
   isCodexRuntimeIncompatible,
@@ -117,16 +115,15 @@ test('workspace-write reachability mirrors mapPermissionModeToCodexOptions', asy
   }
 });
 
-test('version comparison and the version floor', async () => {
-  assert.ok(compareCodexVersions('0.153.2', CODEX_MIN_VERSION) === 0);
-  assert.ok(compareCodexVersions('0.153.10', '0.153.2') > 0);
-  assert.ok(compareCodexVersions('0.99.9', '0.153.2') < 0);
-  assert.ok(compareCodexVersions('1.0', '0.999.999') > 0);
-  const { run, calls } = fakeRun();
-  const verdict = await evaluateCodexRuntime({ ...identity, version: '0.153.1' }, { run, probeRoot: PROBE_ROOT });
-  assert.equal(verdict.compatible, false);
-  assert.match(verdict.reason, /below 0\.153\.2/u);
-  assert.equal(calls.length, 0, 'a too-old release is refused without spawning it');
+test('T-2188: no version floor; any release version is judged by its probes alone', async () => {
+  for (const version of ['0.1.0', '0.153.1', '9.9.999']) {
+    const { run, calls } = fakeRun();
+    const verdict = await evaluateCodexRuntime({ ...identity, version }, { run, probeRoot: PROBE_ROOT });
+    assert.equal(verdict.compatible, true, `${version}: ${verdict.reason}`);
+    assert.equal(verdict.version, version);
+    assert.equal('version' in verdict.checks, false, 'the version is never a check');
+    assert.ok(calls.length > 0, `${version}: the release is probed, not refused by number`);
+  }
 });
 
 test('a compatible release: every probe runs and the fixture is removed', async () => {
@@ -135,7 +132,7 @@ test('a compatible release: every probe runs and the fixture is removed', async 
   const verdict = await evaluateCodexRuntime(identity, { run, workspaceWrite: true, probeRoot: PROBE_ROOT });
   assert.equal(verdict.compatible, true, verdict.reason);
   assert.deepEqual(verdict.checks, {
-    version: 'verified', flags: 'verified', config: 'verified',
+    flags: 'verified', config: 'verified',
     enforcement: 'residual: primitive enforced, exec mapping unproven', approvalPolicy: 'residual',
     forkSchema: 'verified',
   });

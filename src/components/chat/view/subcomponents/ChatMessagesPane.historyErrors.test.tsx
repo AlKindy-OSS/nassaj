@@ -56,3 +56,17 @@ describe('removed-harness conversation (ADR-229 S5)', () => {
     expect(screen.queryByText('ordinary-empty-state')).toBeNull();
   });
 });
+
+describe('"Hide errors" preference', () => {
+  const busy = { ok: false, status: 503, code: 'HISTORY_BUSY', retryAfterMs: null, retryAt: 0, operation: 'initial' } as const;
+
+  it('drops the history error banner while the preference is on', () => {
+    render(<ChatMessagesPane {...props} hideErrors historyError={busy} />);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps the banner while the preference is off', () => {
+    render(<ChatMessagesPane {...props} hideErrors={false} historyError={busy} />);
+    expect(screen.getByRole('alert')).toBeTruthy();
+  });
+});

@@ -267,8 +267,8 @@ export const HARNESS_UPDATE_DESCRIPTORS: Readonly<Record<string, HarnessDescript
     checksumSource: 'none',
     // Bump checklist (T-1801 M4, ADR-236; see claude-redaction-contract.test.ts): on the new
     // version rerun the live redaction contract (real CLI, mock model, wire verdict), re-record the
-    // hook shape fixture, review the shape adapters and re-sync the bundle. Until then the hook
-    // logs `redaction_claude_unverified` (the version is not in host.fp's verified list).
+    // hook shape fixture, review the shape adapters and re-sync the bundle. An unlisted version
+    // is never a warning (owner 2026-12-12: nassaj works with every harness version).
     // DISABLE_AUTOUPDATER is the documented Claude Code knob and the ONLY one
     // actually wired into the governed spawn env (resolve-provider-env.js);
     // claude-sdk.disable-autoupdater.test.ts asserts it on the spawned env.

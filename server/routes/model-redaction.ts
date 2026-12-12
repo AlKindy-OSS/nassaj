@@ -4,11 +4,12 @@
  * (server/index.js); the owner check is repeated in the service, because Express
  * path matching is case-insensitive and a mount guard alone could be slipped.
  *
- *   GET /api/model-redaction  → { enabled, switchMacOk, updatedAt, status, events, coverage, gaps }
+ *   GET /api/model-redaction  → { enabled, switchMacOk, updatedAt, status, events, coverage, gaps, missingGuards }
  *   PUT /api/model-redaction  { enabled: boolean } → same view
  *
  * `events` (M5) are the hook's last 24 h counts; `coverage` and `gaps` are the
- * per-harness levels and declared holes of ADR-236 §5, for the settings screen.
+ * per-harness levels and declared holes of ADR-236 §5, for the settings screen. `missingGuards`
+ * (T-2189) names the Codex guards this server's nassaj-core lacks (fleet lag), for the owner's fix line.
  */
 import os from 'node:os';
 
@@ -16,6 +17,7 @@ import express, { type Request, type Response } from 'express';
 
 import { createRateLimiter } from '@/middleware/rate-limit.js';
 import { defaultRedactionDir } from '@/services/model-redaction/host-fingerprint-set.js';
+import { codexCoreGuardsMissing } from '@/services/isolation/codex-core-guard-status.js';
 import { summarizeHookEvents } from '@/services/model-redaction/hook-events-summary.js';
 import { nativeRedactHookShipped } from '@/services/model-redaction/native-redact-status.js';
 import {
@@ -58,6 +60,7 @@ const withExtras = <T extends { claudeHook?: { state?: string } }>(view: T, user
   events: summarizeHookEvents(defaultRedactionDir(os.homedir())),
   coverage: coverageTable(view.claudeHook?.state, userId),
   gaps: DECLARED_GAPS,
+  missingGuards: codexCoreGuardsMissing(),
 });
 
 /** `{enabled}` must be a JSON boolean. */
