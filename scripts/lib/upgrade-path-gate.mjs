@@ -16,12 +16,31 @@
 //   candidate-reader-after-restart    candidate tree resolves the same row
 //   candidate-bootstrap-after-restart candidate's boot-time action read and
 //                                     validateCandidate (the replacement process)
+//   previous-activator                (ADR-252 M3) previous tree exchanges the three
+//                                     generations as its in-gate activator does and
+//                                     writes activation-receipt.json (old shape)
+//   candidate-boot-of-previous-receipt candidate's post-boot verify of that receipt,
+//                                     then its rollback, proven by full hashes
+//   previous-server-exchanged-writer  previous tree stages the candidate on a second
+//                                     node, for:
+//   previous-server-exchanged-activator previous tree exchanges nodeModules and server
+//                                     only: the `server_exchanged` receipt of
+//                                     activators before T-1551
+//   candidate-boot-of-server-exchanged candidate boots it: the boot client exchange
+//                                     must hash in full (a stray file in the candidate
+//                                     client is refused before any rename), then
+//                                     exchange, verify and roll back
 //   candidate-writer                  candidate tree stages the NEXT update
 //   candidate-reader-next-update      candidate tree resolves its own action
 //   candidate-bootstrap-next-update   candidate's boot-time read of its own action
 //   previous-reader-of-candidate-action (advisory) the previous tree reads the
 //                                     candidate writer's action: forward compat
 //                                     for a manual downgrade, never blocking
+//   candidate-activator               candidate tree exchanges its own staged action;
+//                                     its receipt must keep every field of the
+//                                     previous activator's receipt and
+//                                     schemaVersion 1 (additive, invariant 9)
+//   candidate-boot-of-candidate-receipt candidate boots and rolls back its own receipt
 //   candidate-leaves                  (ADR-204 S0) the candidate, installed and
 //                                     RUNNING under a sandbox pm2, updates to the
 //                                     synthetic next release through the real
@@ -76,19 +95,32 @@ export const LEGS = Object.freeze([
     { id: 'previous-reader-before-restart', blocking: true },
     { id: 'candidate-reader-after-restart', blocking: true },
     { id: 'candidate-bootstrap-after-restart', blocking: true },
+    { id: 'previous-activator', blocking: true },
+    { id: 'candidate-boot-of-previous-receipt', blocking: true },
+    { id: 'previous-server-exchanged-writer', blocking: true },
+    { id: 'previous-server-exchanged-activator', blocking: true },
+    { id: 'candidate-boot-of-server-exchanged', blocking: true },
     { id: 'candidate-writer', blocking: true },
     { id: 'candidate-reader-next-update', blocking: true },
     { id: 'candidate-bootstrap-next-update', blocking: true },
     { id: 'previous-reader-of-candidate-action', blocking: false },
+    { id: 'candidate-activator', blocking: true },
+    { id: 'candidate-boot-of-candidate-receipt', blocking: true },
     { id: LEAVES_LEG, blocking: true },
 ]);
+
+/** `--only` value: every leg but candidate-leaves (no pm2, no port, no build). */
+export const RECEIPT_ONLY = 'activation-receipt';
+/** The generation names each activator leg exchanges. */
+const ALL_GENERATIONS = Object.freeze(['nodeModules', 'server', 'client']);
+const SERVER_EXCHANGED = Object.freeze(['nodeModules', 'server']);
 
 /**
  * Legs a known-incompatible entry may name: a blocking reader, never a writer,
  * and never candidate-leaves (the candidate must leave itself; ADR-204 S0).
  */
 const EXCUSABLE_LEGS = new Set(LEGS.filter((leg) => leg.blocking && !leg.id.endsWith('-writer')
-    && leg.id !== LEAVES_LEG).map((leg) => leg.id));
+    && !leg.id.endsWith('-activator') && leg.id !== LEAVES_LEG).map((leg) => leg.id));
 
 /** Bump the last numeric segment of a four-part version (2.3.1.3 -> 2.3.1.4). */
 export function nextVersion(version) {
@@ -249,7 +281,9 @@ const skipped = (because) => ({ ok: false, skipped: true, code: 'skipped', detai
 
 /**
  * One update across a node: `writerTree` stages `target` on a node clone at
- * `fromCommit`; the reader legs then run against that node and database.
+ * `fromCommit`; the reader legs then run in order against that node and
+ * database. A reader runs only when the leg named by its `after` (default: the
+ * writer) passed; `extra` adds role fields to its spec.
  * @returns {Record<string, object>} the leg results keyed by leg id
  */
 function updateLegs(ctx, { name, fromCommit, writerTree, writerLeg, target, readers }) {
@@ -259,28 +293,49 @@ function updateLegs(ctx, { name, fromCommit, writerTree, writerLeg, target, read
     const write = ctx.probe({ tree: writerTree, database, label: writerLeg, spec: {
         role: 'write', nodeRoot: node, targetVersion: target.version, loadedRuntimeCommit: fromCommit } });
     const legs = { [writerLeg]: write };
-    for (const { leg, tree, role } of readers) {
-        legs[leg] = write.ok ? ctx.probe({ tree, database, label: leg, spec: {
-            role, nodeRoot: node, rowId: write.rowId, transactionId: write.transactionId, expectedCommit: target.commit } })
-            : skipped(writerLeg);
+    for (const { leg, tree, role, extra = {}, after = writerLeg } of readers) {
+        legs[leg] = legs[after]?.ok ? ctx.probe({ tree, database, label: leg, spec: {
+            role, nodeRoot: node, rowId: write.rowId, transactionId: write.transactionId, expectedCommit: target.commit,
+            ...extra } })
+            : skipped(after);
     }
     return legs;
+}
+
+/** An activator leg, then the candidate's boot of the receipt it wrote (ADR-252 M3). */
+function receiptLegs(ctx, { activator, activatorTree, names, boot, proveFullHash }) {
+    return [
+        { leg: activator, tree: activatorTree, role: 'activate', extra: { names } },
+        { leg: boot, tree: ctx.candidateRoot, role: 'boot', after: activator, extra: { proveFullHash } },
+    ];
 }
 
 /**
  * Forward direction: the previous tree stages the candidate; the old process
  * reads the queued row before the restart, the candidate after it and at boot.
+ * Then the old activator exchanges and the candidate boots its receipt; a
+ * second node does the same with the `server_exchanged` receipt.
  */
 function forwardLegs(ctx) {
-    return updateLegs(ctx, {
+    const target = { version: ctx.candidateVersion, commit: ctx.candidateCommit };
+    const exchanged = updateLegs(ctx, {
         name: 'node-previous', fromCommit: ctx.previousCommit, writerTree: ctx.previousRoot, writerLeg: 'previous-writer',
-        target: { version: ctx.candidateVersion, commit: ctx.candidateCommit },
+        target,
         readers: [
             { leg: 'previous-reader-before-restart', tree: ctx.previousRoot, role: 'read' },
             { leg: 'candidate-reader-after-restart', tree: ctx.candidateRoot, role: 'read' },
             { leg: 'candidate-bootstrap-after-restart', tree: ctx.candidateRoot, role: 'bootstrap' },
+            ...receiptLegs(ctx, { activator: 'previous-activator', activatorTree: ctx.previousRoot,
+                names: ALL_GENERATIONS, boot: 'candidate-boot-of-previous-receipt', proveFullHash: false }),
         ],
     });
+    const serverExchanged = updateLegs(ctx, {
+        name: 'node-previous-server-exchanged', fromCommit: ctx.previousCommit, writerTree: ctx.previousRoot,
+        writerLeg: 'previous-server-exchanged-writer', target,
+        readers: receiptLegs(ctx, { activator: 'previous-server-exchanged-activator', activatorTree: ctx.previousRoot,
+            names: SERVER_EXCHANGED, boot: 'candidate-boot-of-server-exchanged', proveFullHash: true }),
+    });
+    return { ...exchanged, ...serverExchanged };
 }
 
 /** Commit and publish the synthetic next release (candidate + version bump) on the gate remote. */
@@ -314,9 +369,29 @@ async function nextUpdateLegs(ctx) {
             { leg: 'candidate-reader-next-update', tree: ctx.candidateRoot, role: 'read' },
             { leg: 'candidate-bootstrap-next-update', tree: ctx.candidateRoot, role: 'bootstrap' },
             { leg: 'previous-reader-of-candidate-action', tree: ctx.previousRoot, role: 'read' },
+            ...receiptLegs(ctx, { activator: 'candidate-activator', activatorTree: ctx.candidateRoot,
+                names: ALL_GENERATIONS, boot: 'candidate-boot-of-candidate-receipt', proveFullHash: false }),
         ],
     });
+    if (ctx.only === RECEIPT_ONLY) return legs;
     return { ...legs, [LEAVES_LEG]: await candidateLeavesLeg(ctx, next) };
+}
+
+/**
+ * Invariant 9 (ADR-252 M3): the candidate's receipt stays schemaVersion 1 and
+ * keeps every field the previous activator's receipt has (additive only).
+ * A failure replaces the candidate-activator result.
+ */
+export function checkReceiptAdditive(legs) {
+    const candidate = legs['candidate-activator'];
+    if (!candidate?.ok) return legs;
+    const previous = legs['previous-activator'];
+    const receipt = candidate.receipt;
+    const missing = previous?.ok ? (previous.receipt?.keys || []).filter((key) => !receipt?.keys?.includes(key)) : [];
+    if (receipt?.schemaVersion === 1 && missing.length === 0) return legs;
+    const detail = receipt?.schemaVersion !== 1 ? `receipt schemaVersion ${receipt?.schemaVersion}`
+        : `receipt drops ${missing.join(', ')}`;
+    return { ...legs, 'candidate-activator': { ok: false, code: 'upgrade_gate_receipt_not_additive', detail } };
 }
 
 /**
@@ -385,9 +460,10 @@ async function inSandbox(options, inputs, legIds, body) {
  */
 export async function runUpgradePathLegs(options) {
     const inputs = resolveInputs(options);
-    const run = await inSandbox(options, inputs, LEGS.map((leg) => leg.id),
-        async (ctx) => ({ ...forwardLegs(ctx), ...await nextUpdateLegs(ctx) }));
-    return { ...run, previousTag: options.previousTag, ...inputs };
+    const ids = LEGS.map((leg) => leg.id).filter((id) => options.only !== RECEIPT_ONLY || id !== LEAVES_LEG);
+    const run = await inSandbox(options, inputs, ids,
+        async (ctx) => checkReceiptAdditive({ ...forwardLegs(ctx), ...await nextUpdateLegs(ctx) }));
+    return { ...run, ...(options.only === RECEIPT_ONLY ? { only: ids } : {}), previousTag: options.previousTag, ...inputs };
 }
 
 /**
@@ -460,10 +536,18 @@ function reportLegs(report) {
     return report.only ? LEGS.filter((leg) => report.only.includes(leg.id)) : LEGS;
 }
 
+/** The receipt facts of an activator or boot leg (ADR-252 M3). */
+function receiptFacts(result) {
+    if (result.receipt) return `receipt=${result.receipt.state} schemaVersion=${result.receipt.schemaVersion} path=${result.path}`;
+    if (!result.receiptAfterBoot) return null;
+    return `receipt ${result.receiptBefore.state}->${result.receiptAfterBoot.state}->${result.receiptAfterRollback.state}`
+        + (result.fullHash ? ` fullHash=${result.fullHash}` : '');
+}
+
 /** The facts printed after one leg's state. */
 function legFacts(result) {
     const seconds = (ms) => (Number.isFinite(ms) ? `${Math.round(ms / 1000)}s` : '?');
-    return [result.actionKeys ? `keys=${result.actionKeys.length}` : null,
+    return [result.actionKeys ? `keys=${result.actionKeys.length}` : null, receiptFacts(result),
         Number.isSafeInteger(result.registeredEffects) ? `effects=${result.registeredEffects}` : null,
         result.candidateBuilds ? `builder=${result.builder}` : null,
         result.timings ? `${result.from}->${result.to} update=${seconds(result.timings.updateMs)} `

@@ -132,3 +132,32 @@ S11 imports the installer from the node's own tree (the release under test); onl
 6. **لا يوجد أي شيء متتبَّع خارج `scripts/update-lab/`**: كل حالة المختبر تحت `.artifacts/update-lab/` وهو في `.gitignore`.
 
 **English summary of the limits:** activation hard-requires pm2 (`safe-restart.sh:1092`), so the node runs under a private pm2 daemon; the restart gate is resolved from `dist-server/`, so the node is fully built rather than run from source; `npm ci` happens only inside `.artifacts/update-lab/` with `TMPDIR=/var/tmp`, and the candidate build runs a second `npm ci` that needs a warm npm cache because the lab is offline; check CPU/RAM before provisioning or any scenario that reaches staging; release discovery is not exercised (it queries GitHub) — jobs are minted directly with `expectedVersion`; nothing but `scripts/update-lab/` is tracked, all state lives under the gitignored `.artifacts/update-lab/`.
+
+---
+
+## مختبر توقيت التفعيل / Activation timing lab (ADR-252 S0, T-2193)
+
+`activation-timing-lab.mjs` يقيس زمن مسار التفعيل مرحلةً مرحلة، بلا خادم ولا pm2 ولا إعادة تشغيل: يبني تحت `TMPDIR` تخطيطاً بجيلين (نسخة git عند الإصدار A مع `dist` و`dist-server` و`node_modules` حيّة، ومرشّحاً مختوماً للإصدار B بنسخ حقيقية من الأشجار نفسها)، ثم يشغّل **دوال الإنتاج نفسها بترتيب الإنتاج** ويطبع جدول المراحل، ويؤكّد أن «النقرة ← activated» ≤ ‎30 ث، ويخرج بـ1 إن لم يتحقّق ذلك.
+
+It builds a synthetic two-generation layout under `TMPDIR`, runs the production activation functions in production order (before the gate, ADR-252 S3: `readActivationIdentity`, `planSourceManifest`, the candidate `hashActivationTrees` (workers in one child process), `validateCandidate`, `assertActivationIdentity`; inside the gate: `assertActivationIdentity` again, `applySourceManifest` with its full per-path CAS, `captureDatabaseSnapshot`, a live `hashActivationTrees` after the snapshot, `exchangeGenerations` with the in-memory rename proof, a live `hashActivationTrees` + `verifyRuntimeIdentities`; a fallback hash prints a `hashFallback` warning; then the post-boot `verifyBootstrappedRuntime`, one live pass — ADR-252 S1), prints a per-stage table and asserts click → activated ≤ 30 s (exit 1 otherwise).
+
+```bash
+TMPDIR=/var/tmp node scripts/update-lab/activation-timing-lab.mjs                 # warm page cache
+TMPDIR=/var/tmp node scripts/update-lab/activation-timing-lab.mjs --cold --runs 3 # cold page cache, three runs
+# --from v2.3.3.13 --to v2.3.3.14 (default: the job measured in ADR-252) --budget-ms 30000 --db-mb 70 --keep
+```
+
+**المتغيّر المؤجَّل / Deferred variant (ADR-252 S7):** ‏`--deferred` يشغّل المسار نفسه خلف المفعِّل التلقائي الإنتاجي (`createUpdateAutoActivator`، مؤقّتات حقيقية، مهلة خمول 3 ث) مع جلسة حيّة واحدة: يجب أن تقرأ الواجهة المهمة «مجدولة» (`isScheduledUpdate`)، ولا محاولة ما دامت الجلسة حيّة، ثم بعد انتهائها (`noteActivity('ended')`) تأتي المحاولة بعد المهلة وT0 نهايتها. المؤكَّد T0 ← activated ≤ ‎30 ث؛ النقرة ← activated تشمل انتظار الجلسة فتُطبع ولا تُؤكَّد. يستورد وحدات TypeScript فيعمل تحت tsx. لا جلسة حقيقية في المختبر: «لم تُوقَف جلسة» يعني أن المنفّذ لم يُستدعَ ما دامت الجلسة حيّة.
+With one live session the job must read as "scheduled" to the dialog's own `isScheduledUpdate`, nothing is attempted while it is live, and after `noteActivity('ended')` the attempt follows the debounce; T0 → activated is asserted, click → activated is reported only. The lab has no real session: "no session stopped" means the executor was never called while the session was live.
+
+```bash
+TMPDIR=/var/tmp TSX_TSCONFIG_PATH=server/tsconfig.json node --import tsx \
+  scripts/update-lab/activation-timing-lab.mjs --deferred [--session-ms 5000]
+```
+
+- **عمود المصدر / source column:** كل صفّ يذكر ما قاسه. ‏`resolve` جلب git محلي لا شبكي (lab-local)، و`adopt_seal` تقريب بتحقّق أشجار المرشّح (lab-approx)، و`process_swap` و`boot_init` **مُنمذَجان** من خطّ زمن المهمة 9017cb48 في ADR-252 (1.6 ث سكربت + 4 ث تبديل العملية)، لأن المختبر لا يعيد تشغيل أي عملية. سكربت بوابة الأمان قبل الإغلاق لا يُشغَّل. Every row names what it measured; the restart rows are modelled, never measured here.
+- **الكاش البارد / cold cache:** ‏`--cold` يُسقط صفحات كل ملفات المختبر وكائنات git المشتركة بـ`posix_fadvise(POSIX_FADV_DONTNEED)`. لا ربط لها في Node، فيُنفَّذ عبر `python3 -I` (`os.posix_fadvise`) بلا صلاحية root: ‏DONTNEED يُسقط الصفحات النظيفة غير المربوطة لأي ملف يستطيع المستدعي فتحه. نسبة الإقامة قبل الإسقاط وبعده من `fincore` على عيّنة من ملفات `node_modules`. Node has no fadvise binding, so the drop runs in `python3 -I`; no root is needed for DONTNEED.
+- **الموارد / resources:** المرشّح نسخة حقيقية من `node_modules` (~1.4 GB على القرص، تُحذف في النهاية ما لم يُمرَّر `--keep`)؛ أما `node_modules` الحيّ فروابط صلبة إلى نسخة العمل الرئيسة، ولا يُكتب فيه شيء. الروابط الرمزية المطلقة تُحذف من **النسخة** فقط (نسخة التطوير تحمل `node_modules/node_modules` → نفسها، وهوية الشجرة ترفضها). افحص المعالج والذاكرة قبل التشغيل. `/tmp` و`/dev/shm` مرفوضان.
+- **ليس ملف `*.test.mjs`:** لا يدخل `npm run test:scripts` لأنه ثقيل (دقيقة تقريباً لكل تشغيل). It is not a `*.test.mjs`, so the script test runner never picks it up.
+
+يُكمّله في الإنتاج إيصال `activated`/`done` الذي يكتبه الخادم بعد فتح البوابة: `downtimeMs` لهذه المهمة نفسها و`stageTimings` (علامات زمن الساعة الجدارية) و`stageDurationsMs`. In production the same table is read from the job's `activated`/`done` receipt (`stageTimings`, `stageDurationsMs`, this job's own `downtimeMs`).

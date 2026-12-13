@@ -1369,7 +1369,7 @@
     "processing": "Processing…",
     "error": "Could not crop the image. Please try again.",
     "cropArea": "Crop area",
-    "cropHint": "Use arrow keys to move or resize the crop area"
+    "cropHint": "Arrow keys move the crop area; in Free mode, Shift+arrow keys resize it"
   },
   "imageEdit": {
     "crop": "Crop",

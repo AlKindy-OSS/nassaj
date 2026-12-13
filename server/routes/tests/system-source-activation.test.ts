@@ -24,12 +24,15 @@ const {
     sourceUpdateJobsDb, hashSourceUpdateIdempotencyKey, sourceUpdateRequestFingerprint,
 } = await import('@/modules/database/repositories/source-update-jobs.db.js');
 const {
-    executeSourceUpdateActivation, reconcileStrandedActivationJobs, setSourcePlannerForTests,
+    executeSourceUpdateActivation, reconcileStrandedActivationJobs, setSourceActivationPreparerForTests,
 } = await import('../system.js');
 await initializeDatabase();
-// The fixture root is not a git tree; the planner is exercised on its own below.
-setSourcePlannerForTests(() => ({ paths: 0 }));
-after(async () => { setSourcePlannerForTests(null); closeConnection(); await rm(tmpDir, { recursive: true, force: true }); });
+// The fixture root is not a git tree and the candidate is not sealed: the
+// pre-gate preparation (ADR-252 S3) is stubbed; its real checks are covered by
+// system-activation-injection.test.ts on a real repository.
+const passingPreparer = async () => ({ validation: null, recheck: () => {} });
+setSourceActivationPreparerForTests(passingPreparer);
+after(async () => { setSourceActivationPreparerForTests(null); closeConnection(); await rm(tmpDir, { recursive: true, force: true }); });
 
 let ownerId = 0;
 /** One real job at `restart_queued`, bound to a transaction and an action identity. */
@@ -80,10 +83,10 @@ test('a plan conflict found just before the gate closes fails the job and never 
     const job = queuedJob();
     let gateClosed = false;
     const { row, resolved } = activationInputs(job, async () => { gateClosed = true; throw new Error('unreachable'); });
-    setSourcePlannerForTests(() => { throw new Error('Source activation CAS mismatch: build/generated.js'); });
+    setSourceActivationPreparerForTests(async () => { throw new Error('Source activation CAS mismatch: build/generated.js'); });
     try {
         await assert.rejects(executeSourceUpdateActivation(row, resolved), /CAS mismatch/);
-    } finally { setSourcePlannerForTests(() => ({ paths: 0 })); }
+    } finally { setSourceActivationPreparerForTests(passingPreparer); }
     assert.equal(gateClosed, false);
     assert.equal(sourceUpdateJobsDb.getById(job.id)?.state, 'failed');
 });
@@ -97,9 +100,14 @@ test('a failure before any source write rolls back as a no-op and reopens the ga
         reopenOrDeclareManual: () => { calls.push('reopenOrDeclareManual'); return { state: 'MANUAL' }; },
         release: () => { calls.push('release'); },
     };
-    // validateCandidate throws on the absent candidate: nothing was written yet.
+    // The in-gate identity re-check (ADR-252 S3) refuses: nothing was written yet.
     const { row, resolved } = activationInputs(job, async () => update);
-    await assert.rejects(executeSourceUpdateActivation(row, resolved));
+    setSourceActivationPreparerForTests(async () => ({
+        validation: null, recheck: () => { throw new Error('source_update_tree_changed'); },
+    }));
+    try {
+        await assert.rejects(executeSourceUpdateActivation(row, resolved), /source_update_tree_changed/);
+    } finally { setSourceActivationPreparerForTests(passingPreparer); }
     assert.deepEqual(calls, ['ROLLBACK_PREPARED', 'ROLLBACK_SOURCE_APPLYING', 'ROLLBACK_SOURCE_APPLIED', 'completeRollback']);
     assert.equal(sourceUpdateJobsDb.getById(job.id)?.state, 'rolled_back');
 });

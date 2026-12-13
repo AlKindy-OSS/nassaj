@@ -334,6 +334,17 @@
     "whatsNew": "What's New:",
     "viewFullRelease": "View full release",
     "updateProgress": "Update Progress:",
+    "updateStatus": "Update status:",
+    "activationElapsed": "Activating for {{time}}",
+    "scheduled": {
+      "title": "Scheduled",
+      "body": {
+        "sessions": "The update is ready and will apply by itself when the open sessions finish.",
+        "terminals": "The update is ready and will apply by itself when the open terminals are closed.",
+        "scheduledMessages": "The update is ready and will apply by itself after the scheduled messages due soon are sent.",
+        "awaiting": "The update will prepare and apply by itself when the open sessions finish."
+      }
+    },
     "manualUpgrade": "Manual upgrade:",
     "npmUpgradeCommand": "npm install -g @cloudcli-ai/cloudcli@latest",
     "manualUpgradeHint": "Or click \"Update Now\" to run the update automatically.",
@@ -760,7 +771,6 @@
     },
     "deferral": {
       "panelAriaLabel": "Deferred update waiting panel",
-      "waitingTitle": "Waiting for sessions to end…",
       "sessionCount": "{{count}} live session(s)",
       "sessionCount_one": "1 live session",
       "sessionCount_other": "{{count}} live sessions",

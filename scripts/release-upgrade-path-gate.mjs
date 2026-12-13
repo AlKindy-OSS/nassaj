@@ -12,6 +12,8 @@
 //     --candidate-root <dir> --candidate-commit <sha> --candidate-version <v> --source-repo <dir>
 // One installed candidate alone, through the candidate-leaves leg only (ADR-204 S0):
 //   node scripts/release-upgrade-path-gate.mjs --only candidate-leaves --candidate-ref v2.3.1.0
+// Every leg but candidate-leaves (no pm2, no port), e.g. the receipt legs (ADR-252 M3):
+//   node scripts/release-upgrade-path-gate.mjs --only activation-receipt --previous-tag <tag> --candidate-ref HEAD
 // Owner escape for a RECORDED known-incompatible baseline only (never candidate-leaves):
 //   --acknowledge-upgrade-incompatible <tag>   (repeatable; see the policy file)
 //
@@ -24,8 +26,8 @@ import { fileURLToPath } from 'node:url';
 
 import { LEAVES_LEG } from './lib/upgrade-path-candidate-leaves.mjs';
 import {
-    assertDiskBacked, decideUpgradePath, formatUpgradePathReport, git, loadKnownIncompatible, runCandidateLeavesOnly,
-    runUpgradePathLegs,
+    RECEIPT_ONLY, assertDiskBacked, decideUpgradePath, formatUpgradePathReport, git, loadKnownIncompatible,
+    runCandidateLeavesOnly, runUpgradePathLegs,
 } from './lib/upgrade-path-gate.mjs';
 import { ensurePrivateDirectory, installedTree } from './lib/upgrade-path-trees.mjs';
 
@@ -51,8 +53,10 @@ export function parseArgs(argv) {
         if (key === 'acknowledged') options.acknowledged.push(value);
         else options[key] = value;
     }
-    if (options.only !== undefined && options.only !== LEAVES_LEG) throw new Error(`--only accepts ${LEAVES_LEG}`);
-    if (!options.only && !/^v\d+\.\d+\.\d+\.\d+$/.test(options.previousTag || '')) {
+    if (options.only !== undefined && ![LEAVES_LEG, RECEIPT_ONLY].includes(options.only)) {
+        throw new Error(`--only accepts ${LEAVES_LEG} or ${RECEIPT_ONLY}`);
+    }
+    if (options.only !== LEAVES_LEG && !/^v\d+\.\d+\.\d+\.\d+$/.test(options.previousTag || '')) {
         throw new Error('--previous-tag vN.N.N.N is required');
     }
     if (!options.candidateRoot && !options.candidateRef) throw new Error('--candidate-root or --candidate-ref is required');
@@ -77,7 +81,7 @@ function resolveTrees(options) {
         ...options, sourceRepo, workParent, candidateCommit,
         candidateRoot: path.resolve(options.candidateRoot || installedTree({ sourceRepo, commit: candidateCommit, treesRoot })),
     };
-    if (options.only) return resolved;
+    if (options.only === LEAVES_LEG) return resolved;
     const previousCommit = git(sourceRepo, ['rev-parse', '--verify', `${options.previousTag}^{commit}`]);
     return {
         ...resolved,
@@ -94,7 +98,7 @@ async function main() {
         return 2;
     }
     const started = Date.now();
-    const report = options.only ? await runCandidateLeavesOnly(options) : await runUpgradePathLegs(options);
+    const report = options.only === LEAVES_LEG ? await runCandidateLeavesOnly(options) : await runUpgradePathLegs(options);
     const decision = decideUpgradePath(report, {
         knownIncompatible: loadKnownIncompatible(), acknowledged: options.acknowledged,
     });

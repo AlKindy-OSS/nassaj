@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -21,6 +21,8 @@ function runCase({
   dryRun = false,
   recovery = false,
   cwdMatches = true,
+  activationMarker = null, postRestartStatus = null, baseAttempts = null, activationCeilingS = null,
+  intervalS = 0, curlDelayS = 0, pm2FlakyReads = 0, passwdHome = false,
   managed = false, managedClaim = true, managedReady = true, managedProof = true, managedArgs = [], managedBusy = false, managedDuplicate = false, managedId = 7, managedNamespace = 'default', managedDriftAfterClaim = false,
 }) {
   const root = mkdtempSync('/var/tmp/sr-b790-');
@@ -34,7 +36,23 @@ function runCase({
     const healthCount = join(root, 'health-count');
     const runtimeNode = join(bin, interpreter === 'saved-path' ? 'node' : 'production-node');
     let scriptUnderTest = script;
+    // passwdHome: the marker lives under the service user's passwd home, and HOME points elsewhere.
+    const progressDir = passwdHome ? join(root, 'passwd-home', '.local', 'state', 'nassaj', 'activation-progress')
+      : join(root, 'progress');
+    const flakyCount = join(root, 'flaky-count');
     mkdirSync(bin);
+    if (passwdHome) {
+      mkdirSync(join(root, 'other-home'));
+      writeFileSync(join(bin, 'getent'), `#!/usr/bin/env bash
+[ "$1" = passwd ] && [ "$2" = "$(id -u)" ] && printf 'svc:x:%s:%s::%s:/bin/bash\n' "$(id -u)" "$(id -g)" '${join(root, 'passwd-home')}'
+`);
+      chmodSync(join(bin, 'getent'), 0o755);
+    }
+    if (activationMarker) {
+      mkdirSync(progressDir, { mode: 0o700, recursive: true });
+      writeFileSync(join(progressDir, `${activationMarker.pid}.json`),
+        JSON.stringify({ pid: activationMarker.pid, step: activationMarker.step }), { mode: 0o600 });
+    }
     mkdirSync(workflows);
     if (managedBusy) {
       const wf=join(workflows,'session','subagents','workflows','wf_fixture');mkdirSync(wf,{recursive:true});
@@ -102,6 +120,11 @@ case "$1" in
   jlist)
     if [ '${managedDriftAfterClaim ? '1' : '0'}' = 1 ] && [ -f '${managedLog}' ] && /usr/bin/grep -q claim '${managedLog}'; then
       printf '%s' '${JSON.stringify([{...pm2Entry,pm_id:managedId+1}])}'
+    elif [ '${pm2FlakyReads}' -gt 0 ] && [ -f '${mutationLog}' ] && /usr/bin/grep -q '^restart' '${mutationLog}' \
+      && n=$(cat '${flakyCount}' 2>/dev/null || echo 0) && [ "$n" -lt '${pm2FlakyReads}' ]; then
+      printf '%s' "$((n+1))" > '${flakyCount}'; printf 'not json'
+    elif [ -n '${postRestartStatus ?? ''}' ] && [ -f '${mutationLog}' ] && /usr/bin/grep -q '^restart' '${mutationLog}'; then
+      printf '%s' '${JSON.stringify([{...pm2Entry,pm2_env:{...pm2Entry.pm2_env,status:postRestartStatus}}])}'
     else printf '%s' '${JSON.stringify(pm2Rows)}'; fi ;;
   restart|save) printf '%s\n' "$*" >> "${mutationLog}" ;;
 esac
@@ -110,6 +133,7 @@ esac
 printf '%s\n' "$*" >> '${curlLog}'
 case "$*" in
   *http_code*)
+    sleep ${curlDelayS}
     n=0; [ -f '${healthCount}' ] && n="$(cat '${healthCount}')"; n=$((n+1)); printf '%s' "$n" > '${healthCount}'
     IFS=',' read -r -a codes <<< '${healthCode}'; i=$((n-1)); [ "$i" -ge "${'${#codes[@]}'}" ] && i=$((${'${#codes[@]}'}-1)); printf '%s' "${'${codes[$i]}'}" ;;
   *) printf '%s' '{}' ;;
@@ -118,27 +142,26 @@ esac
     for (const file of [join(bin, 'pm2'), join(bin, 'curl')]) chmodSync(file, 0o755);
     if (runtimeExists) chmodSync(runtimeNode, 0o755);
 
-    let code = 0, stderr = '';
-    try {
-      const args = [scriptUnderTest, ...(managed ? ['--managed-operation','approved-operation-0001','--managed-child',...managedArgs] : []),
-        ...(dryRun ? [] : [...(recovery ? ['--rollback-recovery'] : []), '--exec'])];
-      execFileSync('bash', args, {
+    const args = [scriptUnderTest, ...(managed ? ['--managed-operation','approved-operation-0001','--managed-child',...managedArgs] : []),
+      ...(dryRun ? [] : [...(recovery ? ['--rollback-recovery'] : []), '--exec'])];
+    const startedAt = Date.now();
+    const run = spawnSync('bash', args, {
         env: {
           ...process.env,
           PATH: `${bin}:${process.env.PATH}`,
           WF_BASE: workflows,
           WORKFLOW_SUPERVISOR: '',
           ...(managed ? {MANAGED_NODE: runtimeNode, MANAGED_SERVER_PID:String(process.pid), MANAGED_ATTEMPT_ID:'a'.repeat(64), MANAGED_PM2_ID: '7', MANAGED_PM2_NAMESPACE: 'default', MANAGED_PM2: join(bin,'pm2'), MANAGED_EXPECTED_PM2_CWD: root, MANAGED_GENERATION_ROOT: join(root,'release')} : {}),
-          POST_RESTART_HEALTH_ATTEMPTS: String(String(healthCode).split(',').length),
-          POST_RESTART_HEALTH_INTERVAL_S: '0',
+          POST_RESTART_HEALTH_ATTEMPTS: String(baseAttempts ?? String(healthCode).split(',').length),
+          POST_RESTART_HEALTH_INTERVAL_S: String(intervalS),
+          ...(passwdHome ? { HOME: join(root, 'other-home'), NASSAJ_ACTIVATION_PROGRESS_DIR: '' }
+            : { NASSAJ_ACTIVATION_PROGRESS_DIR: progressDir }),
+          ...(activationCeilingS === null ? {} : { POST_RESTART_ACTIVATION_CEILING_S: String(activationCeilingS) }),
           WARM_READY_TIMEOUT_S: '0',
         },
         stdio: 'pipe',
       });
-    } catch (error) {
-      code = error.status;
-      stderr = String(error.stderr || '');
-    }
+    const code = run.status, stderr = String(run.stderr || ''), elapsedMs = Date.now() - startedAt;
     return {
       code,
       mutations: existsSync(mutationLog) ? readFileSync(mutationLog, 'utf8') : '',
@@ -146,6 +169,8 @@ esac
       stderr,
       managedCalls: existsSync(managedLog) ? readFileSync(managedLog,'utf8') : '',
       curlCalls: existsSync(curlLog) ? readFileSync(curlLog,'utf8') : '',
+      elapsedMs,
+      healthProbes: existsSync(healthCount) ? Number(readFileSync(healthCount, 'utf8')) : 0,
     };
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -191,6 +216,45 @@ assert('dry-run does not execute native preflight', dryRun.nativeCommand === '')
 assert('dry-run performs no PM2 mutation', dryRun.mutations === '');
 
 console.log(`safe-restart B-790: ${passed}/17 passed`);
+
+// B-1954: a long pre-listen activation is still starting, not a failed restart.
+const marker = { pid: process.pid, step: 'verify_runtime_identities' };
+const activating = runCase({ nativeOk: true, healthCode: '000,000,000,200', baseAttempts: 1,
+  activationMarker: marker, activationCeilingS: 10 });
+assert('B-1954 activation in progress waits past the base window until health 200', activating.code === 0);
+assert('B-1954 the extended wait kept probing health', activating.healthProbes === 4);
+assert('B-1954 the wait names the activation step', activating.stderr.includes('verify_runtime_identities'));
+assert('B-1954 a successful wait is not reported as a failure', !activating.stderr.includes('[ERROR]'));
+
+// Each probe costs 1 s sleep + 2 s curl: counting only sleeps would run ~12 s past a 4 s ceiling.
+const overCeiling = runCase({ nativeOk: true, healthCode: '000', baseAttempts: 1, activationMarker: marker,
+  activationCeilingS: 4, intervalS: 1, curlDelayS: 2 });
+assert('B-1954 ceiling exceeded still fails closed', overCeiling.code === 7);
+assert(`B-1954 ceiling is bounded by wall-clock time (elapsed ${overCeiling.elapsedMs} ms)`,
+  overCeiling.elapsedMs >= 4000 && overCeiling.elapsedMs < 10000);
+assert('B-1954 ceiling message is honest about an unfinished activation',
+  overCeiling.stderr.includes('B-1954') && overCeiling.stderr.includes('verify_runtime_identities'));
+
+const crashed = runCase({ nativeOk: true, healthCode: '000', baseAttempts: 1, activationMarker: marker,
+  activationCeilingS: 50, postRestartStatus: 'errored' });
+assert('B-1954 an errored process fails immediately despite a marker', crashed.code === 7 && crashed.healthProbes === 1);
+assert('B-1954 the crash is named', crashed.stderr.includes('errored'));
+
+const foreignMarker = runCase({ nativeOk: true, healthCode: '000', baseAttempts: 1,
+  activationMarker: { pid: 1, step: 'validate_candidate' }, activationCeilingS: 50 });
+assert('B-1954 another pid\'s marker does not extend the wait', foreignMarker.code === 7 && foreignMarker.healthProbes === 1);
+assert('B-1954 without a marker the original failure message stands', foreignMarker.stderr.includes('B-790: لم يعد health'));
+const flaky = runCase({ nativeOk: true, healthCode: '000,000,000,200', baseAttempts: 1, activationMarker: marker,
+  activationCeilingS: 10, pm2FlakyReads: 2 });
+assert('B-1954 a transient unreadable pm2 jlist is retried, not read as "marker gone"', flaky.code === 0);
+const pm2Gone = runCase({ nativeOk: true, healthCode: '000', baseAttempts: 1, activationMarker: marker,
+  activationCeilingS: 10, pm2FlakyReads: 99 });
+assert('B-1954 a persistently unreadable pm2 jlist still concludes with exit 7', pm2Gone.code === 7);
+
+const otherHome = runCase({ nativeOk: true, healthCode: '000,000,200', baseAttempts: 1, activationMarker: marker,
+  activationCeilingS: 10, passwdHome: true });
+assert('B-1954 the marker dir follows the passwd home, not $HOME', otherHome.code === 0);
+console.log(`safe-restart B-1954 activation wait: ${passed} assertions passed`);
 
 
 const managedHealthy = runCase({nativeOk:true,healthCode:'000',managed:true});

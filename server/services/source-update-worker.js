@@ -6,6 +6,7 @@ import path from 'node:path';
 import { runSchemaGuardedTick, sourceUpdateJobsDb } from '../modules/database/index.js';
 import { normalizeManifestDrift } from './update-job-snapshot.js';
 import { SUPERSEDING_TARGET_CODES, TARGET_ALREADY_LOADED, isTargetAlreadyLoaded } from './source-update-target-guard.js';
+import { parseDbTimestamp } from './update-auto-activator.js';
 
 const LEASE_MS = 30_000;
 const POLL_MS = 1_000;
@@ -109,6 +110,20 @@ export function summarizeUpdateMetrics({ receipts = [], gate = null, state = nul
     };
 }
 
+/**
+ * ADR-252 S0 (T-2193): the gate journal keeps the window of the LAST transaction
+ * it carried, so a job that has not closed the gate yet must not read that
+ * window as its own (the restart_queued receipt used to report the previous
+ * job's downtime). Metrics count only for the transaction the journal names.
+ * @param {{transactionId?: string|null, metrics?: object|null}|null} status gate public status
+ * @param {string|null|undefined} transactionId the job's transaction
+ * @returns {object|null}
+ */
+export function gateMetricsForTransaction(status, transactionId) {
+    if (typeof transactionId !== 'string' || !transactionId || status?.transactionId !== transactionId) return null;
+    return status.metrics && typeof status.metrics === 'object' ? status.metrics : null;
+}
+
 export function createSourceUpdateWorker({
     runUpdate,
     resolveRelease,
@@ -201,12 +216,19 @@ export function createSourceUpdateWorker({
             }
             assertFence();
         };
+        // ADR-252 S0: wall-clock stage marks, reported on the metrics receipt only.
+        const stageMarks = {};
+        const markStage = (name) => { if (!Object.hasOwn(stageMarks, name)) stageMarks[name] = now(); };
+        const acceptedAtMs = parseDbTimestamp(job.created_at);
+        if (Number.isSafeInteger(acceptedAtMs)) stageMarks.acceptedAtMs = acceptedAtMs;
         /** Measurement must never be the reason a job fails, so it swallows its own errors. */
-        const measure = (phase, kind, state) => {
+        const measure = (phase, kind, state, transactionId = job.transaction_id ?? null) => {
             try {
-                receipt(phase, kind, summarizeUpdateMetrics({
-                    receipts: jobs.listReceipts?.(job.id) || [], gate: readGateMetrics(), state,
-                }));
+                const gate = readGateMetrics({ jobId: job.id, transactionId });
+                receipt(phase, kind, {
+                    ...summarizeUpdateMetrics({ receipts: jobs.listReceipts?.(job.id) || [], gate, state }),
+                    stageTimings: { ...stageMarks },
+                });
             } catch { /* a fenced or unreadable worker still reports its terminal state */ }
         };
         const references = () => jobs.listRuntimeReferences?.() || [];
@@ -290,6 +312,7 @@ export function createSourceUpdateWorker({
             }
             let release;
             if (job.state === 'resolving') {
+                markStage('resolveStartedAtMs');
                 assertFence();
                 const discovered = await resolveRelease(job.expected_version, { signal: abortController.signal, assertFence });
                 assertFence();
@@ -303,6 +326,7 @@ export function createSourceUpdateWorker({
                 };
                 receipt('resolved', 'done', releaseFields);
                 transition(['resolving'], 'resolved', releaseFields);
+                markStage('resolvedAtMs');
             } else {
                 release = {
                     releaseId: Number(job.release_id), tagName: job.release_tag,
@@ -324,6 +348,7 @@ export function createSourceUpdateWorker({
                 receipt('candidate_sealed', 'intent', facts);
                 transition([job.state], 'candidate_sealed', facts);
                 receipt('candidate_sealed', 'done', facts);
+                markStage('sealedAtMs');
             };
             const result = await runUpdate(job, release, {
                 jobId: job.id, workerId: identity.workerId, fence,
@@ -354,10 +379,12 @@ export function createSourceUpdateWorker({
                 ...(SHA40.test(result.previousRuntimeOid || '') ? { previousRuntimeOid: result.previousRuntimeOid } : {}),
             };
             receipt('candidate_sealed', 'done', facts);
+            markStage('sealedAtMs');
             receipt('restart_queued', 'intent', facts);
             transition(['candidate_sealed'], 'restart_queued');
             receipt('restart_queued', 'done', facts);
-            measure('restart_queued', 'done', 'restart_queued');
+            markStage('restartQueuedAtMs');
+            measure('restart_queued', 'done', 'restart_queued', result.transactionId);
             restartQueued = true;
             return true;
         } catch (error) {

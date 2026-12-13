@@ -24,6 +24,18 @@
 //   bootstrap — the tree's boot-time action read (readBootstrapActivationAction,
 //               used by completeBootstrappedSourceUpdate) and validateCandidate,
 //               as the replacement process runs them.
+//   activate  — (ADR-252 M3) the tree's in-gate generation exchange of the staged
+//               candidate, as that tree's activator runs it (spec.names), which
+//               writes activation-receipt.json. Source apply, DB snapshot and the
+//               restart are not part of the receipt and are not run.
+//   boot      — (ADR-252 M3) the tree's post-boot runtime verification against
+//               the receipt on the node (a receipt left by another tree's
+//               activator), then that tree's rollbackGenerations in a fresh
+//               validation, proven by full hashes against receipt.previous.
+//               spec.proveFullHash: before the real boot, a stray file is put
+//               into the not-yet-exchanged candidate client tree after the boot's
+//               validation; the boot client exchange must refuse it BEFORE any
+//               rename, which only a full hash can do.
 //
 // The result is written as JSON to spec.resultFile; the exit code is 0 whenever
 // a result was written (the verdict is in the JSON), 2 when the probe crashed.
@@ -181,13 +193,148 @@ async function bootstrapRole(spec) {
     return { ok: true, actionKeys: Object.keys(action).sort() };
 }
 
+const RECEIPT_FILE = 'activation-receipt.json';
+const GENERATIONS = Object.freeze(['nodeModules', 'server', 'client']);
+const TAMPER_FILE = '.upgrade-path-gate-tamper';
+
+/** A probe verdict that is not an exception: a bounded code and a short detail. */
+function failure(code, detail = code) {
+    return { ok: false, code, detail: String(detail).slice(0, 400) };
+}
+
+/** The candidate root and the bound action, read with the tree's boot-time reader. */
+async function boundAction(spec, activation) {
+    const candidateRoot = path.join(await controlRoot(spec), 'candidates', spec.transactionId);
+    const action = activation.readBootstrapActivationAction(candidateRoot, spec.transactionId);
+    if (action.targetCommit !== spec.expectedCommit) throw new Error('upgrade_gate_target_mismatch');
+    return { candidateRoot, options: {
+        projectRoot: spec.nodeRoot, candidateRoot, transactionId: action.transactionId,
+        releaseCommit: action.targetCommit, version: action.version,
+        manifestPath: action.manifestPath, manifestSha256: action.manifestSha256,
+    } };
+}
+
+/** The shape of the receipt on disk: never its digests, only its keys and states. */
+function receiptShape(candidateRoot) {
+    const receipt = JSON.parse(fs.readFileSync(path.join(candidateRoot, RECEIPT_FILE), 'utf8'));
+    const steps = receipt.steps || {};
+    return {
+        schemaVersion: receipt.schemaVersion, state: receipt.state, keys: Object.keys(receipt).sort(),
+        steps: Object.fromEntries(GENERATIONS.map((name) => [name, steps[name]?.state ?? null])),
+        stepKeys: [...new Set(Object.values(steps).flatMap((step) => Object.keys(step || {})))].sort(),
+        previousKeys: [...new Set(Object.values(receipt.previous || {}).flatMap((id) => Object.keys(id || {})))].sort(),
+    };
+}
+
+/**
+ * Role `activate`: the tree's own exchange as its activator runs it in the
+ * closed gate. A tree with hashActivationTrees (ADR-252 S1) hashes the
+ * candidate before the gate and the live trees right before the exchange, and
+ * records a stage mark; an older tree validates and exchanges with full hashes.
+ */
+async function activateRole(spec) {
+    const activation = await importFromTree(spec.treeRoot, 'scripts/lib/source-update-activation.mjs');
+    const { candidateRoot, options } = await boundAction(spec, activation);
+    const names = spec.names;
+    if (typeof activation.hashActivationTrees !== 'function') {
+        const validation = activation.validateCandidate(options);
+        activation.exchangeGenerations(validation, { names });
+        if (names.includes('client')) activation.verifyRuntimeIdentities(validation);
+        return { ok: true, path: 'full-hash', receipt: receiptShape(candidateRoot) };
+    }
+    const scope = { projectRoot: spec.nodeRoot, candidateRoot };
+    const before = await activation.hashActivationTrees({ ...scope, sides: ['candidate'] });
+    const validation = activation.validateCandidate({ ...options, treeDigests: { candidate: before.candidate } });
+    const live = await activation.hashActivationTrees({ ...scope, sides: ['live'] });
+    activation.exchangeGenerations(validation, { names, liveDigests: live.live, renames: [] });
+    if (names.includes('client')) {
+        const promoted = await activation.hashActivationTrees({ ...scope, sides: ['live'] });
+        activation.verifyRuntimeIdentities(validation, { digests: promoted.live });
+    }
+    activation.recordActivationStageTimings?.(validation, { exchangedVerifiedAtMs: Date.now() });
+    return { ok: true, path: 'adr-252', receipt: receiptShape(candidateRoot) };
+}
+
+/** The tree's post-boot verification; before ADR-252 S1, server/index.js ran these three calls. */
+async function bootVerify(activation, options, beforeClientExchange) {
+    if (typeof activation.verifyBootstrappedRuntime === 'function') {
+        return activation.verifyBootstrappedRuntime(options, { beforeClientExchange });
+    }
+    const validation = activation.validateCandidate(options);
+    beforeClientExchange?.(validation);
+    activation.exchangeGenerations(validation, { names: ['client'] });
+    return { validation, identities: activation.verifyRuntimeIdentities(validation) };
+}
+
+/**
+ * The boot client exchange must hash the candidate client in full: a stray
+ * file put in it after the boot's validation is refused before any rename.
+ * A seeded or reused digest would let the rename happen first.
+ */
+async function proveFullHashAtBoot(activation, options, candidateRoot) {
+    if (receiptShape(candidateRoot).state === 'exchanged') return failure('upgrade_gate_full_hash_not_applicable');
+    let tamper = null;
+    let error = null;
+    try {
+        await bootVerify(activation, options, (validation) => {
+            tamper = path.join(validation.candidates.client, TAMPER_FILE);
+            fs.writeFileSync(tamper, 'upgrade-path gate\n', { mode: 0o600 });
+        });
+    } catch (caught) { error = caught; } finally { if (tamper) fs.rmSync(tamper, { force: true }); }
+    const client = receiptShape(candidateRoot).steps.client;
+    if (!error) return failure('upgrade_gate_boot_trusted_stale_digest');
+    if (!/generation identity mismatch/.test(error.message) || ['forward_intent', 'exchanged'].includes(client)) {
+        return failure('upgrade_gate_boot_refused_after_rename', error.message);
+    }
+    return null;
+}
+
+/** Every live tree hashed in full equals the receipt's recorded previous identity. */
+async function liveEqualsPrevious(spec, validation, candidateRoot) {
+    const { hashTree } = await importFromTree(spec.treeRoot, 'scripts/lib/source-update-tree-identity.mjs');
+    const receipt = JSON.parse(fs.readFileSync(path.join(candidateRoot, RECEIPT_FILE), 'utf8'));
+    return GENERATIONS.every((name) => {
+        const actual = hashTree(validation.live[name]);
+        return actual.sha256 === receipt.previous?.[name]?.sha256 && actual.files === receipt.previous[name].files;
+    });
+}
+
+/** Role `boot`: the tree's post-boot verify of the receipt on the node, then its rollback. */
+async function bootRole(spec) {
+    const activation = await importFromTree(spec.treeRoot, 'scripts/lib/source-update-activation.mjs');
+    const { candidateRoot, options } = await boundAction(spec, activation);
+    const receiptBefore = receiptShape(candidateRoot);
+    if (receiptBefore.schemaVersion !== 1) return failure('upgrade_gate_receipt_schema', receiptBefore.schemaVersion);
+    const refused = spec.proveFullHash ? await proveFullHashAtBoot(activation, options, candidateRoot) : null;
+    if (refused) return refused;
+    const { validation, identities } = await bootVerify(activation, options);
+    const receiptAfterBoot = receiptShape(candidateRoot);
+    if (receiptAfterBoot.state !== 'exchanged' || GENERATIONS.some((name) => receiptAfterBoot.steps[name] !== 'exchanged')) {
+        return failure('upgrade_gate_boot_not_exchanged', JSON.stringify(receiptAfterBoot.steps));
+    }
+    if (GENERATIONS.some((name) => identities[name]?.sha256 !== validation.manifest.trees[name].sha256)) {
+        return failure('upgrade_gate_boot_identity_mismatch');
+    }
+    // A new process rolls back: a fresh validation, full hashes only.
+    const fresh = activation.validateCandidate(options);
+    activation.rollbackGenerations(fresh);
+    const receiptAfterRollback = receiptShape(candidateRoot);
+    if (receiptAfterRollback.state !== 'rolled_back' || !await liveEqualsPrevious(spec, fresh, candidateRoot)) {
+        return failure('upgrade_gate_rollback_incomplete', receiptAfterRollback.state);
+    }
+    return { ok: true, fullHash: spec.proveFullHash ? 'refused_before_rename' : null,
+        receiptBefore, receiptAfterBoot, receiptAfterRollback };
+}
+
 /** A bounded error code for the report: never a path or free text. */
 function errorCode(error) {
     const code = typeof error?.code === 'string' && error.code ? error.code : error?.message;
     return typeof code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : 'upgrade_gate_probe_error';
 }
 
-const ROLES = Object.freeze({ write: writeRole, read: readRole, bootstrap: bootstrapRole });
+const ROLES = Object.freeze({
+    write: writeRole, read: readRole, bootstrap: bootstrapRole, activate: activateRole, boot: bootRole,
+});
 
 async function main() {
     const spec = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));

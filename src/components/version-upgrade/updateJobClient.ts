@@ -213,6 +213,12 @@ export interface UpdateJobSnapshot {
   prestaged?: boolean;
   /** ADR-207: a prepared build existed but was not adopted; the job built afresh. */
   prestageRejectedReason?: string | null;
+  /**
+   * ADR-252 S6: T0, when the node became idle for the activation in flight
+   * (epoch ms). Null when unknown: a poll attempt, a manual confirmation, or
+   * the new process after the restart.
+   */
+  activationIdleAtMs?: number | null;
 }
 
 export type AbandonBlockedReason = 'in_flight_restart' | 'gate_closed' | 'head_moved_unverified' | 'terminal';
@@ -541,6 +547,8 @@ export function normalizeUpdateJob(payload: unknown, fallbackStatusUrl?: string)
     errorCode,
     failedPhase,
     activationTargetDigest: typeof source.activationTargetDigest === 'string' && /^[a-f0-9]{64}$/.test(source.activationTargetDigest) ? source.activationTargetDigest : null,
+    activationIdleAtMs: Number.isSafeInteger(source.activationIdleAtMs) && (source.activationIdleAtMs as number) >= 0
+      ? source.activationIdleAtMs as number : null,
     autoActivate: source.autoActivate === true,
     autoActivation: normalizeAutoActivation(source.autoActivation),
     deferral: normalizeDeferral(source.deferral),
@@ -669,3 +677,57 @@ export function safeStatusPath(value: unknown): string | null {
 }
 
 export const pollingDelay = (attempt: number) => Math.min(1_000 * (2 ** attempt), 10_000);
+
+/**
+ * The delay before the next job poll (ADR-252 S6, M1). The server sends
+ * `retryAfterMs` (about 1 s) only while the job moves; it is honoured within
+ * 0.5–30 s. Without a usable hint the exponential backoff applies.
+ */
+export function nextPollDelay(nextPoll: number, retryAfterMs?: unknown): number {
+  if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs)) {
+    return Math.max(500, Math.min(retryAfterMs, 30_000));
+  }
+  return pollingDelay(nextPoll);
+}
+
+/** Automatic-activation waits that end by themselves once the node is idle. */
+function isIdleWait(status: AutoActivationStatus | null | undefined): boolean {
+  if (!status) return false;
+  if (status.state === 'waiting_sessions') return status.code !== 'update_lock_contended';
+  return status.state === 'waiting_terminals' || status.state === 'waiting_scheduled';
+}
+
+/**
+ * ADR-252 S6: the update is ready (or will prepare) and only waits for open
+ * sessions, terminals or due scheduled messages to finish, then applies by
+ * itself. The dialog shows this as "scheduled", not as a running update.
+ */
+export function isScheduledUpdate(job: UpdateJobSnapshot | null | undefined): boolean {
+  if (!job) return false;
+  if (job.state === 'awaiting_sessions') return true;
+  return job.state === 'restart_queued' && job.autoActivate === true && isIdleWait(job.autoActivation);
+}
+
+/** The activation itself is running: the gate closed, or the safe restart began. */
+function isActivationInFlight(job: UpdateJobSnapshot): boolean {
+  if (job.state === 'activating' || job.state === 'runtime_verifying') return true;
+  return job.state === 'restart_queued' && job.autoActivation?.state === 'restarting';
+}
+
+/**
+ * Where the dialog's elapsed clock starts (ADR-252 S6): null until activation
+ * actually starts; then the server's T0 (`activationIdleAtMs`) when it knows
+ * one, else the origin already held (T0 survives the restart that the new
+ * process no longer remembers), else `now`, the first moment it was seen.
+ * Never the click.
+ */
+export function activationClockOrigin(
+  previous: number | null,
+  job: UpdateJobSnapshot | null | undefined,
+  now: number,
+): number | null {
+  if (!job || !isActivationInFlight(job)) return null;
+  const idleAt = job.activationIdleAtMs;
+  if (typeof idleAt === 'number' && idleAt <= now) return idleAt;
+  return previous ?? now;
+}

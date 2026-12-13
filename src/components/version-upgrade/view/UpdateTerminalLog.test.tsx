@@ -116,7 +116,9 @@ describe('VersionUpgradeModal automatic activation (T-1751)', () => {
       state: 'restart_queued', strategy: 'git-checkout-v2', autoActivate: true,
       autoActivation: { state: 'waiting_sessions', liveSessions: 2, code: 'live_sessions', deadlineAt: null },
     });
-    await waitFor(() => expect(screen.getByText(/Waiting for 2 live session\(s\) to finish/)).toBeTruthy());
+    // ADR-252 S6: the wait reads as scheduled, with the live session count.
+    await waitFor(() => expect(screen.getByText('Scheduled')).toBeTruthy());
+    expect(screen.getByText(/^2 live session/)).toBeTruthy();
     expect(screen.getByText('Activating when the node is idle')).toBeTruthy();
     expect(screen.queryByText(/Confirm activation in this dialog/)).toBeNull();
   });

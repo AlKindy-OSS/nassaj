@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { runSchemaGuardedTick } from '../modules/database/schema-catchup-registry.js';
+import { createStepTimer } from '../utils/update-step-timing.js';
 /**
  * One-click activation (T-1751; ADR-159, owner decision 2026-09-12).
  *
@@ -19,6 +20,25 @@ import { runSchemaGuardedTick } from '../modules/database/schema-catchup-registr
 
 export const AUTO_ACTIVATE_INTERVAL_MS = 30_000;
 export const AUTO_ACTIVATE_DEADLINE_MS = 24 * 60 * 60 * 1000;
+/**
+ * ADR-252 §E (amends ADR-156 M2 for the auto-activate path only): after a
+ * session ends, a terminal closes or a hold lapses, the node must stay idle for
+ * this debounce before an attempt. Configurable within 3–5 s; T0 is its end.
+ */
+export const AUTO_ACTIVATE_IDLE_DEBOUNCE_MS = 3_000;
+const IDLE_DEBOUNCE_MIN_MS = 3_000;
+const IDLE_DEBOUNCE_MAX_MS = 5_000;
+
+/**
+ * The debounce from NASSAJ_UPDATE_IDLE_DEBOUNCE_MS (integer ms, 3000–5000); an
+ * absent, malformed or out-of-range value keeps the default.
+ */
+export function resolveAutoActivateIdleDebounceMs(env = process.env) {
+    const raw = env?.NASSAJ_UPDATE_IDLE_DEBOUNCE_MS;
+    if (typeof raw !== 'string' || !/^\d+$/.test(raw.trim())) return AUTO_ACTIVATE_IDLE_DEBOUNCE_MS;
+    const ms = Number(raw.trim());
+    return ms >= IDLE_DEBOUNCE_MIN_MS && ms <= IDLE_DEBOUNCE_MAX_MS ? ms : AUTO_ACTIVATE_IDLE_DEBOUNCE_MS;
+}
 /**
  * T-1912: a restart is softly held while a scheduled message is due within this
  * window, so scheduled deliveries are not cut by the restart. Never a hard
@@ -202,6 +222,9 @@ function isRowListed(listQueuedRestarts, rowId) {
  * @param {() => ({ count: number, earliestAt: string | null } | null)} [deps.scheduledDueSoon]
  *   T-1912: scheduled messages due within the window; absent or window 0 disables the hold
  * @param {number} [deps.scheduledCapMs] cumulative hold after which the scheduled condition is ignored
+ * @param {number} [deps.idleDebounceMs] ADR-252 §E: idle time required after an activity ends
+ * @param {(fn: () => void, ms: number) => any} [deps.setTimer] one-shot timer (injected under test)
+ * @param {(handle: any) => void} [deps.clearTimer]
  */
 export function createUpdateAutoActivator({
     jobs, listQueuedRestarts, countSessions, executeAsOwner, getUser, openTerminals = null,
@@ -209,6 +232,7 @@ export function createUpdateAutoActivator({
     beforeTick = async () => true,
     intervalMs = AUTO_ACTIVATE_INTERVAL_MS, deadlineMs = AUTO_ACTIVATE_DEADLINE_MS,
     scheduledDueSoon = null, scheduledCapMs = SCHEDULED_DEFERRAL_CAP_MS,
+    idleDebounceMs = AUTO_ACTIVATE_IDLE_DEBOUNCE_MS, setTimer = setTimeout, clearTimer = clearTimeout,
 } = {}) {
     if (!jobs || typeof listQueuedRestarts !== 'function' || typeof countSessions !== 'function'
         || typeof executeAsOwner !== 'function' || typeof getUser !== 'function') {
@@ -231,6 +255,13 @@ export function createUpdateAutoActivator({
     // T-2024 S0: a wake already scheduled for the next turn; further wakes join it.
     let wakeScheduled = false;
     let timer = null;
+    // ADR-252 S5: the pending idle debounce, the scheduled-hold lapse timer, and
+    // T0 (the debounce end) waiting for the tick that will carry it to an attempt.
+    let debounceTimer = null;
+    let holdLapseTimer = null;
+    let pendingIdleAtMs = null;
+    // ADR-252 S6: T0 of the latest attempt that carried one, read by the job endpoint.
+    let attemptIdle = null;
 
     const say = (jobId, message) => { try { jobLog?.line(jobId, message); } catch { /* never fatal */ } };
 
@@ -268,7 +299,15 @@ export function createUpdateAutoActivator({
         return null;
     };
 
-    const considerJob = async (job) => {
+    /** ADR-252 S5: when a capped scheduled hold will lapse, wake as for an ended activity. */
+    const armHoldLapse = (hold) => {
+        if (holdLapseTimer || !timer) return;
+        const remaining = Math.max(0, scheduledCapMs - hold.accumulatedMs);
+        holdLapseTimer = setTimer(() => { holdLapseTimer = null; noteActivity('ended'); }, remaining);
+        holdLapseTimer?.unref?.();
+    };
+
+    const considerJob = async (job, idleAtMs = null) => {
         // Every tick stamps the job; a deferring tick charges the cap with the
         // interval since the previous stamp.
         const hold = scheduledHolds.get(job.id) ?? { accumulatedMs: 0, lastTickAt: null, capped: false };
@@ -315,6 +354,7 @@ export function createUpdateAutoActivator({
         }
         const dueSoon = scheduledHoldFor(job, hold, previousTickAt);
         if (dueSoon) {
+            armHoldLapse(hold);
             return settle(job, deadlineAt, {
                 state: 'waiting_scheduled', code: 'scheduled_messages_due', liveSessions: 0, scheduledDueSoon: dueSoon,
             }, `⏸ Waiting for ${dueSoon.count} scheduled message(s) due soon; the restart follows their delivery.`);
@@ -335,7 +375,10 @@ export function createUpdateAutoActivator({
             ? '▶ Node is idle; running the governed safe restart under the enabled development policy.'
             : '▶ Node is idle; running the governed safe restart (consented at update start).');
         audit('update_auto_activate_attempt', { sourceUpdateJobId: job.id, pendingActionId: row.id });
-        const outcome = outcomeOf(await executeAsOwner({ id: row.id, user: currentOwner }));
+        attemptIdle = idleAtMs === null ? null : { jobId: job.id, idleAtMs };
+        // B-1954: the whole attempt is timed; executeActionRow times each step inside it.
+        const outcome = outcomeOf(await createStepTimer('auto-activate').step('execute_restart_action',
+            () => executeAsOwner({ id: row.id, user: currentOwner, ...(idleAtMs === null ? {} : { idleAtMs }) })));
         if (outcome.code === 'update_lock_contended' && outcome.state === 'waiting_sessions') {
             const streak = (backoff?.streak ?? 0) + 1;
             const nextAttemptAt = now() + contentionBackoffMs(streak);
@@ -378,6 +421,9 @@ export function createUpdateAutoActivator({
         running = true;
         // This run sees every activateNow made before it started.
         rerunRequested = false;
+        // ADR-252 S5: T0 belongs to the first attempt after the debounce that set it.
+        const idleAtMs = pendingIdleAtMs;
+        pendingIdleAtMs = null;
         try {
             if (await beforeTick() === false) return;
             const pending = jobs.listAutoActivatable();
@@ -389,7 +435,7 @@ export function createUpdateAutoActivator({
             for (const id of terminalFailures.keys()) if (!live.has(id)) terminalFailures.delete(id);
             // One restart ends this process; never attempt a second in the same tick.
             for (const job of pending) {
-                const status = await considerJob(job);
+                const status = await considerJob(job, idleAtMs);
                 if (status.state === 'restarting') break;
             }
         } catch (error) {
@@ -403,6 +449,51 @@ export function createUpdateAutoActivator({
         }
     };
 
+    /**
+     * ADR-252 S5 (§E): an activity holding the restart started or ended — a
+     * provider turn or side query, a terminal, or a scheduled-message hold.
+     * 'ended' (re)starts the idle debounce; when it runs out the node has been
+     * free of such events for the whole debounce, T0 is stamped and a coalesced
+     * wake() runs every gate. 'started' cancels a pending debounce, so a turn
+     * that begins inside it prevents the attempt. A no-op until start().
+     */
+    function noteActivity(phase) {
+        if (!timer || (phase !== 'started' && phase !== 'ended')) return false;
+        if (debounceTimer) clearTimer(debounceTimer);
+        debounceTimer = null;
+        if (phase === 'started') return true;
+        debounceTimer = setTimer(() => {
+            debounceTimer = null;
+            pendingIdleAtMs = now();
+            wake();
+        }, idleDebounceMs);
+        debounceTimer?.unref?.();
+        return true;
+    }
+
+    /**
+     * T-2024 S0 (ADR-207): a job just reached restart_queued; check now
+     * instead of at the next poll. Coalesced (one pending wake at most; a
+     * wake during a running tick becomes its single re-run) and never a
+     * bypass: unlike activateNow it keeps the contention backoff, and the
+     * tick applies every gate. Polling stays the fallback. A no-op until
+     * start(), so a node whose activator is not running never activates.
+     */
+    function wake() {
+        if (!timer) return false;
+        if (running) {
+            rerunRequested = true;
+            return true;
+        }
+        if (wakeScheduled) return true;
+        wakeScheduled = true;
+        setImmediate(() => {
+            wakeScheduled = false;
+            void tick();
+        });
+        return true;
+    }
+
     return Object.freeze({
         tick,
         /** What the job's status endpoint reports; null when the job is not waiting on activation. */
@@ -412,6 +503,8 @@ export function createUpdateAutoActivator({
             // Present only once the owner overrode, so the pre-T-1912 shape is unchanged.
             return scheduledOverrides.has(jobId) ? { ...status, scheduledOverride: true } : status;
         },
+        /** ADR-252 S6: T0 of this job's latest attempt, for the dialog clock; null when none. */
+        activationIdleAtFor: (jobId) => (attemptIdle?.jobId === jobId ? attemptIdle.idleAtMs : null),
         /**
          * B-1448 slice 2: why the owner may NOT close terminals for this job right
          * now, or null when open terminals are the only thing holding it. Read
@@ -451,28 +544,8 @@ export function createUpdateAutoActivator({
             setImmediate(() => { void tick(); });
             return true;
         },
-        /**
-         * T-2024 S0 (ADR-207): a job just reached restart_queued; check now
-         * instead of at the next poll. Coalesced (one pending wake at most; a
-         * wake during a running tick becomes its single re-run) and never a
-         * bypass: unlike activateNow it keeps the contention backoff, and the
-         * tick applies every gate. Polling stays the fallback. A no-op until
-         * start(), so a node whose activator is not running never activates.
-         */
-        wake() {
-            if (!timer) return false;
-            if (running) {
-                rerunRequested = true;
-                return true;
-            }
-            if (wakeScheduled) return true;
-            wakeScheduled = true;
-            setImmediate(() => {
-                wakeScheduled = false;
-                void tick();
-            });
-            return true;
-        },
+        wake,
+        noteActivity,
         /**
          * T-1912 owner "update now": skip ONLY the scheduled-message condition for
          * this job; the live-session condition and every restart gate still apply.
@@ -486,10 +559,20 @@ export function createUpdateAutoActivator({
         start() {
             if (timer) return;
             // ADR-242 C-2: a degraded update_jobs group skips the tick (one log line), never crashes.
-            timer = setInterval(() => runSchemaGuardedTick('update-auto-activator', tick), intervalMs);
+            // ADR-252 S5: the poll is the fallback; it never jumps a pending idle debounce.
+            timer = setInterval(() => {
+                if (!debounceTimer) runSchemaGuardedTick('update-auto-activator', tick);
+            }, intervalMs);
             timer.unref?.();
             runSchemaGuardedTick('update-auto-activator', tick);
         },
-        stop() { if (timer) clearInterval(timer); timer = null; },
+        stop() {
+            if (timer) clearInterval(timer);
+            timer = null;
+            for (const handle of [debounceTimer, holdLapseTimer]) if (handle) clearTimer(handle);
+            debounceTimer = null;
+            holdLapseTimer = null;
+            pendingIdleAtMs = null;
+        },
     });
 }

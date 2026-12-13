@@ -243,6 +243,33 @@ let leaseSequence = 0;
 /** The lease kinds that are open terminals (an interactive shell of unbounded life). */
 export const TERMINAL_WRITER_KINDS = Object.freeze(['standalone-pty', 'managed-pty']);
 
+/**
+ * ADR-252 S5: the lease kinds whose start and end the auto-activate path wakes on:
+ * provider turns (interactive, scheduled, peer), side queries and terminals.
+ */
+export const ACTIVITY_WRITER_KINDS = Object.freeze(['provider-turn', 'provider-side-query', ...TERMINAL_WRITER_KINDS]);
+const activityListeners = new Set();
+
+/**
+ * Subscribe to `(phase, kind)` with phase 'started' | 'ended', once per real
+ * acquisition and release of an activity lease (never for a nested retain or a
+ * failed acquire). Returns the unsubscribe function. A listener that throws is
+ * ignored: a wake-up hint must never break a turn or a terminal.
+ * @param {(phase: 'started' | 'ended', kind: string) => void} listener
+ * @returns {() => void}
+ */
+export function onWriterActivity(listener) {
+    activityListeners.add(listener);
+    return () => { activityListeners.delete(listener); };
+}
+
+function announceActivity(phase, kind) {
+    if (!ACTIVITY_WRITER_KINDS.includes(kind)) return;
+    for (const listener of activityListeners) {
+        try { listener(phase, kind); } catch { /* hint only */ }
+    }
+}
+
 /** A holder label: a bounded username (or null) and when a detached shell auto-closes. */
 function normalizeHolder(holder) {
     const username = typeof holder?.username === 'string' && holder.username.trim()
@@ -257,6 +284,7 @@ function trackLease(kind, lease, holder) {
     leaseSequence += 1;
     const entry = { id: leaseSequence, kind, holder: normalizeHolder(holder) };
     heldLeases.set(key, entry);
+    announceActivity('started', kind);
     let released = false;
     return {
         ...lease,
@@ -265,6 +293,7 @@ function trackLease(kind, lease, holder) {
             released = true;
             heldLeases.delete(key);
             lease.release();
+            announceActivity('ended', kind);
         },
         /** Update the holder label (e.g. a shell detached from its socket). No-op once released. */
         annotate(patch = {}) {

@@ -43,12 +43,19 @@
  * live root, which activation updates in place (ff + exchanges). Anything else,
  * or an unreadable git dir, skips and removes nothing.
  *
+ * B-1955: when `leftovers` is passed, the same sweep (same lease, same journal
+ * verdict, same protected set) also prunes legacy updater trees and old
+ * database snapshots; see update-leftover-retention.js. Its failure is
+ * reported under `leftovers` and never changes this sweep's own result.
+ *
  * Kill switch: `NASSAJ_UPDATE_CANDIDATE_RETENTION=0`.
  */
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+
+import { finishUpdateLeftovers, prepareUpdateLeftovers } from './update-leftover-retention.js';
 
 export const CANDIDATE_RETENTION_KILL_SWITCH = 'NASSAJ_UPDATE_CANDIDATE_RETENTION';
 export const CANDIDATE_RETENTION_LEASE_KIND = 'source-update-retention';
@@ -85,17 +92,20 @@ let sweepRunning = false;
  * @param {(args: string[], options: {cwd: string, timeoutMs: number}) => Promise<{code: number}>} [deps.runGit]
  * @param {(root: string) => Promise<string|null>|string|null} [deps.resolveGitDir] real git dir of `root`, null when unreadable
  * @param {Partial<typeof CANDIDATE_RETENTION_DEFAULTS>} [deps.options]
+ * @param {object|null} [deps.leftovers] B-1955 config: parentDirs, snapshotRoot, settings|env, dryRun, audit, listBusyPaths
  */
 export async function pruneSourceUpdateCandidates({
     createGate, listJobReferences, listActionReferences = () => [], env = process.env, logger = console, now = Date.now,
-    runGit = runGitCommand, resolveGitDir = readGitDir, options = {},
+    runGit = runGitCommand, resolveGitDir = readGitDir, options = {}, leftovers = null,
 } = {}) {
     if (env[CANDIDATE_RETENTION_KILL_SWITCH] === '0') return report(logger, { status: 'skipped', reason: 'disabled' });
     if (sweepRunning) return report(logger, { status: 'skipped', reason: 'already_running' });
     sweepRunning = true;
     try {
         const settings = { ...CANDIDATE_RETENTION_DEFAULTS, ...options };
-        return report(logger, await sweep({ createGate, listJobReferences, listActionReferences, now, runGit, resolveGitDir, settings }));
+        return report(logger, await sweep({
+            createGate, listJobReferences, listActionReferences, now, runGit, resolveGitDir, settings, leftovers, logger,
+        }));
     } catch (error) {
         return report(logger, { status: 'error', reason: reasonOf(error) });
     } finally {
@@ -103,13 +113,13 @@ export async function pruneSourceUpdateCandidates({
     }
 }
 
-async function sweep({ createGate, listJobReferences, listActionReferences, now, runGit, resolveGitDir, settings }) {
+async function sweep({ createGate, listJobReferences, listActionReferences, now, runGit, resolveGitDir, settings, leftovers, logger }) {
     const gate = createGate();
     if (gate.paths.artifact || !gate.paths.commonGitDir) return { status: 'skipped', reason: 'not_git_checkout' };
     const worktreeRefusal = await mainWorktreeRefusal(gate.paths.root, gate.paths.commonGitDir, resolveGitDir);
     if (worktreeRefusal) return { status: 'skipped', reason: worktreeRefusal };
     const candidatesRoot = path.join(gate.paths.controlRoot, 'candidates');
-    if (!fs.existsSync(candidatesRoot)) return { status: 'done', removed: [], registrations: 0, deleted: 0 };
+    if (!leftovers && !fs.existsSync(candidatesRoot)) return { status: 'done', removed: [], registrations: 0, deleted: 0 };
     let lease;
     try {
         lease = await gate.acquireWriterLease({ kind: CANDIDATE_RETENTION_LEASE_KIND, waitMs: settings.leaseWaitMs });
@@ -118,17 +128,19 @@ async function sweep({ createGate, listJobReferences, listActionReferences, now,
     }
     let decided;
     try {
-        decided = await decideAndRetire({ gate, candidatesRoot, listJobReferences, listActionReferences, now, runGit, settings });
+        decided = await decideAndRetire({ gate, candidatesRoot, listJobReferences, listActionReferences, now, runGit, settings, leftovers });
     } finally {
         lease.release();
     }
     if (decided.status !== 'done') return decided;
+    const { leftoverWork, ...result } = decided;
     const deleted = await deleteRetiredTrees(candidatesRoot);
-    return { ...decided, deleted };
+    if (!leftovers) return { ...result, deleted };
+    return { ...result, deleted, leftovers: await finishUpdateLeftovers(leftovers, leftoverWork, logger) };
 }
 
 /** Everything that must happen under the writer lease: the decision and the atomic retirement. */
-async function decideAndRetire({ gate, candidatesRoot, listJobReferences, listActionReferences, now, runGit, settings }) {
+async function decideAndRetire({ gate, candidatesRoot, listJobReferences, listActionReferences, now, runGit, settings, leftovers }) {
     const journal = gate.readRecoveryEvidence();
     const refusal = journalRefusal(journal);
     if (refusal) return { status: 'skipped', reason: refusal };
@@ -143,6 +155,11 @@ async function decideAndRetire({ gate, candidatesRoot, listJobReferences, listAc
     let actionTransactions;
     try { actionTransactions = [...listActionReferences()]; } catch { return { status: 'skipped', reason: 'action_references_unavailable' }; }
     for (const transactionId of actionTransactions) if (typeof transactionId === 'string' && transactionId) keep.transactions.add(transactionId);
+    // B-1955: decided on the same proven set, before anything below can throw; never throws itself.
+    const leftoverWork = leftovers ? await prepareUpdateLeftovers(leftovers, {
+        liveRoot: gate.paths.root, protectedPaths: [gate.paths.controlRoot, gate.paths.commonGitDir],
+        keepTransactions: keep.transactions, nowMs: now(),
+    }) : null;
     const selected = selectRemovals(entries, keep.transactions, jobs, now(), settings);
     const retired = retireCandidates(candidatesRoot, selected);
     const registrations = await dropWorktreeRegistrations({
@@ -152,7 +169,7 @@ async function decideAndRetire({ gate, candidatesRoot, listJobReferences, listAc
     for (const transactionId of retired) {
         fs.rmSync(path.join(gate.paths.controlRoot, `plan-${transactionId}.json`), { force: true });
     }
-    return { status: 'done', removed: retired, kept: [...keep.transactions].sort(), registrations };
+    return { status: 'done', removed: retired, kept: [...keep.transactions].sort(), registrations, leftoverWork };
 }
 
 /**
@@ -247,6 +264,7 @@ function readHandoffTransaction(controlRoot) {
 function listCandidateEntries(candidatesRoot) {
     const uid = typeof process.getuid === 'function' ? process.getuid() : null;
     const entries = [];
+    if (!fs.existsSync(candidatesRoot)) return entries;
     for (const name of fs.readdirSync(candidatesRoot)) {
         if (!TX.test(name)) continue;
         const metadata = fs.lstatSync(path.join(candidatesRoot, name), { throwIfNoEntry: false });
@@ -332,6 +350,7 @@ export function parseWorktreePaths(porcelain) {
 /** Delete every retired tree (this sweep's and any a crash left), off the event loop. */
 async function deleteRetiredTrees(candidatesRoot) {
     let deleted = 0;
+    if (!fs.existsSync(candidatesRoot)) return deleted;
     for (const name of fs.readdirSync(candidatesRoot)) {
         if (!name.startsWith(RETIRED_PREFIX)) continue;
         try {

@@ -1,3 +1,15 @@
+## 2.3.3.17 — 2026-12-13
+
+إصدار يجعل تطبيق التحديث أسرع بكثير حين يخلو الجهاز (نحو 15 ثانية في تجاربنا): بصمة واحدة لكل شجرة في كل مرحلة تُحسب بالتوازي، وفحص المصدر وتطبيقه دفعة واحدة داخل البوابة، وتنبيه المطبِّق التلقائي فور خلوّ الجهاز (ADR-252، T-2193). وتعرض نافذة التحديث «مُجدوَل» أثناء انتظار الجلسات، ويبدأ عدّادها من لحظة بدء التطبيق. وتنتظر إعادة التشغيل الآمنة اكتمال التطبيق بدل الفشل بعد 60 ثانية، وتُحذف بقايا التحديثات القديمة تلقائياً (B-1954، B-1955). وصار القصّ الحرّ في نافذة قصّ الصور حرّاً فعلاً. التحديث الذي يثبّت هذا الإصدار نفسه ما زال بطيئاً قبل إعادة التشغيل؛ يظهر التسريع من التحديث التالي. لا ترحيل ولا متغيّر بيئة إلزامي ولا خطوة يدوية.
+
+A release that makes applying an update much faster once the node is idle (about 15 seconds in our tests): one hash per tree per phase, computed in parallel, the source check and apply as one batch inside the gate, and the auto-activator woken as soon as the node is idle (ADR-252, T-2193). The update dialog shows "scheduled" while it waits for sessions, and its timer starts when applying starts. The safe restart waits for the activation instead of failing after 60 seconds, and leftover update files are pruned automatically (B-1954, B-1955). Free crop in the image crop dialog is now really free. The update that installs this release is itself still slow before the restart; the speed-up applies from the next update. No migration, no required environment variable, and no manual step.
+
+## 2.3.3.16 — 2026-12-12
+
+إصدار يُهدّئ شارة حماية الأسرار ويجعل نسّاج يعمل مع كل إصدارات Claude وCodex وagy (T-2186، T-2188)، ويُخفي كل رسائل الخطأ حين تفعّل «إخفاء الأخطاء»، ويُبقي سؤال الموافقة المعلّق حيّاً عند انقطاع الاتصال لحظياً. لا ترحيل ولا متغيّر بيئة إلزامي ولا خطوة يدوية.
+
+A release that calms the secret-hiding badge and lets Nassaj work with every version of Claude, Codex and agy (T-2186, T-2188), hides every chat error when "Hide errors" is on, and keeps a pending approval question alive through a brief connection drop. No migration, no required environment variable, and no manual step.
+
 ## 2.3.3.15 — 2026-12-11
 
 إصدار يتحقّق من توفّر الذاكرة الحرة على الجهاز قبل بناء التحديث (B-1948)، فإن لم تكن كافية لا يبدأ البناء، وتظهر في نافذة التحديث رسالة واضحة تذكر الذاكرة الحرة والذاكرة المطلوبة، ويبقى الإصدار الحالي كما هو، ويمكن إعادة المحاولة لاحقاً. وأداة الإصدار تحذف ملفات العمل الكبيرة بعد نجاح الإصدار وتُبقي سجلّاته (T-2180). لا ترحيل ولا متغيّر بيئة جديد ولا خطوة يدوية.

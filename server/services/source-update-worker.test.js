@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
-import { createSourceUpdateWorker, durableReceiptFile, reconcileReceiptFiles, summarizeUpdateMetrics } from './source-update-worker.js';
+import {
+    createSourceUpdateWorker, durableReceiptFile, gateMetricsForTransaction, reconcileReceiptFiles, summarizeUpdateMetrics,
+} from './source-update-worker.js';
 
 const identity = { workerId: 'worker', pid: 1, startTicks: '1', bootId: 'boot', pgid: 1 };
 const release = {
@@ -157,9 +159,71 @@ test('a successful run records downtime, interventions and reachedManual on its 
     assert.equal(measured.length, 1);
     // M3: the job's two repair receipts plus the gate's one automatic repair are
     // AUTOMATIC; only the gate's two human interventions count as interventions.
-    assert.deepEqual(measured[0][3], {
+    const { stageTimings: _timings, ...metrics } = measured[0][3];
+    assert.deepEqual(metrics, {
         interventionsRequired: 2, automaticRepairs: 3, intervention: 'human', downtimeMs: 4_200, reachedManual: false,
     });
+});
+
+// ---------------------------------------------------------------------------
+// ADR-252 S0 (T-2193) — the restart_queued receipt measures THIS job only.
+// ---------------------------------------------------------------------------
+
+function sealingRunUpdate() {
+    return async (_job, _release, context) => { context.beforeQueue({
+        transaction_id: updateResult.transactionId, release_commit: updateResult.commit,
+        expected_server_build_id: updateResult.expectedServerBuildId,
+        expected_client_build_id: updateResult.expectedClientBuildId,
+        activation_identity_sha256: updateResult.activationIdentitySha256,
+    }); return updateResult; };
+}
+
+test('S0: the restart_queued receipt never carries the previous job\'s gate downtime', async () => {
+    const jobs = fakeJobs();
+    const asked = [];
+    // The journal still holds the window of the job before this one.
+    const previous = { transactionId: 'update-previous', metrics: gateMetrics };
+    const worker = createSourceUpdateWorker({
+        jobs, identity, resolveRelease: async () => ({ release }),
+        readGateMetrics: (scope) => { asked.push(scope); return gateMetricsForTransaction(previous, scope?.transactionId); },
+        runUpdate: sealingRunUpdate(),
+    });
+    assert.equal(await worker.processOne(), true);
+    assert.deepEqual(asked, [{ jobId: 'job-1', transactionId: updateResult.transactionId }]);
+    const measured = jobs.calls.filter((call) => call[0] === 'receipt' && 'downtimeMs' in call[3]);
+    assert.equal(measured.length, 1);
+    assert.equal(measured[0][1], 'restart_queued');
+    assert.equal(measured[0][3].downtimeMs, null, 'the gate has not closed for this job yet');
+    assert.equal(measured[0][3].automaticRepairs, 0, 'the previous job\'s repairs are not this job\'s');
+});
+
+test('S0: gate metrics are attributed only to the transaction that owns the journal', () => {
+    assert.equal(gateMetricsForTransaction({ transactionId: 'tx-a', metrics: gateMetrics }, 'tx-a'), gateMetrics);
+    assert.equal(gateMetricsForTransaction({ transactionId: 'tx-a', metrics: gateMetrics }, 'tx-b'), null);
+    assert.equal(gateMetricsForTransaction({ transactionId: null, metrics: gateMetrics }, null), null);
+    assert.equal(gateMetricsForTransaction(null, 'tx-a'), null);
+});
+
+test('S0: the restart_queued receipt carries wall-clock marks for resolve, seal and queue', async () => {
+    const jobs = fakeJobs();
+    jobs.job.created_at = '2026-12-12 10:00:00';
+    let clock = Date.parse('2026-12-12T10:00:02Z');
+    const worker = createSourceUpdateWorker({
+        jobs, identity, now: () => { clock += 100; return clock; },
+        resolveRelease: async () => ({ release }), runUpdate: sealingRunUpdate(),
+    });
+    assert.equal(await worker.processOne(), true);
+    const measured = jobs.calls.find((call) => call[0] === 'receipt' && 'downtimeMs' in call[3]);
+    const marks = measured[3].stageTimings;
+    assert.equal(marks.acceptedAtMs, Date.parse('2026-12-12T10:00:00Z'));
+    const order = ['acceptedAtMs', 'resolveStartedAtMs', 'resolvedAtMs', 'sealedAtMs', 'restartQueuedAtMs'];
+    for (const name of order) assert.ok(Number.isSafeInteger(marks[name]), `${name} recorded`);
+    for (let index = 1; index < order.length; index += 1) {
+        assert.ok(marks[order[index]] >= marks[order[index - 1]], `${order[index]} after ${order[index - 1]}`);
+    }
+    // Marks stay out of the identity facts every other receipt carries.
+    const queuedIntent = jobs.calls.find((call) => call[0] === 'receipt' && call[1] === 'restart_queued' && call[2] === 'intent');
+    assert.equal('stageTimings' in queuedIntent[3], false);
 });
 
 test('a run that healed itself is automatic, never counted as a human intervention (M3)', () => {

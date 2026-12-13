@@ -15,6 +15,26 @@ export interface WhatsNewEntry {
 }
 
 export const WHATS_NEW: Readonly<Record<string, WhatsNewEntry>> = {
+  '2.3.3.17': {
+    ar: [
+      'صار تطبيق التحديث أسرع بكثير: نحو 15 ثانية في تجاربنا، من لحظة خلوّ الجهاز من الجلسات المفتوحة حتى يعمل الإصدار الجديد.',
+      'حين ينتظر التحديث انتهاء جلسات أو طرفيات مفتوحة أو رسائل مجدولة، تعرض نافذة التحديث «مُجدوَل» بدل شريط تقدّم يتحرّك، وتذكر ما الذي تنتظره. لا تُقطع أي جلسة، ويُطبَّق التحديث وحده حين يخلو الجهاز.',
+      'يبدأ عدّاد الوقت في نافذة التحديث من لحظة بدء التطبيق فعلاً، لا من لحظة الضغط على الزرّ.',
+      'يحذف نسّاج بعد كل تحديث ناجح ملفات التحديثات القديمة المتبقية تلقائياً، ويُبقي أحدث النسخ الاحتياطية من القاعدة، فلا تمتلئ مساحة الجهاز.',
+      'لم يعد التحديث يُحكم عليه بالفشل لمجرّد أن إعادة التشغيل أخذت أكثر من دقيقة؛ ينتظر نسّاج اكتمال التطبيق.',
+      'القصّ الحرّ في نافذة قصّ الصورة صار حرّاً فعلاً: يبدأ على الصورة كاملة، وتغيّر حجمه بثمانية مقابض أو بالضغط على Shift مع الأسهم، ويظهر إطار القصّ بحجمه الصحيح من أول فتح.',
+      'ملاحظة: التحديث الذي يثبّت هذا الإصدار نفسه ما زال بطيئاً قبل إعادة التشغيل؛ يظهر التسريع ابتداءً من التحديث التالي.',
+    ],
+    en: [
+      'Applying an update is now much faster: about 15 seconds in our tests, from the moment the node has no open sessions until the new version is running.',
+      'While an update waits for open sessions, terminals or scheduled messages, the update dialog shows "scheduled" instead of a moving progress bar, and says what it is waiting for. No session is cut, and the update applies by itself once the node is idle.',
+      'The update dialog timer now starts when applying really starts, not when you press the button.',
+      'After each successful update, Nassaj automatically deletes leftover files from old updates and keeps the newest database backups, so the disk does not fill up.',
+      'An update is no longer marked failed just because the restart took more than a minute; Nassaj waits for the activation to finish.',
+      'Free crop in the image crop dialog is now really free: it starts on the whole image, you resize it with eight handles or with Shift and the arrow keys, and the crop frame opens at its correct size.',
+      'Note: the update that installs this version is itself still slow before the restart; the speed-up applies from the next update.',
+    ],
+  },
   '2.3.3.16': {
     ar: [
       'لم تعد شارة «حماية الأسرار ناقصة» تظهر لمجرّد أن إصدار Claude أو Codex أو agy المثبَّت جديد أو غير مُدرَج في قائمة؛ نسّاج يعمل الآن مع كل إصدارات هذه الأدوات.',

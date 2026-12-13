@@ -55,7 +55,7 @@ import { createHostContainment } from '@/modules/execution-permissions/index.js'
 import { ATTACHMENT_MAX_FILES } from '../shared/attachment-limits.js';
 import { getConnectableHost } from '../shared/networkHosts.js';
 import {
-    exchangeGenerations, readBootstrapActivationAction, validateCandidate, verifyRuntimeIdentities,
+    readActivationStageTimings, readBootstrapActivationAction, verifyBootstrappedRuntime,
 } from '../scripts/lib/source-update-activation.mjs';
 import { tryCommonGitDir } from '../scripts/git-control-root.mjs';
 import { createUpdateRuntimeOrchestrator } from '../scripts/lib/update-runtime-orchestrator.mjs';
@@ -238,7 +238,9 @@ import systemRoutes, {
 } from './routes/system.js';
 import { createUpdateJobAbandoner, isSafeRestartProcessRunning } from './services/update-job-abandon.js';
 import { abandonFields, createAbandonUpdateJobHandler, toActiveUpdateJobPayload } from './routes/update-job-abandon.js';
-import { createUpdateAutoActivator, resolveScheduledUpdateWindowMs } from './services/update-auto-activator.js';
+import {
+    createUpdateAutoActivator, resolveAutoActivateIdleDebounceMs, resolveScheduledUpdateWindowMs,
+} from './services/update-auto-activator.js';
 import { createUpdateJobLog } from './services/update-job-log.js';
 import terminalsRoutes from './routes/terminals.js';
 import {
@@ -306,10 +308,12 @@ import { createServerQuiescenceReader, createSourceAttachRestartIssuer, createSo
 import { attachFetchDeadlineMs, createAttachGit } from '../scripts/lib/release-branch-attach.mjs';
 import { readStoredPrestageSettings } from './services/update-prestage-settings.js';
 import { systemResourceSampler } from '@/services/system-resource-sampler.service.js';
-import { createSourceUpdateWorker, durableReceiptFile } from './services/source-update-worker.js';
+import { createSourceUpdateWorker, durableReceiptFile, gateMetricsForTransaction } from './services/source-update-worker.js';
+import { recordActivatedStageTimings } from './services/update-activation-timing.js';
 import { createUpdateDeferralScheduler } from './services/update-deferral-scheduler.js';
 import {
-    deriveUpdateJobFailure, deriveUpdateJobDeferral, deriveUpdateJobPrestage, deriveUpdateJobScheduledDueSoon,
+    deriveUpdateJobActivationIdleAt, deriveUpdateJobDeferral, deriveUpdateJobFailure, deriveUpdateJobPollHint,
+    deriveUpdateJobPrestage, deriveUpdateJobScheduledDueSoon,
 } from './services/update-job-snapshot.js';
 import { mountNodeOverlay } from './services/node-overlay-static.js';
 import { mountPublicContent } from './services/public-content-static.js';
@@ -326,11 +330,12 @@ import { readRuntimeIdentity } from './services/runtime-identity.js';
 import { assertLegacyTransitionAllowed, requireStartupAdmission, confirmStartupServing } from './bootstrap-startup-context.js';
 import { createUpdateMaintenanceGate } from './services/update-maintenance-gate.js';
 import { pruneSourceUpdateCandidates } from './services/source-update-candidate-retention.js';
+import { resolveLeftoverSettings } from './services/update-leftover-retention.js';
 import {
     publicUpdateWriters, readUpdateWriters, startSourceUpdateWriters, startWhenUpdateWritersEnabled,
     updateWritersRefusal,
 } from './services/source-update-writer-guard.js';
-import { acquireApplicationWriterLease, applicationWriterLeaseMiddleware, installLocalUpdateRouteLeases, runOutsideWriterContext, summarizeOpenTerminals, withLocalUpdateWriterLease } from './services/update-writer-lease.js';
+import { acquireApplicationWriterLease, applicationWriterLeaseMiddleware, installLocalUpdateRouteLeases, onWriterActivity, runOutsideWriterContext, summarizeOpenTerminals, withLocalUpdateWriterLease } from './services/update-writer-lease.js';
 import { createClientPublicationStaticMiddleware, createClientManifestHandler } from './services/client-publication-static.js';
 import { createSharePageRouter, publicAssetCors } from './services/share-page.js';
 import { resolveHostUpdateMode, setLocalUpdateRuntimeIdentity, localUpdateActivationJobs, ensureLocalUpdateAction,
@@ -355,6 +360,8 @@ import { validateApiKey, authenticateToken, authenticateDeviceCookieIfPresent, a
 import { recordAuthRejection } from './middleware/auth-rejection-audit.js';
 import { IS_PLATFORM } from './constants/config.js';
 import { c } from './utils/colors.js';
+import { createStepTimer } from './utils/update-step-timing.js';
+import { clearActivationProgress, markActivationProgress } from './services/activation-progress.js';
 
 
 const __dirname = getModuleDir(import.meta.url);
@@ -626,10 +633,13 @@ const sourceUpdateWorker = releaseSourceInvalid || process.env.NASSAJ_UPDATE_MOD
     // rather than at its next 30 s poll; its gates and single-flight still rule.
     afterRestartQueued: ({ autoActivate }) => { if (autoActivate) updateAutoActivator?.wake(); },
     // ADR-156 ت-3: the gate owns the downtime window, so the receipt reads the
-    // measurement from it rather than guessing at one.
-    readGateMetrics: () => {
-        try { return createUpdateMaintenanceGate({ projectPath: APP_ROOT }).readPublicStatus()?.metrics ?? null; }
-        catch { return null; }
+    // measurement from it rather than guessing at one. ADR-252 S0: only the
+    // window of the job's OWN transaction, never the previous job's.
+    readGateMetrics: ({ transactionId } = {}) => {
+        try {
+            return gateMetricsForTransaction(
+                createUpdateMaintenanceGate({ projectPath: APP_ROOT }).readPublicStatus(), transactionId);
+        } catch { return null; }
     },
     runUpdate: async (job, release, context) => {
         if (job.strategy === 'git-checkout-v2') {
@@ -816,6 +826,8 @@ const updateDeferralScheduler = releaseSourceInvalid || process.env.NASSAJ_UPDAT
         }),
     }),
     auditLog: deferralAudit,
+    // ADR-252 §E: auto-activate jobs use the short configurable debounce; manual jobs keep 30 s.
+    autoActivateIdleDebounceMs: resolveAutoActivateIdleDebounceMs(),
 });
 
 // T-928: mtime of the client bundle entry captured ONCE at process startup.
@@ -1095,6 +1107,16 @@ const wss = createWebSocketServer(server, {
     },
 });
 
+// ADR-252 S5: an edited, cancelled or failed scheduled message may lift the
+// auto-activator's scheduled hold (a delivered one ends with its turn's lease).
+const SCHEDULED_HOLD_LAPSE_ACTIONS = new Set([
+    'scheduled_message_updated', 'scheduled_message_cancelled', 'scheduled_message_failed',
+]);
+/** Called only after boot, once updateAutoActivator is initialised. */
+function noteScheduledHoldLapse() {
+    try { updateAutoActivator?.noteActivity('ended'); } catch { /* wake-up hint only */ }
+}
+
 const scheduledMessagesService = createScheduledMessagesService({
     repository: scheduledMessagesDb,
     getActiveUser: (userId) => userDb.getUserById(userId),
@@ -1102,7 +1124,10 @@ const scheduledMessagesService = createScheduledMessagesService({
     canWriteSession: (sessionId, userId) => isSessionWritableByUser(sessionId, userId),
     // ADR-243 §4 (M1): person-addressed texts are rejected at create/edit and failed at dispatch.
     personNoteCheck: personNotePromptRefusal,
-    audit: (action, metadata, userId) => auditLogDb.record(action, { userId, metadata }),
+    audit: (action, metadata, userId) => {
+        auditLogDb.record(action, { userId, metadata });
+        if (SCHEDULED_HOLD_LAPSE_ACTIONS.has(action)) noteScheduledHoldLapse();
+    },
     // B-1390: resolves at provider acceptance, not at the end of the turn, so a
     // long turn in one session no longer blocks every other due message.
     dispatch: createScheduledTurnDispatcher({
@@ -2222,11 +2247,20 @@ const updateAutoActivator = releaseSourceInvalid && !localActivationMode ? null 
     // B-1448: release mode only; in local-main the reading undercounts (a
     // terminal's lease is a nested retain of its request's http-handler lease).
     openTerminals: localActivationMode ? null : () => summarizeOpenTerminals(),
-    executeAsOwner: ({ id, user }) => executeActionRowAs({ id, user, wss: app.locals.wss, trigger: localActivationMode ? 'local-update-activate' : 'update-auto-activate' }),
+    executeAsOwner: ({ id, user, idleAtMs }) => executeActionRowAs({ id, user, idleAtMs, wss: app.locals.wss, trigger: localActivationMode ? 'local-update-activate' : 'update-auto-activate' }),
     getUser: (id) => userDb.getUserById(id),
     audit: (action, metadata) => auditLogDb.record(action, { metadata }),
     jobLog: updateJobLog,
     scheduledDueSoon: readScheduledDueSoon,
+    idleDebounceMs: resolveAutoActivateIdleDebounceMs(),
+});
+
+// ADR-252 S5 (§E): a provider turn, side query or terminal starting or ending
+// (its writer lease) drives the auto-activate path's idle debounce instead of
+// the 30 s poll; both loops are no-ops until started, and the poll stays the fallback.
+onWriterActivity((phase) => {
+    updateAutoActivator?.noteActivity(phase);
+    updateDeferralScheduler?.noteActivity(phase);
 });
 
 /**
@@ -2574,6 +2608,9 @@ app.get('/api/system/update/jobs/:jobId', authenticateToken, requireRole('owner'
         ...deriveUpdateJobPrestage(job, sourceUpdateJobsDb),
         // B-1605: the dialog polls this snapshot; it carries the same flag as /jobs/active.
         ...abandonFields(updateJobAbandoner.evaluate(job)),
+        // ADR-252 S6: T0 for the dialog clock, and a ~1 s poll hint while the job moves (M1).
+        activationIdleAtMs: deriveUpdateJobActivationIdleAt(job, updateAutoActivator?.activationIdleAtFor?.(job.id)),
+        ...deriveUpdateJobPollHint(job, autoActivation),
     });
 });
 
@@ -2605,6 +2642,8 @@ app.post('/api/system/update/jobs/:jobId/skip-scheduled-wait', authenticateToken
         return res.status(409).json({ success: false, code: 'update_not_overridable' });
     }
     auditLogDb.record('update_scheduled_override', { userId: ownerId, metadata: { jobId: job.id } });
+    // ADR-252 S5: the owner lifted the scheduled hold; it lapses now, not at the next poll.
+    updateAutoActivator.noteActivity('ended');
     return res.json({ jobId: job.id, state: job.state, scheduledOverride: true });
 });
 
@@ -4412,24 +4451,39 @@ const DISPLAY_HOST = getConnectableHost(HOST);
 const VITE_PORT = process.env.VITE_PORT || 5173;
 const SOURCE_UPDATE_OWNERSHIP = Symbol.for('nassaj.sourceUpdate.bootstrapOwnership.v1');
 
-async function completeBootstrappedSourceUpdate() {
+/** Retain the outgoing and incoming client asset generations before the client exchange. */
+function prepareBootstrapClientAssets(validation) {
+    if (!fs.existsSync(path.join(validation.candidates.client, 'CLIENT_ASSET_MANIFEST.json'))) return;
+    if (fs.existsSync(path.join(APP_ROOT, 'dist/CLIENT_ASSET_MANIFEST.json'))) prepareClientPublicationAssets(APP_ROOT, path.join(APP_ROOT, 'dist'), {}, verifyAssetClosure, { reserveBytes: 2 * 1024 ** 3 });
+    prepareClientPublicationAssets(APP_ROOT, validation.candidates.client, {}, verifyAssetClosure, { reserveBytes: 2 * 1024 ** 3 });
+}
+
+/** B-1954: the pre-listen timer; while an update is pending each step also refreshes the restart probe's marker. */
+function createStartupTimer(activationPending) {
+    return createStepTimer('server-startup', { onStep: activationPending ? (name) => markActivationProgress(name) : null });
+}
+
+async function completeBootstrappedSourceUpdate(timer) {
     const ownership = globalThis[SOURCE_UPDATE_OWNERSHIP];
     if (!ownership || ownership.artifact) return;
+    // ADR-252 S0: wall-clock post-boot marks; processUp is this process's start.
+    const postBootMarks = {
+        processUpAtMs: Math.round(Date.now() - process.uptime() * 1000), bootVerifyStartedAtMs: Date.now(),
+    };
     assertLegacyTransitionAllowed();
     const gate = createUpdateMaintenanceGate({ projectPath: APP_ROOT });
     const candidateRoot = path.join(gate.paths.controlRoot, 'candidates', ownership.transactionId);
-    const action = readBootstrapActivationAction(candidateRoot, ownership.transactionId);
-    const validation = validateCandidate({
+    const action = timer.step('read_activation_action', () => readBootstrapActivationAction(candidateRoot, ownership.transactionId));
+    // ADR-252 S1: one full pass over the live trees (worker threads) against the
+    // sealed manifest; the boot client exchange still runs for an older
+    // activator's server_exchanged receipt (M3). B-1954: each step is timed.
+    const { validation, identities, hashFallback } = await verifyBootstrappedRuntime({
         projectRoot: APP_ROOT, candidateRoot, transactionId: action.transactionId,
         releaseCommit: action.targetCommit, version: action.version,
         manifestPath: action.manifestPath, manifestSha256: action.manifestSha256,
-    });
-    if (fs.existsSync(path.join(validation.candidates.client, 'CLIENT_ASSET_MANIFEST.json'))) {
-        if (fs.existsSync(path.join(APP_ROOT, 'dist/CLIENT_ASSET_MANIFEST.json'))) prepareClientPublicationAssets(APP_ROOT, path.join(APP_ROOT, 'dist'), {}, verifyAssetClosure, { reserveBytes: 2 * 1024 ** 3 });
-        prepareClientPublicationAssets(APP_ROOT, validation.candidates.client, {}, verifyAssetClosure, { reserveBytes: 2 * 1024 ** 3 });
-    }
-    exchangeGenerations(validation, { names: ['client'] });
-    const identities = verifyRuntimeIdentities(validation);
+    }, { beforeClientExchange: prepareBootstrapClientAssets, step: timer.step });
+    postBootMarks.runtimeVerifiedAtMs = Date.now();
+    if (hashFallback) postBootMarks.hashFallback = true; // measurement fact, never in runtimeIdentities
     const completedJob = sourceUpdateJobsDb.getByTransactionId(action.transactionId);
     if (!completedJob) throw new Error('source_update_runtime_job_identity_mismatch');
     const activationIdentity = {
@@ -4437,9 +4491,9 @@ async function completeBootstrappedSourceUpdate() {
         transactionId: action.transactionId,
         activationIdentitySha256: completedJob.activation_identity_sha256,
     };
-    const completion = sourceUpdateJobsDb.appendActivationReceipt(
+    const completion = timer.step('record_runtime_receipt', () => sourceUpdateJobsDb.appendActivationReceipt(
         activationIdentity, 'runtime_verifying', 'done', { runtimeIdentities: identities },
-    );
+    ));
     const publicationCompletionReceipt = durableReceiptFile(UPDATE_JOB_RECEIPT_ROOT, {
         schemaVersion: 2, jobId: completedJob.id, sequence: completion.sequence,
         workerFence: completion.workerFence, phase: 'runtime_verifying', kind: 'done',
@@ -4448,11 +4502,22 @@ async function completeBootstrappedSourceUpdate() {
     // Open the gate only after the completion proof is durable. If the process
     // dies after this call but before the DB CAS, startup recovery below closes
     // the narrow split using exact loaded client/server identities.
-    ownership.complete({ runtimeIdentities: identities });
-    await settleReleaseUpdateWaiter(APP_ROOT, { jobId: completedJob.id, transactionId: action.transactionId, receiptFile: publicationCompletionReceipt });
+    timer.step('open_update_gate', () => ownership.complete({ runtimeIdentities: identities }));
+    postBootMarks.gateOpenedAtMs = Date.now();
+    await timer.step('settle_update_waiter', () => settleReleaseUpdateWaiter(APP_ROOT, {
+        jobId: completedJob.id, transactionId: action.transactionId, receiptFile: publicationCompletionReceipt,
+    }));
     if (!sourceUpdateJobsDb.transitionActivation(activationIdentity, ['runtime_verifying'], 'activated')) {
         throw new Error('source_update_runtime_job_identity_mismatch');
     }
+    postBootMarks.activatedAtMs = Date.now();
+    // Measurement only (ADR-252 S0): this job's own downtime and stage table.
+    let activationMarks = {};
+    let gateStatus = null;
+    try { activationMarks = readActivationStageTimings(validation); } catch { /* no marks */ }
+    try { gateStatus = gate.readPublicStatus(); } catch { /* downtime unknown */ }
+    recordActivatedStageTimings({ jobs: sourceUpdateJobsDb, identity: activationIdentity, activationMarks,
+        postBootMarks, gateStatus, receiptRoot: UPDATE_JOB_RECEIPT_ROOT });
     pendingServerActionsDb.clearSatisfiedBefore(
         'safe-restart', new Date().toISOString(), action.expectedServerBuildId,
     );
@@ -4504,6 +4569,9 @@ function verifyReleaseLayoutRuntimeRecovery(job) {
 // Initialize database and start server
 async function startServer() {
     let startupBackground = null;
+    // B-1954: time each slow pre-listen step; with an update pending, also keep its probe marker fresh.
+    const activationPending = Boolean(globalThis[SOURCE_UPDATE_OWNERSHIP]);
+    const startupTimer = createStartupTimer(activationPending);
     try {
         // T-896 / B-170 docker-socket gate — FIRST, before the DB and long
         // before the listener opens: if this process can reach
@@ -4526,7 +4594,7 @@ async function startServer() {
             throw new Error('root_security_startup_admission_required');
         }
         // Initialize authentication database
-        await initializeDatabase();
+        await startupTimer.step('initialize_database', async () => { await initializeDatabase(); });
         // ADR-233: the owner's persisted project visibility mode (env still wins).
         loadProjectVisibilityMode();
         // ADR-248 (B-1920): a grant refresh margin not below the token lifetime − 1 h
@@ -4587,7 +4655,7 @@ async function startServer() {
         warnDshPathOverride();
         // T-2108: per-turn layer directories left by a server that died mid local DSH turn.
         sweepStaleDshLocalRuns();
-        const harnessReconcile = await reconcileHarnessSnapshots();
+        const harnessReconcile = await startupTimer.step('reconcile_harness_snapshots', () => reconcileHarnessSnapshots());
         if (harnessReconcile.blocked.length > 0 || harnessReconcile.rollbackFailed > 0) {
             console.error('[harness-update] boot reconcile left harnesses blocked', {
                 blocked: harnessReconcile.blocked,
@@ -4637,11 +4705,11 @@ async function startServer() {
         // qa-critic C2: a crash between claiming the restart action and the
         // handoff strands a job in activating/rollback_pending. Settle it against
         // the gate record bootstrap already reconciled, before any request runs.
-        const strandedActivations = reconcileStrandedActivationJobs({ runtime: {
+        const strandedActivations = startupTimer.step('reconcile_stranded_activations', () => reconcileStrandedActivationJobs({ runtime: {
             serverBuildId: SERVER_BUILD_ID_LOADED_AT_STARTUP,
             clientBuildId: readBuildIdFile(CLIENT_BUILD_ID_PATH),
             commit: SERVER_RUNTIME_IDENTITY.runtimeCommit,
-        } });
+        } }));
         if (strandedActivations.length) console.warn('[source-update] stranded activation jobs reconciled', strandedActivations);
         if (globalThis[SOURCE_UPDATE_OWNERSHIP]?.artifact) throw new Error('artifact_runtime_job_not_verified');
         if (requestMaintenanceGate.paths.artifact) {
@@ -4766,7 +4834,7 @@ async function startServer() {
             stopModelRedactionKnownValues: () => getKnownValueService().stop(),
         });
         startupBackground = backgroundLifecycle;
-        await backgroundLifecycle.prepare();
+        await startupTimer.step('prepare_background', async () => { await backgroundLifecycle.prepare(); });
         // ADR-219: boot repair of `delivering` rows runs first, then the claim loop.
         peerRelayDispatcher.start();
         // ADR-239 M1: resolve main-chat mentions left unresolved by the last process (gives up after 24 h).
@@ -4788,7 +4856,7 @@ async function startServer() {
         // instance left, once they can be stale. Off the startup path; never throws.
         scheduleCodexLeaseBootReclaim();
         // T-1872: seal the machine Codex release once before admitting launches.
-        prewarmCodexLaunchIdentity();
+        startupTimer.step('prewarm_codex_identity', () => prewarmCodexLaunchIdentity());
         // T-1872 part 2: judge that release off the event loop; a failure never aborts boot.
         void prewarmCodexRuntimeCompat(acquireCodexLaunchIdentity);
         // T-1872 qa I6: the cage tool is the repo-pinned bundled bwrap; say so loudly if absent.
@@ -4798,7 +4866,9 @@ async function startServer() {
         // candidate runtime is verified and its client is promoted. Failure
         // aborts startup through the outer catch; no listener or background
         // writer is admitted on an unverified generation.
-        if (!OID_PAIR_BOOTSTRAP) await completeBootstrappedSourceUpdate();
+        if (!OID_PAIR_BOOTSTRAP) {
+            await startupTimer.step('complete_bootstrapped_update', async () => { await completeBootstrappedSourceUpdate(startupTimer); });
+        }
         // B-1583: after the bootstrapped activation is settled and before the
         // auto-activator runs, settle queued jobs an out-of-band install made
         // moot. Database only: nothing is restarted; a failure never aborts boot.
@@ -4820,6 +4890,14 @@ async function startServer() {
                 listJobReferences: () => sourceUpdateJobsDb.listCandidateRetentionReferences(),
                 // T-2024 S3: a waiting or running safe-command row's candidate stays.
                 listActionReferences: () => pendingServerActionsDb.listOpenSourceUpdateTransactions(),
+                // B-1955: same sweep prunes legacy updater trees (beside the live root
+                // or in the service home) and old pre-update database snapshots.
+                leftovers: {
+                    settings: resolveLeftoverSettings(),
+                    parentDirs: [path.dirname(APP_ROOT), os.homedir()],
+                    snapshotRoot: path.join(path.dirname(resolveDatabaseFilePath()), 'nassaj-update-db-snapshots'),
+                    audit: (action, metadata) => auditLogDb.record(action, { metadata }),
+                },
             });
             void sweepCandidates();
             // T-2024 S3: the boot sweep often skips (writer lease busy, activation
@@ -4832,12 +4910,12 @@ async function startServer() {
         // B-1841: the auto activator follows the same verdict (startUpdateAutoActivator).
         // Also in local-main now: a failing git can delay listen by up to ~17 s (3 x 5 s + 2 x 1 s).
         if (!forwardStartup && !OID_PAIR_BOOTSTRAP && (sourceUpdateWorker || updatePrestager || updateAutoActivator)) {
-            await startSourceUpdateWriters({
+            await startupTimer.step('start_update_writers', async () => { await startSourceUpdateWriters({
                 root: APP_ROOT,
                 createGate: () => requestMaintenanceGate,
                 worker: sourceUpdateWorker,
                 prestager: globalThis[SOURCE_UPDATE_OWNERSHIP] ? null : updatePrestager,
-            });
+            }); });
         }
         if (!forwardStartup && !OID_PAIR_BOOTSTRAP && !localActivationMode) startUpdateAutoActivator();
         // ADR-156 §3.3: reconcile parked deferrals (expire those that timed out
@@ -4848,7 +4926,7 @@ async function startServer() {
         }
 
         installLocalUpdateRouteLeases(app);
-        await listenWithGuard({
+        await startupTimer.step('listen', () => listenWithGuard({
             server,
             port: SERVER_PORT,
             host: HOST,
@@ -4870,7 +4948,8 @@ async function startServer() {
 
 
             },
-        });
+        }));
+        if (activationPending) clearActivationProgress();
 
         if (forwardStartup) await confirmStartupServing();
         if (OID_PAIR_BOOTSTRAP) await OID_PAIR_BOOTSTRAP.waitForOpen({ timeoutMs: 180_000 });

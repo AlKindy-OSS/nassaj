@@ -245,11 +245,13 @@ test('server boot runs reconcile after the DB and before background admission, s
     assert.ok(i >= 0, `missing ${needle}`);
     return i;
   };
-  const reconcile = at('await reconcileHarnessSnapshots();');
-  assert.ok(reconcile > at('await initializeDatabase();'));
-  assert.ok(reconcile < at('await backgroundLifecycle.prepare();'));
+  // B-1954: boot steps run inside startupTimer.step, which returns the step's
+  // promise; the outer `await` is what makes each step finish before the next.
+  const reconcile = at("= await startupTimer.step('reconcile_harness_snapshots', () => reconcileHarnessSnapshots());");
+  assert.ok(reconcile > at("await startupTimer.step('initialize_database', async () => { await initializeDatabase(); });"));
+  assert.ok(reconcile < at("await startupTimer.step('prepare_background', async () => { await backgroundLifecycle.prepare(); });"));
   assert.ok(reconcile < at('startHarnessAutoUpdateScheduler();'));
-  assert.ok(reconcile < at('await listenWithGuard({'));
+  assert.ok(reconcile < at("await startupTimer.step('listen', () => listenWithGuard({"));
 });
 
 test('C-1: a live updater group from the crashed process is killed and proven dead before the restore', async () => {

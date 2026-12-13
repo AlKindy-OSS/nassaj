@@ -98,7 +98,7 @@ function job(fx: Fixture, state = 'restart_queued', transactionId = fx.transacti
 
 const jobState = (id: string) => sourceUpdateJobsDb.getById(id)?.state;
 
-function activate(fx: Fixture, created: ReturnType<typeof job>) {
+function activate(fx: Fixture, created: ReturnType<typeof job>, options?: { requestedAtMs?: number, idleAtMs?: number }) {
     const row = {
         sourceUpdateJobId: created.id, sourceUpdateTransactionId: created.transactionId,
         activationIdentitySha256: created.activationIdentitySha256, releaseCommit: fx.targetCommit,
@@ -110,7 +110,7 @@ function activate(fx: Fixture, created: ReturnType<typeof job>) {
         },
         maintenance: fx.gate,
     };
-    return executeSourceUpdateActivation(row, resolved);
+    return executeSourceUpdateActivation(row, resolved, options);
 }
 
 /** Run with `injected` handlers installed, always removing them afterwards. */
@@ -137,20 +137,24 @@ const firstStepOnly = (message: string): Handler => (original, validation, injec
     throw new Error(message);
 };
 
-type Expect = 'ROLLED_BACK' | 'REOPENED_PREVIOUS' | 'DEGRADED' | 'MANUAL';
+type Expect = 'REFUSED_PRE_GATE' | 'ROLLED_BACK' | 'REOPENED_PREVIOUS' | 'DEGRADED' | 'MANUAL';
 type Row = { row: number; message: string; injected: Record<string, Handler>; expect: Expect; recoveryError?: string };
 
 const RUNTIME = 'Runtime server identity mismatch.';
-/** Plan table ب.2, each throw injected where it originates on the forward path. */
+/**
+ * Plan table ب.2, each throw injected where it originates on the forward path.
+ * ADR-252 S3: rows 1-8 (candidate validation) now run before the gate closes,
+ * so they fail the job with the gate never closed.
+ */
 const FORWARD_ROWS: Row[] = [
-    { row: 1, message: 'Unsafe activation file: candidate-manifest.json', injected: { validateCandidate: before('Unsafe activation file: candidate-manifest.json') }, expect: 'ROLLED_BACK' },
-    { row: 2, message: 'Activation manifest digest mismatch.', injected: { validateCandidate: before('Activation manifest digest mismatch.') }, expect: 'ROLLED_BACK' },
-    { row: 3, message: 'Activation manifest identity mismatch.', injected: { validateCandidate: before('Activation manifest identity mismatch.') }, expect: 'ROLLED_BACK' },
-    { row: 4, message: 'Activation manifest path is not canonical.', injected: { validateCandidate: before('Activation manifest path is not canonical.') }, expect: 'ROLLED_BACK' },
-    { row: 5, message: 'Activation candidate identity is invalid.', injected: { validateCandidate: before('Activation candidate identity is invalid.') }, expect: 'ROLLED_BACK' },
-    { row: 6, message: 'Activation generations must share one filesystem.', injected: { validateCandidate: before('Activation generations must share one filesystem.') }, expect: 'ROLLED_BACK' },
-    { row: 7, message: 'Activation client tree is absent from both pending and live paths.', injected: { validateCandidate: before('Activation client tree is absent from both pending and live paths.') }, expect: 'ROLLED_BACK' },
-    { row: 8, message: 'Activation build provenance mismatch.', injected: { validateCandidate: before('Activation build provenance mismatch.') }, expect: 'ROLLED_BACK' },
+    { row: 1, message: 'Unsafe activation file: candidate-manifest.json', injected: { validateCandidate: before('Unsafe activation file: candidate-manifest.json') }, expect: 'REFUSED_PRE_GATE' },
+    { row: 2, message: 'Activation manifest digest mismatch.', injected: { validateCandidate: before('Activation manifest digest mismatch.') }, expect: 'REFUSED_PRE_GATE' },
+    { row: 3, message: 'Activation manifest identity mismatch.', injected: { validateCandidate: before('Activation manifest identity mismatch.') }, expect: 'REFUSED_PRE_GATE' },
+    { row: 4, message: 'Activation manifest path is not canonical.', injected: { validateCandidate: before('Activation manifest path is not canonical.') }, expect: 'REFUSED_PRE_GATE' },
+    { row: 5, message: 'Activation candidate identity is invalid.', injected: { validateCandidate: before('Activation candidate identity is invalid.') }, expect: 'REFUSED_PRE_GATE' },
+    { row: 6, message: 'Activation generations must share one filesystem.', injected: { validateCandidate: before('Activation generations must share one filesystem.') }, expect: 'REFUSED_PRE_GATE' },
+    { row: 7, message: 'Activation client tree is absent from both pending and live paths.', injected: { validateCandidate: before('Activation client tree is absent from both pending and live paths.') }, expect: 'REFUSED_PRE_GATE' },
+    { row: 8, message: 'Activation build provenance mismatch.', injected: { validateCandidate: before('Activation build provenance mismatch.') }, expect: 'REFUSED_PRE_GATE' },
     // Rows 9-10 only exist on the rollback of an exchange: the forward failure is a runtime mismatch.
     { row: 9, message: RUNTIME, injected: { verifyRuntimeIdentities: before(RUNTIME), rollbackGenerations: before('Rollback server previous generation identity mismatch.') }, expect: 'MANUAL', recoveryError: 'Rollback server previous generation identity mismatch.' },
     { row: 10, message: RUNTIME, injected: { verifyRuntimeIdentities: before(RUNTIME), rollbackGenerations: afterEffect('Rollback server verification failed.') }, expect: 'REOPENED_PREVIOUS', recoveryError: 'Rollback server verification failed.' },
@@ -225,17 +229,86 @@ test('an uninjected activation reaches the handoff with every effect real', asyn
     context.update.release();
 });
 
+test('B-1954: every pre-restart activation step is timed, in order, to the handoff', async () => {
+    const fx = fixture();
+    const created = job(fx);
+    const steps: string[] = [];
+    const timer = { step: (name: string, fn: () => unknown) => { steps.push(name); return fn(); } };
+    const row = {
+        sourceUpdateJobId: created.id, sourceUpdateTransactionId: created.transactionId,
+        activationIdentitySha256: created.activationIdentitySha256, releaseCommit: fx.targetCommit,
+    };
+    const resolved = {
+        action: {
+            transactionId: fx.transactionId, originalHead: fx.originalHead, targetCommit: fx.targetCommit,
+            version: VERSION, manifestSha256: fx.manifestSha256, candidateRoot: fx.candidateRoot, manifestPath: fx.manifestPath,
+        },
+        maintenance: fx.gate,
+    };
+    const context = await executeSourceUpdateActivation(row, resolved, { timer });
+    assert.deepEqual(steps, [
+        'prepare_source_activation', 'hash_candidate_trees', 'begin_update', 'recheck_activation_identity',
+        'apply_source_manifest', 'capture_database_snapshot', 'hash_live_trees', 'exchange_generations',
+        'hash_promoted_trees', 'verify_runtime_identities', 'prepare_bootstrap_handoff',
+    ]);
+    assert.equal(generationsAt(fx), 'target');
+    context.update.release();
+});
+
+test('ADR-252 S5: the debounced idle mark (T0) rides on the activation receipt, outside the digests', async () => {
+    const fx = fixture();
+    const created = job(fx);
+    const requestedAtMs = Date.now();
+    const context = await activate(fx, created, { requestedAtMs, idleAtMs: requestedAtMs - 5 });
+    const receipt = JSON.parse(fs.readFileSync(path.join(fx.candidateRoot, 'activation-receipt.json'), 'utf8'));
+    assert.equal(receipt.stageTimings.idleAtMs, requestedAtMs - 5);
+    assert.equal(JSON.stringify(receipt.runtimeIdentities ?? null).includes('idleAtMs'), false);
+    assert.equal(receipt.schemaVersion, 1);
+    context.update.release();
+});
+
+test('ADR-252 S0: the closed-gate stages leave wall-clock marks on the activation receipt', async () => {
+    const fx = fixture();
+    const created = job(fx);
+    const requestedAtMs = Date.now();
+    const context = await activate(fx, created, { requestedAtMs });
+    const receiptFile = path.join(fx.candidateRoot, 'activation-receipt.json');
+    const marks = JSON.parse(fs.readFileSync(receiptFile, 'utf8')).stageTimings;
+    const order = ['activationRequestedAtMs', 'gateClosedAtMs', 'validatedAtMs', 'sourceAppliedAtMs',
+        'dbSnapshotAtMs', 'exchangedVerifiedAtMs', 'handoffAtMs'];
+    assert.equal(marks.activationRequestedAtMs, requestedAtMs);
+    for (let index = 1; index < order.length; index += 1) {
+        assert.ok(Number.isSafeInteger(marks[order[index]]), `${order[index]} recorded`);
+        assert.ok(marks[order[index]] >= marks[order[index - 1]], `${order[index]} after ${order[index - 1]}`);
+    }
+    // The route marks the safe-restart spawn through the context it gets back.
+    context.markStage('restartTriggeredAtMs');
+    const after = JSON.parse(fs.readFileSync(receiptFile, 'utf8')).stageTimings;
+    assert.ok(after.restartTriggeredAtMs >= marks.handoffAtMs);
+    assert.equal(after.gateClosedAtMs, marks.gateClosedAtMs, 'a recorded mark is never rewritten');
+    assert.equal(JSON.parse(fs.readFileSync(receiptFile, 'utf8')).schemaVersion, 1);
+    context.update.release();
+});
+
 for (const entry of [...FORWARD_ROWS, ...ROLLBACK_SOURCE_ROWS.map((row) => ({ ...row, rollbackSite: true }))]) {
     const site = 'rollbackSite' in entry ? 'rollbackSourceManifest' : Object.keys(entry.injected).at(-1);
     test(`ب.2 row ${entry.row} in-process at ${site} ends ${entry.expect}`, async () => {
         const fx = fixture();
         const created = job(fx);
+        const journalBefore = readJournal(fx);
         await withInjections(entry.injected, () => assert.rejects(activate(fx, created), (error: Error) => {
             assert.equal(error.message, entry.message);
             return true;
         }));
         const journal = assertSettled(fx, created.id);
         const status = fx.gate.readPublicStatus();
+        if (entry.expect === 'REFUSED_PRE_GATE') {
+            assert.deepEqual(journal, journalBefore, 'the gate never closed: not one journal write');
+            assert.equal(jobState(created.id), 'failed');
+            assert.equal(sourceState(fx).atOriginal, true);
+            assert.notEqual(generationsAt(fx), 'target');
+            return;
+        }
         if (entry.expect === 'MANUAL') {
             assert.equal(journal.state, 'MANUAL');
             assert.equal(journal.recoveryError, entry.recoveryError);
@@ -269,6 +342,161 @@ for (const entry of [...FORWARD_ROWS, ...ROLLBACK_SOURCE_ROWS.map((row) => ({ ..
         }
     });
 }
+
+/*
+ * ADR-252 C1 (T-2193): the plan before the gate is an early refusal only. A
+ * tracked file edited after it passed, and before the apply, is caught by the
+ * full per-path CAS the apply runs inside the closed gate: refused before any
+ * write, rolled back automatically, and the gate ends OPEN, never MANUAL.
+ */
+test('C1: a tracked file edited after the pre-gate plan is refused inside the gate before any write', async () => {
+    const fx = fixture();
+    const created = job(fx);
+    const edited = path.join(fx.root, 'shipped.txt');
+    const index = git(fx.root, 'ls-files', '-s', '-z');
+    const injected: Record<string, Handler> = {
+        planSourceManifest: (original, ...args) => {
+            const plan = original(...args);
+            fs.writeFileSync(edited, 'edited by a person after the plan\n');
+            return plan;
+        },
+    };
+    await withInjections(injected, () => assert.rejects(activate(fx, created), (error: Error) => {
+        assert.equal(error.message, 'Source activation CAS mismatch: shipped.txt');
+        return true;
+    }));
+    const journal = assertSettled(fx, created.id);
+    assert.deepEqual({ state: journal.state, gateClosed: journal.gateClosed, rollbackReason: journal.rollbackReason },
+        { state: 'OPEN', gateClosed: false, rollbackReason: 'activation_failed' });
+    assert.equal(fx.gate.readPublicStatus().degraded, null);
+    assert.equal(jobState(created.id), 'rolled_back');
+    assert.equal(fs.readFileSync(edited, 'utf8'), 'edited by a person after the plan\n', 'the edit is never overwritten');
+    assert.equal(fs.existsSync(path.join(fx.root, 'added.txt')), false, 'no path was written');
+    assert.equal(fs.existsSync(path.join(fx.root, 'removed.txt')), true, 'no path was removed');
+    assert.equal(git(fx.root, 'ls-files', '-s', '-z'), index, 'the index is untouched');
+    assert.equal(git(fx.root, 'rev-parse', 'HEAD'), fx.originalHead);
+    assert.notEqual(generationsAt(fx), 'target');
+});
+
+/** Activate through the real gate; `afterClose` runs right after beginUpdate closed it. */
+function activateClosing(fx: Fixture, created: ReturnType<typeof job>, afterClose: () => void) {
+    const gate = { ...fx.gate, beginUpdate: async (...args: unknown[]) => {
+        const update = await (fx.gate.beginUpdate as AnyFunction)(...args);
+        afterClose();
+        return update;
+    } };
+    const row = {
+        sourceUpdateJobId: created.id, sourceUpdateTransactionId: created.transactionId,
+        activationIdentitySha256: created.activationIdentitySha256, releaseCommit: fx.targetCommit,
+    };
+    const resolved = {
+        action: {
+            transactionId: fx.transactionId, originalHead: fx.originalHead, targetCommit: fx.targetCommit,
+            version: VERSION, manifestSha256: fx.manifestSha256, candidateRoot: fx.candidateRoot, manifestPath: fx.manifestPath,
+        },
+        maintenance: gate,
+    };
+    return executeSourceUpdateActivation(row, resolved);
+}
+
+/** Assert an automatic rollback before any source write: gate OPEN, job rolled back, nothing moved. */
+function assertRolledBackUnwritten(fx: Fixture, jobId: string) {
+    const journal = assertSettled(fx, jobId);
+    assert.deepEqual({ state: journal.state, gateClosed: journal.gateClosed, rollbackReason: journal.rollbackReason,
+        recovery: journal.recovery ?? null }, { state: 'OPEN', gateClosed: false, rollbackReason: 'activation_failed', recovery: null });
+    assert.equal(fx.gate.readPublicStatus().degraded, null);
+    assert.equal(jobState(jobId), 'rolled_back');
+    assert.equal(fs.existsSync(path.join(fx.root, 'added.txt')), false, 'no path was written');
+    assert.equal(fs.existsSync(path.join(fx.root, 'removed.txt')), true, 'no path was removed');
+    assert.notEqual(generationsAt(fx), 'target');
+}
+
+test('C1 (S3): a tracked file edited after the in-gate identity re-check is refused by the in-gate CAS', async () => {
+    const fx = fixture();
+    const created = job(fx);
+    const edited = path.join(fx.root, 'shipped.txt');
+    await assert.rejects(activateClosing(fx, created, () => fs.writeFileSync(edited, 'edited inside the closed gate\n')),
+        (error: Error) => { assert.equal(error.message, 'Source activation CAS mismatch: shipped.txt'); return true; });
+    assertRolledBackUnwritten(fx, created.id);
+    assert.equal(fs.readFileSync(edited, 'utf8'), 'edited inside the closed gate\n', 'the edit is never overwritten');
+    assert.equal(git(fx.root, 'rev-parse', 'HEAD'), fx.originalHead);
+});
+
+/*
+ * ADR-252 S3 (option B): the candidate checks and the early-refusal plan run
+ * before beginUpdate; HEAD, the index, the manifest digest and the candidate
+ * directory objects they read are pinned there and re-checked twice, once
+ * just before the gate closes and once inside it.
+ */
+const TREE_CHANGES: Record<string, (fx: Fixture) => void> = {
+    'HEAD moved': (fx) => git(fx.root, 'commit', '-q', '--allow-empty', '-m', 'a commit made after the plan'),
+    'index changed': (fx) => git(fx.root, 'update-index', '--chmod=+x', '.gitignore'),
+};
+
+for (const [change, apply] of Object.entries(TREE_CHANGES)) {
+    test(`S3: ${change} between the plan and the gate fails the job with the gate never closed`, async () => {
+        const fx = fixture();
+        const created = job(fx);
+        const journalBefore = readJournal(fx);
+        const injected: Record<string, Handler> = {
+            planSourceManifest: (original, ...args) => { const plan = original(...args); apply(fx); return plan; },
+        };
+        await withInjections(injected, () => assert.rejects(activate(fx, created), /source_update_tree_changed/));
+        assert.deepEqual(readJournal(fx), journalBefore, 'the gate never closed: not one journal write');
+        assert.equal(jobState(created.id), 'failed');
+        assert.equal(fs.existsSync(path.join(fx.root, 'added.txt')), false, 'no path was written');
+        assert.notEqual(generationsAt(fx), 'target');
+    });
+
+    test(`S3: ${change} inside the closed gate is refused before any write; automatic rollback, gate OPEN`, async () => {
+        const fx = fixture();
+        const created = job(fx);
+        await assert.rejects(activateClosing(fx, created, () => apply(fx)), /source_update_tree_changed/);
+        assertRolledBackUnwritten(fx, created.id);
+    });
+}
+
+test('S3: a candidate tree replaced after validation is refused inside the gate; automatic rollback, gate OPEN', async () => {
+    const fx = fixture();
+    const created = job(fx);
+    const replace = () => {
+        const tree = path.join(fx.candidateRoot, 'node_modules');
+        fs.cpSync(tree, `${tree}.copy`, { recursive: true });
+        fs.rmSync(tree, { recursive: true });
+        fs.renameSync(`${tree}.copy`, tree);
+    };
+    await assert.rejects(activateClosing(fx, created, replace), /source_update_candidate_changed/);
+    assertRolledBackUnwritten(fx, created.id);
+});
+
+test('S3: candidate validation runs before the gate closes; the gate only re-checks identities', async () => {
+    const fx = fixture();
+    const created = job(fx);
+    const order: string[] = [];
+    const gate = { ...fx.gate, beginUpdate: async (...args: unknown[]) => {
+        order.push('beginUpdate');
+        return (fx.gate.beginUpdate as AnyFunction)(...args);
+    } };
+    const injected: Record<string, Handler> = {
+        validateCandidate: (original, ...args) => { order.push('validateCandidate'); return original(...args); },
+        applySourceManifest: (original, ...args) => { order.push('applySourceManifest'); return original(...args); },
+    };
+    const row = {
+        sourceUpdateJobId: created.id, sourceUpdateTransactionId: created.transactionId,
+        activationIdentitySha256: created.activationIdentitySha256, releaseCommit: fx.targetCommit,
+    };
+    const resolved = {
+        action: {
+            transactionId: fx.transactionId, originalHead: fx.originalHead, targetCommit: fx.targetCommit,
+            version: VERSION, manifestSha256: fx.manifestSha256, candidateRoot: fx.candidateRoot, manifestPath: fx.manifestPath,
+        },
+        maintenance: gate,
+    };
+    const context = await withInjections(injected, () => executeSourceUpdateActivation(row, resolved));
+    assert.deepEqual(order, ['validateCandidate', 'beginUpdate', 'applySourceManifest']);
+    assert.equal(readJournal(fx).phase, 'RESTARTING_HANDOFF');
+    context.update.release();
+});
 
 test('ب.2 row 14 in-process: a partial exchange is undone from its durable receipt', async () => {
     const fx = fixture();

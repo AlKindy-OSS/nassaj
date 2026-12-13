@@ -1,3 +1,15 @@
+## 2.3.3.17 — 2026-12-13
+
+صار تطبيق التحديث أسرع بكثير: نحو 15 ثانية في تجاربنا، من لحظة خلوّ الجهاز من الجلسات المفتوحة حتى يعمل الإصدار الجديد. وحين ينتظر التحديث جلسات أو طرفيات مفتوحة تعرض النافذة «مُجدوَل» وتذكر ما تنتظره، ولا تُقطع أي جلسة. ويبدأ عدّاد الوقت من لحظة بدء التطبيق. ويحذف نسّاج بقايا التحديثات القديمة تلقائياً. وصار القصّ الحرّ في نافذة قصّ الصورة حرّاً فعلاً بثمانية مقابض. التحديث الذي يثبّت هذا الإصدار نفسه ما زال بطيئاً؛ يظهر التسريع من التحديث التالي.
+
+Applying an update is now much faster: about 15 seconds in our tests, from the moment the node has no open sessions until the new version is running. While an update waits for open sessions or terminals, the dialog shows "scheduled" and says what it is waiting for, and no session is cut. The timer starts when applying starts. Nassaj prunes leftover update files automatically. Free crop in the image crop dialog is now really free, with eight handles. The update that installs this version is itself still slow; the speed-up applies from the next update.
+
+## 2.3.3.16 — 2026-12-12
+
+لم تعد شارة «حماية الأسرار ناقصة» تظهر لمجرّد أن إصدار Claude أو Codex أو agy جديد. وحين تفعّل «إخفاء الأخطاء» تختفي كل رسائل الخطأ في المحادثة. وإذا انقطع الاتصال لحظياً لا يُلغى سؤال الموافقة المعلّق، بل يُعرض من جديد بعد عودة الاتصال.
+
+The "Secret hiding incomplete" badge no longer appears just because the Claude, Codex or agy version is new. With "Hide errors" on, every error in the chat is hidden. A brief connection drop no longer cancels a pending approval question; it shows again once the page reconnects.
+
 ## 2.3.3.15 — 2026-12-11
 
 يتحقّق نسّاج قبل بناء التحديث من أن الذاكرة الحرة على الجهاز تكفي لذلك (B-1948)، فإن لم تكن كافية لا يبدأ البناء، وتظهر رسالة واضحة تذكر الذاكرة الحرة والذاكرة المطلوبة، ويبقى الإصدار الحالي كما هو. وأداة الإصدار تحذف ملفات العمل الكبيرة بعد نجاح الإصدار وتُبقي سجلّاته (T-2180). لا ترحيل ولا متغيّر بيئة جديد ولا خطوة يدوية.

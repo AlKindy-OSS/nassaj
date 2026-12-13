@@ -347,11 +347,11 @@ test('system update routes expose only the v2 jobs contract and matching status 
 });
 
 test('boot completes handoff proof and opens the gate before starting the update worker', () => {
-  const complete = INDEX_SOURCE.indexOf('completeBootstrappedSourceUpdate();');
+  const complete = INDEX_SOURCE.indexOf('completeBootstrappedSourceUpdate(startupTimer);');
   // B-1837: the worker starts through the main-worktree guard (null-safe inside).
   const workerStart = INDEX_SOURCE.indexOf('await startSourceUpdateWriters({', complete);
   assert.ok(complete >= 0 && workerStart > complete);
-  const functionStart = INDEX_SOURCE.indexOf('function completeBootstrappedSourceUpdate()');
+  const functionStart = INDEX_SOURCE.indexOf('function completeBootstrappedSourceUpdate(');
   const functionEnd = INDEX_SOURCE.indexOf('// Initialize database and start server', functionStart);
   const body = INDEX_SOURCE.slice(functionStart, functionEnd);
   assert.ok(body.indexOf('appendActivationReceipt') < body.indexOf('durableReceiptFile'));

@@ -118,7 +118,7 @@ mock.module('../../services/update-maintenance-gate.js', { namedExports: { ...ac
 const {
   default: systemRouter, executeActionRowAs, runQueueMaintenance, setQueueMaintenanceClockForTests,
   setServerCandidateInspectorForTests, setOidReceiptReaderForTests, readOidTransactionReceipts,
-  setSourceUpdateActivationResolverForTests, setSourcePlannerForTests, findSourceUpdateActivation,
+  setSourceUpdateActivationResolverForTests, setSourceActivationPreparerForTests, findSourceUpdateActivation,
 } = await import('../system.js');
 
 closeConnection();
@@ -1212,7 +1212,8 @@ function consentedSourceActivation(beginUpdate: () => Promise<unknown>) {
   const manifestPath = path.join(tmpDir, `candidate-${jobId}.json`);
   const manifestBytes = JSON.stringify({ txId: identity.transactionId });
   writeFileSync(manifestPath, manifestBytes);
-  setSourcePlannerForTests(() => ({ paths: 0 }));
+  // Not a git tree nor a sealed candidate: the ADR-252 S3 pre-gate preparation is stubbed.
+  setSourceActivationPreparerForTests(async () => ({ validation: null, recheck: () => {} }));
   setSourceUpdateActivationResolverForTests(() => ({
     action: { transactionId: identity.transactionId, originalHead: 'c'.repeat(40), targetCommit: 'b'.repeat(40),
       version: '1.47.0.16', manifestSha256: createHash('sha256').update(manifestBytes).digest('hex'),
@@ -1222,7 +1223,7 @@ function consentedSourceActivation(beginUpdate: () => Promise<unknown>) {
   const receipts = () => (sourceUpdateJobsDb.listReceipts(jobId) as unknown[]).length;
   const cleanup = () => {
     setSourceUpdateActivationResolverForTests(null);
-    setSourcePlannerForTests(null);
+    setSourceActivationPreparerForTests(null);
     pendingServerActionsDb.deleteById(rowId);
     getConnection().prepare("UPDATE source_update_jobs SET state = 'failed' WHERE id = ?").run(jobId);
   };

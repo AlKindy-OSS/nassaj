@@ -10,12 +10,15 @@ import path from 'node:path';
 
 import { assertSourceUpdateAction, isSourceUpdateActionShape } from './source-update-action-schema.mjs';
 import { gitlinkPaths, parseTreeEntries, sameEntry } from './source-update-gitlinks.mjs';
-import { hashTree } from './source-update-tree-identity.mjs';
+import { hashTree, hashTreesInParallel } from './source-update-tree-identity.mjs';
 import { classifyGenerationExchange } from './update-generation-reconciliation.mjs';
+import { mergeStageMarks, sanitizeStageMarks } from './update-stage-timing.mjs';
 
 const TX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
 const SHA40 = /^[a-f0-9]{40}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
+/** One `cat-file --batch` carries every blob a direction installs (ADR-252 S2). */
+const BLOB_BUFFER_BYTES = 512 * 1024 * 1024;
 
 function digest(value) { return createHash('sha256').update(value).digest('hex'); }
 
@@ -75,8 +78,86 @@ export function readBootstrapActivationAction(candidateRoot, transactionId) {
     return action;
 }
 
-/** Verify all content identities before the caller closes the final journal gate. */
-export function validateCandidate(options) {
+const GENERATION_NAMES = Object.freeze(['nodeModules', 'server', 'client']);
+const TREE_LAYOUT = Object.freeze({
+    candidate: Object.freeze({ client: ['client', 'Client candidate'], server: ['server', 'Server candidate'],
+        nodeModules: ['node_modules', 'Dependency candidate'] }),
+    live: Object.freeze({ client: ['dist', 'Live client'], server: ['dist-server', 'Live server'],
+        nodeModules: ['node_modules', 'Live dependencies'] }),
+});
+
+/** The real directories of one side ('candidate' under candidateRoot, 'live' under projectRoot). */
+function treePaths(side, root) {
+    return Object.fromEntries(['client', 'server', 'nodeModules'].map((name) => {
+        const [directory, label] = TREE_LAYOUT[side][name];
+        return [name, realDirectory(path.join(root, directory), label)];
+    }));
+}
+
+/** The directory object a path names now; a rename moves it, a write inside does not. */
+function statDirectory(directory) {
+    const metadata = lstatSync(directory, { bigint: true });
+    return { dev: metadata.dev, ino: metadata.ino };
+}
+
+const sameDirectory = (left, right) => Boolean(left && right) && left.dev === right.dev && left.ino === right.ino;
+const sameTree = (left, right) => Boolean(left && right) && left.sha256 === right.sha256 && left.files === right.files;
+const treeIdentity = (record) => ({ sha256: record.sha256, files: record.files });
+
+/** A full hash bound to the directory object it read (identity taken before the walk). */
+function measureTree(directory) {
+    const bound = statDirectory(directory);
+    return Object.freeze({ ...hashTree(directory), directory, ...bound });
+}
+
+/**
+ * ADR-252 S1: a digest taken earlier in this phase stands for `directory` only
+ * while that path still names the very directory object that was hashed. A
+ * rename (an exchange) moves the object away and the digest no longer applies.
+ */
+function usableDigest(record, directory) {
+    if (!record || record.directory !== directory || !SHA256.test(record.sha256 || '')
+        || !Number.isSafeInteger(record.files)) return null;
+    return sameDirectory(statDirectory(directory), record) ? treeIdentity(record) : null;
+}
+
+/**
+ * ADR-252 S1 (M1): hash the activation trees at once, each in a worker thread.
+ * Every digest is bound to its real path and to the directory object it read;
+ * a tree renamed while it was hashed is refused rather than misattributed.
+ * The caller decides the phase: digests of LIVE trees are taken inside the
+ * closed gate and never carried across `beginUpdate` (H1). `hashFallback` is
+ * true when the hash child failed and the trees were hashed on this thread.
+ * @param {{projectRoot: string, candidateRoot: string, sides?: Array<'candidate'|'live'>,
+ *   hashOptions?: object}} options hashOptions go to hashTreesInParallel (timeout, logger, test seams)
+ * @returns {Promise<{candidate?: object, live?: object, hashFallback: boolean}>} side -> name -> bound digest
+ */
+export async function hashActivationTrees({ projectRoot, candidateRoot, sides = ['candidate', 'live'], hashOptions = {} }) {
+    const roots = { candidate: candidateRoot, live: projectRoot };
+    const jobs = {};
+    const bound = {};
+    for (const side of sides) {
+        for (const [name, directory] of Object.entries(treePaths(side, roots[side]))) {
+            jobs[`${side}:${name}`] = directory;
+            bound[`${side}:${name}`] = { directory, ...statDirectory(directory) };
+        }
+    }
+    let hashFallback = false;
+    const digests = await hashTreesInParallel(jobs, { ...hashOptions, onFallback: (reason) => {
+        hashFallback = true;
+        hashOptions.onFallback?.(reason);
+    } });
+    const result = Object.fromEntries(sides.map((side) => [side, {}]));
+    for (const [key, digest] of Object.entries(digests)) {
+        const [side, name] = key.split(':');
+        if (!sameDirectory(statDirectory(bound[key].directory), bound[key])) throw new Error(`Activation ${name} tree moved while hashed.`);
+        result[side][name] = Object.freeze({ ...digest, ...bound[key] });
+    }
+    return { ...result, hashFallback };
+}
+
+/** Read and check the candidate manifest against the action identity (no tree is hashed). */
+function readCandidateManifest(options) {
     const projectRoot = realDirectory(options.projectRoot, 'Project root');
     const candidateRoot = realDirectory(options.candidateRoot, 'Candidate root');
     if (!TX.test(options.transactionId || '') || path.basename(candidateRoot) !== options.transactionId
@@ -105,25 +186,43 @@ export function validateCandidate(options) {
         || manifest.artifacts?.nodeModules?.commit !== options.releaseCommit) {
         throw new Error('Activation manifest identity mismatch.');
     }
-    const candidates = {
-        client: realDirectory(path.join(candidateRoot, 'client'), 'Client candidate'),
-        server: realDirectory(path.join(candidateRoot, 'server'), 'Server candidate'),
-        nodeModules: realDirectory(path.join(candidateRoot, 'node_modules'), 'Dependency candidate'),
-    };
-    const live = {
-        client: realDirectory(path.join(projectRoot, 'dist'), 'Live client'),
-        server: realDirectory(path.join(projectRoot, 'dist-server'), 'Live server'),
-        nodeModules: realDirectory(path.join(projectRoot, 'node_modules'), 'Live dependencies'),
-    };
+    return { projectRoot, candidateRoot, manifestPath, manifest };
+}
+
+/**
+ * Locate each promoted tree (pending candidate or already-live path), hashing a
+ * side only when no usable digest of this phase is supplied. The side a
+ * supplied digest names is checked first, so the post-boot pass over the live
+ * trees settles each name without reading the old generation.
+ */
+function locatePromotedTrees(manifest, paths, treeDigests = {}) {
     const promotedLocation = {};
-    for (const name of Object.keys(candidates)) {
-        const candidateTree = hashTree(candidates[name]);
-        const liveTree = hashTree(live[name]);
-        const expected = manifest.trees?.[name];
-        if (candidateTree.sha256 === expected?.sha256 && candidateTree.files === expected.files) promotedLocation[name] = candidates[name];
-        else if (liveTree.sha256 === expected?.sha256 && liveTree.files === expected.files) promotedLocation[name] = live[name];
-        else throw new Error(`Activation ${name} tree is absent from both pending and live paths.`);
+    const candidateDigests = {};
+    for (const name of Object.keys(paths.candidate)) {
+        const sides = treeDigests.live?.[name] && !treeDigests.candidate?.[name] ? ['live', 'candidate'] : ['candidate', 'live'];
+        for (const side of sides) {
+            const directory = paths[side][name];
+            const supplied = usableDigest(treeDigests[side]?.[name], directory);
+            const record = supplied ? treeDigests[side][name] : measureTree(directory);
+            if (side === 'candidate') candidateDigests[name] = record;
+            if (sameTree(record, manifest.trees?.[name])) { promotedLocation[name] = directory; break; }
+        }
+        if (!promotedLocation[name]) throw new Error(`Activation ${name} tree is absent from both pending and live paths.`);
     }
+    return { promotedLocation, candidateDigests: Object.freeze(candidateDigests) };
+}
+
+/**
+ * Verify all content identities before the caller closes the final journal gate.
+ * `options.treeDigests` (from `hashActivationTrees`, same phase) replaces the
+ * hash of a tree whose directory object is unchanged since it was read. The
+ * validation keeps only CANDIDATE digests (ADR-252 H1); live ones never leave.
+ */
+export function validateCandidate(options) {
+    const { projectRoot, candidateRoot, manifestPath, manifest } = readCandidateManifest(options);
+    const candidates = treePaths('candidate', candidateRoot);
+    const live = treePaths('live', projectRoot);
+    const { promotedLocation, candidateDigests } = locatePromotedTrees(manifest, { candidate: candidates, live }, options.treeDigests);
     const clientProvenance = provenance(promotedLocation.client);
     const serverProvenance = provenance(promotedLocation.server);
     if (clientProvenance.commit !== options.releaseCommit || clientProvenance.version !== options.version
@@ -132,7 +231,46 @@ export function validateCandidate(options) {
         || serverProvenance.buildId !== manifest.serverBuildId) {
         throw new Error('Activation build provenance mismatch.');
     }
-    return Object.freeze({ projectRoot, candidateRoot, manifestPath, manifest, candidates, live });
+    return Object.freeze({ projectRoot, candidateRoot, manifestPath, manifest, candidates, live, candidateDigests });
+}
+
+/**
+ * ADR-252 S3 (option B): the cheap identity of what the pre-gate checks read.
+ * The branch and commit HEAD names, a digest of the index's stage records
+ * (`ls-files -s`: mode, blob id, stage, path; a stat refresh does not change
+ * it), the manifest digest, and the directory objects of the candidate root
+ * and its three trees. No tree is hashed; two git processes in all.
+ * @param {{projectRoot: string, candidateRoot: string, manifestPath: string}} options
+ * @returns {Readonly<{commit: string, ref: string, index: string, manifestSha256: string, directories: object}>}
+ */
+export function readActivationIdentity({ projectRoot, candidateRoot, manifestPath }) {
+    const root = realDirectory(projectRoot, 'Project root');
+    const candidate = realDirectory(candidateRoot, 'Candidate root');
+    const [commit, ref] = git(root, ['rev-parse', 'HEAD', '--symbolic-full-name', 'HEAD'], { encoding: 'utf8' }).split('\n');
+    const index = digest(git(root, ['ls-files', '-s', '-z'], { encoding: 'buffer' }));
+    const directories = { root: statDirectory(candidate) };
+    for (const [name, directory] of Object.entries(treePaths('candidate', candidate))) directories[name] = statDirectory(directory);
+    return Object.freeze({ commit, ref, index, manifestSha256: digest(readFileSync(manifestPath)), directories });
+}
+
+/**
+ * ADR-252 S3: refuse when anything `pinned` (read before the plan) changed
+ * since. `source_update_tree_changed` names the source tree (HEAD, index);
+ * `source_update_candidate_changed` the manifest or a candidate directory.
+ * Content inside a candidate tree is not read here: the in-memory digest is
+ * bound to the directory object, and the full pre-handoff verify hashes it.
+ * @param {ReturnType<typeof readActivationIdentity>} pinned
+ * @param {{projectRoot: string, candidateRoot: string, manifestPath: string}} options
+ */
+export function assertActivationIdentity(pinned, options) {
+    const now = readActivationIdentity(options);
+    if (now.commit !== pinned.commit || now.ref !== pinned.ref || now.index !== pinned.index) {
+        throw new Error('source_update_tree_changed');
+    }
+    if (now.manifestSha256 !== pinned.manifestSha256
+        || Object.keys(pinned.directories).some((name) => !sameDirectory(now.directories[name], pinned.directories[name]))) {
+        throw new Error('source_update_candidate_changed');
+    }
 }
 
 function exchange(left, right) {
@@ -161,34 +299,74 @@ function persistReceipt(validation, receipt) {
     durableJson(receiptFile(validation), { ...receipt, updatedAt: new Date().toISOString() });
 }
 
-function generationPosition(validation, receipt, name) {
-    return classifyGenerationExchange({ previous: receipt.previous[name].sha256,
-        target: validation.manifest.trees[name].sha256,
-        live: hashTree(validation.live[name]).sha256,
-        candidate: hashTree(validation.candidates[name]).sha256 });
+/**
+ * ADR-252 S1: the tree identities of ONE exchange or rollback call, never
+ * persisted and never shared between calls. With `cache`, a digest is taken
+ * once per directory object: seeded from this phase's digests (only while the
+ * directory object is unchanged), or hashed once here. With `inodeProof`, a
+ * rename moves the two digests with the two directories when, and only when,
+ * both sides share one st_dev and the (dev, ino) pairs recorded in memory just
+ * before the rename are found swapped just after it (H2). Otherwise both sides
+ * are forgotten and hashed in full on next use. Without `cache` every read is
+ * a full hash (rollback, recovery).
+ */
+function createTreeLedger(validation, { cache = false, inodeProof = false, seeds = null, identify = statDirectory } = {}) {
+    const paths = { live: validation.live, candidate: validation.candidates };
+    const memo = { live: {}, candidate: {} };
+    if (cache && seeds) {
+        for (const name of GENERATION_NAMES) {
+            memo.candidate[name] = usableDigest(seeds.candidate?.[name], paths.candidate[name]) || undefined;
+            memo.live[name] = usableDigest(seeds.live?.[name], paths.live[name]) || undefined;
+        }
+    }
+    const read = (side, name) => {
+        if (!cache) return hashTree(paths[side][name]);
+        memo[side][name] ||= hashTree(paths[side][name]);
+        return memo[side][name];
+    };
+    const pair = (name) => ({ live: identify(paths.live[name]), candidate: identify(paths.candidate[name]) });
+    return {
+        read,
+        beforeRename: (name) => (cache && inodeProof ? pair(name) : null),
+        afterRename(name, before) {
+            const after = before ? pair(name) : null;
+            const proven = Boolean(after) && before.live.dev === before.candidate.dev
+                && after.live.dev === before.live.dev && after.candidate.dev === before.live.dev
+                && sameDirectory(after.live, before.candidate) && sameDirectory(after.candidate, before.live);
+            [memo.live[name], memo.candidate[name]] = proven ? [memo.candidate[name], memo.live[name]] : [undefined, undefined];
+            return proven ? { name, ...after } : null;
+        },
+    };
 }
 
-function assertGenerationPositions(validation, receipt) {
-    for (const name of ['nodeModules', 'server', 'client']) {
-        if (generationPosition(validation, receipt, name) === 'manual') {
+function generationPosition(validation, receipt, name, ledger) {
+    return classifyGenerationExchange({ previous: receipt.previous[name].sha256,
+        target: validation.manifest.trees[name].sha256,
+        live: ledger.read('live', name).sha256,
+        candidate: ledger.read('candidate', name).sha256 });
+}
+
+function assertGenerationPositions(validation, receipt, ledger, compensable = () => false) {
+    for (const name of GENERATION_NAMES) {
+        if (generationPosition(validation, receipt, name, ledger) === 'manual' && !compensable(name)) {
             throw new Error(`Activation ${name} generation identity mismatch.`);
         }
     }
 }
 
-function prepareGenerationReceipt(validation) {
+function prepareGenerationReceipt(validation, ledger) {
     const receipt = readReceipt(validation) || {
         schemaVersion: 1, txId: validation.manifest.txId, state: 'activating', steps: {},
     };
     if (receipt.previous) return receipt;
     const previous = {};
-    for (const name of ['nodeModules', 'server', 'client']) {
+    for (const name of GENERATION_NAMES) {
         // Legacy receipts prove only their recorded steps. Never infer a lost old
         // generation from an already-promoted path without a durable old identity.
-        const live = hashTree(validation.live[name]);
-        const candidate = hashTree(validation.candidates[name]);
+        const live = ledger.read('live', name);
+        const candidate = ledger.read('candidate', name);
         if (receipt.steps[name]?.previous) previous[name] = receipt.steps[name].previous;
-        else if (candidate.sha256 === validation.manifest.trees[name].sha256) previous[name] = live;
+        else if (candidate.sha256 === validation.manifest.trees[name].sha256) previous[name] = treeIdentity(live);
         else throw new Error(`Activation ${name} previous generation identity is unproven.`);
     }
     receipt.previous = previous;
@@ -196,50 +374,114 @@ function prepareGenerationReceipt(validation) {
     return receipt;
 }
 
-function mutateGeneration(validation, receipt, name, direction, injected) {
-    const position = generationPosition(validation, receipt, name);
-    if (position === 'manual') throw new Error(`Activation ${name} generation identity mismatch.`);
+/**
+ * ADR-252 S1, in-process rollback only: a generation THIS process moved in
+ * (its rename record, kept in memory, still matches both directory objects)
+ * whose content no longer equals the target may be moved back when the
+ * candidate path holds exactly the recorded previous tree (full hash). The
+ * result is then proven by a full hash of the live tree. After a crash there is
+ * no record and the classification stays exactly as before (manual).
+ */
+function replacedTargetCompensable(validation, receipt, name, renames, identify = statDirectory) {
+    const moved = Array.isArray(renames) ? renames.findLast((entry) => entry?.name === name) : null;
+    if (!moved || !['forward_intent', 'exchanged'].includes(receipt.steps?.[name]?.state)
+        || !sameDirectory(identify(validation.live[name]), moved.live)
+        || !sameDirectory(identify(validation.candidates[name]), moved.candidate)) return false;
+    return sameTree(hashTree(validation.candidates[name]), receipt.previous[name]);
+}
+
+function exchangeOnce(validation, receipt, name, direction, injected, ledger) {
+    receipt.steps[name] = { state: `${direction}_intent`, previous: receipt.previous[name] };
+    persistReceipt(validation, receipt); // Durable BEFORE the filesystem effect.
+    const before = ledger.beforeRename(name);
+    (injected.exchange || exchange)(validation.live[name], validation.candidates[name]);
+    syncExchangeParents(validation.live[name], validation.candidates[name]);
+    injected.afterExchange?.(name); // Models process death before its completion receipt.
+    const proof = ledger.afterRename(name, before);
+    if (proof && direction === 'forward') injected.renames?.push(proof);
+}
+
+function mutateGeneration(validation, receipt, name, direction, injected, ledger) {
+    const position = generationPosition(validation, receipt, name, ledger);
+    const compensating = direction === 'rollback' && position === 'manual' && injected.compensable?.(name);
+    if (position === 'manual' && !compensating) throw new Error(`Activation ${name} generation identity mismatch.`);
     const needed = direction === 'forward' ? 'pending' : 'exchanged';
-    if (position === needed) {
-        receipt.steps[name] = { state: `${direction}_intent`, previous: receipt.previous[name] };
-        persistReceipt(validation, receipt); // Durable BEFORE the filesystem effect.
-        (injected.exchange || exchange)(validation.live[name], validation.candidates[name]);
-        syncExchangeParents(validation.live[name], validation.candidates[name]);
-        injected.afterExchange?.(name); // Models process death before its completion receipt.
-        const expected = direction === 'forward' ? 'exchanged' : 'pending';
-        if (generationPosition(validation, receipt, name) !== expected) {
-            throw new Error(`Activation ${name} verification failed after exchange.`);
-        }
+    if (position === needed || compensating) {
+        exchangeOnce(validation, receipt, name, direction, injected, ledger);
+        const verified = compensating
+            ? sameTree(ledger.read('live', name), receipt.previous[name])
+            : generationPosition(validation, receipt, name, ledger) === (direction === 'forward' ? 'exchanged' : 'pending');
+        if (!verified) throw new Error(`Activation ${name} verification failed after exchange.`);
     }
     receipt.steps[name] = { state: direction === 'forward' ? 'exchanged' : 'rolled_back', previous: receipt.previous[name] };
     persistReceipt(validation, receipt);
     injected.afterStep?.(name);
 }
 
-/** Crash-resumable exchange, with all old identities and per-step intent durable before effects. */
+/**
+ * Crash-resumable exchange, with all old identities and per-step intent durable before effects.
+ * ADR-252 S1: `injected.liveDigests` (live trees hashed inside the closed gate)
+ * and the validation's candidate digests are used only for a transaction with
+ * no receipt yet; a resumed one hashes in full. Inside this one call a rename
+ * carries the digests by the in-memory inode proof; `injected.renames`
+ * collects those proofs for this process's own rollback. The caller still runs
+ * one full `verifyRuntimeIdentities` before the handoff.
+ */
 export function exchangeGenerations(validation, injected = {}) {
     const names = injected.names || ['nodeModules', 'server', 'client'];
     if (!names.length || new Set(names).size !== names.length
-        || names.some(name => !['nodeModules', 'server', 'client'].includes(name))) throw new Error('Activation generation selection invalid.');
-    const receipt = prepareGenerationReceipt(validation);
-    assertGenerationPositions(validation, receipt);
-    for (const name of names) mutateGeneration(validation, receipt, name, 'forward', injected);
+        || names.some(name => !GENERATION_NAMES.includes(name))) throw new Error('Activation generation selection invalid.');
+    const fresh = readReceipt(validation) === null;
+    const ledger = createTreeLedger(validation, { cache: true, inodeProof: true, identify: injected.directoryIdentity,
+        seeds: fresh ? { candidate: validation.candidateDigests, live: injected.liveDigests } : null });
+    const receipt = prepareGenerationReceipt(validation, ledger);
+    assertGenerationPositions(validation, receipt, ledger);
+    for (const name of names) mutateGeneration(validation, receipt, name, 'forward', injected, ledger);
     receipt.state = names.includes('client') ? 'exchanged' : 'server_exchanged';
     persistReceipt(validation, receipt);
     return receipt;
 }
 
-/** Reconcile both physical sides even when the process died before writing the completion receipt. */
+/**
+ * Reconcile both physical sides even when the process died before writing the completion receipt.
+ * Every identity here is a full hash. `injected.renames` (the same process's
+ * forward rename records) additionally lets a generation whose content changed
+ * after it was moved in be moved back (see replacedTargetCompensable).
+ */
 export function rollbackGenerations(validation, injected = {}) {
     if (!readReceipt(validation)) throw new Error('Activation rollback receipt is absent.');
-    const receipt = prepareGenerationReceipt(validation);
-    assertGenerationPositions(validation, receipt);
+    const ledger = createTreeLedger(validation);
+    const receipt = prepareGenerationReceipt(validation, ledger);
+    const compensable = (name) => replacedTargetCompensable(validation, receipt, name, injected.renames, injected.directoryIdentity);
+    assertGenerationPositions(validation, receipt, ledger, compensable);
     for (const name of ['client', 'server', 'nodeModules']) {
-        mutateGeneration(validation, receipt, name, 'rollback', injected);
+        mutateGeneration(validation, receipt, name, 'rollback', { ...injected, compensable }, ledger);
     }
     receipt.state = 'rolled_back';
     persistReceipt(validation, receipt);
     return receipt;
+}
+
+/**
+ * ADR-252 S0: add wall-clock stage marks to the activation receipt as one
+ * additive `stageTimings` field (schemaVersion unchanged). The receipt is the
+ * only activation record that survives the restart before the job receipt is
+ * written. A mark already recorded is never rewritten. Without a receipt
+ * (nothing exchanged yet) nothing is written and false is returned.
+ * @param {object} validation from validateCandidate
+ * @param {Record<string, number>} marks
+ * @returns {boolean} whether the receipt was updated
+ */
+export function recordActivationStageTimings(validation, marks) {
+    const receipt = readReceipt(validation);
+    if (!receipt) return false;
+    persistReceipt(validation, { ...receipt, stageTimings: mergeStageMarks(receipt.stageTimings, marks) });
+    return true;
+}
+
+/** The stage marks the activation receipt carries, or {} when there are none. */
+export function readActivationStageTimings(validation) {
+    return sanitizeStageMarks(readReceipt(validation)?.stageTimings);
 }
 
 /** Write the only descriptor bootstrap may consume; it contains no token bytes. */
@@ -258,16 +500,56 @@ export function prepareBootstrapDescriptor({ controlRoot, transactionId, epoch, 
     return file;
 }
 
-/** Confirm that all three promoted runtime paths still match the candidate manifest. */
-export function verifyRuntimeIdentities(validation) {
+/**
+ * Confirm that all three promoted runtime paths still match the candidate manifest.
+ * `digests` (from `hashActivationTrees` after the last rename) are used only for
+ * a directory object that has not moved since it was hashed.
+ */
+export function verifyRuntimeIdentities(validation, { digests } = {}) {
     return Object.fromEntries(Object.keys(validation.live).map((name) => {
-        const actual = hashTree(validation.live[name]);
+        // ADR-252 S1: a full hash of this same directory object, taken by the
+        // caller right before this call (in workers), stands in for the read.
+        const actual = usableDigest(digests?.[name], validation.live[name]) || hashTree(validation.live[name]);
         const expected = validation.manifest.trees[name];
         if (actual.sha256 !== expected.sha256 || actual.files !== expected.files) {
             throw new Error(`Runtime ${name} identity mismatch.`);
         }
         return [name, actual];
     }));
+}
+
+/** Whether a boot must still promote the client (an old activator's server_exchanged receipt, M3). */
+function clientExchangePending(validation) {
+    const receipt = readReceipt(validation);
+    return !(receipt?.state === 'exchanged' && GENERATION_NAMES.every((name) => receipt.steps?.[name]?.state === 'exchanged'));
+}
+
+/**
+ * ADR-252 S1: the replacement process's post-boot check, with ONE full pass
+ * over the live trees (worker threads) against the sealed manifest. A receipt
+ * whose three generations are already exchanged needs no exchange here; any
+ * other receipt (an older activator's `server_exchanged`) takes the boot client
+ * exchange with full hashes, exactly as before, and the client tree it moved
+ * is hashed again by the verify. This is a new process: nothing from the
+ * previous one is trusted but the receipt.
+ * @param {object} options validateCandidate options (projectRoot, candidateRoot, identity, manifest)
+ * @param {{beforeClientExchange?: (validation: object) => void,
+ *   step?: (name: string, fn: () => any) => any}} hooks beforeClientExchange runs after the live
+ *   pass and must not write into the live trees (asset preparation copies into its own archive);
+ *   `step` names each phase (B-1954 timing and the restart probe's progress marker)
+ * @returns {Promise<{validation: object, identities: object, hashFallback: boolean}>} hashFallback is a
+ *   measurement fact for the stage marks, never part of `identities`
+ */
+export async function verifyBootstrappedRuntime(options, hooks = {}) {
+    const step = hooks.step || ((_name, fn) => fn());
+    const hashed = await step('hash_live_trees', () => hashActivationTrees({
+        projectRoot: options.projectRoot, candidateRoot: options.candidateRoot, sides: ['live'],
+    }));
+    const validation = step('validate_candidate', () => validateCandidate({ ...options, treeDigests: { live: hashed.live } }));
+    if (hooks.beforeClientExchange) step('prepare_client_assets', () => hooks.beforeClientExchange(validation));
+    if (clientExchangePending(validation)) step('exchange_client', () => exchangeGenerations(validation, { names: ['client'] }));
+    const identities = step('verify_runtime_identities', () => verifyRuntimeIdentities(validation, { digests: hashed.live }));
+    return { validation, identities, hashFallback: hashed.hashFallback };
 }
 
 /** Compare all generation hashes without trusting object ordering or extra fields. */
@@ -361,7 +643,9 @@ function inspectGitRollbackRecovery({ journal, runtime, action, validation }) {
 }
 
 function git(root, args, options = {}) {
-    const result = spawnSync('git', args, { cwd: root, encoding: options.encoding, input: options.input, maxBuffer: 128 * 1024 * 1024 });
+    const result = spawnSync('git', args, {
+        cwd: root, encoding: options.encoding, input: options.input, maxBuffer: options.maxBuffer || 128 * 1024 * 1024,
+    });
     if (result.status !== 0) throw new Error('Source activation Git operation failed.');
     return result.stdout;
 }
@@ -375,30 +659,105 @@ function tree(root, commit) {
     }
 }
 
-function currentEntry(root, name) {
-    const file = path.join(root, name);
-    let stat;
-    try { stat = lstatSync(file); } catch (error) { if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null; throw error; }
-    if (stat.isSymbolicLink()) {
-        const oid = git(root, ['hash-object', '--stdin'], { encoding: 'utf8', input: readlinkSync(file) }).trim();
-        return { mode: '120000', oid };
-    }
-    if (stat.isDirectory()) return null;
-    if (!stat.isFile()) throw new Error(`Source activation path is not a file: ${name}`);
-    const oid = git(root, ['hash-object', '--no-filters', '--', name], { encoding: 'utf8' }).trim();
-    return { mode: stat.mode & 0o111 ? '100755' : '100644', oid };
+/** Git's blob id of `content` (SHA-1 object format, the only one the tree parser accepts). */
+function blobOid(content) {
+    return createHash('sha1').update(`blob ${content.length}\0`).update(content).digest('hex');
 }
 
-function indexEntry(root, name) {
-    const raw = git(root, ['ls-files', '-s', '-z', '--', name], { encoding: 'utf8' });
-    if (!raw) return null;
-    const records = raw.split('\0').filter(Boolean);
-    const exact = records.filter((record) => record.endsWith(`\t${name}`));
-    if (exact.length === 0) return null;
-    if (exact.length !== 1) throw new Error(`Source activation index is unmerged: ${name}`);
-    const match = /^(100644|100755|120000|160000) ([a-f0-9]{40}) 0\t([\s\S]+)$/.exec(exact[0]);
-    if (!match || match[3] !== name) throw new Error(`Source activation index is invalid: ${name}`);
-    return { mode: match[1], oid: match[2] };
+/**
+ * One `--stdin-paths` line. Git unquotes a line that starts with `"` (C style),
+ * so every path is quoted: a name holding a newline, a quote or a backslash is
+ * hashed as itself, never as some other path.
+ */
+function quotedPath(name) {
+    let line = '"';
+    for (const byte of Buffer.from(name, 'utf8')) {
+        if (byte === 0x22 || byte === 0x5c) line += `\\${String.fromCharCode(byte)}`;
+        else if (byte < 0x20 || byte === 0x7f) line += `\\${byte.toString(8).padStart(3, '0')}`;
+        else line += String.fromCharCode(byte);
+    }
+    return Buffer.from(`${line}"\n`, 'latin1');
+}
+
+/**
+ * ADR-252 S2: the worktree entry of every name, with ONE `git hash-object
+ * --no-filters --stdin-paths` for all regular files. A symlink is hashed from
+ * its `readlink` content (mode 120000) and a directory or absent path is null,
+ * exactly as the former per-path reader did.
+ */
+function currentEntries(root, names) {
+    const entries = new Map();
+    const files = [];
+    for (const name of names) {
+        const file = path.join(root, name);
+        let stat;
+        try { stat = lstatSync(file); } catch (error) {
+            if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') { entries.set(name, null); continue; }
+            throw error;
+        }
+        if (stat.isSymbolicLink()) entries.set(name, { mode: '120000', oid: blobOid(Buffer.from(readlinkSync(file), 'utf8')) });
+        else if (stat.isDirectory()) entries.set(name, null);
+        else if (!stat.isFile()) throw new Error(`Source activation path is not a file: ${name}`);
+        else files.push({ name, mode: stat.mode & 0o111 ? '100755' : '100644' });
+    }
+    if (!files.length) return entries;
+    const oids = git(root, ['hash-object', '--no-filters', '--stdin-paths'], {
+        encoding: 'utf8', input: Buffer.concat(files.map(({ name }) => quotedPath(name))),
+    }).split('\n').filter(Boolean);
+    if (oids.length !== files.length || !oids.every((oid) => SHA40.test(oid))) throw new Error('Source activation Git operation failed.');
+    files.forEach(({ name, mode }, index) => entries.set(name, { mode, oid: oids[index] }));
+    return entries;
+}
+
+/**
+ * ADR-252 S2: the whole index from ONE `git ls-files -s -z`. `entry(name)`
+ * keeps the former per-path rules: absent is null, more than one record is
+ * unmerged, and anything but one stage-0 record of a known mode is invalid.
+ */
+function readIndex(root) {
+    const records = new Map();
+    for (const record of git(root, ['ls-files', '-s', '-z'], { encoding: 'utf8' }).split('\0')) {
+        const tab = record.indexOf('\t');
+        if (tab < 0) continue;
+        const name = record.slice(tab + 1);
+        records.set(name, [...(records.get(name) || []), record]);
+    }
+    return {
+        entry(name) {
+            const exact = records.get(name);
+            if (!exact) return null;
+            if (exact.length !== 1) throw new Error(`Source activation index is unmerged: ${name}`);
+            const match = /^(100644|100755|120000|160000) ([a-f0-9]{40}) 0\t([\s\S]+)$/.exec(exact[0]);
+            if (!match || match[3] !== name) throw new Error(`Source activation index is invalid: ${name}`);
+            return { mode: match[1], oid: match[2] };
+        },
+    };
+}
+
+/**
+ * ADR-252 S2: the content of every blob the write installs, from ONE
+ * `git cat-file --batch`, read before the first write so a missing object is
+ * a refusal, not a half-applied tree.
+ */
+function readBlobs(root, oids) {
+    const wanted = [...new Set(oids)];
+    const blobs = new Map();
+    if (!wanted.length) return blobs;
+    const raw = git(root, ['cat-file', '--batch'], {
+        encoding: 'buffer', input: Buffer.from(`${wanted.join('\n')}\n`), maxBuffer: BLOB_BUFFER_BYTES,
+    });
+    let offset = 0;
+    for (const oid of wanted) {
+        const end = raw.indexOf(0x0a, offset);
+        const header = /^([a-f0-9]{40}) blob (\d+)$/.exec(end < 0 ? '' : raw.subarray(offset, end).toString('latin1'));
+        const size = Number(header?.[2]);
+        if (!header || header[1] !== oid || end + 1 + size >= raw.length || raw[end + 1 + size] !== 0x0a) {
+            throw new Error('Source activation Git operation failed.');
+        }
+        blobs.set(oid, raw.subarray(end + 1, end + 1 + size));
+        offset = end + 2 + size;
+    }
+    return blobs;
 }
 
 /**
@@ -413,10 +772,10 @@ function indexEntry(root, name) {
  * Gitlinked paths are returned so the caller leaves them untouched: their
  * working directory belongs to the submodule, never to this updater (G1).
  */
-function assertGitlinkIndexIdentity(root, from, to) {
+function assertGitlinkIndexIdentity(index, from, to) {
     const gitlinks = gitlinkPaths(from, to);
     for (const name of gitlinks) {
-        if (!sameEntry(indexEntry(root, name), from.get(name))) {
+        if (!sameEntry(index.entry(name), from.get(name))) {
             throw new Error(`Source activation gitlink index mismatch: ${name}`);
         }
     }
@@ -444,7 +803,7 @@ function removeEmptyParents(root, name) {
     }
 }
 
-function installEntry(root, name, entry, commit) {
+function installEntry(root, name, entry, content) {
     const file = path.join(root, name);
     assertSafeParents(root, name);
     if (!entry) {
@@ -453,7 +812,6 @@ function installEntry(root, name, entry, commit) {
         return;
     }
     mkdirSync(path.dirname(file), { recursive: true });
-    const content = git(root, ['show', `${commit}:${name}`], { encoding: 'buffer' });
     const temporary = `${file}.nassaj-update-${process.pid}`;
     if (entry.mode === '120000') {
         symlinkSync(content.toString('utf8'), temporary);
@@ -514,16 +872,23 @@ function firstOccupant(root, name, removed) {
  * a file or symlink where a parent directory must be, and foreign files inside
  * a directory that a file must replace. Ignored files are covered because the
  * checks read the tree on disk, not `git status`.
+ *
+ * ADR-252 S2 (C1): the per-path CAS of every changed path is complete and runs
+ * on the state of NOW at every call, inside the gate too; only the git reads
+ * are batched (two `ls-tree`, one `ls-files`, one `hash-object --stdin-paths`).
+ * The worktree entries it read are returned for the write that follows at once.
  */
 function planDirection(root, fromCommit, toCommit) {
     const from = tree(root, fromCommit); const to = tree(root, toCommit);
-    const gitlinks = assertGitlinkIndexIdentity(root, from, to);
+    const index = readIndex(root);
+    const gitlinks = assertGitlinkIndexIdentity(index, from, to);
     const names = [...new Set([...from.keys(), ...to.keys()])]
         .filter((name) => !gitlinks.has(name) && !sameEntry(from.get(name), to.get(name)));
     const removed = new Set(names.filter((name) => !to.has(name)));
+    const currents = currentEntries(root, names);
     for (const name of names) {
-        const current = currentEntry(root, name);
-        const indexed = indexEntry(root, name);
+        const current = currents.get(name);
+        const indexed = index.entry(name);
         if (!sameEntry(current, from.get(name)) && !sameEntry(current, to.get(name))) throw new Error(`Source activation CAS mismatch: ${name}`);
         if (!sameEntry(indexed, from.get(name)) && !sameEntry(indexed, to.get(name))) throw new Error(`Source activation index CAS mismatch: ${name}`);
         // Already in its `to` state: nothing is written at this path, so its
@@ -540,7 +905,7 @@ function planDirection(root, fromCommit, toCommit) {
         .sort((left, right) => right.split('/').length - left.split('/').length || left.localeCompare(right));
     const installs = names.filter((name) => to.has(name))
         .sort((left, right) => left.split('/').length - right.split('/').length || left.localeCompare(right));
-    return { names, from, to, removals, installs };
+    return { names, from, to, currents, removals, installs };
 }
 
 /** Plan the forward direction without writing anything; throws what apply would throw. */
@@ -555,36 +920,79 @@ export function planSourceRollback(options) {
     return { paths: plan.names.length };
 }
 
-function applySourceDirection(options, fromCommit, toCommit) {
-    const root = realDirectory(options.projectRoot, 'Project root');
-    const { names, to, removals, installs } = planDirection(root, fromCommit, toCommit);
-    // The plan passed, so nothing above wrote. A caller that must distinguish a
-    // refused write from a partial one (rollback of a pre-write failure is a
-    // no-op) learns the boundary here.
-    options.beforeWrite?.();
+/**
+ * A written path must read back as its `to` entry: mode from `lstat`, blob id
+ * of the bytes on disk (what `hash-object --no-filters` computes), in-process.
+ */
+function assertWritten(root, name, entry) {
+    const file = path.join(root, name);
+    const stat = lstatSync(file);
+    const actual = stat.isSymbolicLink()
+        ? { mode: '120000', oid: blobOid(Buffer.from(readlinkSync(file), 'utf8')) }
+        : stat.isFile() && { mode: stat.mode & 0o111 ? '100755' : '100644', oid: blobOid(readFileSync(file)) };
+    if (!sameEntry(actual, entry)) throw new Error(`Source activation verification failed: ${name}`);
+}
+
+/** Write the worktree paths of a passed plan; `blobs` holds every install's content. */
+function writeWorktree(root, plan, blobs, progress) {
+    const { to, currents, removals, installs } = plan;
     for (const name of removals) {
-        if (!sameEntry(currentEntry(root, name), to.get(name))) installEntry(root, name, null, toCommit);
-        options.progress?.(name, 'worktree-removed');
+        if (!sameEntry(currents.get(name), to.get(name))) installEntry(root, name, null, null);
+        progress?.(name, 'worktree-removed');
     }
     for (const name of installs) {
-        if (!sameEntry(currentEntry(root, name), to.get(name))) installEntry(root, name, to.get(name), toCommit);
-        if (!sameEntry(currentEntry(root, name), to.get(name))) throw new Error(`Source activation verification failed: ${name}`);
-        options.progress?.(name, 'worktree-applied');
+        const entry = to.get(name);
+        if (!sameEntry(currents.get(name), entry)) installEntry(root, name, entry, blobs.get(entry.oid));
+        assertWritten(root, name, entry);
+        progress?.(name, 'worktree-applied');
     }
-    const indexPayload = Buffer.from(names.sort().map((name) => {
+}
+
+/** The index update, verified against ONE fresh `ls-files` read. */
+function writeIndex(root, names, to) {
+    const indexPayload = Buffer.from([...names].sort().map((name) => {
         const entry = to.get(name);
         return entry ? `${entry.mode} ${entry.oid}\t${name}\0` : `0 ${'0'.repeat(40)}\t${name}\0`;
     }).join(''));
     git(root, ['update-index', '-z', '--index-info'], { encoding: 'buffer', input: indexPayload });
-    for (const name of names) if (!sameEntry(indexEntry(root, name), to.get(name))) throw new Error(`Source activation index verification failed: ${name}`);
-    options.progress?.(null, 'index-applied');
+    const index = readIndex(root);
+    for (const name of names) if (!sameEntry(index.entry(name), to.get(name))) throw new Error(`Source activation index verification failed: ${name}`);
+}
+
+/**
+ * Move the branch with the ref CAS of `update-ref <new> <old>`. Only when that
+ * refuses is the head read, to tell an idempotent re-apply from a mismatch.
+ */
+function moveBranch(root, fromCommit, toCommit) {
     const branchRef = git(root, ['symbolic-ref', '-q', 'HEAD'], { encoding: 'utf8' }).trim();
     if (!/^refs\/heads\/[A-Za-z0-9._/-]+$/.test(branchRef)) throw new Error('Source activation branch is invalid.');
+    const moved = spawnSync('git', ['update-ref', branchRef, toCommit, fromCommit], { cwd: root, encoding: 'utf8' });
+    if (moved.status === 0) return branchRef;
     const head = git(root, ['rev-parse', '--verify', `${branchRef}^{commit}`], { encoding: 'utf8' }).trim();
-    if (head === toCommit) return { branchRef, paths: names.length };
+    if (head === toCommit) return branchRef;
     if (head !== fromCommit) throw new Error('Source activation branch CAS mismatch.');
-    git(root, ['update-ref', branchRef, toCommit, fromCommit], { encoding: 'utf8' });
-    return { branchRef, paths: names.length };
+    throw new Error('Source activation Git operation failed.');
+}
+
+/**
+ * One direction of the source write (forward and rollback alike). ADR-252 S2:
+ * the full per-path CAS plan runs first, on current state, inside the caller's
+ * gate; every git read is batched, so the git processes do not grow with the
+ * number of changed paths.
+ */
+function applySourceDirection(options, fromCommit, toCommit) {
+    const root = realDirectory(options.projectRoot, 'Project root');
+    const plan = planDirection(root, fromCommit, toCommit);
+    const blobs = readBlobs(root, plan.installs
+        .filter((name) => !sameEntry(plan.currents.get(name), plan.to.get(name))).map((name) => plan.to.get(name).oid));
+    // The plan passed and the blobs are in memory, so nothing above wrote. A
+    // caller that must distinguish a refused write from a partial one
+    // (rollback of a pre-write failure is a no-op) learns the boundary here.
+    options.beforeWrite?.();
+    writeWorktree(root, plan, blobs, options.progress);
+    writeIndex(root, plan.names, plan.to);
+    options.progress?.(null, 'index-applied');
+    return { branchRef: moveBranch(root, fromCommit, toCommit), paths: plan.names.length };
 }
 
 /** Journal-callback-driven, idempotent manifest-only source activation. */

@@ -136,11 +136,16 @@ import { createUpdateMaintenanceGate, readUpdateMaintenanceRecoveryEvidence } fr
 import { resolveDegraded } from '../services/health-degraded.js';
 import { readRuntimeIdentity } from '../services/runtime-identity.js';
 import { hashTree } from '../../scripts/lib/source-update-tree-identity.mjs';
+import { createStepTimer } from '../utils/update-step-timing.js';
 import {
     applySourceManifest,
+    assertActivationIdentity,
     exchangeGenerations,
+    hashActivationTrees,
     inspectGitRuntimeRecovery,
     planSourceManifest,
+    readActivationIdentity,
+    recordActivationStageTimings,
     rollbackGenerations,
     rollbackSourceManifest,
     validateCandidate,
@@ -371,10 +376,40 @@ export function setSourceUpdateActivationResolverForTests(resolver) {
     resolveSourceUpdateActivation = resolver || ((row) => findSourceUpdateActivation(row));
 }
 
-let planSourceActivation = planSourceManifest;
-/** Test seam for the pre-gate source plan (H1); production never replaces it. */
-export function setSourcePlannerForTests(planner) {
-    planSourceActivation = planner || planSourceManifest;
+/**
+ * ADR-252 S3 (option B): everything the git activation checks BEFORE the gate
+ * closes, so a refusal costs a failed job and never a closed gate. What the
+ * checks read (HEAD, index, manifest digest, candidate directory objects) is
+ * pinned first; `recheck` re-reads it cheaply and throws on any change. The
+ * plan is an early refusal only (C1): the apply re-runs the full per-path CAS
+ * inside the gate. Only CANDIDATE trees are hashed here (H1).
+ * @param {{action: object, projectRoot: string, hashTrees: (sides: string[]) => Promise<object>}} context
+ * @returns {Promise<{validation: object, recheck: () => void}>} recheck already passed once
+ */
+async function prepareGitActivation({ action, projectRoot, hashTrees }) {
+    const scope = { projectRoot, candidateRoot: action.candidateRoot, manifestPath: action.manifestPath };
+    const pinned = readActivationIdentity(scope);
+    planSourceManifest({ projectRoot, originalHead: action.originalHead, targetCommit: action.targetCommit });
+    const candidateTrees = await hashTrees(['candidate']);
+    const validation = validateCandidate({
+        projectRoot,
+        candidateRoot: action.candidateRoot,
+        transactionId: action.transactionId,
+        releaseCommit: action.targetCommit,
+        version: action.version,
+        manifestPath: action.manifestPath,
+        manifestSha256: action.manifestSha256,
+        treeDigests: { candidate: candidateTrees.candidate },
+    });
+    const recheck = () => assertActivationIdentity(pinned, scope);
+    recheck();
+    return { validation, recheck };
+}
+
+let prepareSourceActivation = prepareGitActivation;
+/** Test seam for the whole pre-gate preparation (fake roots); production never replaces it. */
+export function setSourceActivationPreparerForTests(preparer) {
+    prepareSourceActivation = preparer || prepareGitActivation;
 }
 
 // ── Server-action queue wiring (ADR-066, T-944) ─────────────────────────────
@@ -556,10 +591,42 @@ function sourceActivationDeferral(error, row) {
 }
 
 /**
+ * ADR-252 S0: wall-clock marks of the closed-gate stages. They are persisted on
+ * the activation receipt (the record that survives the restart) only after the
+ * generations exchanged, and never decide anything: a failed write loses a
+ * measurement, never the activation.
+ */
+function createActivationStageClock(requestedAtMs, idleAtMs) {
+    const marks = { activationRequestedAtMs: Number.isSafeInteger(requestedAtMs) ? requestedAtMs : Date.now() };
+    // ADR-252 S5: T0, when the activator's idle debounce ended; never after the request.
+    if (Number.isSafeInteger(idleAtMs) && idleAtMs >= 0 && idleAtMs <= marks.activationRequestedAtMs) {
+        marks.idleAtMs = idleAtMs;
+    }
+    let validation = null;
+    const persist = () => {
+        if (!validation) return;
+        try { recordActivationStageTimings(validation, marks); } catch { /* measurement only */ }
+    };
+    return {
+        mark(name) { if (!Object.hasOwn(marks, name)) marks[name] = Date.now(); },
+        /** ADR-252 S1 L1: a boolean fact (hashFallback) beside the marks; never digested. */
+        flag(name) { marks[name] = true; },
+        bind(value) { validation = value; },
+        persist,
+        markAndPersist(name) { this.mark(name); persist(); },
+    };
+}
+
+/**
  * Close the update gate, CAS-apply source, atomically promote all runtime
  * generations, and write the bootstrap handoff consumed by the replacement.
+ * `options.requestedAtMs` is when the governed action began executing (ADR-252 S0);
+ * `options.idleAtMs` is the auto-activator's debounced idle mark, T0 (ADR-252 S5);
+ * `options.timer` logs each step's duration (B-1954).
  */
-export async function executeSourceUpdateActivation(row, resolved) {
+export async function executeSourceUpdateActivation(row, resolved, {
+    requestedAtMs, idleAtMs, timer = createStepTimer('update-activation'),
+} = {}) {
     assertLegacyTransitionAllowed();
     if (resolved === undefined) resolved = findSourceUpdateActivation(row);
     if (!resolved) throw new Error('source_update_action_missing');
@@ -597,10 +664,10 @@ export async function executeSourceUpdateActivation(row, resolved) {
     if (resolved.strategy === 'release-layout-v2') {
         const projectPath = resolved.releaseLayout.current.path;
         const prior = JSON.parse(fs.readFileSync(path.join(projectPath,'RELEASE_ASSET_MANIFEST.json'),'utf8'));
-        artifactUpdate = await createUpdateMaintenanceGate({projectPath}).beginUpdate({
+        artifactUpdate = await timer.step('begin_update', () => createUpdateMaintenanceGate({projectPath}).beginUpdate({
             transactionId:action.generationId,originalHead:prior.commit,targetCommit:action.commit,expectedVersion:action.version,
             artifact:{jobId:action.jobId,activationIdentitySha256:action.activationIdentitySha256,nodeInstanceId:process.env.NASSAJ_NODE_INSTANCE_ID},
-        });
+        }));
     }
     if (!sourceUpdateJobsDb.transitionActivation(activationJobIdentity, ['restart_queued'], 'activating')) {
         artifactUpdate?.completeRollback();
@@ -623,11 +690,11 @@ export async function executeSourceUpdateActivation(row, resolved) {
         let capabilityResult;
         let artifactHandedOff = false;
         try {
-            artifactUpdate.captureArtifactSnapshot();
+            timer.step('capture_artifact_snapshot', () => artifactUpdate.captureArtifactSnapshot());
             artifactUpdate.transition(['PREPARED'],'ARTIFACT_ACTIVATING');
-            await activateReleaseGeneration({ layout: resolved.releaseLayout, action, context });
+            await timer.step('activate_release_generation', () => activateReleaseGeneration({ layout: resolved.releaseLayout, action, context }));
             const activatedProjectRoot = path.join(resolved.releaseLayout.releasesRoot, action.generationId);
-            capabilityResult = reconcileActivatedHostCapability({
+            capabilityResult = timer.step('reconcile_host_capability', () => reconcileActivatedHostCapability({
                 deployRoot: resolved.releaseLayout.deployRoot,
                 artifactRoot: path.join(activatedProjectRoot, 'dist-server'),
                 projectRoot: activatedProjectRoot,
@@ -635,13 +702,13 @@ export async function executeSourceUpdateActivation(row, resolved) {
                 capabilityFile: UPDATE_CAPABILITY_FILE,
                 nodeInstanceId: process.env.NASSAJ_NODE_INSTANCE_ID,
                 action,
-            });
+            }));
             if (!sourceUpdateJobsDb.transitionActivation(activationJobIdentity, ['activating'], 'runtime_verifying')) {
                 throw new Error('source_update_activation_job_fenced');
             }
             activationJobPhase = 'runtime_verifying';
             artifactUpdate.transition(['ARTIFACT_ACTIVATING'],'ARTIFACT_SWITCHED');
-            const handoff = artifactUpdate.prepareBootstrapHandoff(['ARTIFACT_SWITCHED']);
+            const handoff = timer.step('prepare_bootstrap_handoff', () => artifactUpdate.prepareBootstrapHandoff(['ARTIFACT_SWITCHED']));
             artifactHandedOff = true;
             const rollback = async (reason = 'runtime_verification_failed') => {
                 if (artifactHandedOff) {
@@ -706,8 +773,11 @@ export async function executeSourceUpdateActivation(row, resolved) {
     let update = null;
     let validation = null;
     let phase = 'PREPARED';
+    const stageClock = createActivationStageClock(requestedAtMs, idleAtMs);
     let sourceApplied = false;
     let generationsExchanged = false;
+    // ADR-252 S1 (H2): this process's own rename proofs, in memory only, for its own rollback.
+    const renames = [];
     const transition = (next) => {
         update.transition([phase], next);
         phase = next;
@@ -728,7 +798,7 @@ export async function executeSourceUpdateActivation(row, resolved) {
         phase = 'ROLLBACK_PREPARED';
         let rollbackError = null;
         if (generationsExchanged && validation) {
-            try { rollbackGenerations(validation); } catch (error) { rollbackError = error; }
+            try { rollbackGenerations(validation, { renames }); } catch (error) { rollbackError = error; }
         }
         transition('ROLLBACK_SOURCE_APPLYING');
         if (sourceApplied) {
@@ -761,50 +831,64 @@ export async function executeSourceUpdateActivation(row, resolved) {
         return true;
     };
     try {
-        // H1: the write-free plan prepare ran, re-run on the tree as it is NOW,
-        // before the gate closes. A conflict found here costs a failed job, not
-        // a closed gate with a half-applied source tree.
-        planSourceActivation({ projectRoot, originalHead: action.originalHead, targetCommit: action.targetCommit });
-        update = await maintenance.beginUpdate(identity);
-        validation = validateCandidate({
-            projectRoot,
-            candidateRoot: action.candidateRoot,
-            transactionId: action.transactionId,
-            releaseCommit: action.targetCommit,
-            version: action.version,
-            manifestPath: action.manifestPath,
-            manifestSha256: action.manifestSha256,
-        });
+        const hashTrees = async (sides) => {
+            const hashed = await hashActivationTrees({ projectRoot, candidateRoot: action.candidateRoot, sides });
+            if (hashed.hashFallback) stageClock.flag('hashFallback');
+            return hashed;
+        };
+        // ADR-252 S3: candidate validation and the early-refusal plan before the
+        // gate closes; inside it only the cheap identity re-check runs.
+        const prepared = await timer.step('prepare_source_activation', () => prepareSourceActivation({
+            action, projectRoot, hashTrees: (sides) => timer.step('hash_candidate_trees', () => hashTrees(sides)),
+        }));
+        validation = prepared.validation;
+        update = await timer.step('begin_update', () => maintenance.beginUpdate(identity));
+        stageClock.mark('gateClosedAtMs');
+        timer.step('recheck_activation_identity', () => prepared.recheck());
+        stageClock.mark('validatedAtMs');
         transition('SOURCE_APPLYING');
         // Only a write that actually began needs a source rollback. A refusal
         // by the plan inside apply leaves the tree untouched, and rolling THAT
         // back would fail its own CAS and strand the gate (H1).
-        applySourceManifest({
+        timer.step('apply_source_manifest', () => applySourceManifest({
             projectRoot,
             originalHead: action.originalHead,
             targetCommit: action.targetCommit,
             beforeWrite: () => { sourceApplied = true; },
-        });
+        }));
+        stageClock.mark('sourceAppliedAtMs');
         transition('SOURCE_APPLIED');
         transition('INSTALLING');
         // Verified pre-update database snapshot before the generations are
         // exchanged (ADR-141, T-1552): a VACUUM INTO copy on the database device
         // (never tmpfs), with the live schema digest recorded as the rollback
         // boundary. A missing database fails closed and requires operator review.
-        captureDatabaseSnapshot({
+        timer.step('capture_database_snapshot', () => captureDatabaseSnapshot({
             databasePath: LIVE_DATABASE_PATH,
             snapshotRoot: DATABASE_SNAPSHOT_ROOT,
             transactionId: action.transactionId,
             targetCommit: action.targetCommit,
-        });
-        generationsExchanged = true;
+        }));
+        stageClock.mark('dbSnapshotAtMs');
         // Promote the client bundle in the same atomic transaction (ADR-141,
         // T-1551): the candidate builds and attests clientBuildId, and
         // verifyRuntimeIdentities checks the live client tree, so omitting it
         // left the served UI on the old version and the receipt state at
         // server_exchanged instead of exchanged.
-        exchangeGenerations(validation, { names: ['nodeModules', 'server', 'client'] });
-        verifyRuntimeIdentities(validation);
+        // qa-critic I1: the live trees are hashed after the apply and the snapshot,
+        // right before the first rename, so receipt.previous is what is moved.
+        // qa-critic follow-up: a failed live hash moved nothing, so the rollback
+        // must not ask the generations back; only the exchange call can move one.
+        // B-1954: each step is timed.
+        const liveTrees = await timer.step('hash_live_trees', () => hashTrees(['live']));
+        generationsExchanged = true;
+        timer.step('exchange_generations', () => exchangeGenerations(validation, {
+            names: ['nodeModules', 'server', 'client'], liveDigests: liveTrees.live, renames,
+        }));
+        // The one real full verify before the handoff: every promoted tree hashed again (workers).
+        const promoted = await timer.step('hash_promoted_trees', () => hashTrees(['live']));
+        timer.step('verify_runtime_identities', () => verifyRuntimeIdentities(validation, { digests: promoted.live }));
+        stageClock.mark('exchangedVerifiedAtMs');
         transition('VERIFIED');
         transition('ACTIVATION_QUEUED');
         if (!sourceUpdateJobsDb.transitionActivation(activationJobIdentity, ['activating'], 'runtime_verifying')) {
@@ -813,14 +897,17 @@ export async function executeSourceUpdateActivation(row, resolved) {
         activationJobPhase = 'runtime_verifying';
         let handoff;
         try {
-            handoff = update.prepareBootstrapHandoff(['ACTIVATION_QUEUED']);
+            handoff = timer.step('prepare_bootstrap_handoff', () => update.prepareBootstrapHandoff(['ACTIVATION_QUEUED']));
         } finally {
             // B-1126: the gate moves to RESTARTING_HANDOFF BEFORE it writes the
             // descriptor. If that write fails, rollback() must ask from where the
             // journal really is, or the gate refuses it (update_phase_invalid).
             phase = update.phase;
         }
-        return Object.freeze({ action, update, validation, handoff, rollback });
+        stageClock.bind(validation);
+        stageClock.markAndPersist('handoffAtMs');
+        const markStage = (name) => stageClock.markAndPersist(name);
+        return Object.freeze({ action, update, validation, handoff, rollback, markStage });
     } catch (error) {
         if (!update) {
             // B-1448: a contended activity lock (an open terminal, a running
@@ -832,8 +919,9 @@ export async function executeSourceUpdateActivation(row, resolved) {
                 throw error;
             }
             // Pre-gate failure (qa-critic C2): beginUpdate refused — degraded
-            // source state, a closed gate — so the gate never closed for this
-            // transaction and nothing was written. The job ends `failed` with the
+            // source state, a closed gate — or a pre-gate check refused (ADR-252
+            // S3: plan, candidate validation, identity re-check), so the gate
+            // never closed for this transaction and nothing was written. The job ends `failed` with the
             // reason instead of sitting in `activating` forever.
             recordActivationFailure(activationErrorCode(error), 'rollback', null);
             sourceUpdateJobsDb.transitionActivation(activationJobIdentity, ['activating'], 'failed');
@@ -3362,6 +3450,8 @@ async function executeActionRow(req, res, { id }) {
         });
     }
     restartInFlight = true;
+    // ADR-252 S0: the pre-gate stage of a source activation starts here.
+    const executeRequestedAtMs = Date.now();
     // Set ONLY by the detachExec path, which intentionally keeps the guard held
     // because this process is expected to be replaced by the restart. Every
     // other exit — success, refusal, thrown error — releases it in `finally`.
@@ -3404,6 +3494,8 @@ async function executeActionRow(req, res, { id }) {
 
         const row = pendingServerActionsDb.getById(id);
         claimedRow = row;
+        // B-1954: every step between the claim and the restart spawn is timed.
+        const activationTimer = createStepTimer('update-activation');
 
         // (2) Resolve the action definition (static allowlist OR a valid custom
         // command — T-948 Phase 2). Unknown → fail the row. resolveAction is the
@@ -3462,7 +3554,8 @@ async function executeActionRow(req, res, { id }) {
         // Missing manifests and unknown/sensitive changes block fail-closed.
         let sourceUpdate = null;
         try {
-            sourceUpdate = row.expectedServerBuildId ? resolveSourceUpdateActivation(row) : null;
+            sourceUpdate = row.expectedServerBuildId
+                ? activationTimer.step('resolve_activation_action', () => resolveSourceUpdateActivation(row)) : null;
         } catch (error) {
             // B-1583: an unreadable or malformed activation action is not
             // transient. Settle the claimed row as failed with the real code
@@ -3546,7 +3639,7 @@ async function executeActionRow(req, res, { id }) {
         // them) before any gate is spawned. Another member's terminal blocks too
         // (owner decision); the owner sees whose it is.
         if (sourceUpdate) {
-            const terminals = summarizeOpenTerminals();
+            const terminals = activationTimer.step('count_open_terminals', () => summarizeOpenTerminals());
             if (terminals.count > 0) {
                 return replySourceActivationDeferred(req, res, row, {
                     reasonCode: 'open_terminals',
@@ -3649,7 +3742,7 @@ async function executeActionRow(req, res, { id }) {
         // they already ran their own (2.7) gate, and re-running it here would
         // re-detect the very sessions the owner just confirmed and defer them.
         if (!action.requiresConfirmation && executionAction.gateArgs) {
-            const gate = await runActionGate(executionAction);
+            const gate = await activationTimer.step('restart_gate', () => runActionGate(executionAction));
 
             if (gate.code === 3) {
                 let detail = 'Live work in progress; action deferred';
@@ -3740,7 +3833,10 @@ async function executeActionRow(req, res, { id }) {
         // (4) Gate passed (or no gate). Execute.
         if (sourceUpdate) {
             try {
-                sourceActivationContext = await executeSourceUpdateActivation(row, sourceUpdate);
+                sourceActivationContext = await activationTimer.step('execute_source_activation',
+                    () => executeSourceUpdateActivation(row, sourceUpdate, {
+                        requestedAtMs: executeRequestedAtMs, idleAtMs: req.updateActivationIdleAtMs, timer: activationTimer,
+                    }));
             } catch (error) {
                 const deferredCode = sourceActivationDeferral(error, row);
                 if (deferredCode) {
@@ -4005,6 +4101,7 @@ async function executeActionRow(req, res, { id }) {
             try {
                 const logFd = fs.openSync(RESTART_LOG_PATH, 'a');
                 restartLaunched = true;
+                sourceActivationContext?.markStage?.('restartTriggeredAtMs');
                 const child = spawn(executionAction.cmd, [...executionAction.args], {
                     cwd: executionAction.cwd,
                     // force-restart (T-1677): NASSAJ_RESTART_KILL_SESSIONS reaches
@@ -4132,14 +4229,19 @@ async function executeActionRow(req, res, { id }) {
  * this only supplies the request shape executeActionRow reads and captures the
  * reply it would have sent.
  *
- * @param {{ id: number, user: { id: number, role: string }, wss?: object|null, trigger: string }} input
+ * `idleAtMs` (ADR-252 S5) is the activator's debounced idle mark; a measurement
+ * fact only, recorded beside the stage marks and never consulted by a gate.
+ *
+ * @param {{ id: number, user: { id: number, role: string }, wss?: object|null, trigger: string,
+ *   idleAtMs?: number }} input
  * @returns {Promise<{ status: number, body: any }>}
  */
-export async function executeActionRowAs({ id, user, wss = null, trigger }) {
+export async function executeActionRowAs({ id, user, wss = null, trigger, idleAtMs }) {
     const reply = { status: 200, body: null };
     const req = {
         user, body: {}, updateActivationTrigger: trigger, app: { locals: { wss } },
         headers: { 'user-agent': `nassaj-${trigger}` }, socket: {},
+        ...(Number.isSafeInteger(idleAtMs) ? { updateActivationIdleAtMs: idleAtMs } : {}),
     };
     const res = {
         headersSent: false,

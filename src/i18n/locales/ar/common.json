@@ -334,6 +334,17 @@
     "whatsNew": "الجديد:",
     "viewFullRelease": "عرض الإصدار الكامل",
     "updateProgress": "تقدّم التحديث:",
+    "updateStatus": "حالة التحديث:",
+    "activationElapsed": "مضى على بدء التفعيل {{time}}",
+    "scheduled": {
+      "title": "مُجدوَل",
+      "body": {
+        "sessions": "التحديث جاهز، وسيُطبَّق تلقائياً حين تنتهي الجلسات المفتوحة.",
+        "terminals": "التحديث جاهز، وسيُطبَّق تلقائياً حين تُغلَق الطرفيات المفتوحة.",
+        "scheduledMessages": "التحديث جاهز، وسيُطبَّق تلقائياً بعد إرسال الرسائل المجدولة القريبة.",
+        "awaiting": "سيُجهَّز التحديث ويُطبَّق تلقائياً حين تنتهي الجلسات المفتوحة."
+      }
+    },
     "manualUpgrade": "ترقية يدوية:",
     "npmUpgradeCommand": "npm install -g @cloudcli-ai/cloudcli@latest",
     "manualUpgradeHint": "أو اضغط \"تحديث الآن\" لتشغيل التحديث تلقائياً.",
@@ -784,9 +795,11 @@
     },
     "deferral": {
       "panelAriaLabel": "لوحة انتظار التحديث المؤجَّل",
-      "waitingTitle": "بانتظار انتهاء الجلسات…",
       "sessionCount": "{{count}} جلسة حيّة",
       "sessionCount_one": "جلسة حيّة واحدة",
+      "sessionCount_two": "جلستان حيّتان",
+      "sessionCount_few": "{{count}} جلسات حيّة",
+      "sessionCount_many": "{{count}} جلسة حيّة",
       "sessionCount_other": "{{count}} جلسات حيّة",
       "gateReason": "سبب التوقف: {{reason}}",
       "gateReasonLabels": {

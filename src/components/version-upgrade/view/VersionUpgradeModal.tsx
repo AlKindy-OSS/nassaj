@@ -7,16 +7,18 @@ import { ReleaseInfo } from "../../../types/sharedTypes";
 import { copyTextToClipboard } from "../../../utils/clipboard";
 import type { InstallMode } from "../../../hooks/useVersionCheck";
 import {
+    activationClockOrigin,
     blockedReasonI18nArgs,
     clearStoredUpdateAttempt,
     createIdempotencyKey,
     GIT_CHECKOUT_V2_PHASES,
     inferStrategy,
+    isScheduledUpdate,
     isTerminalUpdateState,
+    nextPollDelay,
     normalizeUpdateJob,
     parseBlockedStorage,
     phaseListForStrategy,
-    pollingDelay,
     mergeAbandonFields,
     readStoredUpdateAttempt,
     RELEASE_LAYOUT_V2_PHASES,
@@ -37,6 +39,8 @@ import { UpdateTerminalLog } from "./UpdateTerminalLog";
 import { UpdateConsentPanel } from "./UpdateConsentPanel";
 import { DeferralWaitingPanel } from "./DeferralWaitingPanel";
 import { ScheduledWaitPanel } from "./ScheduledWaitPanel";
+import { ScheduledUpdateNotice, type ScheduledHolder } from "./ScheduledUpdateNotice";
+import { ActivationElapsed } from "./ActivationElapsed";
 import { CloseTerminalsAction } from "./CloseTerminalsAction";
 import { SourceAttachAction } from "./SourceAttachAction";
 import { AbandonUpdateAction } from "./AbandonUpdateAction";
@@ -97,6 +101,14 @@ function activatesAutomatically(job: UpdateJobSnapshot): boolean {
     const status = job.autoActivation;
     return Boolean(job.autoActivate) && status?.state !== 'expired'
         && !(status?.state === 'refused' && status.terminal);
+}
+
+/** ADR-252 S6: what a scheduled restart_queued job waits for, for the notice wording. */
+function scheduledHolder(job: UpdateJobSnapshot): ScheduledHolder {
+    const state = job.autoActivation?.state;
+    if (state === 'waiting_terminals') return 'terminals';
+    if (state === 'waiting_scheduled') return 'scheduledMessages';
+    return 'sessions';
 }
 
 interface VersionUpgradeModalProps {
@@ -211,9 +223,11 @@ interface PhaseStepperProps {
     jobId: string | null;
     /** Called after the owner skips this job's scheduled-message hold (T-1912). */
     onScheduledOverridden: () => void;
+    /** ADR-252 S6: T0 of the running activation; null while none runs. */
+    activationOriginMs: number | null;
 }
 
-function PhaseStepper({ job, jobId, onScheduledOverridden }: PhaseStepperProps) {
+function PhaseStepper({ job, jobId, onScheduledOverridden, activationOriginMs }: PhaseStepperProps) {
     const { t } = useTranslation('common');
     const phases = resolvePhases(job);
     const strategy = inferStrategy(job.state, job.strategy);
@@ -232,11 +246,20 @@ function PhaseStepper({ job, jobId, onScheduledOverridden }: PhaseStepperProps) 
     const phaseNumber = currentIdx === -1 ? (isSuccess ? phases.length : phases.length) : currentIdx + 1;
     const displayPhaseNumber = isSuccess ? phases.length : (isFailed ? Math.max(0, failedIdx + 1) : phaseNumber);
     const total = phases.length;
+    // ADR-252 S6: a scheduled wait is not a slow update — no bar, no percentage.
+    const scheduled = isScheduledUpdate(job);
 
     return (
         <div className="space-y-3">
+            {scheduled && (
+                <ScheduledUpdateNotice
+                    holder={scheduledHolder(job)}
+                    sessionCount={job.autoActivation?.state === 'waiting_sessions' ? job.autoActivation.liveSessions : null}
+                />
+            )}
+
             {/* Progress summary line */}
-            {percent !== null && (
+            {percent !== null && !scheduled && (
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
                     <span>
                         {t('versionUpdate.stepperProgress', {
@@ -251,8 +274,10 @@ function PhaseStepper({ job, jobId, onScheduledOverridden }: PhaseStepperProps) 
                 </div>
             )}
 
+            {activationOriginMs !== null && <ActivationElapsed originMs={activationOriginMs} />}
+
             {/* Thin progress bar */}
-            {!isSuccess && !isFailed && (
+            {!isSuccess && !isFailed && !scheduled && (
                 <div
                     role="progressbar"
                     aria-label={percent !== null
@@ -407,7 +432,7 @@ function PhaseStepper({ job, jobId, onScheduledOverridden }: PhaseStepperProps) 
                             openTerminals={job.autoActivation.openTerminals}
                             waitMessage={autoActivationMessage(job, t)}
                         />
-                    ) : hasSpecificWait(job.autoActivation) && (
+                    ) : hasSpecificWait(job.autoActivation) && !scheduled && (
                         /* The plain "will activate automatically" case is already the
                            stage description above; only a specific wait adds news. */
                         <div
@@ -528,6 +553,11 @@ export function VersionUpgradeModal({
     const { t } = useTranslation('common');
     const upgradeCommand = installMode === 'npm' ? t('versionUpdate.npmUpgradeCommand') : null;
     const [job, setJob] = useState<UpdateJobSnapshot | null>(null);
+    // ADR-252 S6: where the activation clock starts (T0), kept across the restart.
+    const [activationOriginMs, setActivationOriginMs] = useState<number | null>(null);
+    useEffect(() => {
+        setActivationOriginMs(previous => activationClockOrigin(previous, job, Date.now()));
+    }, [job]);
     // Always-current mirror of `job` for async callbacks (preflight, polling)
     // that must see a job discovered mid-await, not the one from their own
     // stale render closure (owner-reported race, 2026-09).
@@ -643,10 +673,8 @@ export function VersionUpgradeModal({
         }
 
         const schedule = (nextPoll: number, requestedDelay?: unknown) => {
-            const serverDelay = typeof requestedDelay === 'number' && Number.isFinite(requestedDelay)
-                ? Math.max(500, Math.min(requestedDelay, 30_000))
-                : pollingDelay(nextPoll);
-            pollTimerRef.current = window.setTimeout(() => pollJob(attempt, nextPoll), serverDelay);
+            // ADR-252 S6 (M1): ~1 s while the job moves, the backoff otherwise.
+            pollTimerRef.current = window.setTimeout(() => pollJob(attempt, nextPoll), nextPollDelay(nextPoll, requestedDelay));
         };
 
         const controller = new AbortController();
@@ -1013,6 +1041,7 @@ export function VersionUpgradeModal({
     const termKey = job ? terminalStatusKey(job.state) : null;
 
     const isDeferralWaiting = job?.state === 'awaiting_sessions';
+    const progressHeadingKey = isScheduledUpdate(job) ? 'versionUpdate.updateStatus' : 'versionUpdate.updateProgress';
 
     // Extract job ID from statusUrl for the cancel endpoint.
     const jobIdFromUrl = (url: string | undefined): string | null => {
@@ -1119,7 +1148,7 @@ export function VersionUpgradeModal({
                 {/* ── Update progress — phase stepper + deferral + terminal summary ─ */}
                 {(job || updateError) && (
                     <div className="space-y-2" aria-live="polite" aria-atomic="true">
-                        <h3 className="text-sm font-medium text-foreground">{t('versionUpdate.updateProgress')}</h3>
+                        <h3 className="text-sm font-medium text-foreground">{t(progressHeadingKey)}</h3>
                         {job?.targetVersion && (
                             <p className="text-xs text-muted-foreground">
                                 {t('versionUpdate.consent.targetVersionLabel')} <span dir="ltr" className="font-mono">{job.targetVersion}</span>
@@ -1145,6 +1174,7 @@ export function VersionUpgradeModal({
                                 <PhaseStepper
                                     job={job}
                                     jobId={jobIdFromUrl(job.statusUrl)}
+                                    activationOriginMs={activationOriginMs}
                                     onScheduledOverridden={() => {
                                         setJob(prev => prev && prev.autoActivation
                                             ? { ...prev, autoActivation: { ...prev.autoActivation, scheduledOverride: true } }

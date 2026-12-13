@@ -105,6 +105,9 @@
 #       التنفيذ، أو لم يُطبَّق مفتاح --set (fail-closed — B-117).
 #   7 = فشل حارس B-790: عقد مفسّر/cwd الإنتاج غير صالح، أو فشل فتح SQLite الفعلي،
 #       أو لم تعد نقطة health برمز HTTP 200 بعد restart (يشمل 000/4xx/5xx).
+#       B-1954: بعد نافذة ~60s، إن بقيت العملية online ومؤشّر تفعيل التحديث لـpid
+#       الحالي حاضراً، يستمر الانتظار حتى POST_RESTART_ACTIVATION_CEILING_S (900s)؛
+#       errored/stopped أو انتهاء المؤشّر بلا health أو تجاوز السقف = 7.
 #
 # الخرج القابل للتحليل آلياً (B-168/T-880) — يُستهلك من مسار HTTP لاحقاً (B-193):
 #   • --json:  كائن stdout يحوي sessionCount + liveSessions[] (pid,provider,ageS,sessionId,cmd)
@@ -1128,6 +1131,80 @@ _preflight_native_runtime() {
 # HTTP 200. curl's transport-failure sentinel 000 must therefore fail closed.
 POST_RESTART_HEALTH_ATTEMPTS="${POST_RESTART_HEALTH_ATTEMPTS:-30}"
 POST_RESTART_HEALTH_INTERVAL_S="${POST_RESTART_HEALTH_INTERVAL_S:-2}"
+# B-1954: an update activation verifies the new runtime BEFORE the server listens
+# (minutes on a slow disk). While the restarted PM2 process is online and its
+# pid-keyed marker (server/services/activation-progress.js) says it is still
+# activating, health keeps being probed for up to this many extra seconds.
+POST_RESTART_ACTIVATION_CEILING_S="${POST_RESTART_ACTIVATION_CEILING_S:-900}"
+# The marker dir derives from the service user's passwd home (never $HOME), the same
+# source the server uses (os.userInfo), so a differing HOME cannot hide the marker.
+_passwd_home="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6)"
+ACTIVATION_PROGRESS_DIR="${NASSAJ_ACTIVATION_PROGRESS_DIR:-${_passwd_home:-/nonexistent}/.local/state/nassaj/activation-progress}"
+PM2_READ_RETRIES=3
+
+# Prints "<pm2 status> <pid>" for PROC_NAME; empty when PM2 cannot be read.
+_pm2_status_pid() {
+  pm2 jlist 2>/dev/null | PROC_NAME="$PROC_NAME" node -e '
+    let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{
+      const p=JSON.parse(s).find(x=>x&&x.name===process.env.PROC_NAME);
+      if(p)process.stdout.write(`${(p.pm2_env&&p.pm2_env.status)||"unknown"} ${Number.isInteger(p.pid)?p.pid:0}`);
+    }catch(_){}})' 2>/dev/null || true
+}
+
+# One failed or unparseable `pm2 jlist` is not a verdict: retry a bounded number of times.
+_pm2_status_pid_retrying() {
+  local try=1 state=""
+  while [ "$try" -le "$PM2_READ_RETRIES" ]; do
+    state="$(_pm2_status_pid)"
+    [ -n "$state" ] && { printf '%s' "$state"; return 0; }
+    [ "$try" -lt "$PM2_READ_RETRIES" ] && sleep "$POST_RESTART_HEALTH_INTERVAL_S"
+    try=$((try + 1))
+  done
+  return 1
+}
+
+# Prints the activation step of pid $1 when its owner-only marker is present.
+_activation_step_for_pid() {
+  local file="$ACTIVATION_PROGRESS_DIR/$1.json"
+  case "$1" in ''|0|*[!0-9]*) return 1 ;; esac
+  [ -f "$file" ] && [ ! -L "$file" ] && [ -O "$file" ] || return 1
+  node -e '
+    try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const s=String(r.step||"");
+      if(r.pid!==Number(process.argv[2])||!/^[a-z][a-z0-9_]{0,63}$/.test(s))process.exit(1);process.stdout.write(s);
+    }catch(_){process.exit(1)}' "$file" "$1" 2>/dev/null
+}
+
+# B-1954: 0 = healthy after a legitimate activation, 7 = real failure,
+# 1 = no activation in progress (the caller reports the plain health failure).
+_wait_for_activation_health() {
+  case "$POST_RESTART_ACTIVATION_CEILING_S" in ''|*[!0-9]*|0) return 1 ;; esac
+  # Wall-clock bound: probes, PM2 reads and sleeps all count against the ceiling.
+  local started=$SECONDS state status pid step code="" last=""
+  local deadline=$((SECONDS + POST_RESTART_ACTIVATION_CEILING_S))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    state="$(_pm2_status_pid_retrying)" || state=""
+    status="${state%% *}"; pid="${state##* }"
+    case "$status" in errored|stopped)
+      emit ERROR "B-1954: العملية $PROC_NAME في حالة '$status' أثناء التفعيل — restart غير ناجح."
+      return 7 ;;
+    esac
+    if ! step="$(_activation_step_for_pid "$pid")"; then
+      [ -z "$last" ] && return 1
+      emit ERROR "B-1954: انتهى مؤشّر التفعيل (آخر خطوة: $last) ولم يعد health (آخر HTTP=${code:-000}) — restart غير ناجح."
+      return 7
+    fi
+    [ "$step" = "$last" ] || emit INFO "B-1954: التفعيل ما زال جارياً قبل الاستماع (الخطوة: $step) — الانتظار حتى ${POST_RESTART_ACTIVATION_CEILING_S}s."
+    last="$step"
+    sleep "$POST_RESTART_HEALTH_INTERVAL_S"
+    code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "$HEALTH_URL" 2>/dev/null || true)"
+    if [ "$code" = "200" ]; then
+      emit INFO "B-1954: تحقق health بعد التفعيل: HTTP 200 (بعد $((SECONDS - started))s إضافية)."
+      return 0
+    fi
+  done
+  emit ERROR "B-1954: التفعيل لم يكتمل خلال ${POST_RESTART_ACTIVATION_CEILING_S}s إضافية (آخر خطوة: $last، آخر HTTP=${code:-000}) — نتيجة restart غير مثبتة؛ راجع حالة مهمة التحديث."
+  return 7
+}
 
 verify_post_restart_health() {
   if [ -n "$MANAGED_OPERATION_ID" ]; then
@@ -1165,6 +1242,9 @@ verify_post_restart_health() {
     [ "$attempt" -lt "$POST_RESTART_HEALTH_ATTEMPTS" ] && sleep "$POST_RESTART_HEALTH_INTERVAL_S"
     attempt=$((attempt + 1))
   done
+  local activation_rc=0
+  _wait_for_activation_health || activation_rc=$?
+  [ "$activation_rc" -eq 1 ] || return "$activation_rc"
   emit ERROR "B-790: لم يعد health بعد restart (آخر HTTP=${code:-000}) — restart غير ناجح."
   return 7
 }

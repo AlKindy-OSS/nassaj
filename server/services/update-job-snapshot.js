@@ -224,3 +224,52 @@ export function deriveUpdateJobScheduledDueSoon(job, autoActivation) {
     const parsed = typeof reading.earliestAt === 'string' ? Date.parse(reading.earliestAt) : Number.NaN;
     return { count, earliestAt: Number.isFinite(parsed) ? new Date(parsed).toISOString() : null };
 }
+
+/** ADR-252 S6 (M1): how soon the dialog polls again while the update is moving. */
+export const UPDATE_JOB_ACTIVE_RETRY_AFTER_MS = 1_000;
+
+// Parked or finished: nothing changes by itself soon, so the client keeps its backoff.
+const UPDATE_JOB_SLOW_POLL_STATES = new Set([
+    'awaiting_sessions', 'activated', 'failed', 'rolled_back', 'superseded', 'cancelled',
+    'manual_recovery_required',
+]);
+
+/**
+ * Build the `retryAfterMs` snapshot field (ADR-252 S6, M1): present only while
+ * the job is moving or its automatic activation can start by itself, so the
+ * dialog shows the next state within about 1 s instead of after its 10 s
+ * backoff. A terminal job, an `awaiting_sessions` park, and a restart that
+ * needs the owner (no auto-activate, expired consent, terminal refusal) get
+ * none.
+ *
+ * @param {{ state?: string, auto_activate?: number } | null} job
+ * @param {{ state?: string, terminal?: boolean } | null} autoActivation
+ * @returns {{ retryAfterMs?: number }}
+ */
+export function deriveUpdateJobPollHint(job, autoActivation) {
+    if (!job || typeof job.state !== 'string' || UPDATE_JOB_SLOW_POLL_STATES.has(job.state)) return {};
+    if (job.state === 'restart_queued') {
+        const needsOwner = job.auto_activate !== 1 || autoActivation?.state === 'expired'
+            || (autoActivation?.state === 'refused' && autoActivation.terminal === true);
+        if (needsOwner) return {};
+    }
+    return { retryAfterMs: UPDATE_JOB_ACTIVE_RETRY_AFTER_MS };
+}
+
+const ACTIVATION_IN_FLIGHT_STATES = new Set(['restart_queued', 'activating', 'runtime_verifying']);
+
+/**
+ * Build the `activationIdleAtMs` snapshot field (ADR-252 S6): T0, the
+ * activator's debounced idle mark carried into the attempt now in flight, so
+ * the dialog's elapsed time counts from idle and not from the click. Null when
+ * no such attempt is known (a poll attempt, a manual confirmation, or a new
+ * process after the restart).
+ *
+ * @param {{ state?: string } | null} job
+ * @param {unknown} idleAtMs
+ * @returns {number | null}
+ */
+export function deriveUpdateJobActivationIdleAt(job, idleAtMs) {
+    if (!ACTIVATION_IN_FLIGHT_STATES.has(job?.state)) return null;
+    return Number.isSafeInteger(idleAtMs) && idleAtMs >= 0 ? idleAtMs : null;
+}

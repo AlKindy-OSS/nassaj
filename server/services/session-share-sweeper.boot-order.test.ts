@@ -23,6 +23,7 @@ test('session share sweeper starts after serving admission, never in the startup
   const sweeper = only('sessionShareRuntime.startSweeper();');
   assert.ok(sweeper > only('await backgroundLifecycle.start();'), 'sweeper before background start');
   assert.ok(sweeper > only('normalAdmissionReady = true;'), 'sweeper before normal admission');
-  assert.ok(sweeper > only('await listenWithGuard({'), 'sweeper before the listener');
+  // B-1954: the listener runs inside startupTimer.step; the outer await is what orders it.
+  assert.ok(sweeper > only("await startupTimer.step('listen', () => listenWithGuard({"), 'sweeper before the listener');
   assert.ok(sweeper > only('privateSecurityReady = true;'), 'sweeper inside security startup');
 });

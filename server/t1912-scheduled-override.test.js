@@ -36,11 +36,14 @@ function buildHandler({ job, overrideResult = true }) {
     const { offset } = routeLine();
     const arrow = INDEX_SOURCE.indexOf('(req, res) => {', offset);
     const body = balancedBlock(INDEX_SOURCE, arrow + '(req, res) => '.length);
-    const calls = { overrides: [], audit: [], lookups: [] };
+    const calls = { overrides: [], audit: [], lookups: [], activity: [] };
     const handler = new Function('sourceUpdateJobsDb', 'updateAutoActivator', 'auditLogDb',
         `return (req, res) => ${body};`)(
         { getForOwner(id, ownerId) { calls.lookups.push([id, ownerId]); return job && job.owner_id === ownerId ? job : null; } },
-        { overrideScheduled(id) { calls.overrides.push(id); return overrideResult; } },
+        {
+            overrideScheduled(id) { calls.overrides.push(id); return overrideResult; },
+            noteActivity(phase) { calls.activity.push(phase); return true; },
+        },
         { record(action, details) { calls.audit.push({ action, details }); } },
     );
     return { handler, calls };
@@ -71,6 +74,7 @@ test('the owner of a queued auto-activating job overrides only the scheduled hol
     assert.deepEqual(reply.payload, { jobId: 'job-1', state: 'restart_queued', scheduledOverride: true });
     assert.deepEqual(calls.overrides, ['job-1']);
     assert.deepEqual(calls.audit, [{ action: 'update_scheduled_override', details: { userId: 1, metadata: { jobId: 'job-1' } } }]);
+    assert.deepEqual(calls.activity, ['ended'], 'ADR-252 S5: the lifted hold lapses now, not at the next poll');
 });
 
 test('another owner, a missing identity, or a non-queued job is refused without an override', () => {
@@ -87,6 +91,7 @@ test('another owner, a missing identity, or a non-queued job is refused without 
         assert.equal(reply.payload.code, code);
         assert.deepEqual(calls.overrides, []);
         assert.deepEqual(calls.audit, []);
+        assert.deepEqual(calls.activity, []);
     }
 });
 
@@ -96,6 +101,7 @@ test('an unavailable activator refuses instead of pretending to override', () =>
     assert.equal(reply.status, 409);
     assert.equal(reply.payload.code, 'update_not_overridable');
     assert.deepEqual(calls.audit, []);
+    assert.deepEqual(calls.activity, []);
 });
 
 /** Evaluates the shipped `readScheduledDueSoon` declaration with injected inputs. */

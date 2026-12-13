@@ -99,9 +99,13 @@ export function DeferralWaitingPanel({
           className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
         />
         <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">
-          {t('versionUpdate.deferral.waitingTitle')}
+          {t('versionUpdate.scheduled.title')}
         </p>
       </div>
+      {/* ADR-252 S6: reads as scheduled, not as a slow update */}
+      <p className="text-xs leading-relaxed text-amber-900 dark:text-amber-200">
+        {t('versionUpdate.scheduled.body.awaiting')}
+      </p>
 
       {/* Session count */}
       {deferral.sessionCount !== null && (

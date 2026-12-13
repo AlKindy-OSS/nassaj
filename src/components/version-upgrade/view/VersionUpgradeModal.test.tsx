@@ -1497,11 +1497,13 @@ describe('VersionUpgradeModal tidy bottom area (T-2022)', () => {
     expect(document.body.textContent).not.toContain('سيُفعَّل الإصدار تلقائياً');
   });
 
-  it('a specific wait (live sessions) still shows its banner', async () => {
+  it('a specific wait (live sessions) shows one scheduled notice with the count (ADR-252 S6)', async () => {
     serve({ state: 'restart_queued', autoActivate: true,
       autoActivation: { state: 'waiting_sessions', liveSessions: 2, code: null, deadlineAt: null } });
     renderModal();
-    expect((await screen.findByRole('status')).textContent).toContain('بانتظار انتهاء 2 جلسة حيّة');
+    const notice = await screen.findByRole('status');
+    expect(notice.textContent).toContain(arCommon.versionUpdate.scheduled.title);
+    expect(notice.textContent).toContain('2 جلسة حيّة');
   });
 
   it('waiting_scheduled without a due-soon panel adds no duplicate banner', async () => {
@@ -1510,7 +1512,9 @@ describe('VersionUpgradeModal tidy bottom area (T-2022)', () => {
         scheduledDueSoon: null, scheduledOverride: false } });
     renderModal();
     await screen.findByText('يُفعَّل عند خلوّ العقدة');
-    expect(screen.queryByRole('status')).toBeNull();
+    // ADR-252 S6: the one scheduled notice, and no second banner beside it.
+    expect(screen.getAllByRole('status')).toHaveLength(1);
+    expect(screen.getByRole('status').textContent).toContain(arCommon.versionUpdate.scheduled.body.scheduledMessages);
     expect(document.body.textContent).not.toContain('سيُفعَّل الإصدار تلقائياً');
   });
 
@@ -1680,7 +1684,8 @@ describe('VersionUpgradeModal never shows contradictory lines (B-1448)', () => {
   });
 
   it('the stage label and the percent use the same basis: stage 6 of 9 has 5 of 9 stages done', async () => {
-    serve({ current: waitingTerminals(1, SNAP_A) });
+    // ADR-252 S6: a terminal wait reads as scheduled (no percent), so a lock wait carries the stage.
+    serve({ current: queuedJob({ state: 'waiting_sessions', code: 'update_lock_contended', liveSessions: null }) });
     renderModal();
     await screen.findByText(/Step 6 of 9/);
     expect(screen.getByText('56%')).not.toBeNull();

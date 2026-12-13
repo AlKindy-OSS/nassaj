@@ -13,12 +13,13 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
-    GATE_REMOTE, LEGS, assertDiskBacked, cloneNode, createSandbox, decideUpgradePath, formatUpgradePathReport,
+    GATE_REMOTE, LEGS, RECEIPT_ONLY, assertDiskBacked, cloneNode, createSandbox, decideUpgradePath, formatUpgradePathReport,
     git, loadKnownIncompatible, nextVersion, prepareReleaseRemote, probeEnvironment, runUpgradePathLegs,
     sshShimScript,
 } from './lib/upgrade-path-gate.mjs';
 import { assertPrivateDirectory, TREE_MARKER, verifyTreeRoot } from './lib/upgrade-path-trees.mjs';
 import { initJournal, readJournal, recordUpgradePathAcknowledgement } from './lib/release-orchestrator-journal.mjs';
+import { LEAVES_LEG as LEAVES } from './lib/upgrade-path-candidate-leaves.mjs';
 import { defaultWorkParent, parseArgs } from './release-upgrade-path-gate.mjs';
 
 const TMPBASE = process.env.TMPDIR || '/var/tmp';
@@ -289,16 +290,106 @@ test('runUpgradePathLegs runs every leg in order, skips readers of a failed writ
     const result = await runUpgradePathLegs({ sourceRepo: source, previousTag: 'v1.0.0.1', previousRoot, candidateRoot,
         candidateCommit: candidate, candidateVersion: '1.0.0.2', workParent: path.join(dir, 'work'), spawn,
         candidateLeaves });
-    assert.deepEqual(seen, ['previous-writer', 'candidate-writer', 'candidate-reader-next-update',
-        'candidate-bootstrap-next-update', 'previous-reader-of-candidate-action', 'candidate-leaves']);
+    assert.deepEqual(seen, ['previous-writer', 'previous-server-exchanged-writer', 'candidate-writer',
+        'candidate-reader-next-update', 'candidate-bootstrap-next-update', 'previous-reader-of-candidate-action',
+        'candidate-activator', 'candidate-boot-of-candidate-receipt', 'candidate-leaves']);
     // The leaves leg drives the SAME synthetic next release the in-process legs staged.
     assert.equal(leaves[0].next.version, '1.0.0.3');
     assert.equal(git(leaves[0].bare, ['rev-parse', 'refs/tags/v1.0.0.3^{commit}']), leaves[0].next.commit);
     assert.equal(leaves[0].candidateRoot, candidateRoot);
     assert.equal(result.legs['previous-reader-before-restart'].skipped, true);
     assert.equal(result.legs['candidate-bootstrap-after-restart'].skipped, true);
+    assert.equal(result.legs['previous-activator'].skipped, true);
+    assert.equal(result.legs['candidate-boot-of-server-exchanged'].skipped, true);
     assert.equal(result.kept, true);
     assert.equal(decideUpgradePath(result).verdict, 'fail');
+});
+
+/** The receipt shape the pre-ADR-252 activator writes (v2.3.3.16, main 3971b60d1). */
+const OLD_RECEIPT = Object.freeze({ schemaVersion: 1, state: 'exchanged',
+    keys: ['previous', 'schemaVersion', 'state', 'steps', 'txId', 'updatedAt'] });
+
+/** A fake probe spawn that passes every leg and records each leg's spec. */
+function passingSpawn(specs, receipts = {}) {
+    return (_node, args) => {
+        const spec = JSON.parse(readFileSync(args.at(-1), 'utf8'));
+        const leg = path.basename(spec.resultFile, '.result.json');
+        specs.push([leg, spec]);
+        const receipt = receipts[leg] || OLD_RECEIPT;
+        writeFileSync(spec.resultFile, JSON.stringify({ ok: true, rowId: 'r', transactionId: 'tx', receipt }));
+        return { status: 0, stdout: '', stderr: '' };
+    };
+}
+
+/** Run the gate legs over the tiny fixture with a fake probe spawn. */
+async function fakeGate(t, spawn, extra = {}) {
+    const dir = mkdtempSync(path.join(TMPBASE, 'upgrade-receipt-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const { source, previous, candidate } = fixtureSource(dir);
+    return runUpgradePathLegs({ sourceRepo: source, previousTag: 'v1.0.0.1',
+        previousRoot: installedCheckout(dir, source, 'prev', previous),
+        candidateRoot: installedCheckout(dir, source, 'cand', candidate), candidateCommit: candidate,
+        candidateVersion: '1.0.0.2', workParent: path.join(dir, 'work'), spawn,
+        candidateLeaves: async () => ({ ok: true }), ...extra });
+}
+
+test('M3: the receipt legs run the old activator, the new boot and the new activator, in order', async (t) => {
+    const specs = [];
+    const result = await fakeGate(t, passingSpawn(specs));
+    const order = specs.map(([leg]) => leg);
+    assert.deepEqual(order, ['previous-writer', 'previous-reader-before-restart', 'candidate-reader-after-restart',
+        'candidate-bootstrap-after-restart', 'previous-activator', 'candidate-boot-of-previous-receipt',
+        'previous-server-exchanged-writer', 'previous-server-exchanged-activator', 'candidate-boot-of-server-exchanged',
+        'candidate-writer', 'candidate-reader-next-update', 'candidate-bootstrap-next-update',
+        'previous-reader-of-candidate-action', 'candidate-activator', 'candidate-boot-of-candidate-receipt']);
+    const spec = Object.fromEntries(specs);
+    const prev = (id) => spec[id].treeRoot.endsWith(`${path.sep}prev`);
+    assert.deepEqual(spec['previous-activator'].names, ['nodeModules', 'server', 'client']);
+    assert.deepEqual(spec['previous-server-exchanged-activator'].names, ['nodeModules', 'server']);
+    assert.deepEqual(spec['candidate-activator'].names, ['nodeModules', 'server', 'client']);
+    assert.ok(prev('previous-activator') && prev('previous-server-exchanged-activator'), 'the OLD tree activates');
+    for (const id of ['candidate-boot-of-previous-receipt', 'candidate-boot-of-server-exchanged',
+        'candidate-boot-of-candidate-receipt', 'candidate-activator']) {
+        assert.equal(prev(id), false, `${id} runs the candidate's code`);
+    }
+    assert.equal(spec['candidate-boot-of-server-exchanged'].role, 'boot');
+    assert.equal(spec['candidate-boot-of-server-exchanged'].proveFullHash, true, 'the boot client exchange hashes in full');
+    assert.equal(spec['candidate-boot-of-previous-receipt'].proveFullHash, false);
+    assert.equal(spec['candidate-boot-of-server-exchanged'].nodeRoot, spec['previous-server-exchanged-writer'].nodeRoot);
+    assert.notEqual(spec['previous-server-exchanged-writer'].nodeRoot, spec['previous-writer'].nodeRoot);
+    assert.equal(decideUpgradePath(result).verdict, 'pass');
+});
+
+test('M3: a new receipt that drops an old field or leaves schemaVersion 1 fails the gate', async (t) => {
+    const cases = [
+        [{ ...OLD_RECEIPT, keys: ['schemaVersion', 'state', 'steps', 'txId', 'updatedAt'] }, /previous/],
+        [{ ...OLD_RECEIPT, schemaVersion: 2, keys: [...OLD_RECEIPT.keys, 'stageTimings'] }, /schemaVersion 2/],
+    ];
+    for (const [receipt, detail] of cases) {
+        const result = await fakeGate(t, passingSpawn([], { 'candidate-activator': receipt }));
+        const leg = result.legs['candidate-activator'];
+        assert.equal(leg.ok, false);
+        assert.equal(leg.code, 'upgrade_gate_receipt_not_additive');
+        assert.match(leg.detail, detail);
+        assert.equal(decideUpgradePath(result).verdict, 'fail');
+    }
+    const additive = await fakeGate(t, passingSpawn([], {
+        'candidate-activator': { ...OLD_RECEIPT, keys: [...OLD_RECEIPT.keys, 'stageTimings'] } }));
+    assert.equal(additive.legs['candidate-activator'].ok, true, 'an added field is additive');
+});
+
+test('M3: --only activation-receipt runs every leg but candidate-leaves', async (t) => {
+    const specs = [];
+    let leaves = 0;
+    const result = await fakeGate(t, passingSpawn(specs), { only: RECEIPT_ONLY,
+        candidateLeaves: async () => { leaves += 1; return { ok: true }; } });
+    assert.equal(leaves, 0);
+    assert.equal(result.only.includes(LEAVES), false);
+    assert.ok(result.only.includes('candidate-boot-of-server-exchanged'));
+    assert.equal(decideUpgradePath(result).verdict, 'pass');
+    assert.equal(parseArgs(['--only', RECEIPT_ONLY, '--previous-tag', 'v1.0.0.1', '--candidate-ref', 'HEAD']).only,
+        RECEIPT_ONLY);
+    assert.throws(() => parseArgs(['--only', RECEIPT_ONLY, '--candidate-ref', 'HEAD']), /--previous-tag/);
 });
 
 test('an acknowledgement is bound into the hash-chained release journal with a timestamp', (t) => {

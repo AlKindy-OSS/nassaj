@@ -8,13 +8,16 @@
  */
 import 'react-easy-crop/react-easy-crop.css';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import Cropper, { type Area } from 'react-easy-crop';
 import { RotateCw } from 'lucide-react';
 
 import { Dialog, DialogContent } from '../../../../shared/view/ui/Dialog';
 import { getCroppedFile } from '../../utils/cropImage';
+
+import FreeCropFrame from './FreeCropFrame';
+import { useFreeCrop } from './useFreeCrop';
 
 interface AspectOption {
   label: string;
@@ -34,6 +37,8 @@ interface ImageCropModalProps {
   outputType?: 'image/png';
 }
 
+// value undefined = free. react-easy-crop treats an undefined aspect as 4:3,
+// so free mode is driven by useFreeCrop (whole image, then a resizable area).
 const ASPECT_OPTIONS: AspectOption[] = [
   { label: 'imageCrop.aspectFree', value: undefined },
   { label: 'imageCrop.aspect1to1', value: 1 },
@@ -55,6 +60,18 @@ const ImageCropModal = ({
   const [cropError, setCropError] = useState<string | null>(null);
 
   const currentAspect = ASPECT_OPTIONS[aspectIndex]?.value;
+  const free = currentAspect === undefined;
+  const freeCrop = useFreeCrop(free, rotation);
+  const { freeAspect, ...freeCropperProps } = freeCrop.cropperProps;
+  const resetFreeCrop = freeCrop.reset;
+  const cropperRef = useRef<Cropper>(null);
+
+  // The Cropper measures its container with client rects on load, which are
+  // still scaled while the dialog animates open; the layout size never changes,
+  // so no resize fires. Measure again once the dialog itself finishes opening.
+  const handleDialogAnimationEnd = useCallback((event: React.AnimationEvent) => {
+    if (event.target === event.currentTarget) cropperRef.current?.computeSizes({ isResizeTriggered: true });
+  }, []);
 
   const handleCropComplete = useCallback((_: Area, areaPixels: Area) => {
     setCroppedAreaPixels(areaPixels);
@@ -62,7 +79,8 @@ const ImageCropModal = ({
 
   const handleRotate = useCallback(() => {
     setRotation((prev) => (prev + 90) % 360);
-  }, []);
+    resetFreeCrop();
+  }, [resetFreeCrop]);
 
   const handleConfirm = useCallback(async () => {
     if (!croppedAreaPixels) return;
@@ -89,6 +107,7 @@ const ImageCropModal = ({
         className="flex w-full max-w-xl flex-col gap-0 p-0"
         onEscapeKeyDown={() => { if (!isBusy) onClose(); }}
         onPointerDownOutside={() => { if (!isBusy) onClose(); }}
+        onAnimationEnd={handleDialogAnimationEnd}
       >
         {/* منطقة حية لإعلانات حالة المعالجة — مخفية بصرياً */}
         <p role="status" aria-live="polite" className="sr-only">
@@ -103,27 +122,37 @@ const ImageCropModal = ({
         </div>
 
         {/* منطقة القص */}
-        <div className="relative h-64 w-full overflow-hidden bg-black sm:h-80">
+        <div
+          onKeyDownCapture={freeCrop.handleKeyDownCapture}
+          className="relative h-64 w-full overflow-hidden bg-black sm:h-80"
+        >
           {/* تلميح للقراء الشاشة عن طريقة التحكم بلوحة المفاتيح */}
           <p id="crop-hint" className="sr-only">
             {t('imageCrop.cropHint')}
           </p>
-          <Cropper
-            image={objectUrl}
-            crop={crop}
-            zoom={zoom}
-            rotation={rotation}
-            aspect={currentAspect}
-            onCropChange={setCrop}
-            onZoomChange={setZoom}
-            onCropComplete={handleCropComplete}
-            keyboardStep={10}
-            cropperProps={{
-              role: 'group',
-              'aria-label': t('imageCrop.cropArea'),
-              'aria-describedby': 'crop-hint',
-            }}
-          />
+          {/* Inset by a handle's reach (6px half-size + 10px hit margin) so the
+              free-mode handles stay whole when the area spans the image edge. */}
+          <div ref={freeCrop.stageRef} className="absolute inset-4">
+            <Cropper
+              ref={cropperRef}
+              image={objectUrl}
+              crop={crop}
+              zoom={zoom}
+              rotation={rotation}
+              aspect={free ? freeAspect : currentAspect}
+              {...freeCropperProps}
+              onCropChange={setCrop}
+              onZoomChange={setZoom}
+              onCropComplete={handleCropComplete}
+              keyboardStep={10}
+              cropperProps={{
+                role: 'group',
+                'aria-label': t('imageCrop.cropArea'),
+                'aria-describedby': 'crop-hint',
+              }}
+            />
+            {freeCrop.frame && <FreeCropFrame {...freeCrop.frame} />}
+          </div>
         </div>
 
         {/* أدوات التحكم */}
@@ -134,7 +163,7 @@ const ImageCropModal = ({
               <button
                 key={option.label}
                 type="button"
-                onClick={() => setAspectIndex(index)}
+                onClick={() => { setAspectIndex(index); resetFreeCrop(); }}
                 aria-pressed={aspectIndex === index}
                 disabled={isBusy}
                 className={[

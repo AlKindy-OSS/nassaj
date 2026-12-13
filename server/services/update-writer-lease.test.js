@@ -7,7 +7,7 @@ import express from 'express';
 
 import {
     acquireApplicationWriterLease, applicationWriterLeaseMiddleware, installLocalUpdateRouteLeases,
-    runLocalUpdateBackground, setApplicationWriterGateForTests, summarizeOpenTerminals, withLocalUpdateWriterLease,
+    onWriterActivity, runLocalUpdateBackground, setApplicationWriterGateForTests, summarizeOpenTerminals, withLocalUpdateWriterLease,
 } from './update-writer-lease.js';
 
 const previous = { mode: process.env.NASSAJ_UPDATE_MODE, environment: process.env.NODE_ENV };
@@ -409,4 +409,31 @@ test('B-1448 slice 2: the snapshot names which terminals are open, not how they 
     const replacement = await acquireApplicationWriterLease('standalone-pty', { holder: { username: 'sara' } });
     assert.notEqual(summarizeOpenTerminals().snapshot, one);
     replacement.release();
+});
+
+test('ADR-252 S5: turn and terminal leases announce start and end exactly once; other kinds stay quiet', async () => {
+    const state = gate();
+    const events = [];
+    const unsubscribe = onWriterActivity((phase, kind) => events.push(`${phase}:${kind}`));
+    const throwing = onWriterActivity(() => { throw new Error('listener failure'); });
+    const turn = await acquireApplicationWriterLease('provider-turn');
+    const shell = await acquireApplicationWriterLease('managed-pty', { holder: { username: 'sara' } });
+    const background = await acquireApplicationWriterLease('session-share-background');
+    await withLocalUpdateWriterLease('request', async () => {
+        const nested = await acquireApplicationWriterLease('provider-turn');
+        nested.release();
+    });
+    turn.release(); turn.release();
+    shell.release();
+    background.release();
+    state.closed = true;
+    await assert.rejects(acquireApplicationWriterLease('provider-side-query'), /update_maintenance_active/);
+    assert.deepEqual(events, [
+        'started:provider-turn', 'started:managed-pty', 'ended:provider-turn', 'ended:managed-pty',
+    ], 'nested retains, non-activity kinds and failed acquisitions announce nothing');
+    unsubscribe();
+    throwing();
+    state.closed = false;
+    (await acquireApplicationWriterLease('provider-turn')).release();
+    assert.equal(events.length, 4, 'an unsubscribed listener hears nothing');
 });

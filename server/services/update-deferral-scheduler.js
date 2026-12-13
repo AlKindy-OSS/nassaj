@@ -9,6 +9,10 @@
  *    in-process governed-session counter AND the command-board `/proc` gate,
  *    across two samples one debounce apart. The first zero sample stamps
  *    `idle_observed_at`; a session reappearing before the second resets it.
+ *  - ADR-252 §E (amends M2 for `auto_activate = 1` jobs only): the debounce is
+ *    the short configurable one (default 3 s), the loop wakes on activity
+ *    events (session end, terminal close) instead of waiting for the poll, and
+ *    any activity event inside the debounce restarts it. Manual jobs keep 30 s.
  *  - Expiry to `failed(deferral_expired)` once the absolute deadline passes —
  *    on every tick and once at boot.
  *  - `failed(deferral_capability_lost)` when the node has lost update
@@ -23,6 +27,7 @@
 
 const DEFAULT_INTERVAL_MS = 30_000;
 const DEFAULT_IDLE_DEBOUNCE_MS = 30_000;
+const DEFAULT_AUTO_ACTIVATE_IDLE_DEBOUNCE_MS = 3_000;
 
 export function createUpdateDeferralScheduler({
     jobs,
@@ -35,6 +40,9 @@ export function createUpdateDeferralScheduler({
     now = Date.now,
     intervalMs = DEFAULT_INTERVAL_MS,
     idleDebounceMs = DEFAULT_IDLE_DEBOUNCE_MS,
+    autoActivateIdleDebounceMs = DEFAULT_AUTO_ACTIVATE_IDLE_DEBOUNCE_MS,
+    setTimer = setTimeout,
+    clearTimer = clearTimeout,
 } = {}) {
     if (!jobs || typeof jobs.listAwaitingSessions !== 'function') {
         throw new TypeError('update deferral scheduler requires a jobs repository');
@@ -47,6 +55,42 @@ export function createUpdateDeferralScheduler({
     let ticking = false;
     let stopped = false;
     let timer = null;
+    // ADR-252 S5: the last activity event (start or end) and the follow-up tick
+    // that re-samples an auto-activate job when its short debounce runs out.
+    let lastActivityAt = null;
+    let followUp = null;
+
+    /** One follow-up tick at the absolute time `dueAt` (a tick may finish after its sample). */
+    const armFollowUpAt = (dueAt) => {
+        if (stopped) return;
+        if (followUp) clearTimer(followUp);
+        followUp = setTimer(() => { followUp = null; void tick(); }, Math.max(0, dueAt - now()));
+        followUp?.unref?.();
+    };
+
+    /**
+     * Promote one idle job once its debounce has run. An auto-activate job's
+     * window starts at the later of its first idle sample and the last activity
+     * event, and a follow-up tick is armed for the moment it runs out.
+     */
+    const advanceIdle = (job, nowMs) => {
+        if (job.idle_observed_at == null) {
+            jobs.recordIdleObservation(job.id, nowMs);
+            if (job.auto_activate === 1) armFollowUpAt(nowMs + autoActivateIdleDebounceMs);
+            return;
+        }
+        const auto = job.auto_activate === 1;
+        const since = auto ? Math.max(Number(job.idle_observed_at), lastActivityAt ?? 0) : Number(job.idle_observed_at);
+        const debounce = auto ? autoActivateIdleDebounceMs : idleDebounceMs;
+        if (nowMs - since < debounce) {
+            if (auto) armFollowUpAt(since + debounce);
+            return;
+        }
+        if (jobs.promoteIdle(job.id)) {
+            audit('update_deferral_promoted', job);
+            try { wakeWorker(); } catch { /* worker kick is best-effort */ }
+        }
+    };
 
     const audit = (action, job, extra = {}) => {
         try {
@@ -122,13 +166,7 @@ export function createUpdateDeferralScheduler({
                     lastGateReason = idle ? null : gate.reason;
                     for (const job of stillWaiting) {
                         if (!idle) { jobs.clearIdleObservation(job.id); continue; }
-                        if (job.idle_observed_at == null) { jobs.recordIdleObservation(job.id, nowMs); continue; }
-                        if (nowMs - Number(job.idle_observed_at) >= idleDebounceMs) {
-                            if (jobs.promoteIdle(job.id)) {
-                                audit('update_deferral_promoted', job);
-                                try { wakeWorker(); } catch { /* worker kick is best-effort */ }
-                            }
-                        }
+                        advanceIdle(job, nowMs);
                     }
                 }
             }
@@ -151,6 +189,21 @@ export function createUpdateDeferralScheduler({
         tick,
         reconcileOnStartup,
         getLastGateReason: () => lastGateReason,
+        /**
+         * ADR-252 S5: an activity started or ended (provider turn, side query,
+         * terminal). Either restarts an auto-activate job's debounce; an end also
+         * samples now, so the promotion lands one debounce after the last end.
+         * A no-op until start().
+         */
+        noteActivity(phase) {
+            if (!timer || stopped || (phase !== 'started' && phase !== 'ended')) return false;
+            lastActivityAt = now();
+            if (phase === 'ended') {
+                armFollowUpAt(lastActivityAt + autoActivateIdleDebounceMs);
+                void tick();
+            }
+            return true;
+        },
         start() {
             if (timer || stopped) return;
             reconcileOnStartup();
@@ -158,6 +211,12 @@ export function createUpdateDeferralScheduler({
             timer.unref?.();
             void tick();
         },
-        stop() { stopped = true; if (timer) clearInterval(timer); timer = null; },
+        stop() {
+            stopped = true;
+            if (timer) clearInterval(timer);
+            timer = null;
+            if (followUp) clearTimer(followUp);
+            followUp = null;
+        },
     });
 }

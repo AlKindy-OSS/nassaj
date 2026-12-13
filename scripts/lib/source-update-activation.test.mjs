@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, symlinkSync, lstatSync } from 'node:fs';
+import {
+    chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, symlinkSync, lstatSync, statSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -13,6 +15,9 @@ import {
     exchangeGenerations, planSourceManifest, planSourceRollback, prepareBootstrapDescriptor, rollbackGenerations,
     validateCandidate, verifyRuntimeIdentities, inspectGitRuntimeRecovery,
   rollbackSourceManifest, readBootstrapActivationAction,
+  readActivationStageTimings, recordActivationStageTimings,
+  hashActivationTrees, verifyBootstrappedRuntime,
+  readActivationIdentity, assertActivationIdentity,
 } from './source-update-activation.mjs';
 
 function generation(directory, name, content, provenance = null) {
@@ -346,6 +351,35 @@ test('omitting the client generation leaves it stale and fails runtime identity 
     } finally { rmSync(value.projectRoot, { recursive: true, force: true }); }
 });
 
+test('ADR-252 S0: stage marks ride the activation receipt additively and survive the post-boot exchange', () => {
+    const value = fixture();
+    try {
+        // No receipt yet (nothing exchanged): nothing is invented.
+        assert.equal(recordActivationStageTimings(value.validation, { gateClosedAtMs: 10 }), false);
+        exchangeGenerations(value.validation, { exchange: swap, names: ['nodeModules', 'server'] });
+        const receiptPath = path.join(value.candidateRoot, 'activation-receipt.json');
+        const before = JSON.parse(readFileSync(receiptPath, 'utf8'));
+        assert.equal(recordActivationStageTimings(value.validation, { gateClosedAtMs: 10, validatedAtMs: 12, bogus: 1 }), true);
+        assert.equal(recordActivationStageTimings(value.validation, { gateClosedAtMs: 99, restartTriggeredAtMs: 20 }), true);
+        const after = JSON.parse(readFileSync(receiptPath, 'utf8'));
+        assert.equal(after.schemaVersion, before.schemaVersion);
+        const { stageTimings, updatedAt: _a, ...rest } = after;
+        const { updatedAt: _b, ...restBefore } = before;
+        assert.deepEqual(rest, restBefore, 'every existing receipt field is unchanged');
+        assert.deepEqual(stageTimings, { gateClosedAtMs: 10, validatedAtMs: 12, restartTriggeredAtMs: 20 });
+        assert.equal(statSync(receiptPath).mode & 0o777, 0o600);
+        // The replacement process promotes the client; the marks are still there.
+        const rebooted = validateCandidate({
+            projectRoot: value.projectRoot, candidateRoot: value.candidateRoot,
+            manifestPath: path.join(value.candidateRoot, 'candidate-manifest.json'),
+            transactionId: value.transactionId, releaseCommit: 'a'.repeat(40), version: '1.44.0.2',
+        });
+        assert.equal(exchangeGenerations(rebooted, { exchange: swap, names: ['client'] }).state, 'exchanged');
+        assert.deepEqual(readActivationStageTimings(rebooted), { gateClosedAtMs: 10, validatedAtMs: 12, restartTriggeredAtMs: 20 });
+        assert.doesNotThrow(() => verifyRuntimeIdentities(rebooted));
+    } finally { rmSync(value.projectRoot, { recursive: true, force: true }); }
+});
+
 test('bootstrap descriptor is fixed, non-secret and collision-safe', () => {
     const value = fixture();
     try {
@@ -564,6 +598,125 @@ test('legacy lost-done receipt cannot invent the old identity or exchange any ge
     } finally { rmSync(value.projectRoot, { recursive: true, force: true }); }
 });
 
+// ── ADR-252 S1: fewer tree identities, same proofs ─────────────────────────────
+
+const validationOptions = (value) => ({
+    projectRoot: value.projectRoot, candidateRoot: value.candidateRoot,
+    manifestPath: path.join(value.candidateRoot, 'candidate-manifest.json'),
+    transactionId: value.transactionId, releaseCommit: 'a'.repeat(40), version: '1.44.0.2',
+});
+const liveTrees = (value) => Object.fromEntries(Object.entries(value.validation.live).map(([name, directory]) => [name, hashTree(directory)]));
+const readReceiptFile = (value) => JSON.parse(readFileSync(path.join(value.candidateRoot, 'activation-receipt.json'), 'utf8'));
+/** The in-gate pass: candidate and live hashed in workers, then validated from those digests. */
+async function gateValidation(value) {
+    const hashed = await hashActivationTrees({ projectRoot: value.projectRoot, candidateRoot: value.candidateRoot });
+    return { hashed, validation: validateCandidate({ ...validationOptions(value), treeDigests: { candidate: hashed.candidate } }) };
+}
+
+for (const boundary of ['nodeModules', 'server', 'client']) {
+    test(`S1: a crash right after the ${boundary} rename on the fast path resumes in a new process`, async () => {
+        const value = fixture();
+        try {
+            const { hashed, validation } = await gateValidation(value);
+            assert.throws(() => exchangeGenerations(validation, { exchange: swap, liveDigests: hashed.live, renames: [],
+                afterExchange(name) { if (name === boundary) throw new Error('crash-after-rename'); },
+            }), /crash-after-rename/);
+            assert.equal(readReceiptFile(value).steps[boundary].state, 'forward_intent');
+            // A new process: no digest, no rename record — only the receipt and full hashes.
+            const resumed = validateCandidate(validationOptions(value));
+            assert.equal(exchangeGenerations(resumed, { exchange: swap }).state, 'exchanged');
+            assert.doesNotThrow(() => verifyRuntimeIdentities(resumed));
+        } finally { rmSync(value.projectRoot, { recursive: true, force: true }); }
+    });
+}
+
+test('S1 (H2): content changed after the pre-hash passes the inode proof, fails the full verify, and only the same process may undo it', async () => {
+    const value = fixture();
+    try {
+        const previous = liveTrees(value);
+        const { hashed, validation } = await gateValidation(value);
+        writeFileSync(path.join(value.candidateRoot, 'node_modules', 'late-writer'), 'after the pre-hash');
+        const renames = [];
+        assert.equal(exchangeGenerations(validation, { exchange: swap, liveDigests: hashed.live, renames }).state, 'exchanged');
+        assert.deepEqual(renames.map((entry) => entry.name), ['nodeModules', 'server', 'client']);
+        assert.throws(() => verifyRuntimeIdentities(validation), /Runtime nodeModules identity mismatch/);
+        // After a crash the in-memory record is gone: full hashes refuse it, with no exchange.
+        let exchanges = 0;
+        assert.throws(() => rollbackGenerations(validation, { exchange() { exchanges++; } }), /identity mismatch/);
+        assert.equal(exchanges, 0);
+        // The process that moved the directory proves it by inode and restores the previous trees.
+        assert.equal(rollbackGenerations(validation, { exchange: swap, renames }).state, 'rolled_back');
+        assert.deepEqual(liveTrees(value), previous);
+        assert.equal(readReceiptFile(value).steps.nodeModules.state, 'rolled_back');
+    } finally { rmSync(value.projectRoot, { recursive: true, force: true }); }
+});
+
+test('S1 (H2): without equal st_dev the rename proof is refused and the moved trees are hashed in full', async () => {
+    const value = fixture();
+    try {
+        const { hashed, validation } = await gateValidation(value);
+        writeFileSync(path.join(value.candidateRoot, 'node_modules', 'late-writer'), 'after the pre-hash');
+        let calls = 0;
+        const directoryIdentity = (directory) => {
+            const metadata = lstatSync(directory, { bigint: true });
+            calls += 1;
+            return { dev: metadata.dev + BigInt(calls % 2), ino: metadata.ino };
+        };
+        const renames = [];
+        assert.throws(() => exchangeGenerations(validation, {
+            exchange: swap, liveDigests: hashed.live, renames, directoryIdentity,
+        }), /Activation nodeModules verification failed after exchange/);
+        assert.deepEqual(renames, []);
+    } finally { rmSync(value.projectRoot, { recursive: true, force: true }); }
+});
+
+test('S1: a digest whose directory has since been exchanged is never reused', async () => {
+    const value = fixture();
+    try {
+        const { hashed, validation } = await gateValidation(value);
+        exchangeGenerations(validation, { exchange: swap, liveDigests: hashed.live });
+        // hashed.live holds the PREVIOUS trees' digests, bound to inodes that moved away.
+        assert.doesNotThrow(() => verifyRuntimeIdentities(validation, { digests: hashed.live }));
+        const manifest = JSON.parse(readFileSync(path.join(value.candidateRoot, 'candidate-manifest.json'), 'utf8'));
+        assert.deepEqual(verifyRuntimeIdentities(validation, { digests: hashed.live }), manifest.trees);
+    } finally { rmSync(value.projectRoot, { recursive: true, force: true }); }
+});
+
+test('S1 (M3): an old activator\'s server_exchanged receipt is accepted at boot and the client is exchanged there', async () => {
+    const value = fixture();
+    try {
+        // Exactly what an activator before T-1551 wrote: no client step, no stage marks, no proof fields.
+        exchangeGenerations(value.validation, { exchange: swap, names: ['nodeModules', 'server'] });
+        const old = readReceiptFile(value);
+        delete old.stageTimings;
+        writeFileSync(path.join(value.candidateRoot, 'activation-receipt.json'), JSON.stringify(old), { mode: 0o600 });
+        assert.equal(old.state, 'server_exchanged');
+        const { identities } = await verifyBootstrappedRuntime(validationOptions(value));
+        const manifest = JSON.parse(readFileSync(path.join(value.candidateRoot, 'candidate-manifest.json'), 'utf8'));
+        assert.deepEqual(identities, manifest.trees);
+        const receipt = readReceiptFile(value);
+        assert.equal(receipt.state, 'exchanged');
+        assert.equal(receipt.schemaVersion, 1);
+        assert.equal(readFileSync(path.join(value.projectRoot, 'dist', 'client.txt'), 'utf8'), 'new');
+    } finally { rmSync(value.projectRoot, { recursive: true, force: true }); }
+});
+
+test('S1 (invariant 9): the fast path adds no receipt field and keeps schemaVersion 1', async () => {
+    const value = fixture();
+    try {
+        const { hashed, validation } = await gateValidation(value);
+        exchangeGenerations(validation, { exchange: swap, liveDigests: hashed.live, renames: [] });
+        const receipt = readReceiptFile(value);
+        assert.equal(receipt.schemaVersion, 1);
+        assert.deepEqual(Object.keys(receipt).sort(), ['previous', 'schemaVersion', 'state', 'steps', 'txId', 'updatedAt']);
+        for (const step of Object.values(receipt.steps)) assert.deepEqual(Object.keys(step).sort(), ['previous', 'state']);
+        for (const identity of Object.values(receipt.previous)) assert.deepEqual(Object.keys(identity), ['sha256', 'files']);
+        // An exchanged receipt from the new activator boots with one pass and no exchange.
+        const { identities } = await verifyBootstrappedRuntime(validationOptions(value));
+        assert.deepEqual(Object.keys(identities.nodeModules), ['sha256', 'files']);
+    } finally { rmSync(value.projectRoot, { recursive: true, force: true }); }
+});
+
 // ── B-1584: the replacement process's boot-time action read ────────────────────
 
 /** A candidate directory holding one action file written as the updater writes it. */
@@ -632,4 +785,39 @@ test('readBootstrapActivationAction refuses another transaction as invalid', (t)
 test('readBootstrapActivationAction refuses a non-canonical manifest path as invalid', (t) => {
     const { candidateRoot, transactionId } = bootstrapFixture(t, { manifestPath: '/elsewhere/candidate-manifest.json' });
     assert.throws(() => readBootstrapActivationAction(candidateRoot, transactionId), /source_update_activation_action_invalid/);
+});
+
+/** fixture() plus a git repository at the project root, for the S3 identity pin. */
+function identityFixture() {
+    const value = fixture();
+    const run = (...args) => execFileSync('git', args, { cwd: value.projectRoot, encoding: 'utf8' });
+    run('init', '-q'); run('config', 'user.email', 'test@example.invalid'); run('config', 'user.name', 'Test');
+    writeFileSync(path.join(value.projectRoot, '.gitignore'), 'dist/\ndist-server/\nnode_modules/\n');
+    writeFileSync(path.join(value.projectRoot, 'tracked.txt'), 'tracked\n');
+    run('add', '.gitignore', 'tracked.txt'); run('commit', '-qm', 'base');
+    const scope = { projectRoot: value.projectRoot, candidateRoot: value.candidateRoot,
+        manifestPath: path.join(value.candidateRoot, 'candidate-manifest.json') };
+    return { ...value, run, scope };
+}
+
+test('ADR-252 S3: the pinned identity survives a stat refresh and refuses each real change by name', () => {
+    const cases = {
+        'stat refresh only': [(fx) => { writeFileSync(path.join(fx.projectRoot, 'tracked.txt'), 'tracked\n'); fx.run('update-index', '--refresh'); }, null],
+        'HEAD moved': [(fx) => fx.run('commit', '-q', '--allow-empty', '-m', 'late'), /^Error: source_update_tree_changed$/],
+        'branch switched': [(fx) => fx.run('checkout', '-q', '-b', 'other'), /^Error: source_update_tree_changed$/],
+        'index staged': [(fx) => fx.run('update-index', '--chmod=+x', 'tracked.txt'), /^Error: source_update_tree_changed$/],
+        'manifest rewritten': [(fx) => writeFileSync(fx.scope.manifestPath, '{}\n'), /^Error: source_update_candidate_changed$/],
+        'candidate tree replaced': [(fx) => swap(path.join(fx.candidateRoot, 'server'), path.join(fx.candidateRoot, 'client')),
+            /^Error: source_update_candidate_changed$/],
+    };
+    for (const [name, [change, refusal]] of Object.entries(cases)) {
+        const fx = identityFixture();
+        try {
+            const pinned = readActivationIdentity(fx.scope);
+            assert.ok(/^[a-f0-9]{40}$/.test(pinned.commit) && /^[a-f0-9]{64}$/.test(pinned.index), name);
+            change(fx);
+            if (refusal) assert.throws(() => assertActivationIdentity(pinned, fx.scope), refusal, name);
+            else assert.doesNotThrow(() => assertActivationIdentity(pinned, fx.scope), name);
+        } finally { rmSync(fx.projectRoot, { recursive: true, force: true }); }
+    }
 });

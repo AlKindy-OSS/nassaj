@@ -174,7 +174,8 @@ describe('T-1730 visual gate', () => {
 
     renderModal();
 
-    const waitingTitle = await screen.findByText('Waiting for sessions to end…');
+    // ADR-252 S6: the parked job reads as scheduled.
+    const waitingTitle = await screen.findByText('Scheduled');
     expect(waitingTitle).toBeTruthy();
     expect(screen.getByText(/3 live session/i)).toBeTruthy();
     // gateReason must be translated — raw code "live_sessions" must NOT appear

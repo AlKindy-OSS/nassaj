@@ -16,6 +16,14 @@ function logBootstrap(event, fields = {}) {
     process.stderr.write(`${JSON.stringify({ component: 'bootstrap', event, ...fields })}\n`);
 }
 
+/**
+ * B-1954: tell safe-restart this pid is still activating before it listens. Loaded
+ * lazily so the pre-import closure stays minimal; a failure is diagnostic only.
+ */
+async function markBootstrapProgress(step) {
+    try { (await import('./services/activation-progress.js')).markActivationProgress(step); } catch { /* diagnostic */ }
+}
+
 /** Recovery is attempted, never trusted to succeed: a throw is a closed gate, not an exit. */
 async function attemptRecovery(gate) {
     try {
@@ -162,12 +170,17 @@ export async function bootstrapServer(options = {}) {
         }
     }
     if (handoff) {
+        // B-1954: from here until listen, safe-restart reads this pid's marker as "still activating".
+        await markBootstrapProgress('claim_bootstrap_ownership');
+        const claimStartedAt = performance.now();
         claim = await gate.claimBootstrapOwnership({
             transactionId: handoff.transactionId,
             epoch: handoff.epoch,
             tokenFilePath: handoff.tokenFilePath,
             applicationPath,
         });
+        logBootstrap('ownership_claimed', { durationMs: Math.round(performance.now() - claimStartedAt) });
+        await markBootstrapProgress('load_application');
         globalThis[OWNERSHIP_SYMBOL] = Object.freeze({
             transactionId: handoff.transactionId, artifact: claim.artifact || null,
             ownershipContext: claim.ownershipContext,
