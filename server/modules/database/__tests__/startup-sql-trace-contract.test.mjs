@@ -118,6 +118,30 @@ const baseline = [
   },
   {
     "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE TABLE IF NOT EXISTS source_update_state_log (\n        job_id TEXT NOT NULL,\n        state TEXT NOT NULL,\n        entered_at_ms INTEGER NOT NULL\n      )",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE INDEX IF NOT EXISTS idx_source_update_state_log_job\n        ON source_update_state_log(job_id, entered_at_ms)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE TRIGGER IF NOT EXISTS trg_source_update_state_log_insert\n        AFTER INSERT ON source_update_jobs\n      BEGIN\n        INSERT INTO source_update_state_log(job_id, state, entered_at_ms) VALUES (NEW.id, NEW.state, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER));\n      END",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE TRIGGER IF NOT EXISTS trg_source_update_state_log_update\n        AFTER UPDATE OF state ON source_update_jobs WHEN NEW.state IS NOT OLD.state\n      BEGIN\n        INSERT INTO source_update_state_log(job_id, state, entered_at_ms) VALUES (NEW.id, NEW.state, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER));\n      END",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
     "method": "pragma",
     "sql": "foreign_keys",
     "shadow": null

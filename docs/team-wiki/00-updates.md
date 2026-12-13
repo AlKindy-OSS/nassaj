@@ -1,3 +1,9 @@
+## 2.3.3.18 — 2026-12-14
+
+تعرض نافذة التحديث الآن مدة كل خطوة، والخطوة الجارية يعدّ وقتها حيّاً، والمدة الكلية للتحديث أثناءه وبعد انتهائه. وإذا انتظر التحديث خلوّ الجهاز، يفصل سطر إضافي وقت الانتظار عن وقت التحديث الفعلي. وإذا كان التحديث المعلّق لإصدار أقدم من أحدث إصدار، تقول النافذة ذلك وتعرض «حدّث إلى <الأحدث>» بنقرة واحدة، ويُعاد تشغيل الجهاز تلقائياً حين يخلو، أو «تابع <الأقدم>».
+
+The update dialog now shows how long each step took, the current step's time ticks live, and the total update time shows during the update and after it ends. When the update waited for the node to be idle, an extra line splits the waiting time from the actual update time. When a pending update targets an older version than the latest release, the dialog says so and offers "Update to <latest>" in one click, with the node restarting automatically once idle, or "Continue <older>".
+
 ## 2.3.3.17 — 2026-12-13
 
 صار تطبيق التحديث أسرع بكثير: نحو 15 ثانية في تجاربنا، من لحظة خلوّ الجهاز من الجلسات المفتوحة حتى يعمل الإصدار الجديد. وحين ينتظر التحديث جلسات أو طرفيات مفتوحة تعرض النافذة «مُجدوَل» وتذكر ما تنتظره، ولا تُقطع أي جلسة. ويبدأ عدّاد الوقت من لحظة بدء التطبيق. ويحذف نسّاج بقايا التحديثات القديمة تلقائياً. وصار القصّ الحرّ في نافذة قصّ الصورة حرّاً فعلاً بثمانية مقابض. التحديث الذي يثبّت هذا الإصدار نفسه ما زال بطيئاً؛ يظهر التسريع من التحديث التالي.

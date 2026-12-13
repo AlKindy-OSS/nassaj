@@ -273,3 +273,49 @@ export function deriveUpdateJobActivationIdleAt(job, idleAtMs) {
     if (!ACTIVATION_IN_FLIGHT_STATES.has(job?.state)) return null;
     return Number.isSafeInteger(idleAtMs) && idleAtMs >= 0 ? idleAtMs : null;
 }
+
+const SQLITE_UTC_TEXT = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/;
+
+/**
+ * A row timestamp as epoch ms. SQLite's CURRENT_TIMESTAMP writes UTC text with
+ * no zone ('YYYY-MM-DD HH:MM:SS'), which Date.parse would read as local time;
+ * that form is read as UTC. Null for anything unreadable.
+ *
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+export function sqliteUtcToMs(value) {
+    if (typeof value !== 'string' || value.length === 0) return null;
+    const ms = Date.parse(SQLITE_UTC_TEXT.test(value) ? `${value.replace(' ', 'T')}Z` : value);
+    return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * The update dialog's timing fields: the job's creation and completion times
+ * and when it entered each state (`stageTimeline`, from the database state
+ * log). Server times only; a job that predates the state log, or a failed
+ * read, has `stageTimeline: null` and the dialog shows no stage timers.
+ *
+ * @param {{ id: string, created_at?: string | null, completed_at?: string | null }} job
+ * The snapshot also carries `serverNowMs`, this server's clock when it was
+ * built, so the dialog ticks its live timers on the same clock as the
+ * timestamps instead of mixing in the browser's clock.
+ *
+ * @param {{ listStateLog: (id: string) => Array<{ state: string, enteredAtMs: number }> }} jobsDb
+ * @param {number} [nowMs] the server's current time
+ * @returns {{ serverNowMs: number, createdAtMs: number | null, completedAtMs: number | null,
+ *   stageTimeline: Array<{ state: string, enteredAtMs: number }> | null }}
+ */
+export function deriveUpdateJobTimeline(job, jobsDb, nowMs = Date.now()) {
+    let entries = [];
+    try { entries = jobsDb.listStateLog(job.id) || []; } catch { entries = []; }
+    const stageTimeline = entries
+        .filter((entry) => typeof entry?.state === 'string' && Number.isSafeInteger(entry.enteredAtMs))
+        .map((entry) => ({ state: entry.state, enteredAtMs: entry.enteredAtMs }));
+    return {
+        serverNowMs: nowMs,
+        createdAtMs: sqliteUtcToMs(job.created_at),
+        completedAtMs: sqliteUtcToMs(job.completed_at),
+        stageTimeline: stageTimeline.length > 0 ? stageTimeline : null,
+    };
+}

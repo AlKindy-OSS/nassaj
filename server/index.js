@@ -61,7 +61,7 @@ import { tryCommonGitDir } from '../scripts/git-control-root.mjs';
 import { createUpdateRuntimeOrchestrator } from '../scripts/lib/update-runtime-orchestrator.mjs';
 import { bootstrapLegacy144HostCapability } from '../scripts/lib/update-runtime-capability.mjs';
 import { readReleaseActivationAction } from '../scripts/lib/update-release-layout-activation.mjs';
-import { isNassajReleaseVersion } from '../shared/release-version-policy.js';
+import { compareNassajReleaseVersions, isNassajReleaseVersion } from '../shared/release-version-policy.js';
 import { recordOidPairApplicationServing } from '../scripts/oid-control-capsule.mjs';
 import { prepareClientPublicationAssets } from '../scripts/lib/client-publication-archive.mjs';
 import { verifyAssetClosure } from '../scripts/lib/client-publication-artifacts.mjs';
@@ -236,7 +236,9 @@ import systemRoutes, {
     executeActionRowAs, findSourceUpdateActivation, reconcileStrandedActivationJobs, reconcileSupersededQueuedSourceUpdates,
     isServerActionRestartInFlight, readSourceHead, setUpdateRouteHooks,
 } from './routes/system.js';
-import { createUpdateJobAbandoner, isSafeRestartProcessRunning } from './services/update-job-abandon.js';
+import { createUpdateJobAbandoner, isSafeRestartProcessRunning, settleSourceUpdateJobRows } from './services/update-job-abandon.js';
+import { createLatestReleaseMemo, createUpdateJobReplacer } from './services/update-job-replace.js';
+import { replaceFields, replaceUpdateJob } from './routes/update-job-replace.js';
 import { abandonFields, createAbandonUpdateJobHandler, toActiveUpdateJobPayload } from './routes/update-job-abandon.js';
 import {
     createUpdateAutoActivator, resolveAutoActivateIdleDebounceMs, resolveScheduledUpdateWindowMs,
@@ -313,7 +315,7 @@ import { recordActivatedStageTimings } from './services/update-activation-timing
 import { createUpdateDeferralScheduler } from './services/update-deferral-scheduler.js';
 import {
     deriveUpdateJobActivationIdleAt, deriveUpdateJobDeferral, deriveUpdateJobFailure, deriveUpdateJobPollHint,
-    deriveUpdateJobPrestage, deriveUpdateJobScheduledDueSoon,
+    deriveUpdateJobPrestage, deriveUpdateJobScheduledDueSoon, deriveUpdateJobTimeline,
 } from './services/update-job-snapshot.js';
 import { mountNodeOverlay } from './services/node-overlay-static.js';
 import { mountPublicContent } from './services/public-content-static.js';
@@ -584,10 +586,13 @@ const updateNassajSource = releaseSourceInvalid ? null : createSourceUpdater({
 // which cannot read a private repository; the artifact path keeps the
 // asset-required API discovery (ADR-141, T-1569). A disabled capability (invalid
 // release source) leaves discovery unbuilt.
-const updateReleaseDiscovery = releaseSourceInvalid ? null
+// ADR-253: the memo remembers the latest discovered version for the job
+// snapshots' `replaceable` field; `discover` keeps the discovery contract.
+const updateLatestRelease = createLatestReleaseMemo(releaseSourceInvalid ? null
     : updateHostCapability.jobStrategy === 'git-checkout-v2'
     ? createGitTagReleaseDiscovery({ appRoot: APP_ROOT })
-    : createReleaseDiscovery();
+    : createReleaseDiscovery());
+const updateReleaseDiscovery = updateLatestRelease.discover;
 const UPDATE_JOB_RECEIPT_ROOT = path.join(
     UPDATE_CONTROL_ROOT || defaultSourceUpdateControlRoot(APP_ROOT),
     'job-receipts',
@@ -2300,6 +2305,36 @@ app.post('/api/system/update/jobs', authenticateToken, requireRole('owner'), sou
         if (!Number.isSafeInteger(ownerId)) return res.status(403).json({ success: false, code: 'owner_identity_unavailable' });
         const strategy = updateHostCapability.jobStrategy;
         const deferUntilIdle = req.body?.deferUntilIdle === true;
+        // The create path shared by a fresh start and an ADR-253 replacement.
+        const createJob = (input) => {
+            if (!deferUntilIdle) return sourceUpdateJobsDb.createOrReuse(input);
+            // ADR-156 §3.3 (M4): with live sessions the job parks in
+            // awaiting_sessions; idle now, it enters accepted directly, and either
+            // way carries defer_until_idle=1 so a later worker `active_sessions`
+            // refusal can rearm within the same absolute deadline.
+            const sessions = countGovernedActiveSessions();
+            const initialState = sessions > 0 ? 'awaiting_sessions' : 'accepted';
+            const deferred = sourceUpdateJobsDb.createDeferred(
+                { ...input, deferralDeadlineAt: Date.now() + DEFER_MAX_MS }, initialState,
+            );
+            if (!deferred.reused) {
+                auditLogDb.record('update_deferral_created', { userId: ownerId, metadata: { jobId: deferred.job.id, initialState } });
+            }
+            return deferred;
+        };
+        // ADR-253: replace the owner's stale pending job with the latest release
+        // (supersede + create in one transaction; consent for the new version).
+        if (req.body?.replaceJobId !== undefined) {
+            const replaced = await replaceUpdateJob({
+                ownerId, replaceJobId: req.body.replaceJobId, expectedVersion, strategy, deferUntilIdle,
+                consentVersion: req.body?.consent?.version, idempotencyKeyHash: hashSourceUpdateIdempotencyKey(idempotencyKey),
+                create: createJob,
+            }, {
+                replacer: updateJobReplacer, discoverLatest: updateLatestRelease.discover,
+                fingerprint: sourceUpdateRequestFingerprint, newId: () => crypto.randomUUID(),
+            });
+            return res.status(replaced.status).json(replaced.body);
+        }
         // T-1751 hardened (owner decision 2026-09-12, ADR-159): activateWhenIdle
         // is the owner's consent to a safe restart. auto_activate is set ONLY when
         // the client echoes consent for the exact version it displayed AND that
@@ -2323,23 +2358,7 @@ app.post('/api/system/update/jobs', authenticateToken, requireRole('owner'), sou
             idempotencyKeyHash: hashSourceUpdateIdempotencyKey(idempotencyKey),
             requestFingerprint: sourceUpdateRequestFingerprint(ownerId, expectedVersion, strategy, autoActivate, deferUntilIdle),
         };
-        let created;
-        if (deferUntilIdle) {
-            // ADR-156 §3.3 (M4): with live sessions the job parks in
-            // awaiting_sessions; idle now, it enters accepted directly, and either
-            // way carries defer_until_idle=1 so a later worker `active_sessions`
-            // refusal can rearm within the same absolute deadline.
-            const sessions = countGovernedActiveSessions();
-            const initialState = sessions > 0 ? 'awaiting_sessions' : 'accepted';
-            created = sourceUpdateJobsDb.createDeferred(
-                { ...jobInput, deferralDeadlineAt: Date.now() + DEFER_MAX_MS }, initialState,
-            );
-            if (!created.reused) {
-                auditLogDb.record('update_deferral_created', { userId: ownerId, metadata: { jobId: created.job.id, initialState } });
-            }
-        } else {
-            created = sourceUpdateJobsDb.createOrReuse(jobInput);
-        }
+        const created = createJob(jobInput);
         if (created.mismatch) {
             const ownedJob = created.activeConflict && created.job
                 ? sourceUpdateJobsDb.getForOwner(created.job.id, ownerId) : null;
@@ -2556,6 +2575,15 @@ const updateJobAbandoner = createUpdateJobAbandoner({
     readHead: () => readSourceHead(APP_ROOT),
     runtimeCommit: () => SERVER_RUNTIME_IDENTITY.runtimeCommit,
 });
+// ADR-253: one-click replacement of a stale pending job by the latest release.
+const updateJobReplacer = createUpdateJobReplacer({
+    jobs: sourceUpdateJobsDb, actions: pendingServerActionsDb, audit: auditLogDb,
+    transact: (fn) => getConnection().transaction(fn)(),
+    abandoner: updateJobAbandoner, settleRows: settleSourceUpdateJobRows,
+    compareVersions: compareNassajReleaseVersions,
+    // F6: read at call time (the orchestrator may be disabled after start); a no-op on git-checkout-v2.
+    afterTerminal: (context) => updateRuntimeOrchestrator?.afterTerminal(context),
+});
 const sourceUpdateAbandonLimiter = createRateLimiter({ windowMs: 60_000, max: 10, message: 'Too many abandon requests, please slow down' });
 app.post('/api/system/update/jobs/:jobId/abandon', authenticateToken, requireRole('owner'), sourceUpdateAbandonLimiter,
     createAbandonUpdateJobHandler({ abandoner: updateJobAbandoner }));
@@ -2568,7 +2596,8 @@ app.get('/api/system/update/jobs/active', authenticateToken, requireRole('owner'
     }
     const job = sourceUpdateJobsDb.getActiveForOwner(ownerId);
     res.set('Cache-Control', 'no-store');
-    return res.json({ job: job ? toActiveUpdateJobPayload(job, updateJobAbandoner.evaluate(job)) : null });
+    return res.json({ job: job ? toActiveUpdateJobPayload(job, updateJobAbandoner.evaluate(job),
+        updateJobReplacer.evaluate(job, updateLatestRelease.peek())) : null });
 });
 
 app.get('/api/system/update/jobs/:jobId', authenticateToken, requireRole('owner'), (req, res) => {
@@ -2608,9 +2637,13 @@ app.get('/api/system/update/jobs/:jobId', authenticateToken, requireRole('owner'
         ...deriveUpdateJobPrestage(job, sourceUpdateJobsDb),
         // B-1605: the dialog polls this snapshot; it carries the same flag as /jobs/active.
         ...abandonFields(updateJobAbandoner.evaluate(job)),
+        // ADR-253 F3: whether the dialog may offer the latest release instead.
+        ...replaceFields(updateJobReplacer.evaluate(job, updateLatestRelease.peek())),
         // ADR-252 S6: T0 for the dialog clock, and a ~1 s poll hint while the job moves (M1).
         activationIdleAtMs: deriveUpdateJobActivationIdleAt(job, updateAutoActivator?.activationIdleAtFor?.(job.id)),
         ...deriveUpdateJobPollHint(job, autoActivation),
+        // Stage timers: creation/completion time and when each state was entered (epoch ms).
+        ...deriveUpdateJobTimeline(job, sourceUpdateJobsDb),
     });
 });
 

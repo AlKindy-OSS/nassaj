@@ -1,3 +1,9 @@
+## 2.3.3.18 — 2026-12-14
+
+إصدار يعرض في نافذة التحديث مدة كل خطوة (والخطوة الجارية تعدّ حيّاً) والمدة الكلية للتحديث أثناءه وبعده، مع سطر يفصل وقت انتظار خلوّ الجهاز عن وقت التحديث الفعلي. وإذا كان التحديث المعلّق لإصدار أقدم من أحدث إصدار، تقول النافذة ذلك وتعرض «حدّث إلى <الأحدث>» بنقرة واحدة أو «تابع <الأقدم>» (ADR-253، T-2195، T-2196). ولم يعد البحث عن أحدث إصدار يتكرّر كل ثانية بعد محاولة فاشلة (B-1957). ترحيل قاعدة إضافي فقط، ولا متغيّر بيئة إلزامي ولا خطوة يدوية.
+
+A release that shows in the update dialog how long each step took (the current step ticks live) and the total update time during and after the update, with a line splitting the time spent waiting for the node to be idle from the actual update time. When a pending update targets an older version than the latest release, the dialog says so and offers "Update to <latest>" in one click or "Continue <older>" (ADR-253, T-2195, T-2196). Latest-release discovery no longer retries every second after a failed attempt (B-1957). One additive database migration, no required environment variable, and no manual step.
+
 ## 2.3.3.17 — 2026-12-13
 
 إصدار يجعل تطبيق التحديث أسرع بكثير حين يخلو الجهاز (نحو 15 ثانية في تجاربنا): بصمة واحدة لكل شجرة في كل مرحلة تُحسب بالتوازي، وفحص المصدر وتطبيقه دفعة واحدة داخل البوابة، وتنبيه المطبِّق التلقائي فور خلوّ الجهاز (ADR-252، T-2193). وتعرض نافذة التحديث «مُجدوَل» أثناء انتظار الجلسات، ويبدأ عدّادها من لحظة بدء التطبيق. وتنتظر إعادة التشغيل الآمنة اكتمال التطبيق بدل الفشل بعد 60 ثانية، وتُحذف بقايا التحديثات القديمة تلقائياً (B-1954، B-1955). وصار القصّ الحرّ في نافذة قصّ الصور حرّاً فعلاً. التحديث الذي يثبّت هذا الإصدار نفسه ما زال بطيئاً قبل إعادة التشغيل؛ يظهر التسريع من التحديث التالي. لا ترحيل ولا متغيّر بيئة إلزامي ولا خطوة يدوية.

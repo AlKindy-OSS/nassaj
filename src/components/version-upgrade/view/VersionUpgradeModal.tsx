@@ -41,10 +41,15 @@ import { DeferralWaitingPanel } from "./DeferralWaitingPanel";
 import { ScheduledWaitPanel } from "./ScheduledWaitPanel";
 import { ScheduledUpdateNotice, type ScheduledHolder } from "./ScheduledUpdateNotice";
 import { ActivationElapsed } from "./ActivationElapsed";
+import { UpdateTotalElapsed } from "./UpdateTotalElapsed";
+import { formatElapsed, stageDuration } from "../updateTimings";
+import { useTickingNow } from "../useTickingNow";
 import { CloseTerminalsAction } from "./CloseTerminalsAction";
 import { SourceAttachAction } from "./SourceAttachAction";
 import { AbandonUpdateAction } from "./AbandonUpdateAction";
 import { PrestageNoticeLine } from "./PrestageNoticeLine";
+import { StaleTargetNotice } from "./StaleTargetNotice";
+import { replaceRefusal, replaceRequestBody, staleUpdateTarget, type ReplaceBlock } from "../updateJobReplace";
 import type { PrestageStatus } from "../prestageStatus";
 
 type Translate = ReturnType<typeof useTranslation>['t'];
@@ -225,9 +230,13 @@ interface PhaseStepperProps {
     onScheduledOverridden: () => void;
     /** ADR-252 S6: T0 of the running activation; null while none runs. */
     activationOriginMs: number | null;
+    /** Server-minus-browser clock offset (ms) for the live timers. */
+    clockOffsetMs: number;
+    /** ADR-253: the stale-target notice carries the owner's choice; hide the plain reconfirm prompt. */
+    suppressOwnerPrompt?: boolean;
 }
 
-function PhaseStepper({ job, jobId, onScheduledOverridden, activationOriginMs }: PhaseStepperProps) {
+function PhaseStepper({ job, jobId, onScheduledOverridden, activationOriginMs, clockOffsetMs, suppressOwnerPrompt = false }: PhaseStepperProps) {
     const { t } = useTranslation('common');
     const phases = resolvePhases(job);
     const strategy = inferStrategy(job.state, job.strategy);
@@ -248,6 +257,9 @@ function PhaseStepper({ job, jobId, onScheduledOverridden, activationOriginMs }:
     const total = phases.length;
     // ADR-252 S6: a scheduled wait is not a slow update — no bar, no percentage.
     const scheduled = isScheduledUpdate(job);
+    // Stage timers tick only while the job runs; finished timers come from server times alone.
+    const terminal = isTerminalUpdateState(job.state);
+    const now = useTickingNow(!terminal, clockOffsetMs);
 
     return (
         <div className="space-y-3">
@@ -274,7 +286,7 @@ function PhaseStepper({ job, jobId, onScheduledOverridden, activationOriginMs }:
                 </div>
             )}
 
-            {activationOriginMs !== null && <ActivationElapsed originMs={activationOriginMs} />}
+            {activationOriginMs !== null && <ActivationElapsed originMs={activationOriginMs} offsetMs={clockOffsetMs} />}
 
             {/* Thin progress bar */}
             {!isSuccess && !isFailed && !scheduled && (
@@ -321,6 +333,7 @@ function PhaseStepper({ job, jobId, onScheduledOverridden, activationOriginMs }:
                     const isFuture = !isCompleted && !isCurrent && !isFailedPhase;
                     const isRestartQueued = isCurrent && phase === 'restart_queued';
                     const phaseKey = phase === 'restart_queued' && activatesAutomatically(job) ? 'restart_queued_auto' : phase;
+                    const duration = isFuture ? null : stageDuration(job, phase, now, terminal);
 
                     return (
                         <li
@@ -407,6 +420,20 @@ function PhaseStepper({ job, jobId, onScheduledOverridden, activationOriginMs }:
                                     </p>
                                 )}
                             </div>
+
+                            {/* Stage duration from server times; the running stage ticks (role=timer: never re-announced). */}
+                            {duration && (
+                                <span
+                                    data-step-duration
+                                    role={duration.live ? 'timer' : undefined}
+                                    aria-label={t('versionUpdate.stepDuration', { time: formatElapsed(duration.ms) })}
+                                    className={`shrink-0 pt-px text-xs tabular-nums leading-tight ${
+                                        duration.live ? 'font-medium text-foreground' : 'text-muted-foreground'
+                                    }`}
+                                >
+                                    {formatElapsed(duration.ms)}
+                                </span>
+                            )}
                         </li>
                     );
                 })}
@@ -443,7 +470,7 @@ function PhaseStepper({ job, jobId, onScheduledOverridden, activationOriginMs }:
                         </div>
                     )}
                 </>
-            ) : (
+            ) : !suppressOwnerPrompt && (
                 <div
                     role="status"
                     className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700/50 dark:bg-amber-950/30 dark:text-amber-200"
@@ -555,8 +582,15 @@ export function VersionUpgradeModal({
     const [job, setJob] = useState<UpdateJobSnapshot | null>(null);
     // ADR-252 S6: where the activation clock starts (T0), kept across the restart.
     const [activationOriginMs, setActivationOriginMs] = useState<number | null>(null);
+    // Server-minus-browser clock offset from the last poll that carried one: every
+    // live timer counts on the server clock, the same clock as its timestamps.
+    const clockOffsetRef = useRef(0);
+    const [clockOffsetMs, setClockOffsetMs] = useState(0);
     useEffect(() => {
-        setActivationOriginMs(previous => activationClockOrigin(previous, job, Date.now()));
+        if (typeof job?.clockOffsetMs === 'number') clockOffsetRef.current = job.clockOffsetMs;
+        const offset = clockOffsetRef.current;
+        setClockOffsetMs(offset);
+        setActivationOriginMs(previous => activationClockOrigin(previous, job, Date.now() + offset));
     }, [job]);
     // Always-current mirror of `job` for async callbacks (preflight, polling)
     // that must see a job discovered mid-await, not the one from their own
@@ -572,6 +606,13 @@ export function VersionUpgradeModal({
      */
     const [showConsent, setShowConsent] = useState(false);
     const [hostMode, setHostMode] = useState<'release' | 'local-main'>('release');
+    // ADR-253: replacing a stale pending job with the latest release. Each entry
+    // names the job (statusUrl) it belongs to, so it never leaks to another job.
+    const [replaceBusy, setReplaceBusy] = useState(false);
+    const [replaceBlock, setReplaceBlock] = useState<ReplaceBlock | null>(null);
+    const [replaceNote, setReplaceNote] = useState<{ statusUrl: string; message: string } | null>(null);
+    const [newerLatest, setNewerLatest] = useState<{ statusUrl: string; version: string } | null>(null);
+    const [staleDismissed, setStaleDismissed] = useState<string | null>(null);
     const [localStatus, setLocalStatus] = useState<LocalUpdateStatus | null>(null);
     const [localBusy, setLocalBusy] = useState(false);
     const [localDisconnected, setLocalDisconnected] = useState(false);
@@ -814,6 +855,30 @@ export function VersionUpgradeModal({
 
     // ── Shared: submit a job POST and handle the common response codes ────────
 
+    /**
+     * Track the job a POST accepted (202, or 409 naming the running job): store
+     * it, show it and poll it from its own start. Throws `invalid_status_url`.
+     */
+    const adoptAcceptedJob = useCallback((
+        data: Record<string, unknown>,
+        attempt: StoredUpdateAttempt,
+        status: number,
+    ) => {
+        const acceptedAttempt = {
+            ...attempt,
+            targetVersion: typeof data.targetVersion === 'string' ? data.targetVersion : attempt.targetVersion,
+            jobId: typeof data.jobId === 'string' ? data.jobId : undefined,
+            statusUrl: safeStatusPath(data.statusUrl) || undefined,
+        };
+        if (!acceptedAttempt.statusUrl) throw new Error('invalid_status_url');
+        storeUpdateAttempt(acceptedAttempt);
+        setReused(data.reused === true || status === 409);
+        const snapshot = normalizeUpdateJob(data, acceptedAttempt.statusUrl);
+        setJob({ ...snapshot, targetVersion: snapshot.targetVersion ?? acceptedAttempt.targetVersion });
+        stopPolling();
+        pollJob(acceptedAttempt, 0);
+    }, [pollJob, stopPolling]);
+
     const submitJobPost = useCallback(async (
         body: Record<string, unknown>,
         attempt: StoredUpdateAttempt,
@@ -832,18 +897,7 @@ export function VersionUpgradeModal({
 
             if (response.status === 202 || (response.status === 409
                 && ['update_job_active', 'update_in_progress'].includes(String(data.code)) && statusPath)) {
-                const acceptedAttempt = {
-                    ...attempt,
-                    targetVersion: typeof data.targetVersion === 'string' ? data.targetVersion : attempt.targetVersion,
-                    jobId: typeof data.jobId === 'string' ? data.jobId : undefined,
-                    statusUrl: statusPath || undefined,
-                };
-                if (!acceptedAttempt.statusUrl) throw new Error('invalid_status_url');
-                storeUpdateAttempt(acceptedAttempt);
-                setReused(data.reused === true || response.status === 409);
-                setJob(normalizeUpdateJob(data, acceptedAttempt.statusUrl));
-                stopPolling();
-                pollJob(acceptedAttempt, 0);
+                adoptAcceptedJob(data, attempt, response.status);
                 return;
             }
 
@@ -879,7 +933,7 @@ export function VersionUpgradeModal({
                 : t('versionUpdate.errors.connection'));
             setJob(null);
         }
-    }, [capability.blockedStorage, pollJob, stopPolling, t]);
+    }, [adoptAcceptedJob, capability.blockedStorage, t]);
 
     // ── Phase 1 (T-1730): "Update Now" → shows consent panel ─────────────────
 
@@ -967,8 +1021,54 @@ export function VersionUpgradeModal({
             if (!response.ok) { setUpdateError(t('versionUpdate.local.failed')); return; }
             setShowConsent(false);
             setUpdateError('');
+            // ADR-253: the owner chose to continue this version; stop offering the newer one.
+            setStaleDismissed(job.statusUrl);
         } catch { setUpdateError(t('versionUpdate.errors.connection')); }
     }, [job, showConsent, t]);
+
+    /**
+     * ADR-253: replace the stale pending job with `latest` in one request. The
+     * click is the owner's consent for `latest`. A refusal leaves the old job
+     * (and its stored attempt) untouched and is shown in the notice.
+     */
+    const replaceStaleJob = useCallback(async (latest: string) => {
+        const current = jobRef.current;
+        const statusUrl = current?.statusUrl;
+        const oldJobId = statusUrl ? statusUrl.split('/').pop()?.split('?')[0] : undefined;
+        if (!statusUrl || !oldJobId || replaceBusy) return;
+        const lifecycle = lifecycleRef.current;
+        submissionRef.current += 1;
+        setReplaceBusy(true);
+        setReplaceNote(null);
+        setUpdateError('');
+        const attempt: StoredUpdateAttempt = { idempotencyKey: createIdempotencyKey(), targetVersion: latest, createdAt: Date.now() };
+        try {
+            const response = await authenticatedFetch('/api/system/update/jobs', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Idempotency-Key': attempt.idempotencyKey },
+                body: JSON.stringify(replaceRequestBody(oldJobId, latest)),
+            });
+            const data = await responseJson(response);
+            if (lifecycleRef.current !== lifecycle) return;
+            if (response.status === 202) {
+                setReused(false);
+                adoptAcceptedJob(data, attempt, response.status);
+                return;
+            }
+            const refusal = replaceRefusal(response.status, data);
+            if (refusal.blockReason) setReplaceBlock({ statusUrl, latestVersion: latest, reason: refusal.blockReason });
+            if (refusal.newerLatest) setNewerLatest({ statusUrl, version: refusal.newerLatest });
+            if (refusal.messageKey) {
+                setReplaceNote({ statusUrl, message: t(refusal.messageKey, { pending: current?.targetVersion ?? '', latest }) });
+            }
+        } catch (error) {
+            if (lifecycleRef.current !== lifecycle) return;
+            setReplaceNote({ statusUrl, message: error instanceof Error && error.message === 'invalid_status_url'
+                ? t('versionUpdate.errors.invalidStatusUrl') : t('versionUpdate.errors.connection') });
+        } finally {
+            if (lifecycleRef.current === lifecycle) setReplaceBusy(false);
+        }
+    }, [adoptAcceptedJob, replaceBusy, t]);
 
     // ── Reset consent when the modal is closed ────────────────────────────────
 
@@ -983,6 +1083,16 @@ export function VersionUpgradeModal({
     // by DeferralWaitingPanel. 'cancelled' is terminal so jobActive would be false.
     const awaitingReleaseConfirmation = job?.state === 'restart_queued' && Boolean(job.activationTargetDigest)
         && (!job.autoActivate || ['expired', 'refused'].includes(job.autoActivation?.state ?? ''));
+    // ADR-253: a running job for an older version while a newer release is out.
+    const staleTarget = job && job.statusUrl !== staleDismissed
+        ? staleUpdateTarget(job, [latestVersion, newerLatest && newerLatest.statusUrl === job.statusUrl ? newerLatest.version : null], replaceBlock)
+        : null;
+    const showStaleNotice = staleTarget !== null && !showConsent;
+    /** "Continue <old>": renew consent through the existing panel, or just keep the running job. */
+    const continueStaleJob = () => {
+        if (awaitingReleaseConfirmation) void confirmPreparedRelease();
+        else setStaleDismissed(job?.statusUrl ?? null);
+    };
 
     // Effect-level safety net (qa-critic round 1, T1): the render guard alone
     // only hides the card for the render it fires on. Explicitly clear
@@ -1154,6 +1264,17 @@ export function VersionUpgradeModal({
                                 {t('versionUpdate.consent.targetVersionLabel')} <span dir="ltr" className="font-mono">{job.targetVersion}</span>
                             </p>
                         )}
+                        {job && jobActive && <UpdateTotalElapsed job={job} offsetMs={clockOffsetMs} className="text-muted-foreground" />}
+
+                        {showStaleNotice && (
+                            <StaleTargetNotice
+                                stale={staleTarget}
+                                busy={replaceBusy}
+                                message={replaceNote && replaceNote.statusUrl === job?.statusUrl ? replaceNote.message : null}
+                                onReplace={() => void replaceStaleJob(staleTarget.latestVersion)}
+                                onContinue={continueStaleJob}
+                            />
+                        )}
 
                         {/* Phase 2 (T-1730): Deferral waiting panel */}
                         {isDeferralWaiting && job?.deferral && (
@@ -1175,6 +1296,8 @@ export function VersionUpgradeModal({
                                     job={job}
                                     jobId={jobIdFromUrl(job.statusUrl)}
                                     activationOriginMs={activationOriginMs}
+                                    clockOffsetMs={clockOffsetMs}
+                                    suppressOwnerPrompt={showStaleNotice && awaitingReleaseConfirmation}
                                     onScheduledOverridden={() => {
                                         setJob(prev => prev && prev.autoActivation
                                             ? { ...prev, autoActivation: { ...prev.autoActivation, scheduledOverride: true } }
@@ -1182,7 +1305,7 @@ export function VersionUpgradeModal({
                                     }}
                                 />
                                 {/* Subtle status line attached to the card, not a loose footnote */}
-                                {reused && (
+                                {reused && !showStaleNotice && (
                                     <p className="mt-3 border-t border-border pt-2 text-xs text-muted-foreground">
                                         {t('versionUpdate.reusedAttempt')}
                                     </p>
@@ -1218,7 +1341,7 @@ export function VersionUpgradeModal({
 
                         {/* Terminal summary */}
                         {job && termKey && (
-                            <div className={`overflow-hidden rounded-md border ${
+                            <div data-update-summary className={`overflow-hidden rounded-md border ${
                                 job.state === 'activated'
                                     ? 'border-green-200 bg-green-50 dark:border-green-800/50 dark:bg-green-950/30'
                                     // T-1730: cancelled is neutral, not red
@@ -1239,7 +1362,10 @@ export function VersionUpgradeModal({
                                     {(job.state === 'rolled_back' || job.state === 'rollback_pending' || job.state === 'manual_recovery_required') && (
                                         <AlertCircle aria-hidden="true" className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
                                     )}
-                                    <p className="flex-1">{t(termKey, { version: job.targetVersion || latestVersion })}</p>
+                                    <div className="min-w-0 flex-1 space-y-0.5">
+                                        <p>{t(termKey, { version: job.targetVersion || latestVersion })}</p>
+                                        <UpdateTotalElapsed job={job} offsetMs={clockOffsetMs} className="opacity-80" />
+                                    </div>
                                 </div>
                             </div>
                         )}
@@ -1265,7 +1391,7 @@ export function VersionUpgradeModal({
                             </button>
                         )}
 
-                        {awaitingReleaseConfirmation && <button data-keep-fill onClick={() => void confirmPreparedRelease()} className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground">{t('versionUpdate.local.activate')}</button>}
+                        {awaitingReleaseConfirmation && !showStaleNotice && <button data-keep-fill onClick={() => void confirmPreparedRelease()} className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground">{t('versionUpdate.local.activate')}</button>}
 
                         {/* Reload after successful activation */}
                         {!jobActive && job?.state === 'activated' && (

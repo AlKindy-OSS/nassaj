@@ -1,3 +1,5 @@
+import { normalizeStageTimeline, normalizeTimestamp, type StageTimelineEntry } from './updateTimings';
+
 export const UPDATE_ATTEMPT_STORAGE_KEY = 'nassaj:update-attempt:v2';
 
 /** Public byte figures for the `insufficient_disk` storage blocker (T-1553, م1). */
@@ -219,6 +221,28 @@ export interface UpdateJobSnapshot {
    * the new process after the restart.
    */
   activationIdleAtMs?: number | null;
+  /** Server time the job was created / reached a terminal state (epoch ms); null when unknown. */
+  createdAtMs?: number | null;
+  completedAtMs?: number | null;
+  /** Server-recorded entry time of each state the job went through; null for jobs that predate it. */
+  stageTimeline?: StageTimelineEntry[] | null;
+  /**
+   * Server clock minus browser clock when this snapshot was read (ms); live
+   * timers add it to Date.now() so they never mix the two clocks. Null when
+   * the server sent no `serverNowMs`.
+   */
+  clockOffsetMs?: number | null;
+  /** ADR-253 F3: may the dialog replace this job with `latestVersion`? Undefined from older servers. */
+  replaceable?: ReplaceableHint;
+  /** ADR-253 F3: the release the node's discovery last returned; null while unknown. */
+  latestVersion?: string | null;
+}
+
+/** ADR-253: the server's hint on whether this job can be replaced by the latest release. */
+export interface ReplaceableHint {
+  ok: boolean;
+  /** Why not; null when `ok`. Unknown server codes are kept and shown with a generic text. */
+  reason: string | null;
 }
 
 export type AbandonBlockedReason = 'in_flight_restart' | 'gate_closed' | 'head_moved_unverified' | 'terminal';
@@ -493,6 +517,8 @@ export const isTerminalUpdateState = (state: UpdateJobState) =>
   // T-1730: cancelled is terminal (not an error; owner voluntarily stopped the deferred job)
   || state === 'cancelled';
 
+const isServerNow = (value: unknown): boolean => normalizeTimestamp(value) !== null;
+
 /**
  * Normalize a raw server payload into a typed UpdateJobSnapshot.
  *
@@ -562,9 +588,31 @@ export function normalizeUpdateJob(payload: unknown, fallbackStatusUrl?: string)
         && ABANDON_BLOCKED_REASONS.includes(source.abandonBlockedReason)
         ? source.abandonBlockedReason as AbandonBlockedReason : undefined,
     prestaged: source.prestaged === true,
+    createdAtMs: normalizeTimestamp(source.createdAtMs),
+    completedAtMs: normalizeTimestamp(source.completedAtMs),
+    stageTimeline: normalizeStageTimeline(source.stageTimeline, UPDATE_STATES),
+    clockOffsetMs: isServerNow(source.serverNowMs) ? (source.serverNowMs as number) - Date.now() : null,
     prestageRejectedReason: typeof source.prestageRejectedReason === 'string'
       && /^[a-z_]{1,64}$/.test(source.prestageRejectedReason) ? source.prestageRejectedReason : null,
+    replaceable: normalizeReplaceable(source.replaceable),
+    latestVersion: releaseVersionOrNull(source.latestVersion),
   };
+}
+
+const RELEASE_VERSION = /^\d{1,6}(?:\.\d{1,6}){1,3}$/;
+const REASON_CODE = /^[a-z_]{1,64}$/;
+
+/** A release version as plain text, or null; the client never trusts a response body. */
+export function releaseVersionOrNull(value: unknown): string | null {
+  return typeof value === 'string' && RELEASE_VERSION.test(value) ? value : null;
+}
+
+function normalizeReplaceable(value: unknown): ReplaceableHint | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { ok, reason } = value as Record<string, unknown>;
+  if (ok === true) return { ok: true, reason: null };
+  if (ok !== false) return undefined;
+  return { ok: false, reason: typeof reason === 'string' && REASON_CODE.test(reason) ? reason : 'changed' };
 }
 
 /**

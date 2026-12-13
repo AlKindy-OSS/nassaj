@@ -190,9 +190,17 @@ export function createUpdateJobAbandoner({
         return null;
     };
 
-    /** The abandonability of a job as published on the active-job payload. */
-    const evaluate = (job) => {
-        if (job?.state === 'failed' && job.error_code === UPDATE_ABANDONED_BY_OWNER) {
+    /**
+     * The abandonability of a job as published on the active-job payload.
+     * `settledAs` names the owner settlement being judged (ADR-253 F4): a job
+     * already settled as exactly that (state, code) reads as done, so a repeat
+     * reports `already`, not `terminal`. Defaults to the B-1605 abandonment.
+     *
+     * @param {object} job
+     * @param {{ terminalState?: 'failed' | 'superseded', code?: string }} [settledAs]
+     */
+    const evaluate = (job, { terminalState = 'failed', code = UPDATE_ABANDONED_BY_OWNER } = {}) => {
+        if (job?.state === terminalState && job.error_code === code) {
             return { abandonable: false, abandonBlockedReason: 'terminal', abandoned: true };
         }
         const reason = blockedReason(job);
@@ -234,7 +242,8 @@ export function createUpdateJobAbandoner({
         });
     };
 
-    return Object.freeze({ evaluate, abandon });
+    // ADR-253: the replacer shares the exact fail-closed probes, never a copy of them.
+    return Object.freeze({ evaluate, abandon, blockedReason, workerOrEffectLive });
 }
 
 /**

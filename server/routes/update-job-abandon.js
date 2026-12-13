@@ -12,6 +12,8 @@
  *           reason ∈ in_flight_restart | gate_closed | head_moved_unverified | terminal
  */
 
+import { replaceFields } from './update-job-replace.js';
+
 const MESSAGES = Object.freeze({
     update_abandon_confirmation_required: 'Confirm abandoning this update.',
     update_job_not_found: 'Update job not found.',
@@ -36,16 +38,19 @@ export function abandonFields(evaluation) {
 
 /**
  * The active-job shape: the four discovery fields plus whether the owner may
- * abandon it now and, when not, why.
+ * abandon it now and, when not, why; and, when a replacement evaluation is
+ * given (ADR-253 F3), whether the latest release may replace it.
  *
  * @param {object} job a source_update_jobs row
  * @param {{ abandonable: boolean, abandonBlockedReason: string | null }} evaluation
+ * @param {{ ok: boolean, reason?: string, latestVersion: string | null }} [replaceEvaluation]
  */
-export function toActiveUpdateJobPayload(job, evaluation) {
+export function toActiveUpdateJobPayload(job, evaluation, replaceEvaluation) {
     return {
         jobId: job.id, state: job.state, targetVersion: job.expected_version,
         statusUrl: `/api/system/update/jobs/${encodeURIComponent(job.id)}`,
         ...abandonFields(evaluation),
+        ...(replaceEvaluation === undefined ? {} : replaceFields(replaceEvaluation)),
     };
 }
 

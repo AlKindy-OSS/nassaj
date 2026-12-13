@@ -90,14 +90,15 @@ export function hashSourceUpdateIdempotencyKey(key: string): string {
  * answer must not silently inherit the first one (T-1751). It is omitted when
  * false so requests made before the flag existed keep their fingerprint.
  */
-export function sourceUpdateRequestFingerprint(ownerId: number, expectedVersion: string, strategy: SourceUpdateStrategy, autoActivate = false, deferUntilIdle = false): string {
+export function sourceUpdateRequestFingerprint(ownerId: number, expectedVersion: string, strategy: SourceUpdateStrategy, autoActivate = false, deferUntilIdle = false, replaceJobId: string | null = null): string {
   // Each flag is part of the request: a key reused with a different answer must
-  // not silently inherit the first one (T-1751, T-1730 M4). Both are omitted
-  // when false so requests made before a flag existed keep their fingerprint.
-  const request: { ownerId: number; expectedVersion: string; strategy: SourceUpdateStrategy; autoActivate?: true; deferUntilIdle?: true } =
+  // not silently inherit the first one (T-1751, T-1730 M4, ADR-253 replaceJobId).
+  // Each is omitted when unset so requests made before it existed keep their fingerprint.
+  const request: { ownerId: number; expectedVersion: string; strategy: SourceUpdateStrategy; autoActivate?: true; deferUntilIdle?: true; replaceJobId?: string } =
     { ownerId, expectedVersion, strategy };
   if (autoActivate) request.autoActivate = true;
   if (deferUntilIdle) request.deferUntilIdle = true;
+  if (replaceJobId) request.replaceJobId = replaceJobId;
   return crypto.createHash('sha256').update(JSON.stringify(request)).digest('hex');
 }
 
@@ -300,6 +301,13 @@ const sourceUpdateJobsDbUnguarded = {
     return mapJob(getConnection().prepare('SELECT * FROM source_update_jobs WHERE id = ?').get(id) as JobRow | undefined);
   },
 
+  /** ADR-253: the owner's job created under this idempotency key, if any (a replayed request). */
+  getByIdempotencyKey(ownerId: number, idempotencyKeyHash: string) {
+    return mapJob(getConnection().prepare(
+      'SELECT * FROM source_update_jobs WHERE owner_id = ? AND idempotency_key_hash = ?',
+    ).get(ownerId, idempotencyKeyHash) as JobRow | undefined);
+  },
+
   getForOwner(id: string, ownerId: number) {
     return mapJob(getConnection().prepare(
       'SELECT * FROM source_update_jobs WHERE id = ? AND owner_id = ?',
@@ -389,6 +397,18 @@ const sourceUpdateJobsDbUnguarded = {
   listReceipts(jobId: string) {
     return getConnection().prepare(`SELECT job_id, sequence, worker_fence, phase, kind, facts_json, facts_sha256, created_at
       FROM source_update_receipts WHERE job_id = ? ORDER BY sequence`).all(jobId);
+  },
+
+  /**
+   * When the job entered each state, oldest first (epoch ms), for the update
+   * dialog's stage timers: the most recent 200 entries, so a job that loops
+   * through many deferral rearms stays bounded. Empty for jobs that predate
+   * the state log.
+   */
+  listStateLog(jobId: string): Array<{ state: string; enteredAtMs: number }> {
+    const rows = getConnection().prepare(`SELECT state, entered_at_ms AS enteredAtMs FROM source_update_state_log
+      WHERE job_id = ? ORDER BY entered_at_ms DESC, rowid DESC LIMIT 200`).all(jobId) as Array<{ state: string; enteredAtMs: number }>;
+    return rows.reverse();
   },
 
   registerEffect(jobId: string, workerId: string, fence: number, effect: {
@@ -578,18 +598,22 @@ const sourceUpdateJobsDbUnguarded = {
   /**
    * B-1605: the owner abandons a stuck job. The caller has already proven that
    * nothing was launched; this CAS on (state, progress_seq) makes that proof and
-   * the write agree on the same row. The job becomes `failed` with `code`, a
+   * the write agree on the same row. The job becomes `terminalState` (`failed`
+   * by default; `superseded` for an ADR-253 replacement) with `code`, a
    * human-intervention receipt is appended and the control lease is released.
-   * Re-running on an already abandoned job reports `already` (idempotent).
+   * Re-running on a job already settled as (terminalState, code) reports
+   * `already` (idempotent).
    */
   abandonByOwner(input: { jobId: string; ownerId: number; expectedState: SourceUpdateState; expectedProgressSeq: number;
-    code: string; message: string; facts: Record<string, unknown> }) {
+    code: string; message: string; facts: Record<string, unknown>; terminalState?: 'failed' | 'superseded' }) {
+    const terminalState = input.terminalState ?? 'failed';
+    if (terminalState !== 'failed' && terminalState !== 'superseded') throw new Error('source_update_terminal_state_invalid');
     const db = getConnection();
     return db.transaction(() => {
       const job = db.prepare('SELECT * FROM source_update_jobs WHERE id = ? AND owner_id = ?')
         .get(input.jobId, input.ownerId) as JobRow | undefined;
       if (!job) return { outcome: 'not_found' as const, job: null, receipt: null };
-      if (job.state === 'failed' && job.error_code === input.code) return { outcome: 'already' as const, job: mapJob(job), receipt: null };
+      if (job.state === terminalState && job.error_code === input.code) return { outcome: 'already' as const, job: mapJob(job), receipt: null };
       if (TERMINAL.has(job.state)) return { outcome: 'terminal' as const, job: mapJob(job), receipt: null };
       if (job.state !== input.expectedState || Number(job.progress_seq) !== input.expectedProgressSeq) {
         return { outcome: 'changed' as const, job: mapJob(job), receipt: null };
@@ -600,9 +624,10 @@ const sourceUpdateJobsDbUnguarded = {
         .get(input.jobId) as { sequence: number };
       db.prepare(`INSERT INTO source_update_receipts(job_id, sequence, worker_fence, phase, kind, facts_json, facts_sha256)
         VALUES (?, ?, ?, ?, 'recovery', ?, ?)`).run(input.jobId, next.sequence, job.worker_fence ?? 0, job.state, factsJson, factsSha256);
-      db.prepare(`UPDATE source_update_jobs SET state = 'failed', error_code = ?, error_message = ?,
+      db.prepare(`UPDATE source_update_jobs SET state = ?, error_code = ?, error_message = ?,
           progress_seq = progress_seq + 1, updated_at = CURRENT_TIMESTAMP, completed_at = CURRENT_TIMESTAMP
-        WHERE id = ? AND state = ? AND progress_seq = ?`).run(input.code, input.message, input.jobId, job.state, input.expectedProgressSeq);
+        WHERE id = ? AND state = ? AND progress_seq = ?`)
+        .run(terminalState, input.code, input.message, input.jobId, job.state, input.expectedProgressSeq);
       releaseControlOf(db, input.jobId);
       return { outcome: 'abandoned' as const, job: this.getById(input.jobId), receipt: { sequence: next.sequence, factsSha256 } };
     })();

@@ -1671,6 +1671,46 @@ export const migrateSourceUpdateDeferral = (db: Database): void => {
              ON source_update_jobs(state, created_at)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_source_update_jobs_lease
              ON source_update_jobs(state, worker_fence)`);
+  // Last, so a rebuild above (which drops the old table's triggers) never outlives them.
+  migrateSourceUpdateStateLog(db);
+};
+
+/**
+ * Update dialog stage timers: record when each source-update job entered each
+ * state. Triggers on source_update_jobs catch every writer (worker, scheduler,
+ * activation, abandon) without touching any of them; the table has no foreign
+ * key so it plays no part in the deferral rebuild's integrity proof. Purely
+ * additive and idempotent; a failure here is logged and never stops the boot
+ * or the update flow (the dialog then shows no stage timers). All or nothing:
+ * the table, index and triggers land in one transaction, so a trigger never
+ * exists without the table it writes to.
+ */
+export const migrateSourceUpdateStateLog = (db: Database): void => {
+  const nowMs = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
+  try {
+    // One statement per exec: the startup SQL trace contract admits each by exact text.
+    db.transaction(() => {
+      db.exec(`CREATE TABLE IF NOT EXISTS source_update_state_log (
+        job_id TEXT NOT NULL,
+        state TEXT NOT NULL,
+        entered_at_ms INTEGER NOT NULL
+      )`);
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_source_update_state_log_job
+        ON source_update_state_log(job_id, entered_at_ms)`);
+      db.exec(`CREATE TRIGGER IF NOT EXISTS trg_source_update_state_log_insert
+        AFTER INSERT ON source_update_jobs
+      BEGIN
+        INSERT INTO source_update_state_log(job_id, state, entered_at_ms) VALUES (NEW.id, NEW.state, ${nowMs});
+      END`);
+      db.exec(`CREATE TRIGGER IF NOT EXISTS trg_source_update_state_log_update
+        AFTER UPDATE OF state ON source_update_jobs WHEN NEW.state IS NOT OLD.state
+      BEGIN
+        INSERT INTO source_update_state_log(job_id, state, entered_at_ms) VALUES (NEW.id, NEW.state, ${nowMs});
+      END`);
+    })();
+  } catch (error) {
+    console.error(`SOURCE_UPDATE_STATE_LOG_MIGRATION_FAILED code=${(error as { code?: string })?.code ?? 'unknown'}`);
+  }
 };
 
 /**

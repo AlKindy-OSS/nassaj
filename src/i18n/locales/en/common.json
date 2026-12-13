@@ -336,6 +336,12 @@
     "updateProgress": "Update Progress:",
     "updateStatus": "Update status:",
     "activationElapsed": "Activating for {{time}}",
+    "stepDuration": "Duration {{time}}",
+    "totalElapsed": {
+      "running": "Total update time: {{time}}",
+      "done": "The update took {{time}}",
+      "split": "Waiting for the node to be idle {{wait}} · actual update {{work}}"
+    },
     "scheduled": {
       "title": "Scheduled",
       "body": {
@@ -352,6 +358,35 @@
     "restartServer": "Please restart the server to apply changes.",
     "updateFailed": "Update failed",
     "reusedAttempt": "Resumed the existing update attempt; no duplicate update was started.",
+    "staleTarget": {
+      "title": "Pending update to {{pending}}, and {{latest}} is out",
+      "canReplace": "You can update straight to {{latest}} instead of {{pending}}, or continue {{pending}} as is. Updating to {{latest}} is prepared from scratch, so it may take a while. The node will restart automatically when idle to activate {{latest}}.",
+      "replace": "Update to {{version}}",
+      "continue": "Continue {{version}}",
+      "reasons": {
+        "latest_unknown": "The latest release cannot be confirmed right now, so switching to {{latest}} is not possible. Continue {{pending}} or try again shortly.",
+        "not_newer": "The pending update is not older than the latest release; there is nothing to switch.",
+        "terminal": "The update to {{pending}} has ended and can no longer be replaced.",
+        "activation_started": "Activation of {{pending}} has already begun, so it cannot be replaced now. Wait for it to finish, then update to {{latest}}.",
+        "worker_running": "{{pending}} is still being prepared, so it cannot be replaced now. Wait until preparation finishes.",
+        "in_flight_restart": "The restart that activates {{pending}} has already begun, so it cannot be replaced now. Wait for it to finish, then update to {{latest}}.",
+        "gate_closed": "The update gate is closed right now, so switching to {{latest}} is not possible. Try again shortly.",
+        "head_moved_unverified": "The server's code changed and is not verified yet, so switching is not safe right now.",
+        "restart_claimed": "Automatic activation of {{pending}} has already begun, so it cannot be replaced now. Wait for it to finish, then update to {{latest}}.",
+        "changed": "This update just changed. Close and reopen this dialog to see where it stands.",
+        "unknown": "Switching to {{latest}} is not possible right now (reason: {{code}})."
+      },
+      "errors": {
+        "notLatest": "A newer release came out meanwhile and is shown now. Review it, then choose again.",
+        "discoveryUnavailable": "The latest release cannot be confirmed right now. Try again shortly or continue {{pending}}.",
+        "consentMismatch": "The consent did not match the requested version; nothing changed. Try again.",
+        "idempotencyMismatch": "This request differed from an earlier one; nothing changed. Try again.",
+        "notActive": "This is no longer the running update. Close and reopen this dialog.",
+        "notNewer": "{{latest}} is not newer than the pending update; nothing changed.",
+        "notFound": "This update no longer exists. Close and reopen this dialog.",
+        "failed": "Switching to {{latest}} failed for now; the update to {{pending}} is unchanged."
+      }
+    },
     "reason": "Reason: {{reason}}",
     "prestage": {
       "ready": "Prepared in advance — the update will be faster",

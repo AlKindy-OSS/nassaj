@@ -15,6 +15,18 @@ export interface WhatsNewEntry {
 }
 
 export const WHATS_NEW: Readonly<Record<string, WhatsNewEntry>> = {
+  '2.3.3.18': {
+    ar: [
+      'تعرض نافذة التحديث الآن مدة كل خطوة انتهت، ويعدّ الوقت حيّاً للخطوة الجارية.',
+      'تظهر المدة الكلية للتحديث أثناء التحديث وبعد انتهائه، وإذا انتظر التحديث خلوّ الجهاز من الجلسات يفصل سطر إضافي وقت الانتظار عن وقت التحديث الفعلي.',
+      'إذا كان التحديث المعلّق لإصدار أقدم من أحدث إصدار، تقول النافذة ذلك وتعرض خيارين: «حدّث إلى» أحدث إصدار بنقرة واحدة، ويُعاد تشغيل الجهاز تلقائياً حين يخلو، أو «تابع» التحديث الأقدم.',
+    ],
+    en: [
+      'The update dialog now shows how long each finished step took, and the current step\'s time ticks live.',
+      'The total update time shows during the update and after it ends, and when the update waited for the node to have no open sessions, an extra line splits the waiting time from the actual update time.',
+      'When a pending update targets an older version than the latest release, the dialog says so and offers two choices: "Update to" the latest release in one click, with the node restarting automatically once it is idle, or "Continue" the older update.',
+    ],
+  },
   '2.3.3.17': {
     ar: [
       'صار تطبيق التحديث أسرع بكثير: نحو 15 ثانية في تجاربنا، من لحظة خلوّ الجهاز من الجلسات المفتوحة حتى يعمل الإصدار الجديد.',

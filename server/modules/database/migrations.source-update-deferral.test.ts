@@ -315,3 +315,23 @@ test('runMigrations inside a transaction defers the rebuild to the un-fenced cal
     assert.equal(jobsSql().includes('awaiting_sessions'), true);
   });
 });
+
+test('stage timers: the deferral rebuild leaves both state-log triggers in place', async () => {
+  await withIsolatedDatabase((ownerId) => {
+    const db = getConnection();
+    const triggers = () => (db.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'source_update_jobs' ORDER BY name",
+    ).all() as Array<{ name: string }>).map((row) => row.name);
+    installLegacyJobs(db);
+    assert.deepEqual(triggers(), [], 'dropping the old table dropped its triggers');
+
+    migrateSourceUpdateDeferral(db);
+
+    assert.deepEqual(triggers(), ['trg_source_update_state_log_insert', 'trg_source_update_state_log_update']);
+    db.prepare(`INSERT INTO source_update_jobs
+      (id, expected_version, owner_id, idempotency_key_hash, request_fingerprint, strategy, state)
+      VALUES ('job-t', '1.47.0.17', ?, 'h', 'f', 'git-checkout-v2', 'accepted')`).run(ownerId);
+    db.prepare("UPDATE source_update_jobs SET state = 'resolving' WHERE id = 'job-t'").run();
+    assert.deepEqual(sourceUpdateJobsDb.listStateLog('job-t').map((entry) => entry.state), ['accepted', 'resolving']);
+  });
+});
