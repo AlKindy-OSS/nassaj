@@ -190,8 +190,9 @@ test('AT4: the person I messaged sees a message existed but not its text, and th
   assert.equal(hold.cause, 'session_deleted');
   assert.equal(hold.reject_reason, null);
   const refreshed = frames.filter((f) => f.sessionId === peer.id);
-  assert.ok(refreshed.length >= 3, 'the surviving party gets a refresh frame per row');
-  assert.ok(refreshed.every((f) => (f.frame.message ?? f.frame.hold).bodyPurged === true));
+  // T-2212: holds have no card any more, so only the message rows are refreshed (the hold is blanked above).
+  assert.ok(refreshed.length >= 2, 'the surviving party gets a refresh frame per message row');
+  assert.ok(refreshed.every((f) => f.frame.type === 'peer-message' && f.frame.message.bodyPurged === true));
   assert.ok(frames.every((f) => f.sessionId !== id), 'nothing is sent to the deleted session');
   assert.notEqual(sessionsDb.getSessionById(peer.id), null, 'peer chat intact');
   const archive = await call(alice, 'DELETE', `/api/providers/sessions/${peer.id}`);

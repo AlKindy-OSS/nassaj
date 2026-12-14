@@ -16,6 +16,7 @@ import test from 'node:test';
 import express from 'express';
 
 import systemRouter, {
+  cpuCoreCount,
   cpuPercentFromSamples,
   parseCpuLine,
   parseMeminfo,
@@ -109,6 +110,14 @@ test('round2 gives strictly finer resolution than round1 (no double-rounding los
   assert.equal(round2(63.44), 63.44); // and CPU keeps the extra digit
 });
 
+test('cpuCoreCount prefers availableParallelism, falls back to cpus(), and nulls zero', () => {
+  const cpus = (n: number) => () => new Array(n).fill({});
+  assert.equal(cpuCoreCount({ availableParallelism: () => 6, cpus: cpus(8) }), 6);
+  assert.equal(cpuCoreCount({ cpus: cpus(4) }), 4); // Node without availableParallelism
+  assert.equal(cpuCoreCount({ cpus: cpus(0) }), null); // some containers report none
+  assert.equal(cpuCoreCount({ availableParallelism: () => 0, cpus: cpus(0) }), null);
+});
+
 test('GET /stats returns the documented contract with sane ranges', async () => {
   const app = express();
   app.use('/api/system', systemRouter);
@@ -118,12 +127,16 @@ test('GET /stats returns the documented contract with sane ranges', async () => 
     const res = await fetch(`http://127.0.0.1:${port}/api/system/stats`);
     assert.equal(res.status, 200);
     const body = (await res.json()) as {
-      cpu: { percent: number };
+      cpu: { percent: number; cores: number | null };
       memory: { usedBytes: number; totalBytes: number; percent: number };
       storage: { usedBytes: number; totalBytes: number; percent: number } | null;
     };
 
     assert.equal(typeof body.cpu.percent, 'number');
+    // Core count is read from the host at runtime (nassaj runs on several
+    // machines), so assert an integer >= 1 rather than a fixed value.
+    assert.ok(Number.isInteger(body.cpu.cores), 'cpu.cores must be an integer');
+    assert.ok((body.cpu.cores as number) >= 1);
     assert.ok(body.cpu.percent >= 0 && body.cpu.percent <= 100);
     // Precision contract (B-78): CPU is shipped at 2 decimals (round2), so the
     // value must equal its own 2-decimal rounding — guards against a regression

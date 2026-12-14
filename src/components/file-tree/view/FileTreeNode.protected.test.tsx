@@ -15,7 +15,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 function i18n() {
   const instance = createInstance();
-  void instance.init({ lng: 'en', ns: ['common'], defaultNS: 'common', resources: { en: { common: en } }, initImmediate: false });
+  void instance.init({ lng: 'en', ns: ['common'], defaultNS: 'common', resources: { en: { common: en } }, initAsync: false });
   return instance;
 }
 

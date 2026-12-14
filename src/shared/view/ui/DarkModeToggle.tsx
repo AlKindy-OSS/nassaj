@@ -48,7 +48,8 @@ const MODE_LABEL_KEYS: Record<ThemeMode, string> = {
 };
 
 /**
- * Quick theme toggle: each press cycles light → dark → system → light.
+ * Quick theme toggle: each press cycles light → system → dark → light, the
+ * order of the knob positions.
  * A three-state control, so it is a plain button whose label names the
  * current mode and the one a press switches to.
  */

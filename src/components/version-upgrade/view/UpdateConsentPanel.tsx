@@ -14,7 +14,7 @@
 import { useTranslation } from "react-i18next";
 import { ShieldCheck, Sparkles, Wrench, Bug } from "lucide-react";
 import type { ReleaseInfo } from "../../../types/sharedTypes";
-import { extractReleaseHighlights } from "../releaseNotesHighlights";
+import { extractReleaseHighlights, selectReleaseNotesLanguage } from "../releaseNotesHighlights";
 import type { HighlightCategory } from "../releaseNotesHighlights";
 
 interface UpdateConsentPanelProps {
@@ -66,10 +66,10 @@ export function UpdateConsentPanel({
   onConfirm,
   onCancel,
 }: UpdateConsentPanelProps) {
-  const { t } = useTranslation('common');
+  const { t, i18n } = useTranslation('common');
 
   const highlights = releaseInfo?.body
-    ? extractReleaseHighlights(releaseInfo.body, 6)
+    ? extractReleaseHighlights(selectReleaseNotesLanguage(releaseInfo.body, i18n.language ?? ''))
     : [];
   const hasHighlights = highlights.length > 0;
 

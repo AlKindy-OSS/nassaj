@@ -239,6 +239,12 @@ export interface ChatMessage {
   /** Owner-only detail folded into this shared notice, and the one user who may see it. */
   noticeDetail?: string;
   noticeDetailAudience?: number | string;
+  /** Server error code of an error row (structured or flat), when the server sent one. */
+  errorCode?: string | null;
+  /** Conversation the server could not resume; the row offers "start new session". */
+  staleSessionId?: string;
+  /** B-1969: a client-side failure the user must act on; "Hide errors" never hides it. */
+  actionableError?: boolean;
   /** Task notification fields (B-94). */
   isTaskNotification?: boolean;
   taskStatus?: string;
@@ -329,7 +335,6 @@ export interface ChatInterfaceProps {
   showToolCalls?: boolean;
   hideErrors?: boolean;
   autoScrollToBottom?: boolean;
-  sendByCtrlEnter?: boolean;
   externalMessageUpdate?: number;
   newSessionTrigger?: number;
   /** يُستدعى من تنبيه خمول الجلسة (ساعة بلا رسائل) ليبدأ محادثة جديدة. */

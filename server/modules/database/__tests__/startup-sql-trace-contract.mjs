@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 // ADR-213 (T-2037): the shell_oneshot_runs table + index (durable one-shot runId ledger).
 // ADR-H20 (S6): sso_device_sessions, sso_device_session_idp_sids and oidc_logout_jtis (table + index each).
 // ADR-219 S1 (T-2072): peer_messages (table + four indexes), peer_session_cost_totals, peer_agent_origin_hops, session_permission_modes.
+// ADR-219 P2 (T-2208): the session_permission_modes probe and the peer_parked_at ALTER (park after Stop).
 // ADR-219 P2a-min (T-2074): peer_holds (table + four indexes), the peer_messages probe and the hold_id ALTER.
 // ADR-241 (B-1880): the session_purge_queue table and four purge lookup indexes (one per exec).
 // ADR-240 D1 (B-1881): three DROP TRIGGER IF EXISTS for the API-key generation triggers the
@@ -44,6 +45,9 @@ import assert from 'node:assert/strict';
 // Update stage timers (24a4b6f00): after the deferral index re-asserts, source_update_state_log
 // (table + index, one per exec) and its two AFTER triggers on source_update_jobs, each a reviewed
 // multi-statement exception by exact text (`;` inside BEGIN/END).
+// T-2212 (writers-direct): peer dispatcher start retires every still-`held` peer_holds row once
+// (expired / hold_retired, bound params, WHERE state = 'held' only), after the turn-lease
+// heartbeats and before the ADR-239 M1 mention sweep.
 const reviewedEffects = [
   {
     "phase": "security_startup_authorized",
@@ -457,6 +461,18 @@ const reviewedEffects = [
     "phase": "security_startup_authorized",
     "method": "exec",
     "sql": "CREATE TABLE IF NOT EXISTS session_permission_modes (\n  session_id TEXT NOT NULL,\n  owner_user_id INTEGER NOT NULL,\n  permission_mode TEXT NOT NULL,\n  updated_at INTEGER NOT NULL,\n  PRIMARY KEY (session_id, owner_user_id)\n)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "all",
+    "sql": "PRAGMA table_info(session_permission_modes)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "ALTER TABLE session_permission_modes ADD COLUMN peer_parked_at INTEGER",
     "shadow": null
   },
   {
@@ -1195,6 +1211,12 @@ const reviewedEffects = [
     "phase": "security_startup_authorized",
     "method": "run",
     "sql": "UPDATE turn_resource_leases SET heartbeat_at_ms = ? WHERE owner_id = ? AND status = 'active'",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "UPDATE peer_holds SET state = 'expired', cause = ?, hold_version = hold_version + 1,\n      updated_at = ? WHERE state = 'held'",
     "shadow": null
   },
   {

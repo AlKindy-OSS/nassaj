@@ -1,5 +1,6 @@
 import type {
   MouseEvent as ReactMouseEvent,
+  Ref,
   TouchEvent as ReactTouchEvent,
 } from 'react';
 import {
@@ -19,6 +20,10 @@ type QuickSettingsHandleProps = {
   onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   onMouseDown: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   onTouchStart: (event: ReactTouchEvent<HTMLButtonElement>) => void;
+  /** Focus target when the drawer closes from inside (Escape, backdrop). */
+  buttonRef?: Ref<HTMLButtonElement>;
+  /** Id of the drawer this handle opens, for `aria-controls`. */
+  controlsId?: string;
 };
 
 export default function QuickSettingsHandle({
@@ -28,6 +33,8 @@ export default function QuickSettingsHandle({
   onClick,
   onMouseDown,
   onTouchStart,
+  buttonRef,
+  controlsId,
 }: QuickSettingsHandleProps) {
   const { t } = useTranslation('settings');
   // T-2173: an enlarged image covers the screen; the edge notch steps aside
@@ -61,7 +68,10 @@ export default function QuickSettingsHandle({
       style={positionStyle}
     >
       <button
+        ref={buttonRef}
         type="button"
+        aria-expanded={isOpen}
+        aria-controls={controlsId}
         onClick={onClick}
         onMouseDown={onMouseDown}
         onTouchStart={onTouchStart}

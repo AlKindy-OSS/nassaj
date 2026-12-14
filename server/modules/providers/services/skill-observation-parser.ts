@@ -13,6 +13,16 @@ export const skillHash = (domain: string, ...values: unknown[]): string =>
   createHash('sha256').update(JSON.stringify(['skill-v1', domain, ...values])).digest('hex');
 
 export type SkillIdentity = { key: string; name: string };
+/** Public skill-name rule shared by every detector; anything else is reported as unresolved. */
+export const isSkillName = (value: unknown): value is string =>
+  typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(value);
+
+/** Identity of a skill named by invocation: the owner's catalog entry, else a name scoped to its source. */
+export function invocationIdentity(provider: 'claude' | 'codex', name: string,
+  resolveInvocation: (name: string) => SkillIdentity | null, identityScope: string): SkillIdentity {
+  return resolveInvocation(name) ?? { key: skillHash('invocation', provider, identityScope, name),
+    name: isSkillName(name) ? name : 'Unresolved skill' };
+}
 export type NativeSkillEvent =
   | { kind: 'call'; callId: string; name: string; args: RecordValue; timestamp: string | null }
   | { kind: 'result'; callId: string; outcome: SkillObservation['outcome']; shellOutcome: SkillObservation['outcome'] };
@@ -80,9 +90,7 @@ export function classifySkillCall(
   identityScope = 'unresolved',
 ): { identity: SkillIdentity; evidence: SkillObservation['evidence'] } | null {
   if (provider === 'claude' && event.name === 'Skill' && typeof event.args.skill === 'string') {
-    const name = event.args.skill;
-    return { identity: resolveInvocation(name) ?? { key: skillHash('invocation', provider, identityScope, name),
-      name: /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(name) ? name : 'Unresolved skill' }, evidence: 'invocation' };
+    return { identity: invocationIdentity(provider, event.args.skill, resolveInvocation, identityScope), evidence: 'invocation' };
   }
   let target: unknown;
   if (['Read', 'read_file', 'functions.read_file'].includes(event.name)) {
@@ -96,7 +104,7 @@ export function classifySkillCall(
   return identity ? { identity, evidence: 'read' } : null;
 }
 
-/** Counters retain failed/unknown attempts and never estimate actual application. */
+/** Counters retain failed/unknown attempts and never estimate actual application; preloaded skills count only as distinct. */
 export function summarizeSkills(observations: Iterable<SkillObservation>): SkillSummary {
   const summary: SkillSummary = { observedDistinct: 0, invocationAttempts: 0, invocationSucceeded: 0,
     invocationFailed: 0, invocationPending: 0, invocationUnknown: 0, readSucceeded: 0,
@@ -104,6 +112,8 @@ export function summarizeSkills(observations: Iterable<SkillObservation>): Skill
   const keys = new Set<string>();
   for (const item of observations) {
     keys.add(item.skillKey);
+    // Card-preloaded skills are observed identities, not tool reads or invocations.
+    if (item.origin === 'preloaded') continue;
     if (item.evidence === 'invocation') summary.invocationAttempts++;
     const suffix = item.outcome[0].toUpperCase() + item.outcome.slice(1);
     const key = `${item.evidence}${suffix}` as Exclude<keyof SkillSummary, 'totalActual'>;

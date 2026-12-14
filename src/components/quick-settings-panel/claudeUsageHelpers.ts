@@ -30,11 +30,13 @@ export function clampUtilization(value: number): number {
 /**
  * Human-readable "resets in" string from an ISO timestamp.
  *
- * - Within 24h: relative ("in 26 minutes" / "بعد ٢٦ دقيقة") via Intl.RelativeTimeFormat.
+ * - Under an hour: relative minutes ("in 26 minutes") via Intl.RelativeTimeFormat.
+ * - Under 24h: whole hours plus the remaining minutes, floored, never rounded up
+ *   ("in 2 hours and 31 minutes" / "خلال ساعتين و31 دقيقة"); CLDR handles the
+ *   plural and the list joiner per locale (B-1976).
  * - Beyond 24h: absolute weekday + time ("Thu 7:00 AM") via Intl.DateTimeFormat.
  *
- * `locale` drives both wording and digit shaping (Arabic-Indic digits for `ar`).
- * Returns null when the timestamp is missing or already in the past.
+ * Returns null when the timestamp is missing, invalid or already in the past.
  */
 export function formatResetTime(
   resetsAt: string | null,
@@ -50,22 +52,49 @@ export function formatResetTime(
   if (diffMs <= 0) return null;
 
   const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-
-  if (diffMs < ONE_DAY_MS) {
-    const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
-    const diffMinutes = Math.round(diffMs / 60_000);
-    if (diffMinutes < 60) {
-      return rtf.format(Math.max(1, diffMinutes), 'minute');
-    }
-    const diffHours = Math.round(diffMs / 3_600_000);
-    return rtf.format(diffHours, 'hour');
+  if (diffMs >= ONE_DAY_MS) {
+    return new Intl.DateTimeFormat(locale, {
+      weekday: 'short',
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(new Date(target));
   }
 
-  return new Intl.DateTimeFormat(locale, {
-    weekday: 'short',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(new Date(target));
+  const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  const totalMinutes = Math.floor(diffMs / 60_000);
+  if (totalMinutes < 60) return rtf.format(Math.max(1, totalMinutes), 'minute');
+
+  const hoursPart = rtf.format(Math.floor(totalMinutes / 60), 'hour');
+  const minutes = totalMinutes % 60;
+  if (minutes === 0) return hoursPart;
+  const minutesPart = new Intl.NumberFormat(locale, {
+    style: 'unit',
+    unit: 'minute',
+    unitDisplay: 'long',
+  }).format(minutes);
+  return joinConjunction([hoursPart, minutesPart], locale);
+}
+
+// `Intl.ListFormat` is ES2021 and the shared tsconfig targets ES2020 (same narrow
+// cast as ConnectorsSettingsTab); every supported browser ships it.
+type ListFormatCtor = new (
+  locale?: string,
+  options?: { type?: string },
+) => { format(items: string[]): string };
+
+function joinConjunction(items: string[], locale: string): string {
+  const ListFormat = (Intl as typeof Intl & { ListFormat?: ListFormatCtor }).ListFormat;
+  return ListFormat ? new ListFormat(locale, { type: 'conjunction' }).format(items) : items.join(' ');
+}
+
+/**
+ * Whether a usage window's reset time has already passed (B-1976): its
+ * percentage then describes the previous window and must not be shown as current.
+ */
+export function isResetElapsed(resetsAt: string | null, now: number = Date.now()): boolean {
+  if (!resetsAt) return false;
+  const target = new Date(resetsAt).getTime();
+  return !Number.isNaN(target) && target <= now;
 }
 
 // Locale-aware percentage label, e.g. "30%" / "٣٠٪".

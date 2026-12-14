@@ -90,6 +90,11 @@ We follow [Conventional Commits](https://conventionalcommits.org/) to generate r
 
 Use imperative, present tense: "add feature" not "added feature" or "adds feature".
 
+**Release notes travel with the change.** A feature or fix that users or operators should hear about
+adds one fragment, `docs/releases/next/<ID>.md`, in the same commit (format in
+[docs/releases/next/README.md](docs/releases/next/README.md)). A change with nothing to announce
+carries the trailer `Release-Notes: none` instead.
+
 ### Types
 
 | Type | Description |

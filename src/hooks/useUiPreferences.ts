@@ -14,10 +14,6 @@ import {
 } from '../syntax/codeHighlightScope';
 import { COORDINATION_LEVELS, type CoordinationLevel } from '../../shared/coordinationDirectives';
 
-export type TabsDisplayMode = 'full' | 'compact' | 'minimal' | 'hidden';
-
-const TABS_DISPLAY_MODES: readonly TabsDisplayMode[] = ['full', 'compact', 'minimal', 'hidden'];
-
 /**
  * مفتاح التخزين الافتراضي واسم حدث المزامنة — مُصدَّران كي يقرأهما مشتركون
  * **قراءة فقط** (مثل مخزن نطاق التلوين) دون إنشاء نسخة كاتبة من هذا الخطّاف
@@ -48,15 +44,9 @@ type UiPreferences = {
    */
   sendByCtrlEnter: boolean;
   sidebarVisible: boolean;
-  // Source of truth for the header tab switcher: full (icons + text),
-  // compact (icons only), minimal (tabs hidden, usage indicator visible),
-  // or hidden (tab group and usage indicator both not rendered).
-  tabsDisplayMode: TabsDisplayMode;
-  // Derived mirror of `tabsDisplayMode === 'compact'`. Kept as a real, synced
-  // preference so legacy consumers (the appearance "Compact tabs (icons only)"
-  // checkbox, HeaderUsageIndicator, MainContentTabSwitcher) keep working with no
-  // changes. The reducer reconciles it on every write so the two never drift.
-  tabsIconOnly: boolean;
+  // `tabsDisplayMode` and `tabsIconOnly` were retired with the tabs display
+  // toggle (T-2207): stored copies are unknown keys now, read past and never
+  // written back.
   // Whether to show the search field and archive toggle row in the sidebar.
   // Default: true (visible). Can be hidden via Appearance settings.
   showSidebarSearch: boolean;
@@ -90,13 +80,6 @@ type UiPreferences = {
 };
 
 type UiPreferenceKey = keyof UiPreferences;
-
-const parseTabsDisplayMode = (value: unknown, fallback: TabsDisplayMode): TabsDisplayMode => {
-  if (typeof value === 'string' && (TABS_DISPLAY_MODES as readonly string[]).includes(value)) {
-    return value as TabsDisplayMode;
-  }
-  return fallback;
-};
 
 /** معرّف وكيل بشكلٍ سليم أو `''`؛ العضوية في الشريط تُفحص وقت العرض لا هنا. */
 const AGENT_ID_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -155,8 +138,6 @@ const DEFAULTS: UiPreferences = {
   enterBehavior: 'auto',
   sendByCtrlEnter: false,
   sidebarVisible: true,
-  tabsDisplayMode: 'full',
-  tabsIconOnly: false,
   showSidebarSearch: true,
   showHardwareUsage: true,
   codeHighlightScope: DEFAULT_CODE_HIGHLIGHT_SCOPE,
@@ -171,7 +152,6 @@ const DEFAULTS: UiPreferences = {
  * `false` — which is exactly what would happen under the old boolean-only reduce.
  */
 const ENUM_KEYS = new Set<UiPreferenceKey>([
-  'tabsDisplayMode',
   'codeHighlightScope',
   'enterBehavior',
   'defaultSettingsAgent',
@@ -217,15 +197,12 @@ const migrateHideToolCalls = (record: Record<string, unknown>): Record<string, u
 };
 
 // Parses an arbitrary stored/incoming value for a single key, respecting its
-// type (tabsDisplayMode is a string enum; everything else is boolean).
+// type (ENUM_KEYS hold strings; everything else is boolean).
 const parsePreferenceValue = <K extends UiPreferenceKey>(
   key: K,
   value: unknown,
   fallback: UiPreferences[K],
 ): UiPreferences[K] => {
-  if (key === 'tabsDisplayMode') {
-    return parseTabsDisplayMode(value, fallback as TabsDisplayMode) as UiPreferences[K];
-  }
   if (key === 'codeHighlightScope') {
     return parseCodeHighlightScope(value, fallback as CodeHighlightScope) as UiPreferences[K];
   }
@@ -242,24 +219,6 @@ const parsePreferenceValue = <K extends UiPreferenceKey>(
     return parseVersionString(value, fallback as string) as UiPreferences[K];
   }
   return parseBoolean(value, fallback as boolean) as UiPreferences[K];
-};
-
-// Enforces the invariant tabsIconOnly === (tabsDisplayMode === 'compact').
-// `lead` indicates which of the two keys the caller just wrote so the other is
-// brought in line: writing tabsDisplayMode updates tabsIconOnly; toggling the
-// legacy tabsIconOnly checkbox maps true->compact and false->full (never minimal
-// or hidden, to preserve the existing two-state checkbox behaviour).
-const reconcileTabsMode = (state: UiPreferences, lead: 'mode' | 'iconOnly'): UiPreferences => {
-  if (lead === 'iconOnly') {
-    // Checkbox: true→compact, false→full. minimal/hidden are unreachable from
-    // the checkbox so the mapping stays a clean two-state toggle.
-    const nextMode: TabsDisplayMode = state.tabsIconOnly ? 'compact' : 'full';
-    return state.tabsDisplayMode === nextMode ? state : { ...state, tabsDisplayMode: nextMode };
-  }
-  // Mode is authoritative: tabsIconOnly mirrors compact only; full/minimal/hidden
-  // all map to iconOnly=false.
-  const nextIconOnly = state.tabsDisplayMode === 'compact';
-  return state.tabsIconOnly === nextIconOnly ? state : { ...state, tabsIconOnly: nextIconOnly };
 };
 
 /**
@@ -320,13 +279,10 @@ const readInitialPreferences = (storageKey: string): UiPreferences => {
           return acc;
         }, { ...DEFAULTS });
 
-        // Stored value predating tabsDisplayMode carries only tabsIconOnly; let it
-        // lead so the mode is derived. Otherwise the explicit mode is authoritative.
-        const lead = 'tabsDisplayMode' in parsedRecord ? 'mode' : 'iconOnly';
         // قيمة مخزَّنة سابقة لهذه الميزة (أو كتبها عميلٌ قديم) تحمل المرآة
         // وحدها؛ فتُشتقّ منها النيّة. وإلّا فالنيّة الصريحة هي الحاكم.
         const enterLead = 'enterBehavior' in parsedRecord ? 'behavior' : 'legacy';
-        return reconcileEnterBehavior(reconcileTabsMode(next, lead), enterLead);
+        return reconcileEnterBehavior(next, enterLead);
       }
     }
   } catch {
@@ -343,9 +299,8 @@ const readInitialPreferences = (storageKey: string): UiPreferences => {
     return acc;
   }, { ...DEFAULTS });
 
-  // No legacy key for the new mode; derive it from the legacy tabsIconOnly flag.
-  // Same for the Enter intent: only the legacy boolean can exist this far back.
-  return reconcileEnterBehavior(reconcileTabsMode(legacy, 'iconOnly'), 'legacy');
+  // The Enter intent has no legacy key; only the legacy boolean exists this far back.
+  return reconcileEnterBehavior(legacy, 'legacy');
 };
 
 function reducer(state: UiPreferences, action: UiPreferencesAction): UiPreferences {
@@ -362,12 +317,6 @@ function reducer(state: UiPreferences, action: UiPreferencesAction): UiPreferenc
       }
 
       const nextState = { ...state, [key]: nextValue };
-      if (key === 'tabsDisplayMode') {
-        return reconcileTabsMode(nextState, 'mode');
-      }
-      if (key === 'tabsIconOnly') {
-        return reconcileTabsMode(nextState, 'iconOnly');
-      }
       if (key === 'enterBehavior') {
         return reconcileEnterBehavior(nextState, 'behavior');
       }
@@ -398,21 +347,15 @@ function reducer(state: UiPreferences, action: UiPreferencesAction): UiPreferenc
         return state;
       }
 
-      // An external payload may carry an explicit mode (authoritative) or only the
-      // legacy flag; let the mode lead when present, otherwise the flag.
-      const lead = 'tabsDisplayMode' in updates ? 'mode' : 'iconOnly';
-      // نفس القاعدة للنيّة: حمولةٌ من عميل قديم تحمل المرآة وحدها فتقودها،
+      // حمولةٌ من عميل قديم تحمل المرآة وحدها فتقودها،
       // وحمولةٌ حديثة تحمل النيّة صراحةً فتقودها هي. لا بدّ من تطبيقه هنا
       // **وفي `readInitialPreferences` معاً** — الأول مسار الحساب وتبويبٍ آخر،
       // والثاني مسار الإقلاع؛ ولو غاب أحدهما لتسرّبت القيمة من ذلك الباب.
       const enterLead = 'enterBehavior' in updates ? 'behavior' : 'legacy';
-      return reconcileEnterBehavior(reconcileTabsMode(nextState, lead), enterLead);
+      return reconcileEnterBehavior(nextState, enterLead);
     }
     case 'reset':
-      return reconcileEnterBehavior(
-        reconcileTabsMode({ ...DEFAULTS, ...(action.value || {}) }, 'mode'),
-        'behavior',
-      );
+      return reconcileEnterBehavior({ ...DEFAULTS, ...(action.value || {}) }, 'behavior');
     default:
       return state;
   }
@@ -555,6 +498,20 @@ const adoptExternal = (
   notify(store);
 };
 
+/**
+ * `rawValue: null` = the account identity left this tab and its synced keys were
+ * removed (B-1968). Drop the in-memory values too, without writing: storage stays
+ * empty so the next account starts from its own record or from defaults.
+ */
+const resetToDefaults = (store: PreferencesStore): void => {
+  store.version = 0;
+  if (store.state === DEFAULTS) {
+    return;
+  }
+  store.state = DEFAULTS;
+  notify(store);
+};
+
 const attach = (storageKey: string, store: PreferencesStore): void => {
   if (typeof window === 'undefined' || store.detach) {
     return;
@@ -587,6 +544,7 @@ const attach = (storageKey: string, store: PreferencesStore): void => {
   // قيمة الحساب بعد تسجيل الدخول (الخادم مرجع) — تُطبَّق حيّاً بلا إعادة تحميل.
   const offApply = onApplyServerPreference(storageKey, (rawValue) => {
     if (rawValue === null) {
+      resetToDefaults(store);
       return;
     }
     try {

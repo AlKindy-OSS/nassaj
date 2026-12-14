@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 
 import { readSteerFileRefs } from '../../../shared/session-steer.contract';
-import type { SteerEvent } from '../../../shared/session-steer.contract';
+import type { SteerDeliveryStatus, SteerEvent } from '../../../shared/session-steer.contract';
 import type { ChatMessage } from '../chat/types/types';
 import { chatImagesFromRefs } from '../chat/utils/chatImageNote';
 
@@ -44,20 +44,64 @@ export interface UseSteerQueuedInsertionArgs {
   addMessage: (message: ChatMessage) => void;
   /** Feeds isDuplicateSteerInjectionMatch for the live transcript echo. */
   trackedInjections: Map<string, TrackedSteerInjection>;
+  /** B-1989: sets the shown bubble's status once the steer is delivered or rejected. */
+  applyDeliveryStatus: (clientMsgId: string, status: SteerDeliveryStatus) => void;
+}
+
+/** Latest settled status of each steer in `events` (steer-delivered / steer-rejected), in log order. */
+function settledSteerStatuses(events: readonly SteerEvent[]): Map<string, SteerDeliveryStatus> {
+  const statuses = new Map<string, SteerDeliveryStatus>();
+  for (const event of events) {
+    if (event.type !== 'steer-queued') statuses.set(event.clientMsgId, event.deliveryStatus);
+  }
+  return statuses;
+}
+
+/**
+ * B-1989: when the steer was sent. A viewer that meets the event late (a log
+ * replay on switching back to the session) must not stamp it with its own clock;
+ * a frame from a server without `queuedAt` falls back to the arrival time.
+ */
+export function steerQueuedTime(event: SteerEvent): number {
+  const sentAt = event.queuedAt ? Date.parse(event.queuedAt) : Number.NaN;
+  return Number.isFinite(sentAt) ? sentAt : Date.now();
+}
+
+function steerBubble(event: SteerEvent, sessionId: string | undefined, status: SteerDeliveryStatus): ChatMessage {
+  const images = chatImagesFromRefs(event.images);
+  const files = readSteerFileRefs(event.files);
+  return {
+    type: 'user',
+    content: event.text ?? '',
+    ...(images.length > 0 ? { images } : {}),
+    ...(files.length > 0 ? { steerFiles: files } : {}),
+    userId: event.sender.userId,
+    injected: true,
+    deliveryStatus: status,
+    steerClientMsgId: event.clientMsgId,
+    // T-1904 e2e: a direct name, not dependent on the participant roster
+    // having loaded (the "?" avatar when the bubble beat the roster).
+    steerSenderDisplayName: event.sender.displayName,
+    timestamp: steerQueuedTime(event),
+    sessionId,
+  };
 }
 
 /**
  * T-1903 (ADR-190): shows a live steer at once as a SteerBubble, before the
  * server's history returns it (`injected:true`). Each steer is inserted at most
- * once per page life, whatever the number of mounts or log replays.
+ * once per page life, whatever the number of mounts or log replays, with its
+ * send time and its latest known delivery status (B-1989).
  */
 export function useSteerQueuedInsertion({
   events,
   sessionId,
   addMessage,
   trackedInjections,
+  applyDeliveryStatus,
 }: UseSteerQueuedInsertionArgs): void {
   useEffect(() => {
+    const statuses = settledSteerStatuses(events);
     for (const event of events) {
       if (event.type !== 'steer-queued' || (!event.text && !event.images?.length && !event.files?.length)) continue;
       if (!claimSteerInsertion(event.clientMsgId)) continue;
@@ -66,23 +110,8 @@ export function useSteerQueuedInsertion({
         sessionId: sessionId ?? '',
         at: Date.now(),
       });
-      const images = chatImagesFromRefs(event.images);
-      const files = readSteerFileRefs(event.files);
-      addMessage({
-        type: 'user',
-        content: event.text ?? '',
-        ...(images.length > 0 ? { images } : {}),
-        ...(files.length > 0 ? { steerFiles: files } : {}),
-        userId: event.sender.userId,
-        injected: true,
-        deliveryStatus: 'queued',
-        steerClientMsgId: event.clientMsgId,
-        // T-1904 e2e: a direct name, not dependent on the participant roster
-        // having loaded (the "?" avatar when the bubble beat the roster).
-        steerSenderDisplayName: event.sender.displayName,
-        timestamp: Date.now(),
-        sessionId,
-      });
+      addMessage(steerBubble(event, sessionId, statuses.get(event.clientMsgId) ?? 'queued'));
     }
-  }, [events, addMessage, sessionId, trackedInjections]);
+    for (const [clientMsgId, status] of statuses) applyDeliveryStatus(clientMsgId, status);
+  }, [events, addMessage, sessionId, trackedInjections, applyDeliveryStatus]);
 }

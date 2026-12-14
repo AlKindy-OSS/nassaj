@@ -32,9 +32,10 @@ export function claudeTextPayloadHash(content: unknown): string | null {
 }
 
 /**
- * ADR-219: how the turn's first message is marked. A human prompt (and every
- * mid-turn steer) is stamped `origin: {kind: 'human'}`; a peer relay delivery is
- * an `isSynthetic` message with no origin (the CLI frames it as non-user input).
+ * ADR-219: how a message on the streaming input is marked. A human prompt (and
+ * every member's mid-turn steer) is stamped `origin: {kind: 'human'}`; a peer relay
+ * delivery (resume turn or live steer) is an `isSynthetic` message with no origin
+ * (the CLI frames it as non-user input).
  */
 function firstMessageMarks(synthetic: boolean | undefined): Record<string, unknown> {
   return synthetic ? { isSynthetic: true } : { origin: { kind: 'human' } };
@@ -44,7 +45,7 @@ function firstMessageMarks(synthetic: boolean | undefined): Record<string, unkno
 export function createClaudeReceiptPrompt(input: {
   capability: unknown; command: string; content: unknown; userId: unknown;
   sessionId: string | null; persistSession?: boolean; release: Promise<unknown>;
-  steer?: { take(): Promise<{ uuid: string; wrapped: string } | null> } | null;
+  steer?: { take(): Promise<{ uuid: string; wrapped: string; peer?: unknown } | null> } | null;
   /** ADR-219: a peer relay delivery (sent as an isSynthetic message, never receipt-bound). */
   synthetic?: boolean;
 }, bind = messageCoordinationDb.bindClaudeIdentity) {
@@ -78,9 +79,10 @@ export function createClaudeReceiptPrompt(input: {
     }
     // T-1903: the same single generator carries mid-turn injections. The queue
     // is owned by the run; closing it (input release or abort) ends the stream.
+    // ADR-219 P2: a relayed peer row rides it as an isSynthetic message, like S1.
     for (let item = await input.steer.take(); item; item = await input.steer.take()) {
-      yield { type: 'user', session_id: '', parent_tool_use_id: null, uuid: item.uuid, origin: { kind: 'human' },
-        message: { role: 'user', content: item.wrapped } };
+      yield { type: 'user', session_id: '', parent_tool_use_id: null, uuid: item.uuid,
+        ...firstMessageMarks(Boolean(item.peer)), message: { role: 'user', content: item.wrapped } };
     }
   };
   // B-1694: the client uuid of this turn's message (null when none was stamped),

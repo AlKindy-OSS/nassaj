@@ -14,9 +14,8 @@ vi.mock('react-i18next', () => ({
 vi.mock('../../../../hooks/useUiPreferences', () => ({
   useUiPreferences: () => ({ setPreference: vi.fn() }),
 }));
-vi.mock('../../../../hooks/useResolvedTabsMode', () => ({ useResolvedTabsMode: () => 'hidden' }));
 vi.mock('./MobileMenuButton', () => ({ default: () => <button type="button">menu</button> }));
-vi.mock('./MainContentTabSwitcher', () => ({ default: ({ sessionTabsOnly }: { sessionTabsOnly?: boolean }) => sessionTabsOnly ? <button>chat/shell</button> : null }));
+vi.mock('./MainContentTabSwitcher', () => ({ default: () => <button>chat/shell</button> }));
 vi.mock('./MainContentTitle', () => ({ default: () => <span>title</span> }));
 vi.mock('./HeaderUsageIndicator', () => ({ default: () => null }));
 

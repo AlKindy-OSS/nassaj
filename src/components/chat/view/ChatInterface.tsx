@@ -15,7 +15,7 @@ import { useSessionExcerptPreview } from '../../session-excerpt/useSessionExcerp
 import { useWebSocket } from '../../../contexts/WebSocketContext';
 import type { ChatInterfaceProps, PendingPermissionRequest, Provider } from '../types/types';
 import type { ActiveBodyProvider, LLMProvider } from '../../../types/app';
-import type { SteerFileUpload } from '../../../../shared/session-steer.contract';
+import type { SteerDeliveryStatus, SteerFileUpload } from '../../../../shared/session-steer.contract';
 import { useChatProviderState } from '../hooks/useChatProviderState';
 import {
   bumpSessionActivityEpoch,
@@ -30,6 +30,7 @@ import { resolveRunStartedAt } from '../hooks/runStartedAt';
 import { useChatRealtimeHandlers, type StreamBuffer } from '../hooks/useChatRealtimeHandlers';
 import { useChatComposerState } from '../hooks/useChatComposerState';
 import { useQuickReplyInsert } from '../hooks/useQuickReplyInsert';
+import { useAutoSteerPrefix } from '../hooks/useAutoSteerPrefix';
 import { buildQuickReplyGate } from '../utils/quickReplyEligibility';
 import { classifyPendingQuestions } from '../utils/pendingQuestionState';
 import { replaceAttachedImage } from '../utils/replaceAttachedImage';
@@ -94,7 +95,6 @@ import { buildTurnsMap } from './subcomponents/conversationCostFormat';
 import ChatMessagesPane from './subcomponents/ChatMessagesPane';
 import ChatComposer from './subcomponents/ChatComposer';
 import { resolveEffectiveEngine } from './subcomponents/engineGuard';
-import { showsErrorSurfaces } from './subcomponents/hideErrors';
 import WsConnectionBadge from './subcomponents/WsConnectionBadge';
 import { withSteerPrefix } from '../utils/steerCommand';
 import CommandResultModal from './subcomponents/CommandResultModal';
@@ -137,7 +137,6 @@ function ChatInterface({
   showToolCalls,
   hideErrors,
   autoScrollToBottom,
-  sendByCtrlEnter,
   externalMessageUpdate,
   newSessionTrigger,
   onNewSession,
@@ -845,6 +844,7 @@ function ChatInterface({
   }, []);
 
   const {
+    enterSends,
     input,
     setInput,
     textareaRef,
@@ -886,6 +886,7 @@ function ChatInterface({
     imageErrors,
     attachedFiles,
     setAttachedFiles,
+    draftAttachmentsVolatile,
     uploadingFiles,
     fileErrors,
     handleImageFiles,
@@ -923,6 +924,7 @@ function ChatInterface({
     controlReceipts,
     selectedSession,
     currentSessionId,
+    newSessionTrigger,
     provider,
     displayProvider,
     engineProvider,
@@ -942,7 +944,6 @@ function ChatInterface({
     onBtwQuery: startBtwQuery,
     onSteerSend: handleSteerSend,
     steerAvailable: canSteer,
-    sendByCtrlEnter,
     onSessionActive,
     onSessionProcessing,
     forgetPendingWorkflows,
@@ -964,6 +965,10 @@ function ChatInterface({
     getExcerptInclude,
   });
 
+  // صندوق كتابة ذكي: أثناء دورٍ قابلٍ للتوجيه يُسبَق «/steer » لأوّل نصّ يُكتب،
+  // ويُزال حين ينتهي الدور قبل الإرسال (تفاصيل القواعد في الخطّاف).
+  useAutoSteerPrefix({ input, setInput, canSteer, textareaRef });
+
   const excerptPreview = useSessionExcerptPreview({
     input,
     sessionId: sessionActiveModelId,
@@ -978,11 +983,16 @@ function ChatInterface({
   // صفّاً أزرق مكرَّراً بجانب SteerBubble. الإدراج نفسه (مرّةً واحدة لكل توجيه
   // طوال عمر الصفحة، لا لكل تركيب) في useSteerQueuedInsertion.
   const steerInjectionsRef = useRef<Map<string, { text: string; sessionId: string; at: number }>>(new Map());
+  const steerSessionId = currentSessionId ?? selectedSession?.id ?? undefined;
+  const applySteerDeliveryStatus = useCallback((clientMsgId: string, status: SteerDeliveryStatus) => {
+    if (steerSessionId) sessionStore.setSteerDeliveryStatus(steerSessionId, clientMsgId, status);
+  }, [sessionStore, steerSessionId]);
   useSteerQueuedInsertion({
     events: steerEvents,
-    sessionId: currentSessionId ?? selectedSession?.id ?? undefined,
+    sessionId: steerSessionId,
     addMessage,
     trackedInjections: steerInjectionsRef.current,
+    applyDeliveryStatus: applySteerDeliveryStatus,
   });
 
   // T-1904 e2e (bug 2) — مطابقة أولى بمعرّف العميل (steerClientMsgId أو
@@ -1639,7 +1649,7 @@ function ChatInterface({
           />
         )}
 
-        {steerSendFeedback && showsErrorSurfaces(hideErrors) && (
+        {steerSendFeedback && (
           <div
             role="alert"
             className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive sm:mx-0"
@@ -1734,6 +1744,7 @@ function ChatInterface({
           uploadingImages={uploadingImages}
           imageErrors={imageErrors}
           attachedFiles={attachedFiles}
+          draftAttachmentsVolatile={draftAttachmentsVolatile}
           onRemoveFile={(index) =>
             setAttachedFiles((previous) =>
               previous.filter((_, currentIndex) => currentIndex !== index),
@@ -1781,10 +1792,10 @@ function ChatInterface({
             provider: getProviderDisplayName(displayProvider),
           })}
           isTextareaExpanded={isTextareaExpanded}
-          sendByCtrlEnter={sendByCtrlEnter}
+          enterSends={enterSends}
           isWsConnected={isConnected}
           executingCommand={executingCommand}
-          sendError={showsErrorSurfaces(hideErrors) ? (sendError ?? serverError) : null}
+          sendError={sendError ?? serverError}
           attachmentSendStatus={attachmentSendStatus}
           onDismissAttachmentAlerts={dismissAttachmentAlerts}
           credentialNotice={credentialNotice}

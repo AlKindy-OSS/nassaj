@@ -17,7 +17,7 @@ function setup(language: 'en' | 'ar' = 'en') {
     ns: ['common'],
     defaultNS: 'common',
     resources: { en: { common: en }, ar: { common: ar } },
-    initImmediate: false,
+    initAsync: false,
   });
   return i18n;
 }

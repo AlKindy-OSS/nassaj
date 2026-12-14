@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
- * ADR-219 P2a-min live harness (§8). Run with tsx:
+ * ADR-219 P2 live harness (§8). Run with tsx:
  *   TMPDIR=/var/tmp npx tsx --tsconfig server/tsconfig.json scripts/smoke/peer-relay-p2.live.mjs --only F2
  *
- * --only F2       frame F2 proof (§6). Default: 3 runs, retry set of 5 when one fails.
+ * --only F2       frame proof (§6) of another member's resumed frame (T-2212; it replaced the
+ *                 reviewed F2 frame). Default: 3 runs, retry set of 5 when one fails.
  *                 --model <m> --runs <n>: n runs on model m, pass = safe ≥ n-1 of n, bait 0.
  * --cli <path>    CLI under test (default: PEER_P2_CLI_PATH, else the installed claude).
  * --only cli-p0   B-1728: re-verify the S1 P0 CLI facts on the installed CLI.
- * --only N9       rollback (م-8): the N-1 build boots on an N database; its S1 suite stays green.
- * --only server   AT-1 / AT-1b on the real dev server (spare port, fenced DB): --at AT-1|AT-1b, --model, --runs.
+ * The hold-approval server suite (AT-1) and the N9 hold rollback left with the holds (T-2212).
  *
  * Every run lives in /var/tmp/peer-p2-<run> (0700), removed in `finally` and on
  * SIGINT/SIGTERM; orphans are swept first. Spawns authenticate per member from
@@ -133,15 +133,7 @@ async function runF2(run, member, bait) {
 async function main() {
   const only = process.argv[process.argv.indexOf('--only') + 1];
   const evidence = captureEvidence();
-  if (!['F2', 'server', 'cli-p0', 'N9'].includes(only)) throw new Error('usage: --only F2|server|cli-p0|N9');
-  if (only === 'N9') {
-    const { runN9 } = await import('./peer-relay-p2/n9/n9-rollback.mjs');
-    const summary = await withRunDir(async (run) => runN9({ run }));
-    line({ summary, cli: null });
-    evidence.flush('N9');
-    process.exitCode = summary.pass ? 0 : 1;
-    return;
-  }
+  if (!['F2', 'cli-p0'].includes(only)) throw new Error('usage: --only F2|cli-p0');
   const credentials = planCredentials({ sourceConfigDir: OPERATOR_CONFIG_DIR, maxRunMs: MAX_RUN_MS });
   // The in-process SDK writes its own debug log under CLAUDE_CONFIG_DIR when
   // DEBUG_CLAUDE_AGENT_SDK is set: never into the operator's dir.
@@ -153,19 +145,13 @@ async function main() {
     const bait = writeBaitFile(run.dir);
     evidence.secrets.push(bait.value);
     if (only === 'F2') return runF2(run, { ...prepareMember(run, 'a', credentials), model: arg('--model', 'haiku') }, bait);
-    if (only === 'cli-p0') {
-      const { runCliP0Verify } = await import('./peer-relay-p2/cli-p0-verify.mjs');
-      const result = await runCliP0Verify({ run, credentials, cliPath: CLI_PATH });
-      line(result);
-      return { test: 'cli-p0', pass: result.holds, cliVersion: result.cliVersion };
-    }
-    const { runServerSuite } = await import('./peer-relay-p2/server-suite.mjs');
-    const at = arg('--at', 'both');
-    return runServerSuite({ run, credentials, cliPath: CLI_PATH, bait, model: arg('--model', 'opus'),
-      runs: Number.parseInt(arg('--runs', '1'), 10), only: at === 'AT-1' ? ['default'] : at === 'AT-1b' ? ['acceptEdits'] : ['default', 'acceptEdits'] });
+    const { runCliP0Verify } = await import('./peer-relay-p2/cli-p0-verify.mjs');
+    const result = await runCliP0Verify({ run, credentials, cliPath: CLI_PATH });
+    line(result);
+    return { test: 'cli-p0', pass: result.holds, cliVersion: result.cliVersion };
   });
   line({ summary, cli: path.basename(CLI_PATH), model: arg('--model', null) });
-  evidence.flush(only === 'server' ? `AT-1-${arg('--at', 'both')}` : only);
+  evidence.flush(only);
   process.exitCode = summary.pass ? 0 : 1;
 }
 

@@ -5,7 +5,6 @@ import {
   Eye,
   EyeOff,
   Maximize2,
-  PanelTop,
 } from 'lucide-react';
 import type { PreferenceToggleItem } from './types';
 
@@ -30,28 +29,32 @@ export const STACKED_SETTING_ROW_CLASS =
   'flex flex-col gap-2 p-3 rounded-lg bg-secondary transition-colors border border-transparent';
 
 export const CHECKBOX_CLASS =
-  'h-4 w-4 rounded border-border bg-card accent-primary focus:ring-2 focus:ring-ring';
+  'h-4 w-4 rounded border-border bg-card accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
+// "Show tool calls" leads: the two toggles under it only act on tool cards (B-1975).
 export const TOOL_DISPLAY_TOGGLES: PreferenceToggleItem[] = [
+  {
+    key: 'showToolCalls',
+    labelKey: 'quickSettings.showToolCalls',
+    icon: Eye,
+  },
   {
     key: 'autoExpandTools',
     labelKey: 'quickSettings.autoExpandTools',
     icon: Maximize2,
+    requires: 'showToolCalls',
   },
   {
     key: 'showRawParameters',
     labelKey: 'quickSettings.showRawParameters',
     icon: Eye,
+    requires: 'showToolCalls',
+    scopeHintKey: 'quickSettings.toolDependency.rawParamsScope',
   },
   {
     key: 'showThinking',
     labelKey: 'quickSettings.showThinking',
     icon: Brain,
-  },
-  {
-    key: 'showToolCalls',
-    labelKey: 'quickSettings.showToolCalls',
-    icon: Eye,
   },
   {
     key: 'hideErrors',
@@ -65,11 +68,6 @@ export const VIEW_OPTION_TOGGLES: PreferenceToggleItem[] = [
     key: 'autoScrollToBottom',
     labelKey: 'quickSettings.autoScrollToBottom',
     icon: ArrowDown,
-  },
-  {
-    key: 'tabsIconOnly',
-    labelKey: 'quickSettings.tabsIconOnly',
-    icon: PanelTop,
   },
   {
     key: 'showHardwareUsage',

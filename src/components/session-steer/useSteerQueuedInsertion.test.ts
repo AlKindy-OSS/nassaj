@@ -52,7 +52,7 @@ function useChatSteerBubbles(addMessage: (m: unknown) => void, tracked: Map<stri
     controlEvents: LIVE_RUN_LOG,
     sendMessage: () => ({ ok: true }),
   });
-  useSteerQueuedInsertion({ events, sessionId: SESSION_ID, addMessage, trackedInjections: tracked });
+  useSteerQueuedInsertion({ events, sessionId: SESSION_ID, addMessage, trackedInjections: tracked, applyDeliveryStatus: vi.fn() });
 }
 
 describe('useSteerQueuedInsertion', () => {
@@ -62,8 +62,9 @@ describe('useSteerQueuedInsertion', () => {
     const addMessage = vi.fn();
     renderHook(() => useChatSteerBubbles(addMessage, new Map()));
     expect(addMessage).toHaveBeenCalledTimes(1);
+    // B-1989: the log already holds its steer-delivered, so it is inserted delivered.
     expect(addMessage.mock.calls[0][0]).toMatchObject({
-      injected: true, deliveryStatus: 'queued', steerClientMsgId: 'steer-a',
+      injected: true, deliveryStatus: 'delivered', steerClientMsgId: 'steer-a',
     });
   });
 
@@ -83,7 +84,7 @@ describe('useSteerQueuedInsertion', () => {
       { ...queued, clientMsgId: 'steer-c', text: undefined },
     ];
     renderHook(() => useSteerQueuedInsertion({
-      events, sessionId: SESSION_ID, addMessage, trackedInjections: new Map(),
+      events, sessionId: SESSION_ID, addMessage, trackedInjections: new Map(), applyDeliveryStatus: vi.fn(),
     }));
     expect(addMessage).not.toHaveBeenCalled();
   });
@@ -91,7 +92,7 @@ describe('useSteerQueuedInsertion', () => {
   it('records the inserted steer for live-echo duplicate detection', () => {
     const tracked = new Map<string, TrackedSteerInjection>();
     renderHook(() => useSteerQueuedInsertion({
-      events: [queued], sessionId: SESSION_ID, addMessage: vi.fn(), trackedInjections: tracked,
+      events: [queued], sessionId: SESSION_ID, addMessage: vi.fn(), trackedInjections: tracked, applyDeliveryStatus: vi.fn(),
     }));
     expect(tracked.get('steer-a')).toMatchObject({ text: queued.text, sessionId: SESSION_ID });
   });
@@ -109,7 +110,7 @@ describe('useSteerQueuedInsertion', () => {
       events: [{ ...queued, clientMsgId: 'steer-img', images: [
         { bucket, name: 'image_0.png' }, { bucket: '../x', name: 'image_1.png' },
       ] }],
-      sessionId: SESSION_ID, addMessage, trackedInjections: new Map(),
+      sessionId: SESSION_ID, addMessage, trackedInjections: new Map(), applyDeliveryStatus: vi.fn(),
     }));
     expect(addMessage.mock.calls[0][0].images).toEqual([
       { name: 'image_0.png', data: `/api/chat-images/${bucket}/image_0.png` },
@@ -120,7 +121,7 @@ describe('useSteerQueuedInsertion', () => {
     const addMessage = vi.fn();
     renderHook(() => useSteerQueuedInsertion({
       events: [{ ...queued, clientMsgId: 'steer-file-only', text: '', files: [{ name: 'report.pdf', size: 12 }] }],
-      sessionId: SESSION_ID, addMessage, trackedInjections: new Map(),
+      sessionId: SESSION_ID, addMessage, trackedInjections: new Map(), applyDeliveryStatus: vi.fn(),
     }));
     expect(addMessage).toHaveBeenCalledTimes(1);
     expect(addMessage.mock.calls[0][0]).toMatchObject({
@@ -133,7 +134,7 @@ describe('useSteerQueuedInsertion', () => {
     const bucket = 'cd'.repeat(16);
     renderHook(() => useSteerQueuedInsertion({
       events: [{ ...queued, clientMsgId: 'steer-image-only', text: '', images: [{ bucket, name: 'image_0.png' }] }],
-      sessionId: SESSION_ID, addMessage, trackedInjections: new Map(),
+      sessionId: SESSION_ID, addMessage, trackedInjections: new Map(), applyDeliveryStatus: vi.fn(),
     }));
     expect(addMessage).toHaveBeenCalledTimes(1);
     expect(addMessage.mock.calls[0][0]).toMatchObject({ content: '', injected: true });
@@ -144,8 +145,83 @@ describe('useSteerQueuedInsertion', () => {
     const addMessage = vi.fn();
     renderHook(() => useSteerQueuedInsertion({
       events: [{ ...queued, clientMsgId: 'steer-plain' }],
-      sessionId: SESSION_ID, addMessage, trackedInjections: new Map(),
+      sessionId: SESSION_ID, addMessage, trackedInjections: new Map(), applyDeliveryStatus: vi.fn(),
     }));
     expect(addMessage.mock.calls[0][0].images).toBeUndefined();
+  });
+});
+
+/**
+ * B-1989, the owner's report: while he watches another session, steers sent to a
+ * running session at minutes 0, 3 and 6 showed, on switching back at minute 8, all
+ * stamped minute 8 and all still "queued" though the agent had read them.
+ */
+describe('B-1989: steers seen after switching back to the session', () => {
+  const T0 = Date.parse('2026-12-14T10:00:00.000Z');
+  const minute = 60_000;
+  const steer = (id: string, at: number): SteerEvent => ({
+    ...queued, clientMsgId: id, text: `steer ${id}`, queuedAt: new Date(at).toISOString(),
+  });
+  const delivered = (id: string): SteerEvent => ({
+    ...queued, type: 'steer-delivered', clientMsgId: id, deliveryStatus: 'delivered', text: undefined,
+  });
+  const LOG: ControlEventLogLike = {
+    events: [
+      { seq: 1, frame: LIVE_RUN_LOG.events[0].frame },
+      { seq: 2, frame: steer('m0', T0) },
+      { seq: 3, frame: steer('m3', T0 + 3 * minute) },
+      { seq: 4, frame: delivered('m0') },
+      { seq: 5, frame: steer('m6', T0 + 6 * minute) },
+      { seq: 6, frame: delivered('m3') },
+    ],
+    droppedBeforeSeq: 0,
+  };
+
+  function useViewer(sessionId: string, addMessage: (m: unknown) => void, applyDeliveryStatus = vi.fn()) {
+    const { events } = useSessionSteer({
+      sessionId, currentUserId: 2, latestMessage: null, controlEvents: LOG, sendMessage: () => ({ ok: true }),
+    });
+    useSteerQueuedInsertion({
+      events, sessionId, addMessage, trackedInjections: new Map(), applyDeliveryStatus,
+    });
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    resetSteerInsertionsForTests();
+  });
+
+  it('stamps each steer with its send minute and shows the ones the agent read as delivered', () => {
+    vi.useFakeTimers({ now: T0 + 8 * minute });
+    const addMessage = vi.fn();
+    const view = renderHook(({ sid }) => useViewer(sid, addMessage), { initialProps: { sid: 'other' } });
+    expect(addMessage).not.toHaveBeenCalled();
+    view.rerender({ sid: SESSION_ID });
+    const bubbles = addMessage.mock.calls.map(([m]) => m as { steerClientMsgId: string; timestamp: number; deliveryStatus: string });
+    expect(bubbles.map(b => [b.steerClientMsgId, b.timestamp, b.deliveryStatus])).toEqual([
+      ['m0', T0, 'delivered'],
+      ['m3', T0 + 3 * minute, 'delivered'],
+      ['m6', T0 + 6 * minute, 'queued'],
+    ]);
+  });
+
+  it('turns an already shown "queued" bubble into delivered when the agent reads it', () => {
+    const applyDeliveryStatus = vi.fn();
+    const events: SteerEvent[] = [steer('m6', T0)];
+    const view = renderHook(({ list }) => useSteerQueuedInsertion({
+      events: list, sessionId: SESSION_ID, addMessage: vi.fn(), trackedInjections: new Map(), applyDeliveryStatus,
+    }), { initialProps: { list: events } });
+    view.rerender({ list: [...events, delivered('m6')] });
+    expect(applyDeliveryStatus).toHaveBeenCalledWith('m6', 'delivered');
+  });
+
+  it('falls back to the arrival time for an older frame without queuedAt', () => {
+    vi.useFakeTimers({ now: T0 });
+    const addMessage = vi.fn();
+    renderHook(() => useSteerQueuedInsertion({
+      events: [{ ...queued, clientMsgId: 'old' }], sessionId: SESSION_ID, addMessage,
+      trackedInjections: new Map(), applyDeliveryStatus: vi.fn(),
+    }));
+    expect(addMessage.mock.calls[0][0].timestamp).toBe(T0);
   });
 });

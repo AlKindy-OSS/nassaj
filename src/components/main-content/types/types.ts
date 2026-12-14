@@ -10,7 +10,6 @@ export type SessionLifecycleHandler = (sessionId?: string | null) => void;
 export type MainContentProps = {
   selectedProject: Project | null;
   selectedSession: ProjectSession | null;
-  hideProjectTools?: boolean;
   activeTab: AppTab;
   setActiveTab: Dispatch<SetStateAction<AppTab>>;
   ws: WebSocket | null;
@@ -52,7 +51,6 @@ export type MainContentProps = {
 
 export type MainContentHeaderProps = {
   sessionHeaderRef?: (element: HTMLDivElement | null) => void;
-  hideProjectTools?: boolean;
   activeTab: AppTab;
   setActiveTab: Dispatch<SetStateAction<AppTab>>;
   selectedProject: Project;

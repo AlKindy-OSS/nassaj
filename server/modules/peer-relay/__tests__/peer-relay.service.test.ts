@@ -1,6 +1,7 @@
 /**
- * ADR-219 tests 7, 10, 13 (persistence), 14 (drain text) and the S1 throttles —
- * the intake against a real migrated SQLite database and on-disk transcript files.
+ * ADR-219 tests 7, 10, 13 (persistence), 14 (drain text), no hourly send limit (T-2210)
+ * and T-2212 (another member who can write is queued like the owner) — the intake
+ * against a real migrated SQLite database and on-disk transcript files.
  */
 
 import assert from 'node:assert/strict';
@@ -13,7 +14,6 @@ import {
   type PeerSendRequest,
 } from '../peer-relay.service.js';
 import { createPeerRunState, type PeerRunState } from '../peer-run.js';
-import { S1_REFUSAL_TEXT } from '../peer-policy.js';
 
 import { createPeerWorld, type PeerWorld } from './peer-world.test.fixture.js';
 
@@ -67,26 +67,35 @@ test('same user, same mode ⇒ a durable queued row with a CSPRNG ref, hashed bo
   assert.equal(frames[0]!.frame.message.ref, undefined, 'the proof anchor never leaves the server');
 });
 
-test('test 10 (P2a-min): a different user in the same mode is HELD for that owner (no row, never queued)', () => {
+test('T-2212: another member in the same mode who can write the target is QUEUED for its owner (no hold)', () => {
   const outcome = send({ targetSessionId: world.c });
-  assert.equal(outcome.status, 'held');
-  assert.match(outcome.text, /^SUCCESS \(not an error\): nassaj held this message/u);
-  assert.equal(peerMessagesDb.get(outcome.id!), undefined, 'a hold is not a peer_messages row');
-  assert.equal((getConnection().prepare('SELECT COUNT(*) AS n FROM peer_messages').get() as { n: number }).n, 0);
-  assert.equal(kicks, 0);
+  assert.equal(outcome.status, 'queued', outcome.text);
+  const row = peerMessagesDb.get(outcome.id!)!;
+  assert.deepEqual([row.from_user_id, row.to_user_id, row.state], [world.alice, world.bob, 'queued']);
+  assert.equal((getConnection().prepare('SELECT COUNT(*) AS n FROM peer_holds').get() as { n: number }).n, 0);
+  assert.equal(kicks, 1);
 });
 
-test('test 10: a different user in another mode stays refused with the explicit S1 text', () => {
+test('T-2212: under IS_PLATFORM another member\'s send is refused cross_user (owners cannot be told apart)', () => {
+  resetPeerRelayForTests({ canWriteSession: () => true, platformMode: () => true });
+  const outcome = send({ targetSessionId: world.c });
+  assert.equal(outcome.status, 'refused');
+  assert.match(outcome.text, /platform mode/u);
+  assert.equal(send().status, 'queued', 'the same member is unaffected');
+});
+
+test('test 10: another member in another mode is refused with the mode reason (L6: no "not enabled yet")', () => {
   const outcome = send({ run: run(world.alice, 'default'), targetSessionId: world.c });
   assert.equal(outcome.status, 'refused');
-  assert.ok(outcome.text.includes(S1_REFUSAL_TEXT), outcome.text);
+  assert.match(outcome.text, /different permission mode/u);
+  assert.doesNotMatch(outcome.text, /not enabled/u);
   assert.equal(peerMessagesDb.get(outcome.id!)!.cause, 'mode_mismatch');
 });
 
-test('test 10: a mode mismatch for the same user is refused with the explicit S1 text', () => {
+test('test 10: a mode mismatch for the same user is refused with the mode reason', () => {
   const outcome = send({ targetSessionId: world.d });
   assert.equal(outcome.status, 'refused');
-  assert.ok(outcome.text.includes(S1_REFUSAL_TEXT));
+  assert.match(outcome.text, /different permission mode/u);
   assert.equal(peerMessagesDb.get(outcome.id!)!.cause, 'mode_mismatch');
   assert.equal(send({ run: run(world.alice, 'dontAsk'), targetSessionId: world.d }).status, 'queued',
     'dontAsk and default share the prompting category');
@@ -119,13 +128,15 @@ test('an unwritable target project is refused; self, unknown and malformed targe
   assert.equal(send({ targetSessionId: 'x" y' }).status, 'refused');
 });
 
-test('throttle: the 21st send of a session in one hour is refused without a row', () => {
-  for (let i = 0; i < 20; i++) assert.equal(send().status, 'queued');
-  const before = (getConnection().prepare('SELECT COUNT(*) AS n FROM peer_messages').get() as { n: number }).n;
-  const outcome = send();
-  assert.equal(outcome.status, 'refused');
-  assert.match(outcome.text, /rate limit/u);
-  assert.equal((getConnection().prepare('SELECT COUNT(*) AS n FROM peer_messages').get() as { n: number }).n, before);
+test('T-2210: a session can send its 21st (and 61st per member) message within an hour (only the loop guard paces a pair)', () => {
+  let now = Date.now();
+  resetPeerRelayForTests({ canWriteSession: () => true, now: () => now });
+  for (let i = 1; i <= 61; i++) {
+    now += 55_000; // two targets alternate: each pair stays under its 6-per-10-minutes loop guard
+    const outcome = send({ message: `step ${i}`, targetSessionId: i % 2 === 0 ? world.b : world.c });
+    assert.equal(outcome.status, 'queued', `send ${i}: ${outcome.text}`);
+  }
+  assert.equal((getConnection().prepare('SELECT COUNT(*) AS n FROM peer_messages').get() as { n: number }).n, 61);
 });
 
 test('test 7: the session list is the caller user\'s own Claude sessions only', () => {

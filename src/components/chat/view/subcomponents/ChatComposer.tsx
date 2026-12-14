@@ -244,6 +244,8 @@ interface ChatComposerProps {
   isCommandMenuOpen: boolean;
   frequentCommands: SlashCommand[];
   attachedFiles: File[];
+  /** T-2206: part of the attachments exceeds the draft storage cap and will not survive a reload. */
+  draftAttachmentsVolatile?: boolean;
   onRemoveFile: (index: number) => void;
   uploadingFiles: Map<string, number>;
   fileErrors: Map<string, string>;
@@ -277,7 +279,8 @@ interface ChatComposerProps {
   onInputFocusChange?: (focused: boolean) => void;
   placeholder: string;
   isTextareaExpanded: boolean;
-  sendByCtrlEnter?: boolean;
+  /** B-1970: whether a bare Enter sends on this device now (resolved `enterBehavior`). */
+  enterSends?: boolean;
   /** False while the WebSocket connection is not open; disables the send button. */
   isWsConnected?: boolean;
   /** Execute-style slash command whose HTTP request has not settled yet. */
@@ -1145,6 +1148,7 @@ export default function ChatComposer({
   uploadingImages,
   imageErrors,
   attachedFiles,
+  draftAttachmentsVolatile = false,
   onRemoveFile,
   uploadingFiles,
   fileErrors,
@@ -1183,7 +1187,7 @@ export default function ChatComposer({
   onInputFocusChange,
   placeholder,
   isTextareaExpanded,
-  sendByCtrlEnter,
+  enterSends = true,
   isWsConnected = true,
   executingCommand = null,
   sendError = null,
@@ -2064,6 +2068,11 @@ export default function ChatComposer({
                     />
                   ))}
                 </div>
+                {draftAttachmentsVolatile && (
+                  <p data-testid="composer-draft-volatile" className="mt-1.5 px-1 text-[11px] text-muted-foreground">
+                    {t('composer.attachments.draftNotPersisted')}
+                  </p>
+                )}
               </div>
             </PromptInputHeader>
           )}
@@ -2143,7 +2152,7 @@ export default function ChatComposer({
                 input.trim() || shellMode.active ? 'opacity-0' : 'opacity-100'
               }`}
             >
-              {sendByCtrlEnter ? t('input.hintText.ctrlEnter') : t('input.hintText.enter')}
+              {enterSends ? t('input.hintText.enter') : t('input.hintText.ctrlEnter')}
             </div>
         </PromptInputBody>
 

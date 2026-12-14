@@ -123,6 +123,10 @@ import { runAuthorizedProviderCatalog } from './modules/execution-permissions/ru
 import { readRuntimeProcessIdentity } from './modules/execution-permissions/adapter.js';
 import { findDirectChildByProcessTag, permissionProcessTag } from './modules/execution-permissions/process-tag-identity.js';
 import { buildVendorDelegateMcp } from './modules/providers/shared/vendor/vendor-delegate-mcp.js';
+// ADR-254 (T-2209): the per-spawn `nassaj-sessions` tool (stop/close/reopen other sessions).
+import {
+  buildSessionControlMcp, createSessionControlOriginGuard, SESSION_CONTROL_SERVER_NAME, SESSION_CONTROL_TURN,
+} from './modules/session-control/index.js';
 // T-822 (§ج-4): the per-conversation chat-turn lock. BOTH imports are
 // side-effect-free (pure function/flag modules — no top-level I/O/timers). The
 // lock is engaged ONLY when isChatTurnLockEnabled() (master + the dedicated
@@ -167,7 +171,7 @@ import { claudeRunExited, hasSessionAgent, observeClaudeRunEvent } from './modul
 // ADR-219 S1 (T-2072): the cross-session relay — spawn-time mode, in-process hook, delivery turns.
 import {
   buildPeerRelayHookMatcher, createPeerHookDependencies, createPeerRunState, escapePeerWrapperTags,
-  observePeerRunMessage, readActiveMemberCount, readPeerDeliveryTurn, recordPeerPromptDecision, recordSessionMode,
+  markPeerRunEnded, observePeerRunMessage, releaseParkedPeerRowsForTurn, readActiveMemberCount, readPeerDeliveryTurn, recordPeerPromptDecision, recordSessionMode,
   relayModeNow, relaySdkSettings,
   settlePeerRunMode,
   relaySdkSpawnOptions,
@@ -484,6 +488,25 @@ registerMidTurnInjection('claude', {
   },
   payloadHash: (wrapped) => claudeTextPayloadHash(wrapped),
 });
+
+/**
+ * ADR-219 P2 live steer (T-2208): the live, steerable run of a session as the
+ * relay dispatcher sees it — its relay state, its T-1903 steer controller and a
+ * stop of exactly this run (the USD watch). Null when no armed run is active.
+ * The relay decides admission (peer-steer.ts); nothing here admits anything.
+ */
+function findClaudePeerSteerTarget(sessionId) {
+  const session = activeSessions.get(sessionId);
+  if (!session || session.status !== 'active' || !session.steerRun || !session.peerRun || !session.stopForPeer) return null;
+  return { peerRun: session.peerRun, steer: session.steerRun, interrupt: session.stopForPeer };
+}
+
+/** What the run's viewers read when a steered peer row's guard stopped the turn. */
+const PEER_STEER_STOP_TEXT = {
+  budget_stop: 'This turn was stopped: since a relayed message joined it, '
+    + 'its spend passed the per-turn cap of a relayed message.',
+  wall_clock_cap: 'This turn was stopped: it ran past the time limit of a relayed message that joined it.',
+};
 
 // Per-connection active-session index (abort robustness, B-ABORT-FALLBACK).
 // Maps a raw WebSocket → an insertion-ordered Set of the claude sessionIds that
@@ -1705,10 +1728,13 @@ function resolveToolApproval(requestId, decision) {
   const requesterUserId = payload.requesterUserId ?? null;
   const sessionId = resolver._sessionId ?? null;
 
+  // ADR-219 qa M5: a prompt raised by a relay delivery turn is answered by the run's user
+  // only (the target owner); a co-writer — possibly the sender — cannot approve it.
+  const peerTurn = Boolean(sessionId) && peerDeliverySessions.has(sessionId);
   const verdict = authorizeApprovalDecision({
     ownerUserId: resolver._ownerUserId ?? null,
     requesterUserId,
-    isCollaborator: () => isSharedTurnWriter(sessionId, requesterUserId),
+    isCollaborator: () => !peerTurn && isSharedTurnWriter(sessionId, requesterUserId),
     decision: payload,
   });
   applyStarterRules(resolver, verdict, requesterUserId);
@@ -1716,7 +1742,7 @@ function resolveToolApproval(requestId, decision) {
 
   // ADR-219 P2 (qa م-4): every answer to a prompt of a relay delivery turn is recorded
   // with the answering member and credential kind (never the message text).
-  if (sessionId && peerDeliverySessions.has(sessionId)) {
+  if (peerTurn) {
     recordPeerPromptDecision({ sessionId, requestId, toolName: resolver._toolName ?? null, allowed: verdict.allowed,
       allow: verdict.allowed ? Boolean(verdict.decision?.allow ?? payload.allow) : false,
       requesterUserId, requesterAuthKind: payload.requesterAuthKind ?? null, ownerUserId: resolver._ownerUserId ?? null });
@@ -3848,7 +3874,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       // ADR-219 (qa م-2): a relayed peer turn is named; Stop ends it like any run.
       ...(relayedTurn ? { peerRelayTurn: true } : {}),
       content: relayedTurn
-        ? 'This conversation is answering a message relayed from another of your sessions. '
+        ? 'This conversation is answering a message relayed from another session. '
           + 'Stop it to take over now, or wait for it to finish.'
         : 'This conversation already has a run in progress. '
           + 'Wait for it to finish (or stop it) before sending another message.',
@@ -3912,6 +3938,11 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     // message (the transcript itself carries no identity). Never throws.
     // ADR-219: a relayed peer message is not authored by this member.
     if (!peerDelivery) messageAuthorsDb.recordUserMessage(sid, ws.userId, promptTextForAuthorship);
+    // ADR-219 P2 (T-2208, qa L1): an interactive member's turn releases the peer rows a Stop
+    // parked here; a scheduled message or the agent API (non-interactive principals) does not.
+    if (!peerDelivery && options[GRANT_RELAUNCH_OPTION] !== true) {
+      releaseParkedPeerRowsForTurn(sid, options.authenticatedPrincipal);
+    }
   };
 
   const emitNotification = (event) => {
@@ -3991,6 +4022,8 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
   // Declared before releaseInput, which closes it.
   let steerRun = null;
   let steerInjectionArmed = false;
+  // ADR-254: whether this run's turns came from the user (set once the peer state exists).
+  let sessionControlOrigin = null;
   // B-1694: set once the steerable turn was announced; re-announces it as no
   // longer steerable when input closes while the run is still working.
   let announceSteerClosed = null;
@@ -4009,6 +4042,9 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
   });
   // ADR-219 (qa م-5): this run's relay mode, set at spawn; a native hold is releasable.
   let runRelayMode = null;
+  // ADR-219 P2 (T-2208): this run's relay state, kept for the finally (rows steered
+  // into the run are judged once its message loop is over).
+  let runPeerState = null;
   const releaseNativeHold = () => releaseInput('relay-mode-transition');
   const releaseInput = (reason) => {
     const firstRelease = inputReleasedAt === null;
@@ -4235,6 +4271,15 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     });
     applyPeerRelayOptions(sdkOptions, peerRun, peerDelivery);
     runRelayMode = peerRun.relayMode;
+    runPeerState = peerRun;
+    // ADR-254: control_sessions acts only in a turn the user started in this conversation.
+    // ADR-219 P2 (T-2208): the hop is read live, so a peer row steered in later denies it too.
+    sessionControlOrigin = createSessionControlOriginGuard({
+      get peerHop() { return peerRun.peerHop; },
+      foreignSteerInjected: () => Boolean(steerRun?.everForeignInjected()),
+    });
+    // ADR-219 qa H2/C1: once other members' steers join this run, its relay sends need all their rights.
+    peerRun.foreignSenders = () => steerRun?.foreignSenderUserIds() ?? [];
     // ADR-219 (qa م-3): a delivery turn never runs without the relay (refuse + hook).
     if (peerDelivery && peerRun.relayMode !== 'relay') {
       ws.send(createNormalizedMessage({ kind: 'complete', exitCode: 1, success: false, notStarted: true,
@@ -4439,6 +4484,25 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       sdkOptions.mcpServers = {
         ...(sdkOptions.mcpServers || {}),
         'vendor-delegate': buildVendorDelegateMcp(ws?.userId ?? null),
+      };
+    }
+
+    // ADR-254 (T-2209): stop/close/reopen the user's other sessions on their explicit
+    // request. Identity is the server-held ws.userId captured here, never model input;
+    // no allow rule is added, so the call takes the normal canUseTool path. Like every
+    // MCP server it is absent under permission-parity enforcement (mcpServers deleted
+    // above). Spread last, so a user MCP config cannot shadow the name. qa I1: only a
+    // member's chat turn carries it (the server-only SESSION_CONTROL_TURN mark set by the
+    // chat dispatch); git commit messages, /api/agent and other runners never do.
+    if (options[SESSION_CONTROL_TURN] === true && permissionExecution?.mode !== 'enforce') {
+      sdkOptions.mcpServers = {
+        ...(sdkOptions.mcpServers || {}),
+        [SESSION_CONTROL_SERVER_NAME]: buildSessionControlMcp({
+          userId: Number.isSafeInteger(ws?.userId) && ws.userId > 0 ? ws.userId : null,
+          principal: options.authenticatedPrincipal ?? null,
+          liveSessionId: () => capturedSessionId || sessionId || null,
+          originDenial: () => (sessionControlOrigin ? sessionControlOrigin.denial() : 'origin_denied'),
+        }),
       };
     }
 
@@ -4830,6 +4894,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
         ...(Array.isArray(sdkOptions.hooks.PreToolUse) ? sdkOptions.hooks.PreToolUse : []),
         buildPeerRelayHookMatcher(peerRun, createPeerHookDependencies(hasSessionAgent)),
       ];
+      peerRun.hookArmed = true;
     }
 
     steerRun = armSteerRun({
@@ -5092,6 +5157,16 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       const entry = sid ? activeSessions.get(sid) : null;
       if (!steerRun || !entry || entry.runToken !== runToken) return;
       entry.steerRun = steerRun;
+      // ADR-219 P2 (T-2208): live steer reads the run's relay state and stops THIS run,
+      // telling its viewers why, when a steered row's budget or wall-clock guard trips.
+      entry.peerRun = peerRun;
+      entry.stopForPeer = (code) => {
+        bufferThenSend(ws, sid, createNormalizedMessage({ kind: 'notice', noticeCode: 'peer_steer_stopped',
+          noticeReason: code, content: PEER_STEER_STOP_TEXT[code] ?? PEER_STEER_STOP_TEXT.budget_stop,
+          sessionId: sid, provider: 'claude' }));
+        void abortClaudeSDKSession(sid, null, entry.clientMsgId);
+      };
+
       if (steerTurnAnnounced) return;
       steerTurnAnnounced = true;
       // `steerable` = others may steer (injection armed + starter consent);
@@ -5180,7 +5255,9 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
         // Keep notification behavior operational via runtime events even if hook registration fails.
         console.warn('Failed to initialize Claude query with hooks, retrying without hooks:', hookError?.message || hookError);
         delete sdkOptions.hooks;
-        // ADR-219: no relay hook → the relay tools are removed rather than left unrouted.
+        // ADR-219: no relay hook → the relay tools are removed rather than left unrouted,
+        // and no peer row may be steered into this run (P2: the hook is its only taint).
+        peerRun.hookArmed = false;
         if (peerRun.relayMode === 'relay') denyPeerToolsWithoutHook(sdkOptions);
         // The logical execution permit covers this broker-managed retry. It is
         // intentionally not consumed a second time.
@@ -5470,10 +5547,11 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
         sendAndBuffer);
       if (taskState.backgrounded || taskState.continuationExpected) continuationPossible = true;
       const wakeState = scheduledWakeups.observe(message, uuid => uuid === receiptPrompt.promptUuid()
-        || Boolean(steerRun?.findByUuid(uuid)));
+        || Boolean(steerRun?.ownsUuid(uuid)));
       wakeHold.observe(wakeState);
       if (wakeState.scheduled) continuationPossible = true;
       if (wakeState.firedCommandUuid) {
+        sessionControlOrigin?.noteScheduledTurn();
         // B-1699: the wake-up turn has no `user` message; one neutral line marks it,
         // with the id the transcript gives its (meta) prompt row.
         sendAndBuffer(createNormalizedMessage({ kind: 'notice', id: wakeState.firedCommandUuid,
@@ -6006,6 +6084,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     // drain waiting.
     disarmInputClose();
     releaseInput('run-ended');
+    markPeerRunEnded(runPeerState);
     unregisterWarmProcess();
     // T-822 (§ج-4): release the per-conversation chat-turn lock on EVERY exit
     // (success, error, any return in the loop). No-op when the seam left it null
@@ -6586,6 +6665,7 @@ export {
   abortClaudeSDKSession,
   authorizeClaudeTurnStop,
   isClaudeSDKSessionActive,
+  findClaudePeerSteerTarget,
   getActiveClaudeSDKSessions,
   resolveToolApproval,
   getPendingApprovalsForSession,

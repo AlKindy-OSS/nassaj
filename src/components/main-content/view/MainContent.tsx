@@ -82,7 +82,6 @@ function MainContent({
   selectedSession,
   activeTab,
   setActiveTab,
-  hideProjectTools,
   ws,
   sendMessage,
   latestMessage,
@@ -115,7 +114,7 @@ function MainContent({
   const turnFocus = useTurnChangesFocus(selectedSession?.id ?? null, showGitTab);
   const { t } = useTranslation('common');
   const { preferences } = useUiPreferences();
-  const { autoExpandTools, showRawParameters, showThinking, showToolCalls, hideErrors, autoScrollToBottom, sendByCtrlEnter } = preferences;
+  const { autoExpandTools, showRawParameters, showThinking, showToolCalls, hideErrors, autoScrollToBottom } = preferences;
 
   const {
     editingFile,
@@ -319,7 +318,6 @@ function MainContent({
     <div className="flex h-full flex-col">
       <MainContentHeader
         sessionHeaderRef={setSessionHeaderTarget}
-        hideProjectTools={hideProjectTools}
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         selectedProject={project}
@@ -355,7 +353,6 @@ function MainContent({
                 showToolCalls={showToolCalls}
                 hideErrors={hideErrors}
                 autoScrollToBottom={autoScrollToBottom}
-                sendByCtrlEnter={sendByCtrlEnter}
                 externalMessageUpdate={externalMessageUpdate}
                 newSessionTrigger={newSessionTrigger}
                 onNewSession={onNewSession}

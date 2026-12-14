@@ -59,6 +59,7 @@ import { AppError } from '@/shared/utils.js';
 
 import { PRICES_AS_OF } from '../services/cost/model-pricing.js';
 import { sessionCostService } from '../services/cost/session-cost.service.js';
+import { subscriptionCostCache } from '../services/cost/subscription-cost-cache.js';
 import { subscriptionConfigService } from '../services/cost/subscription-config.service.js';
 import participantsRouter from '../participants.routes.js';
 import providerRouter from '../provider.routes.js';
@@ -238,6 +239,7 @@ after(async () => {
 
 beforeEach(() => {
   costCalls = [];
+  subscriptionCostCache.clear();
   sessionCostService.getSessionCost = async (sessionId: string, userId: number) => {
     costCalls.push({ method: 'getSessionCost', sessionId, userId });
     return sessionId === PRIVATE_CODEX_SID ? STUB_UNAVAILABLE : STUB_COST;
@@ -361,6 +363,46 @@ test('subscriptions answer carries the price date at the envelope level', async 
 test('the subscriptions total is scoped to the CALLER, not to a request field', async () => {
   await request('GET', '/api/providers/costs/subscriptions', outsiderUser);
   assert.deepEqual(costCalls, [{ method: 'getSubscriptionCosts', userId: outsiderUser.id }]);
+});
+
+test('L-8: a second subscriptions read within the TTL does not rescan', async () => {
+  const first = await request('GET', '/api/providers/costs/subscriptions', memberUser);
+  const second = await request('GET', '/api/providers/costs/subscriptions', memberUser);
+
+  assert.equal(second.status, 200);
+  assert.deepEqual(second.json.subscriptions, first.json.subscriptions);
+  assert.deepEqual(costCalls, [{ method: 'getSubscriptionCosts', userId: memberUser.id }]);
+});
+
+test('L-8: two users never share a cached subscriptions answer', async () => {
+  await request('GET', '/api/providers/costs/subscriptions', memberUser);
+  await request('GET', '/api/providers/costs/subscriptions', outsiderUser);
+
+  assert.deepEqual(costCalls, [
+    { method: 'getSubscriptionCosts', userId: memberUser.id },
+    { method: 'getSubscriptionCosts', userId: outsiderUser.id },
+  ]);
+});
+
+test('L-8: concurrent subscriptions reads from one user share a single scan', async () => {
+  await Promise.all([
+    request('GET', '/api/providers/costs/subscriptions', memberUser),
+    request('GET', '/api/providers/costs/subscriptions', memberUser),
+    request('GET', '/api/providers/costs/subscriptions', memberUser),
+  ]);
+  assert.deepEqual(costCalls, [{ method: 'getSubscriptionCosts', userId: memberUser.id }]);
+});
+
+test('L-8: a PUT invalidates the writer\'s cached subscriptions', async () => {
+  await request('GET', '/api/providers/costs/subscriptions', ownerUser);
+  await request('PUT', '/api/providers/costs/subscriptions/claude', ownerUser, { anchorDay: 17 });
+  await request('GET', '/api/providers/costs/subscriptions', ownerUser);
+
+  // GET scans, PUT rescans after its write, the later GET reuses the PUT's fresh scan.
+  assert.deepEqual(costCalls, [
+    { method: 'getSubscriptionCosts', userId: ownerUser.id },
+    { method: 'getSubscriptionCosts', userId: ownerUser.id },
+  ]);
 });
 
 // ---------------------------------------------------------------------------

@@ -13,13 +13,22 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+// النصوص من ملف اللغة العربية الحقيقي لا من `defaultValue` (‏B-1974): مفتاحٌ
+// ناقص يظهر هنا اسمَ مفتاح فيفشل الاختبار.
+const arSettings = vi.hoisted(() => {
+  const fs = require('node:fs') as typeof import('node:fs');
+  return JSON.parse(fs.readFileSync(`${process.cwd()}/src/i18n/locales/ar/settings.json`, 'utf8'));
+});
+const lookup = (key: string): string => {
+  const value = key.split('.').reduce<unknown>(
+    (node, part) => (node && typeof node === 'object' ? (node as Record<string, unknown>)[part] : undefined),
+    arSettings,
+  );
+  return typeof value === 'string' ? value : key;
+};
+
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({
-    // لا مفاتيح في `src/i18n/locales` (مملوكة لجلسة أخرى): النصّ يأتي من
-    // `defaultValue`، وهو تحديداً ما نريد اختباره.
-    t: (_key: string, options?: Record<string, unknown>) => String(options?.defaultValue ?? _key),
-    i18n: { language: 'ar' },
-  }),
+  useTranslation: () => ({ t: lookup, i18n: { language: 'ar' } }),
 }));
 
 const QuickSettingsEnterBehaviorRow = (await import('./QuickSettingsEnterBehaviorRow')).default;
@@ -82,6 +91,14 @@ describe('QuickSettingsEnterBehaviorRow', () => {
     onChange.mockClear();
     fireEvent.keyDown(group, { key: 'End' });
     expect(onChange).toHaveBeenCalledWith('newline');
+  });
+
+  /* B-1971: التفضيل مُزامَن على الحساب؛ السطر يقول ذلك ويشرح «حسب الجهاز». */
+  it('يقول إن الاختيار يسري على كل الأجهزة', () => {
+    render(
+      <QuickSettingsEnterBehaviorRow value="send" onChange={() => {}} autoSends />,
+    );
+    expect(screen.getByText(/يسري على كل أجهزتك/)).toBeTruthy();
   });
 
   it('المجموعة تحمل لصيقةً لقارئ الشاشة', () => {

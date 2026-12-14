@@ -19,6 +19,12 @@ export type SkillSource = {
   expectedParent?: string; offset: number; tail: Buffer; discarding: boolean; fingerprint: string;
   size: number; mtime: number; complete: boolean; valid: boolean; metaSeen: boolean;
   ambiguous: boolean; calls: Map<string, { id: string; shell: boolean }>; spawns: Map<string, string | null>;
+  /** Claude subagent type from its meta sidecar (unvalidated; checked before any card lookup). */
+  agentType: unknown;
+  /** True once this source's card was looked up for preloaded skills. */
+  preloadChecked: boolean;
+  /** File birth time of the source, when the filesystem reports one. */
+  startedAt: string | null;
 };
 /** The session's recorded transcript as first admitted: every later open must match it. */
 export type RootTranscriptBinding = {
@@ -27,7 +33,9 @@ export type RootTranscriptBinding = {
 export type SkillScanState = {
   provider: 'claude' | 'codex'; sessionId: string; principal: number; owner: number;
   /** Realpath of the owner's provider root holding the transcript. */
-  sourceRoot: string; rootTranscript: RootTranscriptBinding; skillRoots: string[]; sources: Map<string, SkillSource>;
+  sourceRoot: string;
+  /** Owner's provider config dir (the session's CLAUDE_CONFIG_DIR), holding `agents/<type>.md`. */
+  configHome: string; rootTranscript: RootTranscriptBinding; skillRoots: string[]; sources: Map<string, SkillSource>;
   observations: Map<string, SkillObservation>; reasons: Set<SkillCoverageReason>;
   generation: number; updatedAt: number; discoveryComplete: boolean;
   definitions: Map<string, { key: string; name: string }>;
@@ -48,7 +56,8 @@ export function newSkillSource(file: string, open: SkillSourceOpener, identity: 
   actorKind: SkillObservation['actorKind'], actorToolCallId: string | null = null): SkillSource {
   return { path: file, open, identity, actorKind, actorToolCallId, offset: 0, tail: Buffer.alloc(0),
     discarding: false, fingerprint: '', size: 0, mtime: 0, complete: false,
-    valid: false, metaSeen: false, ambiguous: false, calls: new Map(), spawns: new Map() };
+    valid: false, metaSeen: false, ambiguous: false, calls: new Map(), spawns: new Map(),
+    agentType: null, preloadChecked: false, startedAt: null };
 }
 
 /** Path identities preserve full provider/root/package scope, including deleted historical definitions. */
@@ -197,6 +206,7 @@ export async function scanSkillSource(state: SkillScanState, source: SkillSource
       replacement.expectedParent = source.expectedParent;
       Object.assign(source, replacement); state.generation++; state.reasons.add('source_changed');
     }
+    if (source.startedAt === null && stats.birthtimeMs > 0) source.startedAt = new Date(stats.birthtimeMs).toISOString();
     source.fingerprint = fingerprint; source.size = stats.size; source.mtime = stats.mtimeMs;
     let bytes = 0;
     while (source.offset < stats.size && bytes < 2 * 1024 * 1024 && canScan(budget)) {

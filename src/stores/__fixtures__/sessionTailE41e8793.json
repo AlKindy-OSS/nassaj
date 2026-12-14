@@ -1,0 +1,187 @@
+{
+ "_source": "Sanitized tail of real session e41e8793 (2026-12-14), GET .../messages?limit=20&offset=0: ids, kinds, roles, timestamps and pagination kept; text replaced.",
+ "total": 62,
+ "hasMore": true,
+ "messages": [
+  {
+   "id": "7bac5e84-bb22-4a6b-8b9c-fdc3d4bcc1ed",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:41:07.591Z",
+   "provider": "claude",
+   "kind": "text",
+   "role": "user",
+   "content": "[user row 0]"
+  },
+  {
+   "id": "7bac5e84-bb22-4a6b-8b9c-fdc3d4bcc1ed_settle_toolu_01SX2qNu3G21gjx7V61e1Env",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:41:07.591Z",
+   "provider": "claude",
+   "kind": "status",
+   "content": ""
+  },
+  {
+   "id": "2b2df377-803f-4a20-b451-4b4745363afa_0",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:41:09.090Z",
+   "provider": "claude",
+   "kind": "text",
+   "role": "assistant",
+   "content": "[assistant row 2]"
+  },
+  {
+   "id": "8e26884d-1c0d-4c21-84e3-0518a183ba8a",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:41:30.355Z",
+   "provider": "claude",
+   "kind": "text",
+   "role": "user",
+   "content": "[user row 3]"
+  },
+  {
+   "id": "8e26884d-1c0d-4c21-84e3-0518a183ba8a_settle_toolu_018iJir71J5ksPURYErVAyhn",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:41:30.355Z",
+   "provider": "claude",
+   "kind": "status",
+   "content": ""
+  },
+  {
+   "id": "c66a8785-cb17-461f-a327-89f7c4f10fdc_0",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:41:33.339Z",
+   "provider": "claude",
+   "kind": "tool_use",
+   "toolId": "toolu_017F1DUUs6YtozWnFcakqoK9",
+   "toolName": "Bash",
+   "toolInput": {}
+  },
+  {
+   "id": "9a764244-5b85-4f6d-b7c4-cacf56fe8acf_tr_toolu_017F1DUUs6YtozWnFcakqoK9",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:41:33.760Z",
+   "provider": "claude",
+   "kind": "tool_result",
+   "toolId": "toolu_017F1DUUs6YtozWnFcakqoK9",
+   "content": "[tool output]"
+  },
+  {
+   "id": "4fec96c5-e906-41fb-b3ff-7cc1f4e62716_0",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:41:38.846Z",
+   "provider": "claude",
+   "kind": "text",
+   "role": "assistant",
+   "content": "[assistant row 7]"
+  },
+  {
+   "id": "ba30bc52-eb0b-4e91-9102-60a91970ca5c",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:48:11.186Z",
+   "provider": "claude",
+   "kind": "text",
+   "role": "user",
+   "content": "[user row 8]"
+  },
+  {
+   "id": "ba30bc52-eb0b-4e91-9102-60a91970ca5c_settle_toolu_01Sbb7uGBYpfPLGLwgVS1V1A",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:48:11.186Z",
+   "provider": "claude",
+   "kind": "status",
+   "content": ""
+  },
+  {
+   "id": "e7e2a634-f64c-4b3b-839f-38b303fc0b84_0",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:48:18.528Z",
+   "provider": "claude",
+   "kind": "tool_use",
+   "toolId": "toolu_018fgVAxc45diAoJp5jck5Mz",
+   "toolName": "SendMessage",
+   "toolInput": {}
+  },
+  {
+   "id": "8d65c457-35e6-405a-80e1-2a8c04a2c989_tr_toolu_018fgVAxc45diAoJp5jck5Mz",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:48:18.583Z",
+   "provider": "claude",
+   "kind": "tool_result",
+   "toolId": "toolu_018fgVAxc45diAoJp5jck5Mz",
+   "content": "[tool output]"
+  },
+  {
+   "id": "44143248-80d4-4817-85ae-9fa931530865_0",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:48:22.025Z",
+   "provider": "claude",
+   "kind": "tool_use",
+   "toolId": "toolu_01U2YVwTjxmmf47Zq6D4ogW8",
+   "toolName": "Bash",
+   "toolInput": {}
+  },
+  {
+   "id": "4c3739d1-ee41-4677-af8c-11c0a6e92406_tr_toolu_01U2YVwTjxmmf47Zq6D4ogW8",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:48:22.674Z",
+   "provider": "claude",
+   "kind": "tool_result",
+   "toolId": "toolu_01U2YVwTjxmmf47Zq6D4ogW8",
+   "content": "[tool output]"
+  },
+  {
+   "id": "809993aa-8ba5-45cd-80fb-d79622da845b_0",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:48:26.920Z",
+   "provider": "claude",
+   "kind": "text",
+   "role": "assistant",
+   "content": "[assistant row 14]"
+  },
+  {
+   "id": "e725ad3a-cde6-4150-8fe7-0acc3fc235da",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:50:40.482Z",
+   "provider": "claude",
+   "kind": "text",
+   "role": "user",
+   "content": "[user row 15]"
+  },
+  {
+   "id": "e725ad3a-cde6-4150-8fe7-0acc3fc235da_settle_toolu_01B2bQBqb5PaN89L4S9N8JVB",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:50:40.482Z",
+   "provider": "claude",
+   "kind": "status",
+   "content": ""
+  },
+  {
+   "id": "7b809644-8256-4b89-9dd5-d05edf555247_0",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:50:43.239Z",
+   "provider": "claude",
+   "kind": "tool_use",
+   "toolId": "toolu_0133EmK15xeQ9nd9xp3hiT4y",
+   "toolName": "Bash",
+   "toolInput": {}
+  },
+  {
+   "id": "fb60effd-0ea6-42e8-8f02-66d7dbf29b1e_tr_toolu_0133EmK15xeQ9nd9xp3hiT4y",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:50:43.546Z",
+   "provider": "claude",
+   "kind": "tool_result",
+   "toolId": "toolu_0133EmK15xeQ9nd9xp3hiT4y",
+   "content": "[tool output]"
+  },
+  {
+   "id": "2dd532dc-09d4-44b2-a7d8-7fab13d832bd_0",
+   "sessionId": "e41e8793-tail",
+   "timestamp": "2026-12-14T10:50:45.540Z",
+   "provider": "claude",
+   "kind": "text",
+   "role": "assistant",
+   "content": "[assistant row 19]"
+  }
+ ]
+}

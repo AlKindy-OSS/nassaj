@@ -2,18 +2,32 @@ import type { ChatMessage } from '../chat/types/types';
 
 import type { PeerMessageView } from './peerMessageStore';
 
-/** What a viewer sees: six display states folded from the server's state + cause. */
-export type PeerDisplayState = 'queued' | 'deferred' | 'delivering' | 'delivered' | 'refused' | 'failed';
+/** What a viewer sees: display states folded from the server's state, cause and delivery path. */
+export type PeerDisplayState = 'queued' | 'deferred' | 'parked' | 'delivering' | 'joined' | 'delivered' | 'refused'
+  | 'failed';
+
+/** Causes of a `queued` row that still read as plainly queued (a restart, a human's release, qa L4). */
+const PLAIN_QUEUED_CAUSES = new Set(['repaired_requeue', 'released_by_human']);
+/** Causes of a row parked until a member writes in the target again (T-2208 Stop, qa M3 close). */
+const PARKED_CAUSES = new Set(['parked_after_stop', 'parked_session_closed']);
+
+function queuedDisplay(cause: string | null): PeerDisplayState {
+  if (!cause || PLAIN_QUEUED_CAUSES.has(cause)) return 'queued';
+  return PARKED_CAUSES.has(cause) ? 'parked' : 'deferred';
+}
 
 /**
- * Folds the server state into the display state. A `queued` row carrying a
- * cause is a retry after a deferral (maintenance drain, a turn that did not
- * start), so it reads as deferred, like `deferred_quota`.
+ * Folds the server state into the display state. A `queued` row carrying a cause
+ * is a retry after a deferral (maintenance drain, a turn that did not start), so it
+ * reads as deferred, like `deferred_quota`; a parked one reads as parked. A row
+ * that joined the target's running turn (steer) reads as joined, not delivering:
+ * it stays `delivering` until that turn ends, which may be hours (qa L4).
  */
-export function peerDisplayState(message: Pick<PeerMessageView, 'state' | 'cause'>): PeerDisplayState {
+export function peerDisplayState(message: Pick<PeerMessageView, 'state' | 'cause' | 'deliveryPath'>): PeerDisplayState {
   switch (message.state) {
     case 'deferred_quota': return 'deferred';
-    case 'queued': return message.cause && message.cause !== 'repaired_requeue' ? 'deferred' : 'queued';
+    case 'queued': return queuedDisplay(message.cause);
+    case 'delivering': return message.deliveryPath === 'steer' ? 'joined' : 'delivering';
     default: return message.state;
   }
 }

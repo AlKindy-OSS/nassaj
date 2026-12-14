@@ -11,7 +11,6 @@
  *    دورة التجديد** لا إلى الصمت.
  *  • مزوّد بلا مصدر ولا مرساة (kimi) ⇒ صمت.
  *  • claude يبقى على نوافذه ولا يُشغّل مسار حصّة المزوّد إطلاقاً.
- *  • ‏tabsMode=hidden يُخفي الفرع الجديد أيضاً.
  *
  * ⚠️ لا تُمرَّر عناصر DOM إلى `node:assert`. الوقت مثبَّت بمؤقّتات مزيّفة فعلاً.
  *
@@ -255,9 +254,9 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-07-30T00:04:17.472Z'));
 });
 
-function renderHeader(sessionProvider?: string | null, tabsMode: 'full' | 'hidden' = 'full') {
+function renderHeader(sessionProvider?: string | null) {
   const { container } = render(
-    <HeaderUsageIndicator tabsMode={tabsMode} sessionProvider={sessionProvider} />,
+    <HeaderUsageIndicator sessionProvider={sessionProvider} />,
   );
   return {
     text: container.textContent ?? '',
@@ -526,11 +525,6 @@ describe('HeaderUsageIndicator — نوافذ حصّة المزوّد', () => {
     assert.equal(text.includes('100%'), true);
   });
 
-  it('tabsMode=hidden يُخفي فرع النوافذ أيضاً', () => {
-    setSelectedProvider('glm');
-    assert.equal(renderHeader(null, 'hidden').badges, 0);
-  });
-
   // ── الحالة المُبلَّغ عنها حرفياً (2026-07-30، لقطة المالك) ────────────────
   //
   // جلسة جسمها `claude` ومحرّكها `glm` (النموذج المعروض glm-5.2) كانت تُظهر
@@ -613,7 +607,7 @@ describe('HeaderUsageIndicator — نوافذ حصّة المزوّد', () => {
 describe('HeaderUsageIndicator — B-1290: حالة الخطأ على provider-windows', () => {
   function renderFull(sessionProvider?: string | null) {
     const { container } = render(
-      <HeaderUsageIndicator tabsMode="full" sessionProvider={sessionProvider ?? null} />,
+      <HeaderUsageIndicator sessionProvider={sessionProvider ?? null} />,
     );
     return container;
   }

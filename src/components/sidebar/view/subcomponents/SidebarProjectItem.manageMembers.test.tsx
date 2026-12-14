@@ -40,7 +40,6 @@ function renderExpanded(project: Record<string, unknown>) {
       selectedProject={null}
       activeProjectTool={undefined}
       onOpenProjectTool={undefined}
-      onProjectToolbarPresence={undefined}
       selectedSession={null}
       isExpanded
       isDeleting={false}

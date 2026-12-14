@@ -162,7 +162,6 @@ function AppContentInner() {
     activeSessions,
   });
 
-  const [projectToolbarId, setProjectToolbarId] = useState<string | null>(null);
   const handledProjectToolLocationRef = useRef<string | null>(null);
   const restoringProjectToolLocationRef = useRef<string | null>(null);
   const openProjectTool = useCallback((project: Project, tool: ProjectTool) => {
@@ -661,7 +660,6 @@ function AppContentInner() {
             {...sidebarSharedProps}
             activeProjectTool={activeTab}
             onOpenProjectTool={openProjectTool}
-            onProjectToolbarPresence={setProjectToolbarId}
             terminals={sidebarTerminalsProps}
             onSectionChange={handleSidebarSectionChange}
             scheduledMessagesCount={scheduledSummary.total}
@@ -701,7 +699,6 @@ function AppContentInner() {
               {...sidebarSharedProps}
               activeProjectTool={activeTab}
               onOpenProjectTool={openProjectTool}
-              onProjectToolbarPresence={setProjectToolbarId}
               terminals={sidebarTerminalsProps}
               onSectionChange={handleSidebarSectionChange}
               scheduledMessagesCount={scheduledSummary.total}
@@ -726,7 +723,6 @@ function AppContentInner() {
             }}
           />
         ) : <MainContent
-          hideProjectTools={Boolean(projectToolbarId && projectToolbarId === selectedProject?.projectId)}
           selectedProject={selectedProject}
           selectedSession={selectedSession}
           activeTab={activeTab}

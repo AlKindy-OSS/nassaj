@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reviewedSiteDigest": "sha256:bbfdd0c6974b42cf3254386bdeed5fc85673769094b8467da23b63044920519c",
+  "reviewedSiteDigest": "sha256:657c91f1e8fab4f6ba9ed9e1a100aa5b94f7bafd127ca6eec360b151b2359314",
   "exact": {
     "server/services/document-share-preview.js#child_process.spawn#1": {
       "classification": "bounded_local_compute",

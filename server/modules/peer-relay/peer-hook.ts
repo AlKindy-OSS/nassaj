@@ -9,15 +9,20 @@
  *   - ListAgents/ListPeers: replaced by the caller user's own sessions.
  *   - CronCreate/ScheduleWakeup/RemoteTrigger/Workflow: denied while the
  *     effective hop is > 0 (ح-2 a), subagents included.
+ *   - control_sessions (ADR-254): denied while the effective hop is > 0, in
+ *     either mode; the hook is only its guard (the tool itself is in-process).
  * `refuse` is the security boundary; this hook is routing (threat model).
  */
+
+import { SESSION_CONTROL_TOOL } from '@/modules/session-control/index.js';
 
 import { effectiveHop, nextHop, PEER_SCHEDULING_TOOLS, schedulingDenied } from './peer-policy.js';
 import { classifyRecipient, readRecipient, type ListedSession, type RecipientClass } from './peer-recipient.js';
 import type { PeerRunState } from './peer-run.js';
 import type { PeerSendOutcome, PeerSendRequest } from './peer-relay.service.js';
 
-export const PEER_HOOK_MATCHER = 'SendMessage|ListAgents|ListPeers|CronCreate|ScheduleWakeup|RemoteTrigger|Workflow';
+export const PEER_HOOK_MATCHER = 'SendMessage|ListAgents|ListPeers|CronCreate|ScheduleWakeup|RemoteTrigger|Workflow|'
+  + SESSION_CONTROL_TOOL;
 
 const SCHEDULING = new Set<string>(PEER_SCHEDULING_TOOLS);
 const LIST_TOOLS = new Set(['ListAgents', 'ListPeers']);
@@ -41,6 +46,8 @@ export type PreToolUseDecision = Record<string, never> | {
 };
 
 const ALLOW: PreToolUseDecision = {};
+
+const SESSION_CONTROL_HOP_DENIAL = 'hop_denied: session control is not available in a turn woken by another session';
 
 /** A PreToolUse deny carrying `reason` as the text the model reads. */
 export function denyWith(reason: string): PreToolUseDecision {
@@ -106,8 +113,11 @@ function onSendMessage(ctx: CallContext, toolInput: unknown, deps: PeerHookDepen
 
 /** Routes one PreToolUse call. Pure over `deps`; the caller wraps it so it never throws. */
 export function decidePeerToolUse(run: PeerRunState, input: HookInput, deps: PeerHookDependencies): PreToolUseDecision {
-  if (run.relayMode !== 'relay') return ALLOW;
   const tool = typeof input.tool_name === 'string' ? input.tool_name : '';
+  if (tool === SESSION_CONTROL_TOOL) {
+    return readContext(run, input, deps).effective > 0 ? denyWith(SESSION_CONTROL_HOP_DENIAL) : ALLOW;
+  }
+  if (run.relayMode !== 'relay') return ALLOW;
   const ctx = readContext(run, input, deps);
   if (SCHEDULING.has(tool)) {
     return schedulingDenied(ctx.effective)
@@ -125,6 +135,7 @@ export function decidePeerToolUse(run: PeerRunState, input: HookInput, deps: Pee
  */
 function failClosed(run: PeerRunState, input: HookInput): PreToolUseDecision {
   const tool = typeof input.tool_name === 'string' ? input.tool_name : '';
+  if (tool === SESSION_CONTROL_TOOL) return denyWith(`${tool} is not available in this turn`);
   if (run.relayMode !== 'relay') return ALLOW;
   if (SCHEDULING.has(tool)) return run.peerHop > 0 ? denyWith(`${tool} is not available in this turn`) : ALLOW;
   if (LIST_TOOLS.has(tool)) return denyWith('relay unavailable: the session list could not be read; try again later');

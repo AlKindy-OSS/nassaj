@@ -11,7 +11,9 @@ import {
   formatClaudeExtraBadgeText,
   formatClaudeExtraDetailAmounts,
   formatCreditBalance,
+  formatResetTime,
   hasDisplayableExtraUsageCredits,
+  isResetElapsed,
   resolveClaudeExtraUsageDisplay,
 } from './claudeUsageHelpers';
 
@@ -183,5 +185,45 @@ describe('formatApiSpend (ADR-214)', () => {
   it('a confirmed zero is $0.00, but no data is null — never a fabricated zero', () => {
     assert.equal(formatApiSpend({ spendCents: 0, currency: 'USD', hasData: true }, 'en'), '$0.00');
     assert.equal(formatApiSpend({ spendCents: 0, currency: 'USD', hasData: false }, 'en'), null);
+  });
+});
+
+// B-1976: "resets in" never rounds hours up, and a passed reset is not "in N".
+describe('formatResetTime (B-1976)', () => {
+  const now = Date.parse('2026-12-14T10:00:00Z');
+  const at = (ms: number) => new Date(now + ms).toISOString();
+  const H = 3_600_000;
+  const M = 60_000;
+
+  it('states hours and minutes, floored, in the reader\'s language', () => {
+    assert.equal(formatResetTime(at(2 * H + 31 * M), 'en', now), 'in 2 hours and 31 minutes');
+    assert.equal(formatResetTime(at(2 * H + 31 * M), 'ar', now), 'خلال ساعتين و31 دقيقة');
+  });
+
+  it('never rounds up: 2h59m is not "in 3 hours"', () => {
+    assert.equal(formatResetTime(at(2 * H + 59 * M + 50_000), 'en', now), 'in 2 hours and 59 minutes');
+  });
+
+  it('drops the minutes part on a whole hour', () => {
+    assert.equal(formatResetTime(at(3 * H), 'en', now), 'in 3 hours');
+  });
+
+  it('keeps minute wording under an hour', () => {
+    assert.equal(formatResetTime(at(26 * M), 'en', now), 'in 26 minutes');
+  });
+
+  it('returns null once the reset time has passed', () => {
+    assert.equal(formatResetTime(at(-M), 'en', now), null);
+  });
+});
+
+describe('isResetElapsed (B-1976)', () => {
+  const now = Date.parse('2026-12-14T10:00:00Z');
+  it('true only for a valid reset time at or before now', () => {
+    assert.equal(isResetElapsed(new Date(now - 1).toISOString(), now), true);
+    assert.equal(isResetElapsed(new Date(now).toISOString(), now), true);
+    assert.equal(isResetElapsed(new Date(now + 1).toISOString(), now), false);
+    assert.equal(isResetElapsed(null, now), false);
+    assert.equal(isResetElapsed('not a date', now), false);
   });
 });

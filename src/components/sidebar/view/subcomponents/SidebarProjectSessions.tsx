@@ -111,7 +111,6 @@ export default function SidebarProjectSessions({
   project,
   activeProjectTool,
   onOpenProjectTool,
-  onProjectToolbarPresence,
   isExpanded,
   sessions,
   surfacedHiddenCount,
@@ -140,12 +139,6 @@ export default function SidebarProjectSessions({
   onStartBulkSelectionWithId,
   t,
 }: SidebarProjectSessionsProps) {
-  useEffect(() => {
-    if (!isExpanded || !onOpenProjectTool || !onProjectToolbarPresence) return;
-    onProjectToolbarPresence(project.projectId);
-    return () => onProjectToolbarPresence(null);
-  }, [isExpanded, onOpenProjectTool, onProjectToolbarPresence, project.projectId]);
-
   const [newSessionCtxMenu, setNewSessionCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const newSessionCtxMenuRef = useRef<HTMLDivElement>(null);
   const { hideClosedSessions } = useSidebarSessionExtras();

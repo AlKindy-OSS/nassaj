@@ -115,10 +115,7 @@
     "showToolCalls": "ツール呼び出しを表示",
     "hideErrors": "エラーを非表示",
     "autoScrollToBottom": "自動スクロール",
-    "tabsIconOnly": "コンパクトタブ（アイコンのみ）",
     "showHardwareUsage": "ハードウェア使用状況を表示",
-    "sendByCtrlEnter": "Ctrl+Enterで送信",
-    "sendByCtrlEnterDescription": "有効にすると、Enterではなく Ctrl+Enter でメッセージを送信します。IMEユーザーの誤送信防止に便利です。",
     "dragHandle": {
       "dragging": "ドラッグ中",
       "closePanel": "設定パネルを閉じる",
@@ -126,6 +123,10 @@
       "draggingStatus": "ドラッグ中...",
       "toggleAndMove": "クリックで切替、ドラッグで移動"
     }
+  },
+  "usageCycle": {
+    "nowDay": "現在: {{total}}日中{{index}}日目",
+    "nowHour": "現在: {{total}}時間中{{index}}時間目"
   },
   "claudeUsage": {
     "title": "Claude使用状況",

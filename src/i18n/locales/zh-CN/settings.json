@@ -115,10 +115,7 @@
     "showToolCalls": "显示工具调用",
     "hideErrors": "隐藏错误",
     "autoScrollToBottom": "自动滚动到底部",
-    "tabsIconOnly": "紧凑标签（仅图标）",
     "showHardwareUsage": "显示硬件使用情况",
-    "sendByCtrlEnter": "使用 Ctrl+Enter 发送",
-    "sendByCtrlEnterDescription": "启用后，按 Ctrl+Enter 发送消息，而不是仅按 Enter。这对于使用输入法的用户可以避免意外发送。",
     "dragHandle": {
       "dragging": "正在拖拽手柄",
       "closePanel": "关闭设置面板",
@@ -126,6 +123,10 @@
       "draggingStatus": "正在拖拽...",
       "toggleAndMove": "点击切换，拖拽移动"
     }
+  },
+  "usageCycle": {
+    "nowDay": "当前：第 {{index}} 天，共 {{total}} 天",
+    "nowHour": "当前：第 {{index}} 小时，共 {{total}} 小时"
   },
   "claudeUsage": {
     "title": "Claude 用量",

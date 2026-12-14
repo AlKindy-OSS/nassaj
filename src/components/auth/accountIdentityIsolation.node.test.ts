@@ -59,7 +59,7 @@ test('identity purge deletes both outbox databases and all runtime cache entries
   const deletedCaches: string[] = [];
   await withBrowser(async () => {
     await purgeAccountIdentityState();
-    assert.deepEqual(databases.sort(), ['nassaj-outbox', 'nassaj-outbox-v2']);
+    assert.deepEqual(databases.sort(), ['nassaj-drafts', 'nassaj-outbox', 'nassaj-outbox-v2']);
     assert.deepEqual(deletedCaches.sort(), ['account-a', 'account-b']);
   }, {
     indexedDB: { deleteDatabase(name: string) {

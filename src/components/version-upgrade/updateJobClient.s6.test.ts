@@ -103,7 +103,7 @@ describe('activationClockOrigin (ADR-252 S6)', () => {
 
 describe('the scheduled session count reads as proper Arabic (ADR-252 S6)', () => {
   const instance = i18next.createInstance();
-  instance.init({ lng: 'ar', resources: { ar: { common: arCommon } }, initImmediate: false });
+  instance.init({ lng: 'ar', resources: { ar: { common: arCommon } }, initAsync: false });
   it.each([
     [1, 'جلسة حيّة واحدة'],
     [2, 'جلستان حيّتان'],

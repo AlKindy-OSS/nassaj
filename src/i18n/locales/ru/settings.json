@@ -115,10 +115,7 @@
     "showToolCalls": "Показывать вызовы инструментов",
     "hideErrors": "Скрывать ошибки",
     "autoScrollToBottom": "Автопрокрутка вниз",
-    "tabsIconOnly": "Компактные вкладки (только иконки)",
     "showHardwareUsage": "Показывать использование оборудования",
-    "sendByCtrlEnter": "Отправка по Ctrl+Enter",
-    "sendByCtrlEnterDescription": "Когда включено, нажатие Ctrl+Enter будет отправлять сообщение вместо просто Enter. Это полезно для пользователей IME, чтобы избежать случайной отправки.",
     "dragHandle": {
       "dragging": "Перетаскивание ручки",
       "closePanel": "Закрыть панель настроек",
@@ -126,6 +123,10 @@
       "draggingStatus": "Перетаскивание...",
       "toggleAndMove": "Нажмите для переключения, перетащите для перемещения"
     }
+  },
+  "usageCycle": {
+    "nowDay": "Сейчас: день {{index}} из {{total}}",
+    "nowHour": "Сейчас: час {{index}} из {{total}}"
   },
   "claudeUsage": {
     "title": "Использование Claude",

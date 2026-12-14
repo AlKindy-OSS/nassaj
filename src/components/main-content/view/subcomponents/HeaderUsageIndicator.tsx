@@ -29,6 +29,11 @@ import {
 } from '../../../../stores/selectedProviderStore';
 import { useProviderCycles } from '../../../quick-settings-panel/hooks/useProviderCycles';
 import { useCycleCountdown } from '../../../quick-settings-panel/hooks/useCycleCountdown';
+import { useCycleElapsedResolver } from '../../../quick-settings-panel/hooks/useCycleElapsed';
+import {
+  CLAUDE_WINDOW_CYCLE_MS,
+  windowSecondsToCycleMs,
+} from '../../../quick-settings-panel/cycleElapsed';
 import { isolateBidi } from '../../../quick-settings-panel/subscriptionHelpers';
 import { usageSourceLabel } from '../../../credential-switch/claudeCredentialOptions';
 import { useAnthropicApiSpend } from '../../../quick-settings-panel/hooks/useAnthropicApiSpend';
@@ -66,7 +71,6 @@ const WINDOWS: { letter: string; key: WindowKey }[] = [
 // HeaderUsageIndicator
 // ---------------------------------------------------------------------------
 interface HeaderUsageIndicatorProps {
-  tabsMode?: 'full' | 'compact' | 'minimal' | 'hidden';
   /**
    * مزوّد الجلسة المفتوحة حالياً (selectedSession?.__provider). أشرطة C/W/S/O
    * بيانات حساب Claude حصراً، فتُحجَب حين الجلسة ليست claude بدل عرضها موسومة
@@ -82,7 +86,7 @@ interface HeaderUsageIndicatorProps {
   sessionProvider?: string | null;
 }
 
-export default function HeaderUsageIndicator({ tabsMode, sessionProvider }: HeaderUsageIndicatorProps) {
+export default function HeaderUsageIndicator({ sessionProvider }: HeaderUsageIndicatorProps) {
   const { i18n, t } = useTranslation('settings');
   const { user } = useAuth();
   // النمط الكانوني في التطبيق: مزوّد الجلسة المفتوحة أولاً، وإلا المنتقي العام
@@ -102,14 +106,8 @@ export default function HeaderUsageIndicator({ tabsMode, sessionProvider }: Head
   // عنده — والنموذج يصله من الخادم فيحسم المورّد هناك (`resolveModelVendor`).
   const activeModel = useSelectedActiveModel();
 
-  // Visible at any viewport width in every mode except "hidden". A previous
-  // version gated this on a 900px/1280px width query to protect room for the
-  // tab bar, but that guard fired regardless of tabsMode — including on
-  // mobile, where the indicator disappeared even though the tab bar itself
-  // scrolls/truncates on narrow screens instead of needing the guard. The tab
-  // bar's own layout (overflow-x-auto) handles narrow viewports; the indicator
-  // no longer needs a width gate of its own.
-  const isWide = tabsMode !== 'hidden';
+  // Visible at every viewport width; the header's own overflow handles narrow
+  // screens. The retired tabs display "hidden" mode no longer suppresses it (T-2207).
 
   // المزوّد غير الكلودي: دورة التجديد بدل الصمت — بشرط أن يرسل الخادم صفّاً
   // بمرساة مُكتشَفة/يدوية. الهوك هنا ليس `useSubscriptionCosts`: هذا لا يقرأ
@@ -125,7 +123,7 @@ export default function HeaderUsageIndicator({ tabsMode, sessionProvider }: Head
     quota.surface === 'provider-windows' ||
     (quota.surface === 'claude-windows' && Boolean(activeModel));
   const wantsCycle = quota.surface === 'cycle' || quota.surface === 'provider-windows';
-  const providerQuota = useProviderQuota(effectiveProvider, activeModel, isWide && wantsWindows);
+  const providerQuota = useProviderQuota(effectiveProvider, activeModel, wantsWindows);
   const quotaWindows = providerQuota.windows;
   // سطح الدورة الخالص لا ينتظر مصدراً غير موجود. أمّا provider-windows فلا
   // يسقط إلى الدورة حتى يُحسم الطلب: none/error، أو success بلا نافذة صالحة
@@ -156,15 +154,17 @@ export default function HeaderUsageIndicator({ tabsMode, sessionProvider }: Head
   // موسومة تحمل معنيين مختلفين على حساب قد لا يكون حتى حساب Claude. حُصر
   // بـ`claudeWindowsAllowed` (يتضمّن `quota.isClaudeAccount`) كما كان: جلسة
   // Codex تُظهر رصيد Codex فقط.
-  const usageState = useClaudeUsage(isWide && claudeWindowsAllowed, user?.id);
+  const usageState = useClaudeUsage(claudeWindowsAllowed, user?.id);
   // ADR-214: إنفاق Anthropic API للمستخدم نفسه — على محور حصّة Anthropic وحده،
   // وبنفس البوابة: لا طلب على جلسة يُفوتَر استهلاكها على مورّد آخر.
-  const apiSpendState = useAnthropicApiSpend(isWide && claudeWindowsAllowed, user?.id);
-  const cyclesState = useProviderCycles(isWide && cycleFallbackResolved);
+  const apiSpendState = useAnthropicApiSpend(claudeWindowsAllowed, user?.id);
+  const cyclesState = useProviderCycles(cycleFallbackResolved);
   const cycle = useCycleCountdown(
     cyclesState.status === 'success' ? cyclesState.rows : null,
     wantsCycle ? effectiveProvider : null,
   );
+  // «الآن: اليوم N من 7» — نص الشارة المضغوطة لا يتّسع لعلامة، فيذهب للتلميح وaria.
+  const resolveCycleElapsed = useCycleElapsedResolver();
 
   // T-1191: حصار الحصة يركب نفس حمولة الدورة، فلا طلب إضافي ولا استقصاء.
   // `Date.now()` يُقرأ عند التركيب فقط — لا مؤقّت يُحدّث العدّاد كل ثانية:
@@ -175,12 +175,6 @@ export default function HeaderUsageIndicator({ tabsMode, sessionProvider }: Head
     wantsCycle ? effectiveProvider : null,
     Date.now(),
   );
-
-  // "hidden" mode is the only mode that suppresses the indicator (together
-  // with the tab bar). full/compact/minimal all keep it visible regardless of
-  // viewport width — the tab bar itself scrolls/truncates on narrow screens
-  // instead of the indicator being width-gated.
-  if (tabsMode === 'hidden') return null;
 
   // ── فرع غير كلود: دورة التجديد أو الصمت ──────────────────────────────────
   // ثلاث حالات تُخفي كلها بصدق (القرار في `providerCycleHelpers` النقية): لا
@@ -233,9 +227,13 @@ export default function HeaderUsageIndicator({ tabsMode, sessionProvider }: Head
             const windowLabel = length
               ? `${getProviderDisplayName(effectiveProvider)} · ${t('providerQuota.windowGeneric')} ${lengthText}`
               : `${getProviderDisplayName(effectiveProvider)} · ${t('providerQuota.windowLabel', { key: window.key })}`;
+            const nowCaption = resolveCycleElapsed(
+              window.resetsAt,
+              windowSecondsToCycleMs(window.windowSeconds),
+            )?.caption;
             const ariaLabel = `${windowLabel}: ${percent} — ${t('providerQuota.resetsIn', {
               horizon: horizonText,
-            })}`;
+            })}${nowCaption ? ` — ${nowCaption}` : ''}`;
             const tooltip = (
               <div className="space-y-0.5">
                 <div className="font-medium">{windowLabel}</div>
@@ -243,6 +241,7 @@ export default function HeaderUsageIndicator({ tabsMode, sessionProvider }: Head
                 <div className="opacity-75">
                   {t('providerQuota.resetsIn', { horizon: isolateBidi(horizonText) })}
                 </div>
+                {nowCaption && <div className="opacity-75">{nowCaption}</div>}
                 {providerQuota.plan && (
                   <div className="opacity-60">
                     {t('providerQuota.plan', { plan: isolateBidi(providerQuota.plan) })}
@@ -487,13 +486,16 @@ export default function HeaderUsageIndicator({ tabsMode, sessionProvider }: Head
         const windowKey = WINDOWS.find((w) => w.letter === letter)!.key;
         const label = t(`claudeUsage.windows.${windowKey}`);
         const resetText = formatResetTime(resetsAt, i18n.language);
+        const nowCaption = resolveCycleElapsed(resetsAt, CLAUDE_WINDOW_CYCLE_MS[windowKey])?.caption;
         // aria-label carries both the percentage and optional reset time so
         // screen-reader users receive the full context (the percentage is
         // visually rendered but the tooltip alone omits it when no reset time
         // is present, and even with it the percentage is buried).
-        const ariaLabel = resetText
-          ? `${label}: ${percent} — ${t('claudeUsage.resetsIn', { time: resetText })}`
-          : `${label}: ${percent}`;
+        const ariaLabel = [
+          `${label}: ${percent}`,
+          resetText && t('claudeUsage.resetsIn', { time: resetText }),
+          nowCaption,
+        ].filter(Boolean).join(' — ');
 
         // Structured tooltip content with real line breaks — the `title`
         // attribute doesn't support multi-line display on desktop and is
@@ -505,6 +507,7 @@ export default function HeaderUsageIndicator({ tabsMode, sessionProvider }: Head
             {resetText && (
               <div className="opacity-75">{t('claudeUsage.resetsIn', { time: resetText })}</div>
             )}
+            {nowCaption && <div className="opacity-75">{nowCaption}</div>}
           </div>
         );
 

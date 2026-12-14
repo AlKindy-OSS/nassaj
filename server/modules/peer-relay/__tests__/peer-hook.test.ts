@@ -122,7 +122,9 @@ test('tests 4/12: scheduling tools are denied in a peer-woken run, subagent call
     // A human run may schedule.
     assert.deepEqual(decidePeerToolUse(relayRun(), { ...subagentInput, tool_name: tool, tool_input: {} }, harness().deps), {});
   }
-  assert.deepEqual(delivery.disallowedTools, ['CronCreate', 'ScheduleWakeup', 'RemoteTrigger', 'Workflow']);
+  // ADR-254: a delivery turn also has no session control.
+  assert.deepEqual(delivery.disallowedTools,
+    ['CronCreate', 'ScheduleWakeup', 'RemoteTrigger', 'Workflow', 'mcp__nassaj-sessions__control_sessions']);
   assert.equal(delivery.maxBudgetUsd, 1.5);
 });
 

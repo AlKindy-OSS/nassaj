@@ -163,6 +163,9 @@ async function probe(method: string, routePath: string, user: TestUser = strange
 
 before(async () => {
   process.env.PROJECT_MEMBERSHIP_ENFORCE = '1';
+  // The launch route answers 404 for everyone when the supervisor is off; pin it on (as in
+  // production) so the creator probe does not depend on the launching shell.
+  process.env.WORKFLOW_SUPERVISOR = '1';
   closeConnection();
   const root = fs.mkdtempSync('/var/tmp/adr172-probe-');
   process.env.WORKSPACES_ROOT = root;

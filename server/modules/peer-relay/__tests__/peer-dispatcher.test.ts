@@ -65,6 +65,11 @@ function dispatcher(seams: Seams = {}) {
   }));
 }
 
+/** The clock moved past a deferral (qa M1): the row is due again. */
+function makeDue(id: string): void {
+  getConnection().prepare('UPDATE peer_messages SET next_attempt_at = NULL WHERE id = ?').run(id);
+}
+
 function queue(): string {
   const run = createPeerRunState({ activeMemberCount: 2, userId: world.alice, sessionId: world.a, permissionMode: 'bypassPermissions' });
   const outcome = enqueuePeerMessage({ run, senderSessionId: world.a, senderAgentId: null, targetSessionId: world.b,
@@ -169,6 +174,7 @@ test('test 14: target quota ≥ 90 % defers (deferred_quota with a retry time), 
 test('a live target run waits; an unreachable harness waits (T-2188: no version gate)', async () => {
   const id = queue();
   await dispatcher({ live: true }).tick();
+  makeDue(id);
   await dispatcher({ reachable: false }).tick();
   assert.equal(peerMessagesDb.get(id)!.state, 'queued');
   assert.equal(turns, 0);
@@ -245,7 +251,9 @@ test('qa م-2: a human run starting during the async checks wins (no claim); ses
   await dispatcher({ live: () => ++calls > 1 }).tick(); // idle at the gate, live right before the claim
   assert.equal(peerMessagesDb.get(id)!.state, 'queued');
   assert.equal(peerMessagesDb.get(id)!.attempts, 0);
+  assert.ok((peerMessagesDb.get(id)!.next_attempt_at ?? 0) > Date.now(), 'qa M1: retried later, others go first');
   assert.equal(turns, 0);
+  makeDue(id);
   await dispatcher({ turn: () => ({ started: false, code: 'session_busy', permanent: false }) }).tick();
   const row = peerMessagesDb.get(id)!;
   assert.equal(row.state, 'queued');

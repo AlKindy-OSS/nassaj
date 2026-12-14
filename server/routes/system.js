@@ -6,7 +6,7 @@
  *
  *   GET /api/system/stats →
  *     {
- *       cpu:    { percent: number },                            // 0..100, 2 decimals
+ *       cpu:    { percent: number, cores: number | null },      // 0..100, 2 decimals; host logical cores
  *       memory: { usedBytes, totalBytes, percent },             // percent 0..100, 1 decimal
  *       storage:{ usedBytes, totalBytes, percent } | null       // filesystem holding the app
  *     }
@@ -21,6 +21,11 @@
  *   Samples closer together than MIN_SAMPLE_MS reuse the last computed
  *   percent to avoid noisy micro-deltas. On non-Linux hosts (no /proc) we
  *   fall back to loadavg normalised by core count.
+ *
+ * CPU cores — read from the host at runtime (nassaj runs on several
+ *   machines): os.availableParallelism() (honours cgroup/affinity limits),
+ *   falling back to os.cpus().length on older Node; null when the host reports
+ *   none. Older clients ignore the field.
  *
  * Memory — /proc/meminfo MemAvailable (kernel's own estimate of reclaimable
  *   memory, includes cache/buffers) rather than os.freemem(), which reports
@@ -1564,6 +1569,18 @@ export const round1 = (n) => Math.round(n * 10) / 10;
 /** Round to 2 decimal places (CPU percent contract, b4956ea). Exported for testing. */
 export const round2 = (n) => Math.round(n * 100) / 100;
 
+/**
+ * Logical CPU cores usable by this process, read from the host at runtime.
+ * Prefers availableParallelism (Node >= 18.14), falls back to cpus().length;
+ * returns null when the host reports no cores. Exported for testing.
+ */
+export function cpuCoreCount(osApi = os) {
+    const count = typeof osApi.availableParallelism === 'function'
+        ? osApi.availableParallelism()
+        : osApi.cpus().length;
+    return Number.isInteger(count) && count > 0 ? count : null;
+}
+
 async function readCpuSample() {
     const text = await fsPromises.readFile('/proc/stat', 'utf8');
     return parseCpuLine(text);
@@ -1595,7 +1612,7 @@ async function getCpuPercent() {
         return percent;
     } catch {
         // Non-Linux fallback: 1-minute loadavg normalised by core count.
-        const cores = os.cpus().length || 1;
+        const cores = cpuCoreCount() ?? 1;
         return Math.min(100, Math.max(0, (os.loadavg()[0] / cores) * 100));
     }
 }
@@ -1666,7 +1683,7 @@ router.get('/stats', statsLimiter, async (req, res) => {
         // شاشة. الحقلان اختياريان في العقد — عميل أقدم يتجاهلهما.
         const host = getSystemResources();
         res.json({
-            cpu: { percent: round2(cpuPercent) },
+            cpu: { percent: round2(cpuPercent), cores: cpuCoreCount() },
             memory,
             storage,
             swap: host.available

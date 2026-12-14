@@ -4,11 +4,15 @@
  * `relayMode` is computed once per spawn (`native` with one member, `relay`
  * with more) and kept for the run's life, with the `crossSessionInbound` it was
  * launched with. `peerHop` is a run property: 0 for a human-started run, the
- * delivered row's hop for a peer-woken resume turn; it never decreases.
+ * delivered row's hop for a peer-woken resume turn, raised to a steered row's hop
+ * when P2 live steer admits it (T-2208); it never decreases.
  *
  * Also the server-only marker a peer delivery turn carries through the normal
  * dispatch path: a Symbol key cannot arrive over JSON, so no client can set it.
  */
+
+import type { PeerMessageRow } from '@/modules/database/index.js';
+import { SESSION_CONTROL_TOOL } from '@/modules/session-control/index.js';
 
 import { PEER_SCHEDULING_TOOLS, PEER_TURN_MAX_BUDGET_USD, modeCategory, type PeerModeCategory } from './peer-policy.js';
 import { relayModeNow, type RelayMode } from './peer-spawn-policy.js';
@@ -21,14 +25,37 @@ export type PeerRunState = {
   /** Category of the FINAL mode the SDK gets (settled by settlePeerRunMode before query). */
   modeCategory: PeerModeCategory;
   permissionMode: string;
-  /** Hop of the row that woke this run; 0 for a human run. */
-  readonly peerHop: number;
-  /** Chain of the row that woke this run; a send from it continues the chain. */
-  readonly chainId: string | null;
-  /** Row id that woke this run (parent of its sends). */
-  readonly parentId: string | null;
+  /** max(hop) of the rows accepted into this run; 0 for a human run. Never decreases. */
+  peerHop: number;
+  /** The run was spawned for a peer delivery (a resume turn); false for a human-started run (qa H1). */
+  readonly peerWoken: boolean;
+  /**
+   * Every member other than the starter whose steer this run accepted, the latest last
+   * (qa H2/C1; claude-sdk.js wires it to the run's steer controller). Null when the run has no steer.
+   */
+  foreignSenders: (() => readonly number[]) | null;
+  /** Chain of the last row accepted into this run; a send from it continues the chain. */
+  chainId: string | null;
+  /** Id of the last row accepted into this run (parent of its sends). */
+  parentId: string | null;
   sessionId: string | null;
+  /** P2 live steer: one watch per peer row admitted into this live run (T-2208). */
+  readonly steerWatches: PeerSteerWatch[];
+  /** The relay hook is registered on this run's query (false on the no-hook retry path). */
+  hookArmed: boolean;
+  /** Resolves once the run's message loop is over (markPeerRunEnded): the P2 steer settle point. */
+  readonly ended: Promise<void>;
 };
+
+const enders = new WeakMap<PeerRunState, () => void>();
+
+/** Marks the run over (claude-sdk.js finally, once the CLI's stream ended). Idempotent. */
+export function markPeerRunEnded(run: PeerRunState | null | undefined): void {
+  if (run) enders.get(run)?.();
+}
+
+/** What a steered row watches on its host run: every top-level result after admission. */
+export type PeerSteerWatch = { onResult: (result: PeerTurnResult) => void };
 
 export type PeerRunInput = {
   activeMemberCount: number;
@@ -41,16 +68,25 @@ export type PeerRunInput = {
 /** Creates the run's relay state at spawn. */
 export function createPeerRunState(input: PeerRunInput): PeerRunState {
   const permissionMode = input.permissionMode || 'default';
-  return {
+  let end: () => void = () => undefined;
+  const ended = new Promise<void>((resolve) => { end = resolve; });
+  const run: PeerRunState = {
     relayMode: relayModeNow(input.activeMemberCount),
     userId: Number.isInteger(input.userId) && (input.userId as number) > 0 ? input.userId as number : null,
     modeCategory: modeCategory(permissionMode),
     permissionMode,
     peerHop: input.delivery ? Math.max(1, input.delivery.hop) : 0,
+    peerWoken: Boolean(input.delivery),
+    foreignSenders: null,
     chainId: input.delivery?.chainId ?? null,
     parentId: input.delivery?.peerMessageId ?? null,
     sessionId: input.sessionId,
+    steerWatches: [],
+    hookArmed: false,
+    ended,
   };
+  enders.set(run, end);
+  return run;
 }
 
 /**
@@ -60,6 +96,38 @@ export function createPeerRunState(input: PeerRunInput): PeerRunState {
 export function settlePeerRunMode(run: PeerRunState, finalMode: string | null | undefined): void {
   run.permissionMode = finalMode || 'default';
   run.modeCategory = modeCategory(run.permissionMode);
+}
+
+/**
+ * The ONE member a delivery runs as — identity, Claude tree, quota and cost: the
+ * target's spawn owner, for every row (T-2212: another member's row too; the ADR-255
+ * "presser" left with the holds). Null ⇒ nobody (the runner refuses, permanently).
+ */
+export function peerRunUserId(row: Pick<PeerMessageRow, 'to_user_id'>): number | null {
+  const userId = row.to_user_id;
+  return Number.isSafeInteger(userId) && (userId as number) > 0 ? userId : null;
+}
+
+/** Who stands behind a relay send: the member it is attributed to, and every member whose rights it needs. */
+export type PeerSenders = { sender: number; writers: number[] };
+
+/**
+ * The members behind a relay send from `run` (qa H2, C1). Attribution: the latest other
+ * member whose steer joined the run, else the run's user. Admission needs the write
+ * right of the run's user AND of every member whose steer joined it, so a steer never
+ * lends anyone its rights (no escalation either way). Never throws; null (no identity,
+ * the send is refused) when the run has no user or its steer state is unreadable.
+ */
+export function peerSenders(run: PeerRunState): PeerSenders | null {
+  if (run.userId === null) return null;
+  let foreign: readonly number[];
+  try {
+    foreign = run.foreignSenders?.() ?? [];
+  } catch {
+    return null;
+  }
+  const valid = foreign.filter((id) => Number.isSafeInteger(id) && id > 0);
+  return { sender: valid.at(-1) ?? run.userId, writers: [...new Set([run.userId, ...valid])] };
 }
 
 /** Server-only key of the delivery descriptor on dispatch options (never JSON-reachable). */
@@ -85,7 +153,7 @@ export type PeerDeliveryTurn = {
   onResult: (result: PeerTurnResult) => void;
 };
 
-/** Builds a delivery descriptor with the S1 budget and scheduling ban. */
+/** Builds a delivery descriptor with the S1 budget, the scheduling ban and no session control (ADR-254). */
 export function createPeerDeliveryTurn(input: {
   peerMessageId: string; chainId: string; hop: number; ref: string; fromMode: string; wrapped: string;
   onResult: (result: PeerTurnResult) => void;
@@ -93,7 +161,7 @@ export function createPeerDeliveryTurn(input: {
   return {
     ...input,
     maxBudgetUsd: PEER_TURN_MAX_BUDGET_USD,
-    disallowedTools: [...PEER_SCHEDULING_TOOLS],
+    disallowedTools: [...PEER_SCHEDULING_TOOLS, SESSION_CONTROL_TOOL],
     consumed: false,
   };
 }

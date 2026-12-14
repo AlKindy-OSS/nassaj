@@ -41,7 +41,7 @@ const newTurn = () => createPeerDeliveryTurn({ peerMessageId: row.id, chainId: '
 
 test('dispatches as the target owner with an internal_service principal bound to the row', async () => {
   const { base, calls } = deps();
-  const outcome = await createPeerTurnRunner(base)(row, newTurn(), 'bypassPermissions');
+  const outcome = await createPeerTurnRunner(base)(row, newTurn(), 'bypassPermissions', 7);
   assert.deepEqual(outcome, { started: true, code: null, permanent: false });
   const [call] = calls;
   assert.equal(call!.userId, 7);
@@ -63,19 +63,19 @@ test('refuses before dispatch: unsupported path, inactive owner, missing session
     [{ getSession: () => null }, 'session_unavailable'],
   ] as const) {
     const { base, calls } = deps(overrides as Partial<PeerTurnRunnerDependencies<Writer>>);
-    assert.deepEqual(await createPeerTurnRunner(base)(row, newTurn(), 'bypassPermissions'), { started: false, code, permanent: true });
+    assert.deepEqual(await createPeerTurnRunner(base)(row, newTurn(), 'bypassPermissions', 7), { started: false, code, permanent: true });
     assert.equal(calls.length, 0);
   }
 });
 
 test('update maintenance and a not-consumed turn are retryable not-started outcomes', async () => {
   const closed = deps({ acquireWriterLease: async () => { throw new Error('update_maintenance_active'); } });
-  assert.deepEqual(await createPeerTurnRunner(closed.base)(row, newTurn(), 'bypassPermissions'),
+  assert.deepEqual(await createPeerTurnRunner(closed.base)(row, newTurn(), 'bypassPermissions', 7),
     { started: false, code: 'update_maintenance_active', permanent: false });
   const busy = deps({ dispatchProviderCommand: async (_t, _d, writer) => {
     writer.send({ kind: 'error', code: 'session_busy', notStarted: true });
   } });
-  assert.deepEqual(await createPeerTurnRunner(busy.base)(row, newTurn(), 'bypassPermissions'), { started: false, code: 'session_busy', permanent: false });
+  assert.deepEqual(await createPeerTurnRunner(busy.base)(row, newTurn(), 'bypassPermissions', 7), { started: false, code: 'session_busy', permanent: false });
 });
 
 test('qa م-6: the wall-clock cap stops the turn; qa م-3: peer_delivery_unavailable is permanent', async () => {
@@ -86,13 +86,13 @@ test('qa م-6: the wall-clock cap stops the turn; qa م-3: peer_delivery_unavail
       if (turn) turn.consumed = true;
       await new Promise((resolve) => setTimeout(resolve, 60));
     } });
-  const outcome = await createPeerTurnRunner(slow.base)(row, newTurn(), 'default');
+  const outcome = await createPeerTurnRunner(slow.base)(row, newTurn(), 'default', 7);
   assert.deepEqual(aborted, ['sess-b']);
   assert.deepEqual(outcome, { started: true, code: 'wall_clock_cap', permanent: false });
   const native = deps({ dispatchProviderCommand: async (_t, _d, writer) => {
     writer.send({ kind: 'complete', code: 'peer_delivery_unavailable', notStarted: true });
   } });
-  assert.deepEqual(await createPeerTurnRunner(native.base)(row, newTurn(), 'default'),
+  assert.deepEqual(await createPeerTurnRunner(native.base)(row, newTurn(), 'default', 7),
     { started: false, code: 'peer_delivery_unavailable', permanent: true });
 });
 
@@ -106,7 +106,33 @@ test('coordinator 3c: every frame of the delivery carries the server marker; the
       writer.send({ type: 'session-agents' });
       writer.send({ kind: 'complete', success: true });
     } });
-  await createPeerTurnRunner(marked.base)(row, newTurn(), 'bypassPermissions');
+  await createPeerTurnRunner(marked.base)(row, newTurn(), 'bypassPermissions', 7);
   assert.deepEqual(seen.map((f) => f.peerDeliveryId ?? null), ['pm_x', null, 'pm_x']);
   assert.equal(seen[0]!.peerProofRef, undefined);
+});
+
+test('a refused launch of the run user is permanent (credential, workspace, shared resume); nothing else runs', async () => {
+  const row = { id: 'pm_r', to_user_id: 1, to_session_id: 'sess-r', attempts: 1, updated_at: 1 } as PeerMessageRow;
+  for (const code of ['CREDENTIAL_NOT_LINKED', 'session_workspace_forbidden', 'shared_writing_forbidden',
+    'shared_write_transcript_conflict', 'shared_write_transcript_unavailable', 'shared_writing_cli_unproven']) {
+    const users: number[] = [];
+    const run = createPeerTurnRunner({
+      getUser: (id) => ({ id, role: 'user', authorization_generation: 1, status: 'active' }),
+      getSession: () => ({ project_path: '/var/tmp/x', provider: 'claude' }),
+      createWriter: () => ({ send: () => undefined }),
+      dispatchProviderCommand: async (_t, data, writer, userId) => {
+        users.push(userId);
+        assert.ok(readPeerDeliveryTurn(data.options));
+        writer.send({ kind: 'complete', success: false, notStarted: true, code });
+      },
+      acquireWriterLease: async () => ({ release: () => undefined }),
+      runOutsideWriterContext: (fn) => fn(),
+      isUnsupportedPath: () => false,
+      abortSession: () => undefined,
+    });
+    const turn = createPeerDeliveryTurn({ peerMessageId: 'pm_r', chainId: 'pc', hop: 1, ref: 'R', fromMode: 'prompting',
+      wrapped: 'W', onResult: () => undefined });
+    assert.deepEqual(await run(row, turn, 'default', 1), { started: false, code, permanent: true }, code);
+    assert.deepEqual(users, [1], 'one launch, as the run user only');
+  }
 });

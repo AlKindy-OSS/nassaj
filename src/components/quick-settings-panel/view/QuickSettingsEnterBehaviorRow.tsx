@@ -29,43 +29,18 @@ export default function QuickSettingsEnterBehaviorRow({
   onChange,
   autoSends,
 }: QuickSettingsEnterBehaviorRowProps) {
-  const { t, i18n } = useTranslation('settings');
-  // نصوص بـ`defaultValue`: ملفّات `src/i18n/locales` تحت تعديل جلسة أخرى الآن،
-  // والسابقة قائمة في `MainContentHeader` و`QuickSettingsPanelView`.
-  const isArabic = i18n.language?.startsWith('ar');
-
-  const title = t('quickSettings.enterBehavior.title', {
-    defaultValue: isArabic ? 'مفتاح Enter' : 'Enter key',
-  });
+  const { t } = useTranslation('settings');
+  const title = t('quickSettings.enterBehavior.title');
 
   const options: readonly SegmentedOption<EnterBehavior>[] = [
-    {
-      value: 'auto',
-      label: t('quickSettings.enterBehavior.auto', {
-        defaultValue: isArabic ? 'حسب الجهاز' : 'Auto',
-      }),
-    },
-    {
-      value: 'send',
-      label: t('quickSettings.enterBehavior.send', {
-        defaultValue: isArabic ? 'إرسال' : 'Send',
-      }),
-    },
-    {
-      value: 'newline',
-      label: t('quickSettings.enterBehavior.newline', {
-        defaultValue: isArabic ? 'سطر جديد' : 'New line',
-      }),
-    },
+    { value: 'auto', label: t('quickSettings.enterBehavior.auto') },
+    { value: 'send', label: t('quickSettings.enterBehavior.send') },
+    { value: 'newline', label: t('quickSettings.enterBehavior.newline') },
   ];
 
   const autoOutcome = autoSends
-    ? t('quickSettings.enterBehavior.autoSends', {
-      defaultValue: isArabic ? 'على هذا الجهاز: يُرسل الرسالة' : 'On this device: sends the message',
-    })
-    : t('quickSettings.enterBehavior.autoNewline', {
-      defaultValue: isArabic ? 'على هذا الجهاز: سطر جديد' : 'On this device: new line',
-    });
+    ? t('quickSettings.enterBehavior.autoSends')
+    : t('quickSettings.enterBehavior.autoNewline');
 
   return (
     <div className={STACKED_SETTING_ROW_CLASS}>
@@ -81,19 +56,20 @@ export default function QuickSettingsEnterBehaviorRow({
         value={value}
         onChange={onChange}
         label={title}
-        className="w-full [&>button]:flex-1 [&>button]:whitespace-nowrap [&>button]:px-2"
+        className="w-full [&>button]:flex-1 [&>button]:whitespace-nowrap [&>button]:px-1"
       />
 
       {value === 'auto' && (
         <p className="text-xs text-muted-foreground">{autoOutcome}</p>
       )}
 
+      {/* B-1971: the choice is synced to the account, so it travels to every device. */}
       <p className="text-xs text-muted-foreground">
-        {t('quickSettings.enterBehavior.hint', {
-          defaultValue: isArabic
-            ? 'يبقى Ctrl+Enter يُرسل دائماً، وShift+Enter سطراً جديداً.'
-            : 'Ctrl+Enter always sends; Shift+Enter always starts a new line.',
-        })}
+        {t('quickSettings.enterBehavior.syncNote')}
+      </p>
+
+      <p className="text-xs text-muted-foreground">
+        {t('quickSettings.enterBehavior.hint')}
       </p>
     </div>
   );

@@ -13,11 +13,18 @@
 // getWhatsNew, the same function the client uses. A regex would drift from the
 // real lookup (quoting, comments, computed keys); evaluation cannot.
 //
+// T-2213 (ADR-256): the entry for the released version is the highlights.ts entry (if
+// any) followed by the "What's new" items of the fragments under docs/releases/next/ at
+// the ref (shared/release-note-fragments.js), exactly as the client merges them at build
+// time. Fragments count only for the version package.json holds at the ref.
+//
 // Usage: node scripts/release-whats-new-gate.mjs --ref <sha> [--version <x.y.z.w>]
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+
+import { FRAGMENT_DIR, combineWhatsNew, parseFragmentFiles } from '../shared/release-note-fragments.js';
 
 export const HIGHLIGHTS_PATH = 'src/components/version-upgrade/whatsNew/highlights.ts';
 const ARABIC = /\p{Script=Arabic}/u;
@@ -85,6 +92,42 @@ export function checkWhatsNewEntry(mod, version) {
     return LANGUAGES.flatMap(language => languageProblems(mod, version, language));
 }
 
+/** Problems with one language list of an entry. */
+function itemProblems(items, { key, name, script }) {
+    if (!items?.length) return [`the ${name} (${key}) list is empty`];
+    return items.flatMap((item, index) => (typeof item === 'string' && script.test(item)
+        ? [] : [`${key}[${index}] has no ${name} text`]));
+}
+
+/**
+ * The "What's new" entry for `version` at `ref` and every problem with it: the
+ * highlights.ts entry followed by the fragments' items (fragments only when `version`
+ * is package.json's at the ref). `read(file)` returns a file at the ref (throws when
+ * absent), `list(dir)` its paths under dir ([] when none).
+ * @returns {Promise<{entry:{ar:string[], en:string[]}|null, problems:string[]}>}
+ */
+export async function whatsNewAt({ read, list, version }) {
+    const mod = await loadHighlights(read(HIGHLIGHTS_PATH));
+    const base = Object.prototype.hasOwnProperty.call(mod.WHATS_NEW, version) ? mod.WHATS_NEW[version] : null;
+    let fragments = { ar: [], en: [] };
+    if (packagedVersion(read) === version) {
+        const files = Object.fromEntries(list(FRAGMENT_DIR).map(file => [file, read(file)]));
+        try {
+            fragments = combineWhatsNew(parseFragmentFiles(files));
+        } catch (error) {
+            return { entry: null, problems: [`a release-note fragment is invalid: ${error.message}`] };
+        }
+    }
+    if (!base && !fragments.ar.length) return { entry: null, problems: [`no entry for ${version}`] };
+    const entry = { ar: [...(base?.ar ?? []), ...fragments.ar], en: [...(base?.en ?? []), ...fragments.en] };
+    return { entry, problems: LANGUAGES.flatMap(language => itemProblems(entry[language.key], language)) };
+}
+
+/** package.json's version at the ref, or null when unreadable (then no fragment counts: stricter). */
+function packagedVersion(read) {
+    try { return JSON.parse(read('package.json')).version ?? null; } catch { return null; }
+}
+
 /** Default runner: synchronous spawn with captured output. */
 function spawnRun(cmd, args, opts = {}) {
     return spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, ...opts });
@@ -95,6 +138,12 @@ function gitShow(run, sourceRoot, ref, file) {
     if (result?.status === 0) return String(result.stdout);
     const reason = String(result?.stderr || result?.error?.message || '').trim();
     throw new Error(`git show ${ref}:${file} failed (exit ${result?.status ?? 'none'})${reason ? `: ${reason}` : ''}`);
+}
+
+/** Paths under `dir` at `ref` (`git ls-tree`); [] when the directory is absent. */
+function gitList(run, sourceRoot, ref, dir) {
+    const result = run('git', ['-C', sourceRoot, 'ls-tree', '--name-only', ref, `${dir}/`]);
+    return result?.status === 0 ? String(result.stdout).split('\n').filter(Boolean) : [];
 }
 
 /** The released version: package.json at the ref, which `version` (when given) must equal. */
@@ -114,16 +163,16 @@ function releasedVersion(run, sourceRoot, ref, version) {
  */
 export async function runWhatsNewGate({ sourceRoot, ref, version = '', run = spawnRun, log = console.log }) {
     const released = releasedVersion(run, sourceRoot, ref, version);
-    const mod = await loadHighlights(gitShow(run, sourceRoot, ref, HIGHLIGHTS_PATH));
-    const problems = checkWhatsNewEntry(mod, released);
+    const { entry, problems } = await whatsNewAt({ version: released,
+        read: file => gitShow(run, sourceRoot, ref, file), list: dir => gitList(run, sourceRoot, ref, dir) });
     if (problems.length) {
         throw new Error(`"What's new" highlights for ${released} at ${ref} are incomplete:\n  `
             + `${problems.join('\n  ')}\n  Without a complete entry users get no "What's new" dialog after `
-            + `this update. Fix: add '${released}' to ${HIGHLIGHTS_PATH} with plain user-facing items in `
-            + 'both ar and en (cover every user-visible change since the last entry), commit, and release again.');
+            + `this update. Fix: add '## ar' and '## en' items to a fragment under ${FRAGMENT_DIR}/<ID>.md `
+            + `(or an entry '${released}' to ${HIGHLIGHTS_PATH}) with plain user-facing items in both ar and en `
+            + '(cover every user-visible change since the last entry), commit, and release again.');
     }
-    const counts = { version: released, ar: mod.getWhatsNew(released, 'ar').length,
-        en: mod.getWhatsNew(released, 'en').length };
+    const counts = { version: released, ar: entry.ar.length, en: entry.en.length };
     log(`"What's new" highlights for ${released}: ${counts.ar} ar / ${counts.en} en items`);
     return counts;
 }

@@ -85,7 +85,7 @@ beforeEach(() => {
 /** يُصيّر المؤشّر ويعيد عدد أشرطة النوافذ المعروضة (0 = مُخفى). */
 function renderIndicator(sessionProvider?: string | null) {
   const { container } = render(
-    <HeaderUsageIndicator tabsMode="full" sessionProvider={sessionProvider} />,
+    <HeaderUsageIndicator sessionProvider={sessionProvider} />,
   );
   return {
     container,

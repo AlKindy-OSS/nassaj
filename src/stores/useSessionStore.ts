@@ -12,7 +12,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { authenticatedFetch } from '../utils/api';
 import type { LLMProvider } from '../types/app';
 import type { SessionExcerptCardRef } from '../../shared/session-excerpt.contract';
-import type { SteerFileRef } from '../../shared/session-steer.contract';
+import type { SteerDeliveryStatus, SteerFileRef } from '../../shared/session-steer.contract';
 import type { SubagentInferredCause, SubagentState } from '../../shared/subagent-states';
 
 import { durablyCoveredSharedTurns, foldSharedTurns, isSharedLiveTurn } from './sharedTurnReconcile';
@@ -808,6 +808,37 @@ function dedupeAdjacentAssistantEchoes(merged: NormalizedMessage[]): NormalizedM
   return out;
 }
 
+/**
+ * B-1990: a history steer row that retires a live bubble (same
+ * `steerClientMsgId`) takes the bubble's send time, so the card does not move
+ * down to the CLI pickup time. Returns `server` itself when no row changes.
+ */
+function keepSteerSendTimes(server: NormalizedMessage[], realtime: NormalizedMessage[]): NormalizedMessage[] {
+  const sentAt = new Map(realtime.flatMap(m => (m.steerClientMsgId ? [[m.steerClientMsgId, m.timestamp] as const] : [])));
+  if (sentAt.size === 0) return server;
+  let changed = false;
+  const retimed = server.map((row) => {
+    const timestamp = row.steerClientMsgId ? sentAt.get(row.steerClientMsgId) : undefined;
+    if (timestamp === undefined || timestamp === row.timestamp) return row;
+    changed = true;
+    return { ...row, timestamp };
+  });
+  return changed ? retimed : server;
+}
+
+/**
+ * B-1990: a steer bubble's status only moves up this rank. `rejected` beats
+ * queued/unconfirmed but never `delivered`: the server rejects only items still
+ * in its queue (never written to the CLI), while `delivered` comes from the
+ * CLI's own echo or a transcript match, i.e. proof the agent read it.
+ */
+const STEER_STATUS_RANK: Record<SteerDeliveryStatus, number> = {
+  queued: 0,
+  unconfirmed: 1,
+  rejected: 2,
+  delivered: 3,
+};
+
 export function computeMerged(server: NormalizedMessage[], realtime: NormalizedMessage[]): NormalizedMessage[] {
   if (realtime.length === 0) return server;
   if (server.length === 0) {
@@ -826,8 +857,9 @@ export function computeMerged(server: NormalizedMessage[], realtime: NormalizedM
     if (isOptimisticUser(m) && !pendingUsers.has(m)) return false;
     return true;
   });
-  if (extra.length === 0) return server;
-  const merged = [...server, ...extra].sort(compareMessagesByTimestamp);
+  const history = keepSteerSendTimes(server, realtime);
+  if (extra.length === 0 && history === server) return server;
+  const merged = [...history, ...extra].sort(compareMessagesByTimestamp);
   return dedupeAdjacentAssistantEchoes(foldSharedTurns(merged));
 }
 
@@ -1505,6 +1537,26 @@ export function useSessionStore() {
   }, [notify, resolveSessionId]);
 
   /**
+   * B-1989: sets the delivery status of the live steer bubble `steerClientMsgId`
+   * (steer-delivered, steer-rejected, or the CLI's echo). No-op when the session
+   * holds no such bubble or it already shows that status or a higher one
+   * (B-1990, STEER_STATUS_RANK).
+   */
+  const setSteerDeliveryStatus = useCallback((
+    sessionId: string, steerClientMsgId: string, status: SteerDeliveryStatus,
+  ) => {
+    const resolvedSessionId = resolveSessionId(sessionId) ?? sessionId;
+    const slot = storeRef.current.get(resolvedSessionId);
+    if (!slot || !steerClientMsgId) return;
+    const stale = (row: NormalizedMessage) => row.steerClientMsgId === steerClientMsgId
+      && STEER_STATUS_RANK[status] > STEER_STATUS_RANK[row.deliveryStatus ?? 'queued'];
+    if (!slot.realtimeMessages.some(stale)) return;
+    slot.realtimeMessages = slot.realtimeMessages.map(row => (stale(row) ? { ...row, deliveryStatus: status } : row));
+    recomputeMergedIfNeeded(slot);
+    notify(resolvedSessionId);
+  }, [notify, resolveSessionId]);
+
+  /**
    * ADR-173 P6: whether this session already holds a row with `id` (a send of
    * this tab, or a saved row) — used to drop the echo of the viewer's own prompt.
    */
@@ -1604,7 +1656,9 @@ export function useSessionStore() {
    * Returns a boolean so the caller can retry a failed read.
    *
    * Must NOT update slot.offset / slot.hasMore so existing pagination
-   * bookmarks from the initial load remain consistent.
+   * bookmarks from the initial load remain consistent. B-1965: a slot with no
+   * history yet has no bookmarks to keep; there the tail is the first page, so
+   * it adopts that page's pagination instead of the empty-slot `hasMore: false`.
    */
   const mergeTailFromServer = useCallback(async (
     sessionId: string,
@@ -1661,11 +1715,17 @@ export function useSessionStore() {
         // that same row *without* timing.  Dropping an equal-id tail row kept
         // the stale version forever (until a full refresh), making attested
         // durations disappear after reconnect/history recovery.
+        const isFirstPage = slot.serverMessages.length === 0;
         const previousById = new Map(slot.serverMessages.map((message) => [message.id, message]));
         const novelCount = tailMessages.filter((message) => !previousById.has(message.id)).length;
         for (const message of tailMessages) previousById.set(message.id, message);
         slot.serverMessages = [...previousById.values()].sort(compareMessagesByTimestamp);
         slot.total = data.total ?? (slot.total + novelCount);
+        if (isFirstPage) {
+          slot.hasMore = data.hasMore;
+          slot.offset = slot.serverMessages.length;
+          slot.historyCursor = data.nextCursor;
+        }
         slot.fetchedAt = Date.now();
         recomputeMergedIfNeeded(slot);
         notify(resolvedSessionId);
@@ -2021,6 +2081,7 @@ export function useSessionStore() {
     applyResponseTurnCompletion,
     clearRealtime,
     withdrawOptimisticUserRow,
+    setSteerDeliveryStatus,
     hasMessageId,
     hasOptimisticUserRow,
     getMessages,
@@ -2042,7 +2103,7 @@ export function useSessionStore() {
     getSlot, has, fetchFromServer, fetchMore,
     appendRealtime, appendRealtimeBatch, refreshFromServer, mergeTailFromServer,
     setActiveSession, setStatus, isStale, updateStreaming, finalizeStreaming, applyResponseTurnCompletion,
-    clearRealtime, withdrawOptimisticUserRow, hasMessageId, hasOptimisticUserRow, getMessages, getSessionSlot, replaceSessionId,
+    clearRealtime, withdrawOptimisticUserRow, setSteerDeliveryStatus, hasMessageId, hasOptimisticUserRow, getMessages, getSessionSlot, replaceSessionId,
     branchSessionId,
     recordSeq, getLastSeq,
     requestHistorySnapshot, beginHistoryRequest, isHistoryRequestCurrent, setHistoryError, applyHistorySnapshot,

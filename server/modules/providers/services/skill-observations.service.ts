@@ -25,6 +25,7 @@ import {
   canScan, newSkillSource, scanSkillSource,
   type RootTranscriptBinding, type ScanBudget, type SkillScanState, type SkillSourceOpener,
 } from './skill-observation-scan.js';
+import { addPreloadedSkills } from './skill-preloaded-cards.js';
 
 type Entry = { state: SkillScanState; flight?: Promise<void>; lastUsed: number; epoch: string };
 const cache = new Map<string, Entry>();
@@ -154,7 +155,7 @@ async function createState(principal: number, provider: 'claude' | 'codex', sess
     if (!binding) return null;
     const { skillRoots, skillBoundaries } = await skillCatalogRoots(home, provider, workspace);
     const root = newSkillSource(binding.realpath, rootOpener(binding), sessionId, 'root');
-    return { provider, principal, owner, sessionId, sourceRoot: binding.root, rootTranscript: binding, skillRoots,
+    return { provider, principal, owner, sessionId, sourceRoot: binding.root, configHome: home, rootTranscript: binding, skillRoots,
       sources: new Map([[binding.realpath, root]]), observations: new Map(),
       reasons: new Set(), generation: 1, updatedAt: 0, discoveryComplete: false,
       definitions: new Map(), invocationDefinitions: new Map(), catalogLoaded: false, registryScope: scope, skillBoundaries };
@@ -256,8 +257,9 @@ async function addSubagentSources(state: SkillScanState, dir: SessionArtifactDir
     const meta = await smallJson(dir, name.replace(/\.jsonl$/, '.meta.json'), budget);
     const parentId = meta.parentAgentId;
     const bridge = !parentId && safeNativeId(meta.toolUseId) && root.spawns.has(meta.toolUseId) ? meta.toolUseId : null;
-    if (existing) existing.actorToolCallId = bridge;
-    else state.sources.set(file, newSkillSource(file, subagentOpener(state.rootTranscript, name), name.slice(6, -6), 'subagent', bridge));
+    const source = existing ?? newSkillSource(file, subagentOpener(state.rootTranscript, name), name.slice(6, -6), 'subagent', bridge);
+    source.actorToolCallId = bridge; source.agentType = meta.agentType;
+    if (!existing) state.sources.set(file, source);
     if (!bridge) state.reasons.add('unresolved_attribution');
   }
   return true;
@@ -363,6 +365,7 @@ async function scan(entry: Entry, signal?: AbortSignal): Promise<void> {
     if (source.offset || !canScan(budget)) continue;
     try { await scanSkillSource(state, source, budget); } catch { state.reasons.add('source_unavailable'); }
   }
+  if (state.provider === 'claude') await addPreloadedSkills(state, budget);
   if (!canScan(budget)) state.reasons.add(signal?.aborted ? 'aborted' : 'scan_budget');
   if (!state.discoveryComplete) state.reasons.add('discovery_limit');
   if (retainedBytes(state) > 4 * 1024 * 1024) {

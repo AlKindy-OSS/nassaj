@@ -1,5 +1,4 @@
 import type { MainContentHeaderProps } from '../../types/types';
-import { useResolvedTabsMode } from '../../../../hooks/useResolvedTabsMode';
 import NotificationBell from '../../../mention-notifications/NotificationBell';
 
 import MobileMenuButton from './MobileMenuButton';
@@ -18,8 +17,6 @@ export default function MainContentHeader({
   onMenuClick,
   isSessionRunning = false,
 }: MainContentHeaderProps) {
-  const tabsMode = useResolvedTabsMode();
-
   return (
     <div data-app-header-surface style={{ backgroundColor: 'var(--app-header-surface, hsl(var(--background)))' }} className="pwa-header-safe flex-shrink-0 bg-background">
       <div className="app-top-rail flex items-center gap-2 px-3 sm:px-4">
@@ -43,9 +40,9 @@ export default function MainContentHeader({
             sessionId={selectedSession?.id}
             running={isSessionRunning}
           />
-          <HeaderUsageIndicator tabsMode={tabsMode} sessionProvider={selectedSession?.__provider} />
+          <HeaderUsageIndicator sessionProvider={selectedSession?.__provider} />
           <div className="shrink-0" data-session-tab-controls>
-            <MainContentTabSwitcher activeTab={activeTab} setActiveTab={setActiveTab} sessionTabsOnly />
+            <MainContentTabSwitcher activeTab={activeTab} setActiveTab={setActiveTab} />
           </div>
         </div>
       </div>

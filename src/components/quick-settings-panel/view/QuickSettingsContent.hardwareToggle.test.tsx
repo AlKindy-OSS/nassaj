@@ -14,6 +14,7 @@ vi.mock('react-i18next', () => ({
     i18n: { language: 'ar' },
   }),
 }));
+vi.mock('../../../contexts/ThemeContext', () => ({ useTheme: () => ({ themeMode: 'light' }) }));
 vi.mock('../../../shared/view/ui', () => ({ DarkModeToggle: () => null }));
 vi.mock('../../../shared/view/ui/LanguageSelector', () => ({ default: () => null }));
 vi.mock('./ClaudeUsageSection', () => ({ default: () => null }));
@@ -29,7 +30,6 @@ const preferences: QuickSettingsPreferences = {
   showToolCalls: false,
   hideErrors: false,
   autoScrollToBottom: true,
-  tabsIconOnly: false,
   showHardwareUsage: false,
 };
 

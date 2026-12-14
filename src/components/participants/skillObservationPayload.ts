@@ -35,7 +35,9 @@ function isObservation(value: unknown): value is SkillObservation {
     && typeof value.skillName === 'string' && value.skillName.length <= 120
     && ['claude', 'codex'].includes(String(value.provider)) && ['root', 'subagent', 'unknown'].includes(String(value.actorKind))
     && ['invocation', 'read'].includes(String(value.evidence)) && ['pending', 'succeeded', 'failed', 'unknown'].includes(String(value.outcome))
-    && ['transcript', 'live'].includes(String(value.source)) && ['exact', 'unknown'].includes(String(value.attribution)) && isDate(value.occurredAt);
+    && ['transcript', 'live'].includes(String(value.source)) && ['exact', 'unknown'].includes(String(value.attribution)) && isDate(value.occurredAt)
+    // Older servers omit origin: those observations are tool events.
+    && (value.origin === undefined || value.origin === 'tool' || value.origin === 'preloaded');
 }
 
 /** Reject malformed data rather than coercing missing counters into zero. */

@@ -147,7 +147,7 @@ describe('extractReleaseHighlights', () => {
   });
 
   it('يُصنّف Fixed كـfix', () => {
-    const highlights = extractReleaseHighlights(structuredBody);
+    const highlights = extractReleaseHighlights(structuredBody, 20);
     const fixes = highlights.filter((h) => h.category === 'fix');
     expect(fixes.length).toBeGreaterThanOrEqual(1);
   });
@@ -171,9 +171,9 @@ describe('extractReleaseHighlights', () => {
     expect(highlights.length).toBeLessThanOrEqual(3);
   });
 
-  it('يحترم الحدّ الافتراضي 6', () => {
-    const highlights = extractReleaseHighlights(structuredBody);
-    expect(highlights.length).toBeLessThanOrEqual(6);
+  it('يحترم الحدّ الافتراضي 5', () => {
+    const body = Array.from({ length: 10 }, (_, i) => `- تحسين رقم ${i + 1} في الواجهة`).join('\n');
+    expect(extractReleaseHighlights(body)).toHaveLength(5);
   });
 
   // ── نص غير مقسّم (قائمة نقطية عادية) ───────────────────────────────────

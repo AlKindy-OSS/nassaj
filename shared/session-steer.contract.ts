@@ -249,6 +249,12 @@ export interface SteerEvent {
   sender: { userId: number; displayName: string };
   starterUserId: number | null;
   deliveryStatus: SteerDeliveryStatus;
+  /**
+   * B-1989: ISO time the server accepted the steer, on steer-queued. A viewer that
+   * meets the event later (log replay on a session switch) shows this, not its own
+   * clock. Optional: older servers omit it.
+   */
+  queuedAt?: string;
   /** Present on steer-queued so the starter sees what was injected. */
   text?: string;
   /** B-1697: present on steer-queued when the steer carried images. */

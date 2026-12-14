@@ -101,7 +101,8 @@ test('runWhatsNewGate reads both files at the frozen ref and passes a released v
     const { run, calls } = fakeGit(files);
     const result = await runWhatsNewGate({ sourceRoot: '/src', ref: 'dddd4444', version: '1.0.0.1', run, log: () => {} });
     assert.deepEqual(result, { version: '1.0.0.1', ar: 1, en: 1 });
-    assert.ok(calls.every(c => c.cmd === 'git' && c.args.includes('show')), 'reads the ref, not the working tree');
+    assert.ok(calls.every(c => c.cmd === 'git' && (c.args.includes('show') || c.args.includes('ls-tree'))
+        && c.args.some(arg => arg.startsWith('dddd4444'))), 'reads the ref, not the working tree');
     assert.ok(calls.some(c => c.args.at(-1) === `dddd4444:${HIGHLIGHTS_PATH}`));
 });
 
@@ -113,7 +114,8 @@ test('runWhatsNewGate defaults the version to package.json at the ref', async ()
 test('runWhatsNewGate fails with the add-the-entry instruction when the version has none', async () => {
     await assert.rejects(gate(gitFiles('1.0.0.2', { '1.0.0.1': GOOD }), '1.0.0.2'), error => {
         assert.match(error.message, /no entry for 1\.0\.0\.2/);
-        assert.match(error.message, /add '1\.0\.0\.2' to src\/components\/version-upgrade\/whatsNew\/highlights\.ts/);
+        assert.match(error.message, /a fragment under docs\/releases\/next\/<ID>\.md/);
+        assert.match(error.message, /an entry '1\.0\.0\.2' to src\/components\/version-upgrade\/whatsNew\/highlights\.ts/);
         assert.match(error.message, /no "What's new" dialog/);
         return true;
     });

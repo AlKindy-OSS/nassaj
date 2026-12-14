@@ -1,7 +1,7 @@
-import { memo } from 'react';
+import { memo, useId } from 'react';
 import type { LucideIcon } from 'lucide-react';
 
-import { CHECKBOX_CLASS, TOGGLE_ROW_CLASS } from '../constants';
+import { CHECKBOX_CLASS, SETTING_ROW_CLASS, TOGGLE_ROW_CLASS } from '../constants';
 
 type QuickSettingsToggleRowProps = {
   label: string;
@@ -15,7 +15,7 @@ type QuickSettingsToggleRowProps = {
    * مرئياً — وكلاهما يُعلّم المستخدم ألّا يثق بالتحكّم.
    */
   disabled?: boolean;
-  /** سبب التعطيل، سطراً تحت اللصيقة. */
+  /** سبب التعطيل أو نطاق المفتاح، سطراً تحت اللصيقة. */
   hint?: string;
 };
 
@@ -27,14 +27,15 @@ function QuickSettingsToggleRow({
   disabled = false,
   hint,
 }: QuickSettingsToggleRowProps) {
+  const hintId = useId();
   return (
-    <label className={`${TOGGLE_ROW_CLASS}${disabled ? ' opacity-60' : ''}`}>
+    <label className={disabled ? `${SETTING_ROW_CLASS} cursor-not-allowed opacity-60` : TOGGLE_ROW_CLASS}>
       <span className="flex min-w-0 items-center gap-2 text-sm text-foreground">
         <Icon className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
         <span className="min-w-0">
           {label}
           {hint && (
-            <span className="block text-xs leading-tight text-muted-foreground">{hint}</span>
+            <span id={hintId} className="block text-xs leading-tight text-muted-foreground">{hint}</span>
           )}
         </span>
       </span>
@@ -42,6 +43,7 @@ function QuickSettingsToggleRow({
         type="checkbox"
         checked={checked}
         disabled={disabled}
+        aria-describedby={hint ? hintId : undefined}
         onChange={(event) => onCheckedChange(event.target.checked)}
         className={CHECKBOX_CLASS}
       />

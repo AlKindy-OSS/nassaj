@@ -16,14 +16,18 @@ import express from 'express';
 import cors from 'cors';
 import mime from 'mime-types';
 
+import { assertRealtimePrincipalCurrent } from '@/modules/account-wallet/index.js';
+import {
+    configureSessionControl, createRunPrincipalCheck, createSessionWriteGate,
+} from '@/modules/session-control/index.js';
 import { AppError, WORKSPACES_ROOT, validateWorkspacePath } from '@/shared/utils.js';
 import { buildProjectFileTreeResponse, getFileTree } from './utils/file-tree.js';
 import { buildPartialProjectFileTreeResponse } from './utils/file-tree-partial.js';
-import { claudeUsageService, closeSessionsWatcher, primeGrantBearerCliVersion, configureClaudeResumeBridge, configureClaudeSharedTurnAuthority, configureSessionAgents, forkSessionAtMessage, forkSessionFromSideQuery, initializeSessionsWatcher, isSessionAccessibleByUser, notifyProjectMetadataChanged, isSessionOwnProjectOwner, isSessionTurnStopPrivileged, readSessionWorkflowAgents, registerActiveSessionSource, sendSessionAgentsSnapshot, setEngineSwitchLivenessProbe, setSessionLivenessProbes, startCostLedgerScheduler, startParkedTranscriptSweep, stopCostLedgerScheduler } from '@/modules/providers/index.js';
+import { assertSessionAccessible, claudeUsageService, closeSessionsWatcher, primeGrantBearerCliVersion, configureClaudeResumeBridge, configureClaudeSharedTurnAuthority, configureSessionAgents, forkSessionAtMessage, forkSessionFromSideQuery, initializeSessionsWatcher, isSessionAccessibleByUser, notifyProjectMetadataChanged, notifySessionMetadataChanged, isSessionOwnProjectOwner, isSessionTurnStopPrivileged, readSessionWorkflowAgents, registerActiveSessionSource, sendSessionAgentsSnapshot, setEngineSwitchLivenessProbe, setSessionLivenessProbes, startCostLedgerScheduler, startParkedTranscriptSweep, stopCostLedgerScheduler } from '@/modules/providers/index.js';
 import { broadcastToSessionMirrors, countLiveMirrors, createWebSocketServer } from '@/modules/websocket/index.js';
 import {
     abortSessionTurn, dispatchProviderCommand, isModelActivityFrame,
-    isSessionWritableByUser, isSharedSessionWriter, isSharedSessionWritingEnabled,
+    isSessionWritableByUser, isSharedSessionWriter, isSharedSessionWritingEnabled, stopSessionTurnForUser,
 } from '@/modules/websocket/services/chat-websocket.service.js';
 import { terminateAllShellSessionsForUpdate } from '@/modules/websocket/services/shell-websocket.service.js';
 import { WebSocketWriter } from '@/modules/websocket/services/websocket-writer.service.js';
@@ -32,7 +36,7 @@ import {
     createScheduledMessagesRouter, createScheduledMessagesService, createScheduledTurnDispatcher,
 } from '@/modules/scheduled-messages/index.js';
 import {
-    createPeerHoldsRouter, createPeerRelayRuntime, createPeerRelayTestSeamsRouter, peerRelayTestSeamsEnabled,
+    createPeerRelayRuntime, createPeerRelayTestSeamsRouter, parkPeerRowsAfterHumanStop, peerRelayTestSeamsEnabled,
 } from '@/modules/peer-relay/index.js';
 import { sessionCostService } from '@/modules/providers/services/cost/session-cost.service.js';
 import {
@@ -136,6 +140,7 @@ import {
     abortClaudeSDKSession,
     authorizeClaudeTurnStop,
     isClaudeSDKSessionActive,
+    findClaudePeerSteerTarget,
     isSessionEngineSwitchBlocked,
     getActiveClaudeSDKSessions,
     getDrainBlockingClaudeSessions,
@@ -288,7 +293,7 @@ import {
 import { createTurnSupervisorLifecycle } from './modules/turn-supervisor/lifecycle.js';
 import { createTurnCheckpointMaintenance } from './modules/turn-checkpoints/index.js';
 import { scheduleCodexLeaseBootReclaim } from './modules/providers/list/codex/codex-helpers-lease.js';
-import { initializeDatabase, closeConnection, getConnection, projectsDb, sessionsDb, participantsDb, appConfigDb, pendingServerActionsDb, sessionOutcomesDb, sourceUpdateJobsDb, hashSourceUpdateIdempotencyKey, sourceUpdateRequestFingerprint, isSourceUpdateLeaseOwnerAlive, scheduledMessagesDb, userDb, auditLogDb, canAccessProject, canAccessRegisteredProjectPath, captureWorkspaceTopologyFence, isWorkspaceTopologyFenceCurrent, describePlatformModeVisibilityRisk, isProjectMembershipEnforced, DEVICE_COOKIE, getHardDeleteReadiness, isSecureDeleteActive, isSchemaGroupUnavailableError, schemaCatchupStatus } from './modules/database/index.js';
+import { initializeDatabase, closeConnection, getConnection, projectsDb, sessionsDb, participantsDb, appConfigDb, pendingServerActionsDb, sessionOutcomesDb, sourceUpdateJobsDb, hashSourceUpdateIdempotencyKey, sourceUpdateRequestFingerprint, isSourceUpdateLeaseOwnerAlive, scheduledMessagesDb, userDb, auditLogDb, closedSessionsDb, canAccessProject, canAccessRegisteredProjectPath, captureWorkspaceTopologyFence, isWorkspaceTopologyFenceCurrent, describePlatformModeVisibilityRisk, isProjectMembershipEnforced, DEVICE_COOKIE, getHardDeleteReadiness, isSecureDeleteActive, isSchemaGroupUnavailableError, schemaCatchupStatus } from './modules/database/index.js';
 import { installProcessFatalHandlers } from './services/process-fatal-handlers.js';
 import { onSessionOutcomeChange } from './modules/websocket/services/session-outcome.service.js';
 import { broadcastSessionOutcome } from './modules/websocket/services/presence.service.js';
@@ -1060,6 +1065,9 @@ const wss = createWebSocketServer(server, {
         // Branch a normal conversation from a selected persisted assistant reply.
         forkSessionAtMessage,
         abortClaudeSDKSession,
+        // ADR-219 P2 (T-2208): a member's Stop parks the session's relayed messages; the
+        // returned undo runs when the Stop stopped nothing (qa L2).
+        parkPeerDeliveries: (sessionId) => parkPeerRowsAfterHumanStop(sessionId),
         authorizeClaudeTurnStop,
         abortCursorSession,
         abortCodexSession,
@@ -1156,10 +1164,14 @@ const scheduledMessagesService = createScheduledMessagesService({
 });
 
 // ADR-219 S1 (T-2072): the cross-session relay. Peer rows are delivered by a resume
-// turn through the same provider dispatch as scheduled messages, under the target
-// owner's internal-service principal (`peer-message:<id>`); nothing runs until start().
+// turn through the same provider dispatch as scheduled messages, under the run user's
+// internal-service principal (`peer-message:<id>`); nothing runs until start().
+// T-2212 (owner 2026-12-14): any member who can write the target's project is delivered
+// directly (no hold, no approval); the turn runs on the target owner's own profile.
 const peerRelayDispatcher = createPeerRelayRuntime({
     isSessionRunLive: (sessionId) => isClaudeSDKSessionActive(sessionId),
+    // ADR-219 P2 live steer (T-2208): a row may join the target's running turn.
+    findSteerTarget: (sessionId) => findClaudePeerSteerTarget(sessionId),
     resolveClaudeBinary: () => resolveHarnessBinary('claude'),
     readUsage: (userId) => claudeUsageService.getUsage(userId),
     ledgerCostUsd: async (sessionId, userId) => {
@@ -1742,16 +1754,6 @@ app.use('/api/voice', authenticateToken, voiceRoutes);
 
 // Session participant/agent tracking (protected)
 app.use('/api/sessions', authenticateToken, participantsRoutes);
-// ADR-219 P2a-min (T-2074): cross-member holds. Behind authenticateToken so a cookie
-// mutation passes the Origin + CSRF guard; approve/reject also need an interactive
-// credential and the recomputed target owner (peer-holds.routes.ts).
-app.use('/api/peer-relay', authenticateToken, createPeerHoldsRouter({
-    canReadSession: (sessionId, userId) => {
-        const session = sessionsDb.getSessionById(sessionId);
-        return Boolean(session) && isSessionAccessibleByUser(sessionId, session.project_path, userId, 'read');
-    },
-    isPlatform: () => IS_PLATFORM,
-}));
 if (peerRelayTestSeamsEnabled()) {
     app.use('/__test/peer-relay', createPeerRelayTestSeamsRouter(peerRelayDispatcher));
 }
@@ -1821,6 +1823,26 @@ configureClaudeResumeBridge({ isSharedWriter: isSharedSessionWriter });
 configureClaudeSharedTurnAuthority({
     isSharedWriter: isSharedSessionWriter,
     isStopPrivileged: (sessionId, userId) => isSessionTurnStopPrivileged(sessionId, Number(userId)),
+});
+// ADR-254 (T-2209): the gates behind an agent's control_sessions call. A target must
+// pass BOTH session gates of /sessions/bulk and abort-session; the stop keeps the P5 right.
+configureSessionControl({
+    canWrite: createSessionWriteGate({
+        assertAccessible: (sessionId, userId) => { assertSessionAccessible(sessionId, userId, 'write'); },
+        isWritable: isSessionWritableByUser,
+    }),
+    isPrincipalCurrent: createRunPrincipalCheck({
+        isActiveUser: (userId) => Boolean(userDb.getUserById(userId)),
+        isAuthorizationCurrent: (userId, generation) => userDb.isAuthorizationPrincipalCurrent(userId, generation),
+        isDevicePrincipalCurrent: assertRealtimePrincipalCurrent,
+    }),
+    stopTurn: (sessionId, userId) => stopSessionTurnForUser(chatDependencies, sessionId, userId),
+    isClosed: (sessionId) => closedSessionsDb.isClosed(sessionId),
+    closeSession: (sessionId, userId) => closedSessionsDb.closeSession(sessionId, userId),
+    reopenSession: (sessionId) => closedSessionsDb.reopenSession(sessionId),
+    getProvider: (sessionId) => sessionsDb.getSessionById(sessionId)?.provider ?? null,
+    notifyChanged: (sessionId, provider) => notifySessionMetadataChanged(provider ?? 'claude', sessionId),
+    audit: (userId, metadata) => auditLogDb.record('agent_session_control', { userId, metadata }),
 });
 app.use('/api/git', authenticateToken, (req, res, next) => {
     if (req.method === 'GET') return next();

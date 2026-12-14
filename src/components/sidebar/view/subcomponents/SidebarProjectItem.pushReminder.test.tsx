@@ -47,7 +47,7 @@ function projectItem() {
     onDeleteSession={() => {}} onLoadMoreSessions={() => {}} onNewSession={() => {}}
     onEditingSessionNameChange={() => {}} onStartEditingSession={() => {}} onCancelEditingSession={() => {}}
     onSaveEditingSession={() => {}} activeProjectTool={undefined} onOpenProjectTool={undefined}
-    onProjectToolbarPresence={undefined} t={t}
+    t={t}
   />;
 }
 
@@ -104,7 +104,7 @@ describe('SidebarProjectItem — تذكير الدفْع', () => {
       onDeleteSession={() => {}} onLoadMoreSessions={() => {}} onNewSession={() => {}}
       onEditingSessionNameChange={() => {}} onStartEditingSession={() => {}} onCancelEditingSession={() => {}}
       onSaveEditingSession={() => {}} activeProjectTool={undefined} onOpenProjectTool={undefined}
-      onProjectToolbarPresence={undefined} t={t}
+      t={t}
     />);
     observers.forEach((notify) => notify());
     const badge = await screen.findByRole('img', { name: '3 commits ready to push' });

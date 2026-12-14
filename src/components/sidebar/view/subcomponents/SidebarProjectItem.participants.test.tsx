@@ -52,7 +52,6 @@ function renderExpanded() {
       selectedProject={null}
       activeProjectTool={undefined}
       onOpenProjectTool={undefined}
-      onProjectToolbarPresence={undefined}
       selectedSession={null}
       isExpanded
       isDeleting={false}

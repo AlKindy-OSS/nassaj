@@ -1,4 +1,4 @@
-import { Check, Circle, Compass, TriangleAlert } from 'lucide-react';
+import { Check, Circle, Compass, TriangleAlert, X, type LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import type { SteerDeliveryStatus, SteerFileRef } from '../../../shared/session-steer.contract';
@@ -19,6 +19,14 @@ export interface SteerBubbleProps {
   /** ملفات التوجيه غير المصوَّرة: الاسم والحجم فقط، بلا مسار. */
   files?: SteerFileRef[];
 }
+
+/** Icon, tone and English fallback of each delivery status (B-1989 adds rejected). */
+const STATUS_VIEWS: Record<SteerDeliveryStatus, { icon: LucideIcon; muted: boolean; fallback: string }> = {
+  queued: { icon: Circle, muted: false, fallback: 'Queued' },
+  delivered: { icon: Check, muted: false, fallback: 'Delivered' },
+  unconfirmed: { icon: TriangleAlert, muted: true, fallback: 'Unconfirmed' },
+  rejected: { icon: X, muted: true, fallback: 'Not delivered' },
+};
 
 /**
  * T-1903 (ADR-190) — فقاعة رسالة «توجيه» مُحقنة في دور جارٍ من عضوٍ آخر.
@@ -43,16 +51,10 @@ export default function SteerBubble({
 }: SteerBubbleProps) {
   const { t, i18n } = useTranslation('chat');
 
-  const statusLabel =
-    deliveryStatus === 'delivered'
-      ? t('steer.status.delivered', { defaultValue: 'Delivered' })
-      : deliveryStatus === 'unconfirmed'
-        ? t('steer.status.unconfirmed', { defaultValue: 'Unconfirmed' })
-        : t('steer.status.queued', { defaultValue: 'Queued' });
-  const StatusIcon =
-    deliveryStatus === 'delivered' ? Check : deliveryStatus === 'unconfirmed' ? TriangleAlert : Circle;
-  const statusTone =
-    deliveryStatus === 'unconfirmed' ? 'text-muted-foreground' : 'text-[color:var(--session-steer-accent)]';
+  const statusView = STATUS_VIEWS[deliveryStatus];
+  const statusLabel = t(`steer.status.${deliveryStatus}`, { defaultValue: statusView.fallback });
+  const StatusIcon = statusView.icon;
+  const statusTone = statusView.muted ? 'text-muted-foreground' : 'text-[color:var(--session-steer-accent)]';
 
   const status = (
     <span className={`ms-auto inline-flex flex-shrink-0 items-center gap-1 ${statusTone}`}>

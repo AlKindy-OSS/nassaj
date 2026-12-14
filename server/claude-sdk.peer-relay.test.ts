@@ -81,12 +81,18 @@ const cwd = path.join(root, 'project');
 fs.mkdirSync(cwd);
 const sdk = (await import('./claude-sdk.js')) as unknown as {
   queryClaudeSDK: (command: string, options: Record<string | symbol, unknown>, ws: unknown) => Promise<unknown>;
-  getPendingApprovalsForSession: (sessionId: string) => unknown[];
+  getPendingApprovalsForSession: (sessionId: string) => Array<{ requestId: string }>;
+  resolveToolApproval: (requestId: string, decision: Record<string, unknown>) => { resolved: boolean };
   cancelAllPendingApprovals: () => number;
   releaseNativeHoldsOnRelayTransition: () => number;
+  findClaudePeerSteerTarget: (sessionId: string) => import('./modules/peer-relay/peer-steer.js').PeerSteerTarget | null;
 };
 const relay = await import('./modules/peer-relay/index.js');
 const { createPeerDeliveryTurn } = await import('./modules/peer-relay/peer-run.js');
+const { admitPeerSteer } = await import('./modules/peer-relay/peer-steer.js');
+const { SESSION_CONTROL_TOOL, createSessionControlOriginGuard } = await import('./modules/session-control/index.js');
+const park = await import('./modules/peer-relay/peer-park.js');
+const { configureClaudeSharedTurnAuthority } = await import('./modules/providers/list/claude/claude-shared-turn-authority.js');
 const database = await import('@/modules/database/index.js');
 await database.initializeDatabase();
 const owner = database.userDb.createUser('peer_owner', 'hash', 'user') as { id: number };
@@ -241,9 +247,92 @@ test('qa م-2: a human sending into a session busy with a relayed turn is told s
   const busy = frames.find((f) => f.code === 'session_busy');
   assert.ok(busy, JSON.stringify(frames));
   assert.equal(busy!.peerRelayTurn, true);
-  assert.match(String(busy!.content), /relayed from another of your sessions/u);
+  assert.match(String(busy!.content), /relayed from another session\./u);
   h.release();
   await run;
+});
+
+test('P2 live steer (T-2208): a mid-turn run exposes its steer target; an admitted row is the next isSynthetic input', async () => {
+  relay.resetPeerRelayForTests({ activeMemberCount: () => 2 });
+  scripted = [{ type: 'system', subtype: 'init', session_id: SID, claude_code_version: '2.1.325' }]; // no result: mid-turn
+  const run = sdk.queryClaudeSDK('long task', { cwd, permissionMode: 'bypassPermissions' }, makeWs());
+  const h = await started;
+  const input = h.arg.prompt![Symbol.asyncIterator]();
+  await input.next();
+  let target = sdk.findClaudePeerSteerTarget(SID);
+  for (let i = 0; !target && i < 100; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    target = sdk.findClaudePeerSteerTarget(SID);
+  }
+  assert.ok(target, 'the active run hangs its relay state and steer controller on its entry');
+  assert.equal(target!.peerRun.relayMode, 'relay');
+  const hook = (h.arg.options!.hooks.PreToolUse as HookEntry[]).find((e) => e.matcher === relay.PEER_HOOK_MATCHER)!;
+  const schedule = () => hook.hooks[0]!({ hook_event_name: 'PreToolUse', tool_name: 'ScheduleWakeup', session_id: SID }) as
+    Promise<{ hookSpecificOutput?: { permissionDecision?: string } }>;
+  assert.equal((await schedule()).hookSpecificOutput, undefined, 'a human run may schedule');
+  const wrapped = '<nassaj-peer-message untrusted="true" from="s-1" from-name="n" from-mode="bypass" ref="REF">\nbody\n</nassaj-peer-message>';
+  assert.equal(target!.peerRun.hookArmed, true, 'the relay hook is registered on this run');
+  const row = { id: 'pm_s', chain_id: 'pc_s', hop: 2, from_user_id: owner.id, to_user_id: owner.id, from_mode: 'bypass', cause: null };
+  const settled = admitPeerSteer(target!, { row: row as never, wrapped, baselineUsd: 0, maxTurnMs: 60_000 });
+  assert.ok(settled, 'the run admits a same-owner row in its mode category');
+  const next = (await input.next()).value as SdkMessage;
+  assert.equal(next.isSynthetic, true);
+  assert.equal(next.origin, undefined);
+  assert.equal((next.message as { content: string }).content, wrapped);
+  assert.deepEqual(Object.keys(next).sort(), ['isSynthetic', 'message', 'parent_tool_use_id', 'session_id', 'type', 'uuid']);
+  assert.equal((await schedule()).hookSpecificOutput?.permissionDecision, 'deny', 'tainted: no scheduling (ح-2)');
+  // ADR-254 × T-2208: a peer row steered into the run also denies session control from then on.
+  const control = await hook.hooks[0]!({ hook_event_name: 'PreToolUse', tool_name: SESSION_CONTROL_TOOL, session_id: SID }) as
+    { hookSpecificOutput?: { permissionDecision?: string } };
+  assert.equal(control.hookSpecificOutput?.permissionDecision, 'deny');
+  // ADR-219 qa H2/C1: the run reports every other member whose steer joined it (sends need their rights).
+  assert.deepEqual(target!.peerRun.foreignSenders?.(), [], 'only the starter so far');
+  target!.steer.enqueue({ clientMsgId: 'm1', senderUserId: owner.id + 100, senderName: 'other', text: 't', wrapped: 't',
+    uuid: '00000000-0000-4000-8000-000000000001' });
+  assert.deepEqual(target!.peerRun.foreignSenders?.(), [owner.id + 100]);
+  h.release();
+  await run;
+  assert.equal(sdk.findClaudePeerSteerTarget(SID), null, 'no target once the run ended');
+  assert.equal((await settled!).taken, true);
+});
+
+test('T-2208: a member\'s next message releases what a Stop parked; a relayed delivery turn does not', async () => {
+  relay.resetPeerRelayForTests({ activeMemberCount: () => 2 });
+  park.resetPeerParkForTests();
+  park.parkPeerRowsAfterHumanStop(SID);
+  const turn = createPeerDeliveryTurn({ peerMessageId: 'pm_p', chainId: 'pc', hop: 1, ref: 'REF', fromMode: 'prompting',
+    wrapped: 'w', onResult: () => undefined });
+  await runTurn('w', { [relay.PEER_DELIVERY_TURN]: turn }); // the CLI reports SID (init)
+  started = new Promise<QueryHarness>((resolve) => { resolveStarted = resolve; }); // a second run in this test
+  assert.equal(park.isPeerSessionParked(SID), true, 'a relayed turn is not the member writing');
+  await runTurn('hello again', { authenticatedPrincipal: { id: owner.id, authenticationKind: 'internal_service' } });
+  started = new Promise<QueryHarness>((resolve) => { resolveStarted = resolve; });
+  assert.equal(park.isPeerSessionParked(SID), true, 'qa L1: a scheduled message or the agent API releases nothing');
+  await runTurn('hello again', { authenticatedPrincipal: { id: owner.id, authenticationKind: 'session' } });
+  assert.equal(park.isPeerSessionParked(SID), false, 'the member wrote in the session');
+});
+
+test('qa M5: in a relay delivery turn only the run\'s user answers a prompt; a co-writer cannot (the sender may be one)', async () => {
+  relay.resetPeerRelayForTests({ activeMemberCount: () => 2 });
+  const coWriter = (database.userDb.createUser('peer_cowriter', 'hash', 'user') as { id: number }).id;
+  configureClaudeSharedTurnAuthority({ isSharedWriter: (_sid: string, userId: unknown) => userId === coWriter });
+  try {
+    const turn = createPeerDeliveryTurn({ peerMessageId: 'pm_m5', chainId: 'pc', hop: 1, ref: 'REF', fromMode: 'prompting',
+      wrapped: 'w', onResult: () => undefined });
+    let verdict: Promise<{ behavior?: string }> | null = null;
+    await runTurn('w', { permissionMode: 'default', [relay.PEER_DELIVERY_TURN]: turn }, async (h) => {
+      const signal = new AbortController().signal;
+      verdict = h.arg.options!.canUseTool('Bash', { command: 'touch /var/tmp/never' }, { signal, toolUseID: 'tu5' });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const [pending] = sdk.getPendingApprovalsForSession(SID);
+      assert.ok(pending, 'the prompt is pending');
+      assert.equal(sdk.resolveToolApproval(pending!.requestId, { requesterUserId: coWriter, allow: true }).resolved, false);
+      assert.equal(sdk.resolveToolApproval(pending!.requestId, { requesterUserId: owner.id, allow: false }).resolved, true);
+    });
+    assert.equal((await verdict!).behavior, 'deny');
+  } finally {
+    configureClaudeSharedTurnAuthority({ isSharedWriter: () => false });
+  }
 });
 
 test('qa م-5: when the node gains a second member, a held native run is released (next turn spawns in relay mode)', async () => {
@@ -330,4 +419,18 @@ test('qa م-A: an implicit default settled by settings is the sender category, t
   const delivered = await runTurn('w', { permissionMode: 'default', [relay.PEER_DELIVERY_TURN]: turn });
   assert.equal(turn.consumed, true, 'both settled to acceptEdits via settings: delivered');
   assert.equal(delivered.options.permissionMode, 'acceptEdits');
+});
+
+test('ADR-254 × T-2208: the session-control origin guard reads the run hop at call time (a later steer denies it)', () => {
+  const run = relay.createPeerRunState({ activeMemberCount: 2, userId: owner.id, sessionId: SID, permissionMode: 'bypassPermissions' });
+  const guard = createSessionControlOriginGuard({ get peerHop() { return run.peerHop; }, foreignSteerInjected: () => false });
+  assert.equal(guard.denial(), null);
+  run.peerHop = 1; // admitPeerSteer raises it
+  assert.equal(guard.denial(), 'hop_denied');
+});
+
+test('qa P2 (T-2212): what viewers read about a relayed message never claims it came from their own session', () => {
+  const source = fs.readFileSync(new URL('./claude-sdk.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /another of your sessions/u, 'a relayed message may come from another member');
+  assert.match(source, /since a relayed message joined it/u);
 });

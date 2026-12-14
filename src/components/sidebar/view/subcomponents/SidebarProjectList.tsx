@@ -69,7 +69,6 @@ export default function SidebarProjectList({
   projects,
   activeProjectTool,
   onOpenProjectTool,
-  onProjectToolbarPresence,
   filteredProjects,
   selectedProject,
   selectedSession,
@@ -154,7 +153,6 @@ export default function SidebarProjectList({
             <SidebarProjectItem
               activeProjectTool={activeProjectTool}
               onOpenProjectTool={onOpenProjectTool}
-              onProjectToolbarPresence={onProjectToolbarPresence}
               key={project.projectId}
               project={project}
               selectedProject={selectedProject}

@@ -409,17 +409,32 @@
     "showToolCalls": "Show tool calls",
     "hideErrors": "Hide errors",
     "autoScrollToBottom": "Auto-scroll to bottom",
-    "tabsIconOnly": "Compact tabs (icons only)",
     "showHardwareUsage": "Show hardware usage",
-    "sendByCtrlEnter": "Send by Ctrl+Enter",
-    "sendByCtrlEnterDescription": "When enabled, pressing Ctrl+Enter will send the message instead of just Enter. This is useful for IME users to avoid accidental sends.",
     "dragHandle": {
       "dragging": "Dragging handle",
       "closePanel": "Close settings panel",
       "openPanel": "Open settings panel",
       "draggingStatus": "Dragging...",
       "toggleAndMove": "Click to toggle, drag to move"
+    },
+    "enterBehavior": {
+      "title": "Enter key",
+      "auto": "Auto",
+      "send": "Send",
+      "newline": "New line",
+      "autoSends": "On this device: sends the message",
+      "autoNewline": "On this device: new line",
+      "hint": "Ctrl+Enter always sends; Shift+Enter always starts a new line.",
+      "syncNote": "Applies to all your devices. Auto: new line on phones, send on computers."
+    },
+    "toolDependency": {
+      "needsToolCalls": "Works only while “{{parent}}” is on",
+      "rawParamsScope": "Expandable tool cards only, not one-line tools"
     }
+  },
+  "usageCycle": {
+    "nowDay": "Now: day {{index}} of {{total}}",
+    "nowHour": "Now: hour {{index}} of {{total}}"
   },
   "claudeUsage": {
     "title": "Claude Usage",
@@ -437,7 +452,8 @@
       "weeklySonnet": "Sonnet only",
       "weeklyOpus": "Opus only",
       "extraUsage": "Extra usage credits"
-    }
+    },
+    "pendingRefresh": "Awaiting refresh"
   },
   "apiSpend": {
     "mark": "API",

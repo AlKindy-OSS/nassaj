@@ -61,7 +61,8 @@ const POLL_INTERVAL_MS = 5000;
 const DESKTOP_PANEL_ID = 'nassaj-swap-holders-desktop';
 
 type SystemStats = {
-  cpu: { percent: number };
+  /** `cores`: عدد أنوية الجهاز المقروء منه؛ يغيب عند الاتصال بخادم أقدم. */
+  cpu: { percent: number; cores?: number | null };
   memory: { usedBytes: number; totalBytes: number; percent: number };
   /** مساحة قرص المشروع/الخادم؛ يغيب عند الاتصال بخادم أقدم. */
   storage?: { usedBytes: number; totalBytes: number; percent: number } | null;
@@ -78,6 +79,12 @@ type SystemStats = {
   tmpfs?: Array<{ mount: string; usedMb: number; sizeMb: number }>;
 };
 
+
+/** «· 8 أنوية» بصيغ الجمع من i18n، أو نصّ فارغ حين لا يرسل الخادم العدد. */
+function coresSuffix(t: TFunction, cores: number | null | undefined): string {
+  if (typeof cores !== 'number' || cores < 1) return '';
+  return `· ${t('systemStats.cores', { count: cores, defaultValue: `${cores} cores` })}`;
+}
 
 function formatGb(bytes: number): string {
   return (bytes / 1024 ** 3).toFixed(1);
@@ -186,6 +193,7 @@ export function SystemStatsFooter({ t }: { t: TFunction }) {
   if (!enabled) return null;
 
   const cpuText = stats ? `${stats.cpu.percent.toFixed(2)}%` : '—';
+  const cpuCores = coresSuffix(t, stats?.cpu.cores);
   const ramText = stats
     ? `${formatGb(stats.memory.usedBytes)}/${formatGb(stats.memory.totalBytes)}GB (${stats.memory.percent.toFixed(1)}%)`
     : '—';
@@ -234,7 +242,7 @@ export function SystemStatsFooter({ t }: { t: TFunction }) {
       // واحد والبقيةُ `null`، فتُرجع حكم ذلك المقياس وحده. عتبةٌ ثانية هنا كانت
       // ستنفصل عن النقطة العامّة أوّل مرّة تُعدَّل واحدةٌ منهما.
       level: resolveLoadLevel({ cpuPercent: stats?.cpu.percent ?? null, memPercent: null }),
-      title: `${t('systemStats.cpuUsage')}: ${cpuText}`,
+      title: `${t('systemStats.cpuUsage')}: ${cpuText}${cpuCores && ` ${cpuCores}`}`,
     },
     {
       key: 'mem',
@@ -338,6 +346,8 @@ export function SystemStatsFooter({ t }: { t: TFunction }) {
           >
             <Cpu className="h-3.5 w-3.5 flex-shrink-0" />
             <span dir="ltr" className="text-[11px] tabular-nums">CPU {resourceText(cpuText, 'cpu')}</span>
+            {/* خارج غلاف LTR عمداً: «8 أنوية» تجري باتجاه الصفحة لا مقلوبةً داخل عزل LTR. */}
+            {cpuCores && <span className="text-[11px] tabular-nums">{cpuCores}</span>}
           </div>
           <div
             className="flex items-center gap-2 text-muted-foreground"
@@ -435,11 +445,13 @@ export function SystemStatsCollapsed({ t }: { t: TFunction }) {
 
   if (!enabled || !stats) return null;
 
+  const cpuCores = coresSuffix(t, stats.cpu.cores);
+
   return (
     <>
       <div
         className="flex flex-col items-center gap-0.5 py-1 text-muted-foreground"
-        title={`${t('systemStats.cpuUsage')}: ${stats.cpu.percent.toFixed(2)}%`}
+        title={`${t('systemStats.cpuUsage')}: ${stats.cpu.percent.toFixed(2)}%${cpuCores && ` ${cpuCores}`}`}
         aria-label={t('systemStats.cpuUsage')}
       >
         <Cpu className="h-3.5 w-3.5" />

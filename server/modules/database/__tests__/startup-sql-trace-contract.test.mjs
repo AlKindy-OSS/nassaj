@@ -418,6 +418,18 @@ const baseline = [
   },
   {
     "phase": "security_startup_authorized",
+    "method": "all",
+    "sql": "PRAGMA table_info(session_permission_modes)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "ALTER TABLE session_permission_modes ADD COLUMN peer_parked_at INTEGER",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
     "method": "exec",
     "sql": "CREATE TABLE IF NOT EXISTS peer_holds (\n  id TEXT PRIMARY KEY NOT NULL,\n  chain_id TEXT NOT NULL,\n  from_user_id INTEGER NOT NULL,\n  from_session_id TEXT NOT NULL,\n  from_agent_id TEXT,\n  from_mode TEXT NOT NULL,\n  to_user_id INTEGER NOT NULL,\n  to_session_id TEXT NOT NULL,\n  project_id TEXT,\n  body TEXT NOT NULL,\n  body_sha256 TEXT NOT NULL,\n  body_bytes INTEGER NOT NULL CHECK (body_bytes >= 0),\n  summary TEXT,\n  hop INTEGER NOT NULL CHECK (hop >= 1),\n  parent_id TEXT,\n  hold_causes TEXT NOT NULL CHECK (hold_causes IN ('cross_member', 'mode_mismatch', 'cross_member+mode_mismatch')),\n  state TEXT NOT NULL CHECK (state IN ('held', 'promoted', 'rejected', 'expired', 'cancelled')),\n  hold_version INTEGER NOT NULL DEFAULT 1 CHECK (hold_version >= 1),\n  cause TEXT,\n  target_mode_shown TEXT,\n  decided_by INTEGER,\n  decided_auth_kind TEXT,\n  decided_at INTEGER,\n  reject_reason TEXT,\n  message_id TEXT,\n  expires_at INTEGER NOT NULL,\n  created_at INTEGER NOT NULL,\n  updated_at INTEGER NOT NULL\n)",
     "shadow": null
@@ -1157,6 +1169,12 @@ const baseline = [
   {
     "phase": "security_startup_authorized",
     "method": "run",
+    "sql": "UPDATE peer_holds SET state = 'expired', cause = ?, hold_version = hold_version + 1,\n      updated_at = ? WHERE state = 'held'",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
     "sql": "UPDATE message_coordination_ingress SET mention_resolved_at=?\n      WHERE mention_origin='interactive' AND mention_resolved_at IS NULL AND accepted_at IS NOT NULL\n        AND accepted_at < ?",
     "shadow": null
   }
@@ -1172,7 +1190,8 @@ test('reviewed startup effects and explicit connection-local/read PRAGMAs pass',
     {phase:'claimed',method:'all',sql:'SELECT name FROM sqlite_schema',shadow:null});
   // B-1891: +2 run effects (the notification row copy and the ADR-239 M1 boot sweep).
   // ADR-242 A1: +1 run effect (the VACUUM INTO backup before the deferral rebuild).
-  assert.equal(assertStartupSqlTrace(rows).length,12);
+  // T-2212: +1 run effect (the peer dispatcher's one-time held peer_holds retirement).
+  assert.equal(assertStartupSqlTrace(rows).length,13);
 });
 // ADR-242 moved the catch-up ahead of the scheduled-messages step; locate its probe by text.
 const probeAt=rows=>rows.findIndex(row=>row.sql==='PRAGMA table_info(scheduled_messages)');

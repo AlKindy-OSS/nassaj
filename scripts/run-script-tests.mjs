@@ -25,6 +25,7 @@ import { buildIsolatedTestEnv } from './lib/isolated-test-env.mjs';
 import { discoverScriptTests } from './lib/script-test-discovery.mjs';
 import { fileExitLine, fileHeader, runSummaryLine } from './lib/test-file-report.mjs';
 import { checkAfterFile, removeOwnedTree, worktreeStatus } from './lib/test-file-residue.mjs';
+import { fileConcurrency, runSuiteFilesPooled } from './lib/test-file-pool.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Present in every checkout that has script tests; its absence means a wrong cwd.
@@ -51,28 +52,37 @@ function assertEmptyScratch(scratchRoot) {
 }
 
 /**
- * Run one file with a fresh HOME and a fresh TMPDIR (disjoint, as in
- * run-isolated-node-tests.mjs); returns its exit status.
+ * Lay out one file's case: a fresh HOME and a fresh TMPDIR (disjoint, as in
+ * run-isolated-node-tests.mjs), the TMPDIR inside `root`. Returns its env and cleanup.
  */
-function runFile(file, index, total, scratchRoot) {
-    const caseRoot = mkdtempSync(path.join(scratchRoot, 'case-'));
+function prepareCase(root) {
+    const caseRoot = mkdtempSync(path.join(root, 'case-'));
     const homeRoot = process.env.NASSAJ_TEST_HOME_ROOT
         ? mkdtempSync(path.join(process.env.NASSAJ_TEST_HOME_ROOT, 'case-home-')) : caseRoot;
     const caseHome = path.join(homeRoot, 'home');
     const caseTmp = path.join(caseRoot, 'tmp');
     mkdirSync(caseHome, { mode: 0o700 });
     mkdirSync(caseTmp, { mode: 0o700 });
-    console.log(fileHeader('scripts', index + 1, total, file));
     const env = { ...buildIsolatedTestEnv(process.env, caseHome), TMPDIR: caseTmp, NASSAJ_TEST_TMP: caseTmp };
+    const cleanup = () => {
+        removeOwnedTree(caseRoot);
+        if (homeRoot !== caseRoot) removeOwnedTree(homeRoot);
+    };
+    return { env, cleanup };
+}
+
+/** Run one file in its own case; returns its exit status. */
+function runFile(file, index, total, scratchRoot) {
+    const { env, cleanup } = prepareCase(scratchRoot);
+    console.log(fileHeader('scripts', index + 1, total, file));
     const result = spawnSync(process.execPath, [file], { env, stdio: 'inherit' });
     console.log(fileExitLine(file, result.status ?? result.signal ?? 'unknown'));
-    removeOwnedTree(caseRoot);
-    if (homeRoot !== caseRoot) removeOwnedTree(homeRoot);
+    cleanup();
     return result.status;
 }
 
-/** Run every file, then the crash-artifact check; print the summary and return the exit code. */
-function runAll(files, scratchRoot) {
+/** Run every file one at a time; returns the number of failed files. */
+function runSerially(files, scratchRoot) {
     let failed = 0;
     let worktree = worktreeStatus(process.cwd());
     for (const [index, file] of files.entries()) {
@@ -82,10 +92,23 @@ function runAll(files, scratchRoot) {
         worktree = check.worktree;
         if (status !== 0 || check.residue) failed += 1;
     }
+    return { failed, other: 0 };
+}
+
+/**
+ * Run every file (NASSAJ_TEST_FILE_CONCURRENCY at once, T-2197), then the crash-artifact
+ * check; print the summary and return the exit code.
+ */
+async function runAll(files, scratchRoot) {
+    const width = fileConcurrency();
+    const run = width > 1
+        ? await runSuiteFilesPooled({ scope: 'scripts', files, width, runRoot: scratchRoot, cwd: process.cwd(),
+            prepare: (file, workerRoot) => ({ args: [file], ...prepareCase(workerRoot) }) })
+        : runSerially(files, scratchRoot);
     const crash = spawnSync(process.execPath, [path.join(HERE, 'check-crash-artifacts.mjs')], { stdio: 'inherit' });
-    const other = crash.status === 0 ? 0 : 1;
-    console.log(runSummaryLine({ files: files.length, failed, other }));
-    return failed || other ? 1 : 0;
+    const other = crash.status === 0 && run.other === 0 ? 0 : 1;
+    console.log(runSummaryLine({ files: files.length, failed: run.failed, other }));
+    return run.failed || other ? 1 : 0;
 }
 
 const { scratchRoot, extras, requested } = parseArguments(process.argv.slice(2));
@@ -98,4 +121,4 @@ if (files.length === 0) {
     }
     files = [...discoverScriptTests('scripts'), ...extras];
 }
-process.exit(runAll(files, scratchRoot));
+process.exit(await runAll(files, scratchRoot));

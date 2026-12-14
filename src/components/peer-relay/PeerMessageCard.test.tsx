@@ -14,7 +14,7 @@ const view = (over: Partial<PeerMessageView> = {}): PeerMessageView => ({
   id: 'pm-1', chainId: 'pm-1', hop: 0, state: 'delivered', cause: null,
   fromSessionId: SENDER, fromName: 'Build bot', fromMode: 'bypass', toSessionId: TARGET, toName: '',
   summary: null, body: 'please rerun the tests', bodyPurged: false, createdAt: Date.UTC(2026, 9, 27, 10, 0),
-  updatedAt: Date.UTC(2026, 9, 27, 10, 1), deliveredAt: null, ...over,
+  updatedAt: Date.UTC(2026, 9, 27, 10, 1), deliveredAt: null, deliveryPath: null, ...over,
 });
 
 beforeAll(async () => {
@@ -114,11 +114,52 @@ describe('PeerMessageCard — outbound (sender session)', () => {
 });
 
 describe('peerDisplayState', () => {
-  it('folds server states into the six display states', () => {
-    expect(peerDisplayState({ state: 'queued', cause: null })).toBe('queued');
-    expect(peerDisplayState({ state: 'queued', cause: 'repaired_requeue' })).toBe('queued');
-    expect(peerDisplayState({ state: 'queued', cause: 'not_started' })).toBe('deferred');
-    expect(peerDisplayState({ state: 'deferred_quota', cause: 'deferred_quota' })).toBe('deferred');
-    expect(peerDisplayState({ state: 'failed', cause: 'turn_threw' })).toBe('failed');
+  it('folds server states into the display states', () => {
+    expect(peerDisplayState({ state: 'queued', cause: null, deliveryPath: null })).toBe('queued');
+    expect(peerDisplayState({ state: 'queued', cause: 'repaired_requeue', deliveryPath: null })).toBe('queued');
+    expect(peerDisplayState({ state: 'queued', cause: 'released_by_human', deliveryPath: null })).toBe('queued');
+    expect(peerDisplayState({ state: 'queued', cause: 'not_started', deliveryPath: null })).toBe('deferred');
+    expect(peerDisplayState({ state: 'queued', cause: 'parked_after_stop', deliveryPath: null })).toBe('parked');
+    expect(peerDisplayState({ state: 'queued', cause: 'parked_session_closed', deliveryPath: null })).toBe('parked');
+    expect(peerDisplayState({ state: 'deferred_quota', cause: 'deferred_quota', deliveryPath: null })).toBe('deferred');
+    expect(peerDisplayState({ state: 'delivering', cause: null, deliveryPath: 'resume' })).toBe('delivering');
+    expect(peerDisplayState({ state: 'delivering', cause: null, deliveryPath: 'steer' })).toBe('joined');
+    expect(peerDisplayState({ state: 'failed', cause: 'turn_threw', deliveryPath: null })).toBe('failed');
+  });
+});
+
+describe('qa L4: every relay cause a viewer can meet has a label (en and ar)', () => {
+  const CAUSES = ['parked_after_stop', 'parked_session_closed', 'parked_expired', 'steer_not_taken', 'wall_clock_cap',
+    'mode_mismatch_at_delivery', 'unwritable_at_delivery', 'budget_stop', 'loop_guard', 'target_queue_full',
+    'mode_unknown', 'owner_unknown', 'session_busy', 'cross_user'];
+  it.each(['en', 'ar'])('%s', async (lang) => {
+    await i18n.changeLanguage(lang);
+    for (const cause of CAUSES) {
+      const state = cause.startsWith('parked_after') || cause.startsWith('parked_session') ? 'queued'
+        : cause === 'budget_stop' || cause === 'wall_clock_cap' ? 'delivered' : 'failed';
+      const { container, unmount } = render(
+        <PeerMessageCard message={view({ state: state as PeerMessageState, cause })} currentSessionId={SENDER} />,
+      );
+      const text = container.querySelector('[data-peer-cause]')?.textContent ?? '';
+      expect(text, cause).not.toBe('');
+      expect(text, cause).not.toMatch(/Reason code|رمز السبب|peerRelay\./u);
+      unmount();
+    }
+  });
+
+  it('a steered row reads "joined the running turn", never "Delivering"', async () => {
+    await i18n.changeLanguage('en');
+    render(<PeerMessageCard message={view({ state: 'delivering', deliveryPath: 'steer' })} currentSessionId={SENDER} />);
+    expect(screen.getAllByText('Joined the running turn').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Delivering')).toBeNull();
+  });
+
+  it('a row a human released from a park reads as queued, with no cause line', async () => {
+    await i18n.changeLanguage('en');
+    const { container } = render(
+      <PeerMessageCard message={view({ state: 'queued', cause: 'released_by_human' })} currentSessionId={SENDER} />,
+    );
+    expect(screen.getAllByText('Queued').length).toBeGreaterThan(0);
+    expect(container.querySelector('[data-peer-cause]')).toBeNull();
   });
 });

@@ -6,7 +6,7 @@
  * «للعرض فقط». فالتثبيت الآن يُبدَّل بالنقر، ومن دون أن يوسّع البطاقة (نفس فخّ
  * زرّ ⋮ الذي كان يحرسه الاختبار المجاور).
  */
-import { cloneElement, type ComponentProps } from 'react';
+import type { ComponentProps } from 'react';
 import type { TFunction } from 'i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -47,7 +47,6 @@ function renderProject(
     isSelected?: boolean;
     activeProjectTool?: ComponentProps<typeof SidebarProjectItem>['activeProjectTool'];
     onOpenProjectTool?: ComponentProps<typeof SidebarProjectItem>['onOpenProjectTool'];
-    onProjectToolbarPresence?: (id: string | null) => void;
     editingProject?: string;
     onSaveProjectName?: () => void;
     onCancelEditingProject?: () => void;
@@ -69,7 +68,6 @@ function renderProject(
       selectedProject={overrides.isSelected ? baseProject : null}
       activeProjectTool={overrides.activeProjectTool}
       onOpenProjectTool={overrides.onOpenProjectTool}
-      onProjectToolbarPresence={overrides.onProjectToolbarPresence}
       selectedSession={null}
       isExpanded={overrides.isExpanded ?? false}
       isDeleting={false}
@@ -105,32 +103,22 @@ function renderProject(
   );
 
   const renderResult = render(element);
-  const rerenderExpanded = (isExpanded: boolean) => renderResult.rerender(cloneElement(element, { isExpanded }));
-  return { ...renderResult, onToggleProject, onToggleStarProject, rerenderExpanded };
+  return { ...renderResult, onToggleProject, onToggleStarProject };
 }
 
 afterEach(cleanup);
 
 describe('SidebarProjectItem — التثبيت والشعار', () => {
-  it('registers only the selected expanded toolbar and releases it when collapsed or removed', () => {
-    const presence = vi.fn();
+  it('renders the selected expanded toolbar and marks only its active tool', () => {
     const open = vi.fn();
-    const row = renderProject({ isExpanded: true, isSelected: true, activeProjectTool: 'git', onOpenProjectTool: open, onProjectToolbarPresence: presence });
-    expect(presence).toHaveBeenLastCalledWith('project-1');
+    const row = renderProject({ isExpanded: true, isSelected: true, activeProjectTool: 'git', onOpenProjectTool: open });
     const buttons = Array.from(row.container.querySelectorAll<HTMLButtonElement>('[data-project-tool]'));
     expect(buttons.map(button => button.dataset.projectTool)).toEqual(['board', 'git', 'files']);
     expect(buttons[1].getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(buttons[2]);
     expect(open).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'project-1' }), 'files');
-    row.rerenderExpanded(false);
-    expect(presence).toHaveBeenLastCalledWith(null);
-    row.rerenderExpanded(true);
-    expect(presence).toHaveBeenLastCalledWith('project-1');
     row.unmount();
-    expect(presence).toHaveBeenLastCalledWith(null);
-    presence.mockClear();
-    const other = renderProject({ isExpanded: true, onOpenProjectTool: open, onProjectToolbarPresence: presence });
-    expect(presence).not.toHaveBeenCalled();
+    const other = renderProject({ isExpanded: true, onOpenProjectTool: open });
     expect(other.container.querySelector('[aria-pressed="true"]')).toBeNull();
   });
 

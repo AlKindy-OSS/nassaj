@@ -35,7 +35,7 @@ import {
 } from '../../../preferences/preferencesSync';
 import { compareVersions } from '../../../utils/versionCompare';
 
-import { getWhatsNew } from './highlights';
+import { getReleaseWhatsNew } from './releaseWhatsNew';
 
 /** Seen marker: per-browser value, mirrored to the account as a top-level key. */
 export const WHATS_NEW_SEEN_KEY = 'nassaj:whatsNew:lastSeenVersion';
@@ -72,7 +72,7 @@ export function resolveWhatsNewVersion(
   if (!currentVersion) return null;
   const seen = newestVersion(seenVersions);
   if (seen && compareVersions(seen, currentVersion) >= 0) return null;
-  return getWhatsNew(currentVersion, language) ? currentVersion : null;
+  return getReleaseWhatsNew(currentVersion, language) ? currentVersion : null;
 }
 
 /** String field of an untyped record, or null. */
@@ -141,5 +141,5 @@ export function useWhatsNew(currentVersion: string | null | undefined, language:
     setBrowserSeen(readLastSeen());
   }, [version, setBrowserSeen]);
 
-  return { version, items: version ? getWhatsNew(version, language) : null, dismiss };
+  return { version, items: version ? getReleaseWhatsNew(version, language) : null, dismiss };
 }

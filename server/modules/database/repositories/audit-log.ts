@@ -16,13 +16,10 @@ export type AuditAction =
   // ADR-219 S1 (T-2072): cross-session relay decisions (no message text).
   | 'peer_relay_intake_failed'
   | 'peer_relay_unregistered_agent_send'
-  // ADR-219 P2a-min (T-2074): hold lifecycle (ids, actor and hash only; no message text).
-  | 'peer_relay_hold_created'
-  | 'peer_relay_hold_approved'
-  | 'peer_relay_hold_rejected'
-  | 'peer_relay_hold_reheld'
+  // ADR-219 P2: answers to a delivery turn's prompts; the P2d loop guard (ids only, no message text).
+  // The P2a-min hold actions (peer_relay_hold_*) left with the holds (T-2212); old rows keep them.
   | 'peer_relay_prompt_decided'
-  | 'peer_relay_hold_repointed'
+  | 'peer_relay_loop_guard'
   | 'local_models_settings_updated'
   | 'local_model_server_changed'
   | 'document_share_created'
@@ -112,6 +109,9 @@ export type AuditAction =
   | 'session_steer_policy_updated'
   | 'session_steer_consent_updated'
   | 'session_steer_injection'
+  // ADR-254 (T-2209): an agent's control_sessions call, one row per target session.
+  // Metadata: action, session_id, via_session_id, reason (the agent's short text), result code.
+  | 'agent_session_control'
   // ADR-187: internal team-chat room grants. Who can read a team room is the
   // question asked later; metadata carries ids and roles only, never text.
   | 'internal_chat_room_created'

@@ -49,11 +49,15 @@ export function colorSchemeFor(mode: string | null | undefined): 'light' | 'dark
   return 'light dark';
 }
 
-/** Quick-toggle order: light → dark → system → light. */
+/**
+ * Quick-toggle order: light → system → dark → light. It follows the toggle's
+ * knob positions (start, middle, end), so a press steps to the neighbour
+ * instead of jumping over the middle (B-1977).
+ */
 const CYCLE_NEXT: Record<ThemeMode, ThemeMode> = {
-  light: 'dark',
-  dark: 'system',
-  system: 'light',
+  light: 'system',
+  system: 'dark',
+  dark: 'light',
 };
 
 /**

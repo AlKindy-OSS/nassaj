@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isReservedSteerCommand, parseSteerText, withSteerPrefix } from './steerCommand';
+import { isReservedSteerCommand, parseSteerText, stripSteerPrefix, withSteerPrefix } from './steerCommand';
 
 describe('isReservedSteerCommand', () => {
   it('is true for "/steer" alone and "/steer <text>"', () => {
@@ -51,5 +51,19 @@ describe('withSteerPrefix', () => {
   it('respects leading whitespace', () => {
     expect(withSteerPrefix('  /steer hi')).toBe('  /steer hi');
     expect(withSteerPrefix('   fix X')).toBe('/steer fix X');
+  });
+});
+
+describe('stripSteerPrefix', () => {
+  it('removes the "/steer" token and one following space, keeping the rest', () => {
+    expect(stripSteerPrefix('/steer focus here')).toBe('focus here');
+    expect(stripSteerPrefix('  /steer  two spaces')).toBe(' two spaces');
+    expect(stripSteerPrefix('/steer')).toBe('');
+    expect(stripSteerPrefix('/steer ')).toBe('');
+  });
+
+  it('leaves non-steer input untouched', () => {
+    expect(stripSteerPrefix('/steering wheel')).toBe('/steering wheel');
+    expect(stripSteerPrefix('hello /steer')).toBe('hello /steer');
   });
 });

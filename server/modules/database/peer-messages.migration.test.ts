@@ -8,7 +8,9 @@ import test from 'node:test';
 
 import Database from 'better-sqlite3';
 
-import { migratePeerMessages, PEER_MESSAGES_MIGRATION_SQL, rollbackPeerMessages } from './peer-messages.migration.js';
+import {
+  migratePeerMessages, PEER_MESSAGES_MIGRATION_SQL, rollbackPeerMessages, SESSION_PERMISSION_MODES_PARKED_AT_COLUMN_SQL,
+} from './peer-messages.migration.js';
 
 const tables = (db: Database.Database): string[] => (db.prepare(
   "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'peer_%' ORDER BY name").all() as Array<{ name: string }>)
@@ -33,4 +35,17 @@ test('creates the four tables and four indexes, twice without error, and rolls b
 
 test('every statement is one statement (no `;`), as the reviewed startup trace requires', () => {
   for (const sql of PEER_MESSAGES_MIGRATION_SQL) assert.equal(sql.includes(';'), false, sql.slice(0, 60));
+});
+
+test('T-2208: the mode record gains the park marker once; an old table without it is upgraded in place', () => {
+  const db = new Database(':memory:');
+  db.exec(PEER_MESSAGES_MIGRATION_SQL.at(-1) as string); // an S1 node: the table without the column
+  db.prepare("INSERT INTO session_permission_modes VALUES ('s', 1, 'default', 1)").run();
+  migratePeerMessages(db);
+  migratePeerMessages(db);
+  const columns = (db.prepare('PRAGMA table_info(session_permission_modes)').all() as Array<{ name: string }>).map((c) => c.name);
+  assert.equal(columns.filter((c) => c === 'peer_parked_at').length, 1);
+  assert.equal((db.prepare("SELECT peer_parked_at AS p FROM session_permission_modes WHERE session_id = 's'").get() as { p: unknown }).p, null);
+  assert.equal(SESSION_PERMISSION_MODES_PARKED_AT_COLUMN_SQL.includes(';'), false);
+  db.close();
 });

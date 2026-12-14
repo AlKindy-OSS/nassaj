@@ -100,6 +100,7 @@
     "unnamed": "Unnamed",
     "loading": "Loading...",
     "showMore": "Show more sessions",
+    "draftMarker": "Unsent draft",
     "age": {
       "now": "now",
       "minutes": "{{count}}m",
@@ -226,6 +227,8 @@
     "storageUsage": "Disk usage",
     "swapUsage": "Swap usage",
     "tmpfsUsage": "RAM-backed path — whatever is written there is not freed until deleted",
+    "cores_one": "{{count}} core",
+    "cores_other": "{{count}} cores",
     "loadLabel": "Hardware",
     "toggle": "Hardware load",
     "load": {

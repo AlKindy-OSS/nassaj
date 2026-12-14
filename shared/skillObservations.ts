@@ -15,6 +15,12 @@ export type SkillObservation = {
   occurredAt: string | null;
   source: 'transcript' | 'live';
   attribution: 'exact' | 'unknown';
+  /**
+   * How the skill reached the actor. Absent or 'tool' = a native tool call
+   * (Skill/Read/shell read); 'preloaded' = listed in the subagent's card
+   * frontmatter `skills:` and injected at its start (not a tool event).
+   */
+  origin?: 'tool' | 'preloaded';
 };
 export type SkillSummary = {
   observedDistinct: number;

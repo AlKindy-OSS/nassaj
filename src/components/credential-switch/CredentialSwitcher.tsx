@@ -30,6 +30,8 @@ import {
   usageTextColorClass,
 } from '../quick-settings-panel/claudeUsageHelpers';
 import type { ClaudeUsageWindow } from '../quick-settings-panel/claudeUsageTypes';
+import { CLAUDE_WINDOW_CYCLE_MS } from '../quick-settings-panel/cycleElapsed';
+import CycleElapsedMarker from '../quick-settings-panel/view/CycleElapsedMarker';
 
 import {
   grantorName,
@@ -85,19 +87,21 @@ function optionAriaLabel(option: ClaudeCredentialOption, locale: string, t: Tran
   return parts.join(locale.startsWith('ar') ? '، ' : ', ');
 }
 
-function QuotaLine({ label, win, locale, t }: {
-  label: string; win: ClaudeUsageWindow | null | undefined; locale: string; t: Translate;
+function QuotaLine({ label, win, cycleMs, locale, t }: {
+  label: string; win: ClaudeUsageWindow | null | undefined; cycleMs: number; locale: string; t: Translate;
 }) {
   const value = win ? clampUtilization(win.utilization) : null;
   const reset = win ? formatResetTime(win.resetsAt, locale) : null;
   return (
     <div className="flex items-center gap-2 text-[13px] leading-5 text-muted-foreground">
       <span className="w-14 shrink-0 truncate">{label}</span>
-      <span aria-hidden="true" className="h-1 w-8 shrink-0 overflow-hidden rounded-full bg-muted">
-        {value !== null && (
-          <span className={cn('block h-full rounded-full', usageBarColorClass(value))} style={{ width: `${value}%` }} />
-        )}
-      </span>
+      <CycleElapsedMarker inline resetsAt={win?.resetsAt} cycleMs={cycleMs} className="h-1 w-8 shrink-0">
+        <span aria-hidden="true" className="block h-full w-full overflow-hidden rounded-full bg-muted">
+          {value !== null && (
+            <span className={cn('block h-full rounded-full', usageBarColorClass(value))} style={{ width: `${value}%` }} />
+          )}
+        </span>
+      </CycleElapsedMarker>
       <span className={cn('w-10 shrink-0 font-medium tabular-nums', value !== null && usageTextColorClass(value))}>
         {percentText(win, locale, t)}
       </span>
@@ -125,8 +129,8 @@ function OptionBody({ option, locale, t }: { option: ClaudeCredentialOption; loc
         </span>
         {hasFigures ? (
           <span className="mt-1 block space-y-0.5">
-            <QuotaLine label={t(`${PREFIX}.session`)} win={option.usage?.session} locale={locale} t={t} />
-            <QuotaLine label={t(`${PREFIX}.weekly`)} win={option.usage?.weeklyAllModels} locale={locale} t={t} />
+            <QuotaLine label={t(`${PREFIX}.session`)} win={option.usage?.session} cycleMs={CLAUDE_WINDOW_CYCLE_MS.session} locale={locale} t={t} />
+            <QuotaLine label={t(`${PREFIX}.weekly`)} win={option.usage?.weeklyAllModels} cycleMs={CLAUDE_WINDOW_CYCLE_MS.weeklyAllModels} locale={locale} t={t} />
           </span>
         ) : (
           <span className="mt-1 block text-[13px] leading-5 text-warning">{unavailableText(option, t)}</span>

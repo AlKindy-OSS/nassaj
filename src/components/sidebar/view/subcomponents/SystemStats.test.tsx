@@ -318,6 +318,50 @@ describe('SystemStats display (B-77 precision + B-79 bidi isolation)', () => {
   });
 });
 
+describe('SystemStats CPU core count', () => {
+  /** i18n stub that renders the plural key with its count, like i18next would. */
+  const tCount = ((key: string, opts?: { count?: number }) =>
+    key === 'systemStats.cores' ? `${opts?.count} cores` : key) as unknown as TFunction;
+
+  beforeEach(() => {
+    localStorage.setItem('nassaj.systemStats.collapsed', '0');
+    fetchMock.mockReset();
+  });
+
+  it('shows the host core count after the CPU percent when the server sends it', async () => {
+    fetchMock.mockResolvedValue(okResponse({ ...statsPayload(80.05), cpu: { percent: 80.05, cores: 8 } }));
+    render(<SystemStatsFooter t={tCount} />);
+    await flushMicrotasks();
+
+    expect(screen.getAllByText(rowText(/^CPU 80\.05%$/)).length).toBeGreaterThan(0);
+    const cores = screen.getByText('· 8 cores');
+    // The count sits outside the LTR-isolated value span so Arabic flows in the page direction.
+    expect(cores.getAttribute('dir')).toBeNull();
+  });
+
+  it('renders exactly as before when an older server omits cores', async () => {
+    fetchMock.mockResolvedValue(okResponse(statsPayload(80.05)));
+    render(<SystemStatsFooter t={tCount} />);
+    await flushMicrotasks();
+
+    expect(screen.getAllByText(rowText(/^CPU 80\.05%$/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/cores/)).toBeNull();
+  });
+
+  it('adds the core count to the collapsed rail tooltip only when present', async () => {
+    fetchMock.mockResolvedValue(okResponse({ ...statsPayload(80.05), cpu: { percent: 80.05, cores: 8 } }));
+    const { container, unmount } = render(<SystemStatsCollapsed t={tCount} />);
+    await flushMicrotasks();
+    expect(container.querySelector('[title="systemStats.cpuUsage: 80.05% · 8 cores"]')).not.toBeNull();
+    unmount();
+
+    fetchMock.mockResolvedValue(okResponse(statsPayload(80.05)));
+    const legacy = render(<SystemStatsCollapsed t={tCount} />);
+    await flushMicrotasks();
+    expect(legacy.container.querySelector('[title="systemStats.cpuUsage: 80.05%"]')).not.toBeNull();
+  });
+});
+
 describe('SystemStats storage display', () => {
   const withStorage = {
     cpu: { percent: 1.5 },

@@ -30,6 +30,12 @@ export type SteerItem = {
   images?: SteerImageRef[];
   /** Inbox names and sizes of the steer's non-image files; absent when it carried none. */
   files?: SteerFileRef[];
+  /**
+   * ADR-219 P2 live steer: a relayed peer row, not a member's steer. It is sent as an
+   * isSynthetic message, never broadcast or persisted as a steer, never attributed to a
+   * member on echo; its settlement goes to the relay only.
+   */
+  peer?: { onSettled: (status: SteerDeliveryStatus) => void };
 };
 
 export type SteerRunDeps = {
@@ -59,9 +65,15 @@ export function createSteerRun(deps: SteerRunDeps) {
   const queue: SteerItem[] = [];
   const inFlight: SteerItem[] = [];
   const byUuid = new Map<string, SteerItem>();
+  // Every uuid this run yielded, peer items included (they are never in byUuid).
+  const ownUuids = new Set<string>();
   let waiter: ((item: SteerItem | null) => void) | null = null;
   let closedReason: SteerRejectCode | null = null;
   let accepted = 0;
+  // ADR-254: steers accepted from anyone but the starter (session control is then denied).
+  let foreignAccepted = 0;
+  // ADR-219 qa H2/C1: every such sender, latest last (a relay send needs all their write rights).
+  const foreignSenders: number[] = [];
   const aggregate: RunUsageAggregate = { results: 0, totalCostUsd: null,
     usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } };
 
@@ -73,6 +85,7 @@ export function createSteerRun(deps: SteerRunDeps) {
   });
 
   const settle = (item: SteerItem, status: SteerDeliveryStatus, type: SteerEvent['type'], reason?: SteerRejectCode) => {
+    if (item.peer) { item.peer.onSettled(status); return; }
     try { deps.persistStatus(item, status); } catch { /* the event still reaches the members */ }
     deps.broadcast(event(type, item, status, reason ? { reason } : {}));
   };
@@ -87,12 +100,17 @@ export function createSteerRun(deps: SteerRunDeps) {
     turnId: deps.turnId,
     starterUserId: deps.starterUserId,
     everInjected: () => accepted > 0,
+    everForeignInjected: () => foreignAccepted > 0,
+    /** Every accepted sender other than the starter (peer rows included), each once, the latest last. */
+    foreignSenderUserIds: (): number[] => [...foreignSenders],
     isClosed: () => closedReason !== null,
     hasPendingWork: () => queue.length > 0 || inFlight.length > 0,
     injectionArmed: () => deps.injectionArmed(),
     permissionMode: () => deps.permissionMode(),
     /** The accepted item that carries this native uuid (live echo attribution). */
     findByUuid: (uuid: unknown): SteerItem | null => (typeof uuid === 'string' ? byUuid.get(uuid) ?? null : null),
+    /** True for the uuid of any item this run accepted, a relayed peer item included. */
+    ownsUuid: (uuid: unknown): boolean => typeof uuid === 'string' && ownUuids.has(uuid),
     usage: (): RunUsageAggregate => ({ ...aggregate, usage: { ...aggregate.usage } }),
 
     /** Turn liveness, without side effects. */
@@ -106,10 +124,19 @@ export function createSteerRun(deps: SteerRunDeps) {
       const refused = this.precheck();
       if (refused) return { ok: false, code: refused };
       accepted += 1;
-      byUuid.set(item.uuid, item);
-      deps.broadcast(event('steer-queued', item, 'queued',
-        { text: item.text, ...(item.images?.length ? { images: item.images } : {}),
-          ...(item.files?.length ? { files: item.files } : {}) }));
+      if (item.senderUserId !== deps.starterUserId) {
+        foreignAccepted += 1;
+        const seen = foreignSenders.indexOf(item.senderUserId);
+        if (seen >= 0) foreignSenders.splice(seen, 1);
+        foreignSenders.push(item.senderUserId);
+      }
+      ownUuids.add(item.uuid);
+      if (!item.peer) {
+        byUuid.set(item.uuid, item);
+        deps.broadcast(event('steer-queued', item, 'queued',
+          { text: item.text, queuedAt: new Date().toISOString(), ...(item.images?.length ? { images: item.images } : {}),
+            ...(item.files?.length ? { files: item.files } : {}) }));
+      }
       if (waiter) {
         const wake = waiter; waiter = null;
         inFlight.push(item);

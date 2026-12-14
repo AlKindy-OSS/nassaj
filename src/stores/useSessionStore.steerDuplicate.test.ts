@@ -9,9 +9,10 @@
  * RUNNER: vitest.
  */
 
+import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
-import { computeMerged, type NormalizedMessage } from './useSessionStore';
+import { computeMerged, useSessionStore, type NormalizedMessage } from './useSessionStore';
 
 const SESSION = 's-steer';
 const CLIENT_MSG_ID = 'steer-25cbb402';
@@ -55,5 +56,80 @@ describe('computeMerged — live steer bubble vs its history row', () => {
   it('keeps a live steer whose id differs from every history steer', () => {
     const merged = computeMerged([historySteerRow()], [liveSteerRow({ steerClientMsgId: 'steer-other' })]);
     expect(merged.map(m => m.steerClientMsgId)).toEqual([CLIENT_MSG_ID, 'steer-other']);
+  });
+});
+
+describe('setSteerDeliveryStatus (B-1989): the live bubble follows the agent reading it', () => {
+  it('turns the queued bubble delivered, keeping one card', () => {
+    const { result } = renderHook(() => useSessionStore());
+    act(() => { result.current.appendRealtime(SESSION, liveSteerRow()); });
+    act(() => { result.current.setSteerDeliveryStatus(SESSION, CLIENT_MSG_ID, 'delivered'); });
+    const cards = result.current.getMessages(SESSION).filter(m => m.steerClientMsgId === CLIENT_MSG_ID);
+    expect(cards.map(m => m.deliveryStatus)).toEqual(['delivered']);
+  });
+
+  it('leaves the session untouched for an unknown steer id', () => {
+    const { result } = renderHook(() => useSessionStore());
+    act(() => { result.current.appendRealtime(SESSION, liveSteerRow()); });
+    const before = result.current.getMessages(SESSION);
+    act(() => { result.current.setSteerDeliveryStatus(SESSION, 'steer-unknown', 'delivered'); });
+    expect(result.current.getMessages(SESSION)).toBe(before);
+  });
+});
+
+describe('B-1990: a steer the agent read never looks less delivered', () => {
+  function cardStatuses(statuses: Array<'queued' | 'delivered' | 'unconfirmed' | 'rejected'>) {
+    const { result } = renderHook(() => useSessionStore());
+    act(() => { result.current.appendRealtime(SESSION, liveSteerRow()); });
+    for (const status of statuses) {
+      act(() => { result.current.setSteerDeliveryStatus(SESSION, CLIENT_MSG_ID, status); });
+    }
+    return result.current.getMessages(SESSION)
+      .filter(m => m.steerClientMsgId === CLIENT_MSG_ID).map(m => m.deliveryStatus);
+  }
+
+  it('the CLI echo said delivered, a later "unconfirmed" event still shows delivered', () => {
+    expect(cardStatuses(['delivered', 'unconfirmed'])).toEqual(['delivered']);
+  });
+
+  it('a delivered steer reported rejected afterwards stays delivered', () => {
+    expect(cardStatuses(['delivered', 'rejected'])).toEqual(['delivered']);
+  });
+
+  it('a delivered steer never goes back to queued', () => {
+    expect(cardStatuses(['delivered', 'queued'])).toEqual(['delivered']);
+  });
+
+  it('an unconfirmed steer can still become delivered or rejected, not queued', () => {
+    expect(cardStatuses(['unconfirmed', 'queued'])).toEqual(['unconfirmed']);
+    expect(cardStatuses(['unconfirmed', 'delivered'])).toEqual(['delivered']);
+    expect(cardStatuses(['unconfirmed', 'rejected'])).toEqual(['rejected']);
+  });
+
+  it('a queued steer can be rejected, and rejected does not fall back', () => {
+    expect(cardStatuses(['rejected'])).toEqual(['rejected']);
+    expect(cardStatuses(['rejected', 'unconfirmed'])).toEqual(['rejected']);
+    expect(cardStatuses(['rejected', 'queued'])).toEqual(['rejected']);
+  });
+});
+
+describe('B-1990: the steer card keeps its send-time position when history arrives', () => {
+  const SENT_AT = '2026-10-20T11:30:00.000Z';
+  const PICKED_UP_AT = '2026-10-20T11:32:00.000Z';
+
+  it('bubble at minute 0, history row at minute 2 → one card, still at minute 0', () => {
+    const history = [assistantRow('reply', 30), { ...historySteerRow(), timestamp: PICKED_UP_AT }];
+    const merged = computeMerged(history, [liveSteerRow({ timestamp: SENT_AT })]);
+    const steerCards = merged.filter(m => m.steerClientMsgId === CLIENT_MSG_ID);
+    expect(steerCards).toHaveLength(1);
+    expect(steerCards[0].timestamp).toBe(SENT_AT);
+    expect(steerCards[0].id).toBe('msg-history-steer');
+    expect(merged.map(m => m.id)).toEqual(['msg-history-steer', 'reply']);
+  });
+
+  it('leaves a history steer with no matching live bubble at its own time', () => {
+    const history = [assistantRow('reply', 30), { ...historySteerRow(), timestamp: PICKED_UP_AT }];
+    const merged = computeMerged(history, [assistantRow('live-other', 40)]);
+    expect(merged.find(m => m.steerClientMsgId === CLIENT_MSG_ID)?.timestamp).toBe(PICKED_UP_AT);
   });
 });

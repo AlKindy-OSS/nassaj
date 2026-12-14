@@ -130,6 +130,9 @@ const memberSteer = (clientMsgId: string, text = 'do it') => steer.handleSession
 beforeEach(async () => {
   tmp = fs.mkdtempSync(path.join(process.env.NASSAJ_TEST_TMP || os.tmpdir(), 'steer-run-'));
   process.env.CLAUDE_CONFIG_DIR = tmp;
+  // Production runs the Claude session registry (B-80a replay buffer); pin it so the
+  // result does not depend on the launching shell (a systemd service has it unset).
+  process.env.SESSION_REGISTRY_claude = '1';
   process.env.CLAUDE_SDK_INPUT_CLOSE_GRACE_MS = '40';
   process.env.CLAUDE_SDK_BACKGROUND_HOLD_IDLE_MAX_MS = '5000';
   closeConnection();

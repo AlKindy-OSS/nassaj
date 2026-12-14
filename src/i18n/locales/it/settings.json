@@ -115,10 +115,7 @@
     "showToolCalls": "Mostra chiamate agli strumenti",
     "hideErrors": "Nascondi errori",
     "autoScrollToBottom": "Scorrimento automatico in basso",
-    "tabsIconOnly": "Schede compatte (solo icone)",
     "showHardwareUsage": "Mostra utilizzo hardware",
-    "sendByCtrlEnter": "Invia con Ctrl+Invio",
-    "sendByCtrlEnterDescription": "Se abilitato, premere Ctrl+Invio invierà il messaggio invece di Invio. Utile per gli utenti IME per evitare invii accidentali.",
     "dragHandle": {
       "dragging": "Trascinamento maniglia",
       "closePanel": "Chiudi pannello impostazioni",
@@ -126,6 +123,10 @@
       "draggingStatus": "Trascinamento...",
       "toggleAndMove": "Clicca per attivare/disattivare, trascina per spostare"
     }
+  },
+  "usageCycle": {
+    "nowDay": "Adesso: giorno {{index}} di {{total}}",
+    "nowHour": "Adesso: ora {{index}} di {{total}}"
   },
   "claudeUsage": {
     "title": "Utilizzo Claude",

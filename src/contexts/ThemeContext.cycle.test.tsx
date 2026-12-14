@@ -46,10 +46,11 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('nextThemeMode', () => {
-  it('cycles light → dark → system → light', () => {
-    expect(nextThemeMode('light')).toBe('dark');
-    expect(nextThemeMode('dark')).toBe('system');
-    expect(nextThemeMode('system')).toBe('light');
+  // B-1977: the order of the knob's positions (start, middle, end), so it steps, never jumps over.
+  it('cycles light → system → dark → light', () => {
+    expect(nextThemeMode('light')).toBe('system');
+    expect(nextThemeMode('system')).toBe('dark');
+    expect(nextThemeMode('dark')).toBe('light');
   });
 
   it('starts unknown or missing values at light', () => {
@@ -65,12 +66,12 @@ describe('ThemeProvider quick toggle', () => {
     render(<ThemeProvider><Probe /></ThemeProvider>);
 
     fireEvent.click(screen.getByRole('button', { name: 'cycle' }));
-    expect(mode()).toBe('dark');
-    expect(localStorage.getItem('theme')).toBe('dark');
-
-    fireEvent.click(screen.getByRole('button', { name: 'cycle' }));
     expect(mode()).toBe('system');
     expect(localStorage.getItem('theme')).toBe('system');
+
+    fireEvent.click(screen.getByRole('button', { name: 'cycle' }));
+    expect(mode()).toBe('dark');
+    expect(localStorage.getItem('theme')).toBe('dark');
 
     fireEvent.click(screen.getByRole('button', { name: 'cycle' }));
     expect(mode()).toBe('light');
@@ -78,7 +79,7 @@ describe('ThemeProvider quick toggle', () => {
   });
 
   it('keeps the legacy toggleDarkMode name on the same cycle', () => {
-    localStorage.setItem('theme', 'dark');
+    localStorage.setItem('theme', 'light');
     render(<ThemeProvider><Probe /></ThemeProvider>);
     fireEvent.click(screen.getByRole('button', { name: 'legacy' }));
     expect(mode()).toBe('system');
@@ -90,9 +91,9 @@ describe('ThemeProvider quick toggle', () => {
     expect(mode()).toBe('system');
     expect(localStorage.getItem('theme')).toBeNull();
 
-    // system → light → dark → system: the explicit return to system is written.
+    // system → dark → light → system: the explicit return to system is written.
     fireEvent.click(screen.getByRole('button', { name: 'cycle' }));
-    expect(localStorage.getItem('theme')).toBe('light');
+    expect(localStorage.getItem('theme')).toBe('dark');
     fireEvent.click(screen.getByRole('button', { name: 'cycle' }));
     fireEvent.click(screen.getByRole('button', { name: 'cycle' }));
     expect(localStorage.getItem('theme')).toBe('system');

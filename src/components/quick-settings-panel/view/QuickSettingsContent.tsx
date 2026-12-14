@@ -1,6 +1,7 @@
-import { Moon, Sun } from 'lucide-react';
+import { Monitor, Moon, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { useTheme } from '../../../contexts/ThemeContext';
 import { DarkModeToggle } from '../../../shared/view/ui';
 import LanguageSelector from '../../../shared/view/ui/LanguageSelector';
 import {
@@ -29,11 +30,6 @@ type QuickSettingsContentProps = {
   onPreferenceChange: (key: PreferenceToggleKey, value: boolean) => void;
   /** T-5: session provider passthrough for ClaudeUsageSection's cross-provider label. */
   sessionProvider?: string | null;
-  /**
-   * مفاتيح تفرضها البيئة الآن فلا تقبل التغيير من هنا؛ القيمة هي سبب التعطيل
-   * المعروض للمستخدم. وجود المفتاح = معطَّل (T-1319).
-   */
-  lockedToggles?: Partial<Record<PreferenceToggleKey, string>>;
   /** ‏T-1319: نيّة سلوك Enter المخزَّنة (‏`auto|send|newline`). */
   enterBehavior: EnterBehavior;
   onEnterBehaviorChange: (value: EnterBehavior) => void;
@@ -47,25 +43,36 @@ export default function QuickSettingsContent({
   preferences,
   onPreferenceChange,
   sessionProvider,
-  lockedToggles,
   enterBehavior,
   onEnterBehaviorChange,
   enterAutoSends,
 }: QuickSettingsContentProps) {
   const { t } = useTranslation('settings');
+  const { themeMode } = useTheme() as { themeMode: string };
+  // B-1977: the icon names the chosen mode; "system" is not shown as its resolved sun or moon.
+  const ThemeIcon = themeMode === 'system' ? Monitor : isDarkMode ? Moon : Sun;
+
+  // Why a row cannot change now: a parent toggle that is off.
+  const blockReason = ({ requires }: PreferenceToggleItem): string | undefined => {
+    if (requires && !preferences[requires]) {
+      const parent = TOOL_DISPLAY_TOGGLES.find((item) => item.key === requires);
+      return t('quickSettings.toolDependency.needsToolCalls', { parent: t(parent?.labelKey ?? requires) });
+    }
+    return undefined;
+  };
 
   const renderToggleRows = (items: PreferenceToggleItem[]) => (
-    items.map(({ key, labelKey, icon }) => {
-      const lockReason = lockedToggles?.[key];
+    items.map((item) => {
+      const reason = blockReason(item);
       return (
         <QuickSettingsToggleRow
-          key={key}
-          label={t(labelKey)}
-          icon={icon}
-          checked={preferences[key]}
-          onCheckedChange={(value) => onPreferenceChange(key, value)}
-          disabled={lockReason !== undefined}
-          hint={lockReason}
+          key={item.key}
+          label={t(item.labelKey)}
+          icon={item.icon}
+          checked={preferences[item.key]}
+          onCheckedChange={(value) => onPreferenceChange(item.key, value)}
+          disabled={reason !== undefined}
+          hint={reason ?? (item.scopeHintKey ? t(item.scopeHintKey) : undefined)}
         />
       );
     })
@@ -81,16 +88,12 @@ export default function QuickSettingsContent({
       <QuickSettingsSection title={t('quickSettings.sections.appearance')}>
         <div className={SETTING_ROW_CLASS}>
           <span className="flex items-center gap-2 text-sm text-foreground">
-            {isDarkMode ? (
-              <Moon className="h-4 w-4 text-muted-foreground" />
-            ) : (
-              <Sun className="h-4 w-4 text-muted-foreground" />
-            )}
+            <ThemeIcon className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
             {t('appearanceSettings.themeMode.label')}
           </span>
           <DarkModeToggle />
         </div>
-        <LanguageSelector compact />
+        <LanguageSelector compact rowClassName={SETTING_ROW_CLASS} />
       </QuickSettingsSection>
 
       <QuickSettingsSection title={t('quickSettings.sections.toolDisplay')}>

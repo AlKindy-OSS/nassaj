@@ -21,7 +21,6 @@ function Sidebar({
   projects,
   activeProjectTool,
   onOpenProjectTool,
-  onProjectToolbarPresence,
   selectedProject,
   selectedSession,
   terminals,
@@ -225,7 +224,6 @@ function Sidebar({
   const projectListProps: SidebarProjectListProps = {
     activeProjectTool,
     onOpenProjectTool,
-    onProjectToolbarPresence,
     projects,
     filteredProjects,
     selectedProject,

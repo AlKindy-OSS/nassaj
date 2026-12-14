@@ -93,6 +93,16 @@ export const SESSION_PERMISSION_MODES_SQL = `CREATE TABLE IF NOT EXISTS session_
   PRIMARY KEY (session_id, owner_user_id)
 )`;
 
+/** Probe of the mode record's columns (the guarded ALTER below runs only when it lacks the park marker). */
+export const SESSION_PERMISSION_MODES_TABLE_INFO_SQL = 'PRAGMA table_info(session_permission_modes)';
+
+/**
+ * ADR-219 P2 (T-2208): when a member's Stop parked the session's relayed messages
+ * (null = not parked). Persisted so a restart cannot let a later message wake it.
+ */
+export const SESSION_PERMISSION_MODES_PARKED_AT_COLUMN_SQL =
+  'ALTER TABLE session_permission_modes ADD COLUMN peer_parked_at INTEGER';
+
 /** Every statement, in execution order (the reviewed startup contract mirrors it). */
 export const PEER_MESSAGES_MIGRATION_SQL = [
   PEER_MESSAGES_TABLE_SQL,
@@ -105,9 +115,17 @@ export const PEER_MESSAGES_MIGRATION_SQL = [
   SESSION_PERMISSION_MODES_SQL,
 ] as const;
 
-/** Creates the relay tables (additive, idempotent, no backfill). */
+/**
+ * Creates the relay tables and adds the park marker column (additive, idempotent,
+ * no backfill). The probe and the ALTER share one immediate transaction so two
+ * admitted processes cannot both add the column.
+ */
 export function migratePeerMessages(db: Database): void {
   for (const sql of PEER_MESSAGES_MIGRATION_SQL) db.exec(sql);
+  db.transaction(() => {
+    const columns = db.prepare(SESSION_PERMISSION_MODES_TABLE_INFO_SQL).all() as Array<{ name: string }>;
+    if (!columns.some((column) => column.name === 'peer_parked_at')) db.exec(SESSION_PERMISSION_MODES_PARKED_AT_COLUMN_SQL);
+  }).immediate();
 }
 
 /** Explicit rollback; never invoked automatically or against live data. */

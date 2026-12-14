@@ -5,7 +5,7 @@ import arSettings from './locales/ar/settings.json';
 /** B-1836: Arabic count agreement in the seed-launchers label ("3 أشخاص", not "3 شخص"). */
 describe('Arabic plural forms for users.visibility.preview.seedLaunchers', () => {
   const instance = i18next.createInstance();
-  instance.init({ lng: 'ar', resources: { ar: { settings: arSettings } }, initImmediate: false });
+  instance.init({ lng: 'ar', resources: { ar: { settings: arSettings } }, initAsync: false });
   const label = (count: number) => instance.t('users.visibility.preview.seedLaunchers', { ns: 'settings', count });
 
   it.each([

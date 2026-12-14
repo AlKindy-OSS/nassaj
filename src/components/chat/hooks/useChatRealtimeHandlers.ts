@@ -30,6 +30,7 @@ import {
 import { playChatCompletionSound, playChatErrorSound } from '../../../utils/notificationSound';
 import type { PendingPermissionRequest, SessionNavigationOptions } from '../types/types';
 import type { ProjectSession, LLMProvider } from '../../../types/app';
+import type { SteerDeliveryStatus } from '../../../../shared/session-steer.contract';
 import { canAutomaticallyReadHistory, type SessionStore, type NormalizedMessage } from '../../../stores/useSessionStore';
 import { confirmOutboxEntry, getOutboxSnapshot, removeOutboxEntry } from '../utils/messageOutbox';
 import { handlePersonNoteRefusal } from '../../chat-notes/noteRefusal';
@@ -1679,6 +1680,12 @@ export function useChatRealtimeHandlers({
       && msg.role === 'user'
       && typeof isDuplicateSteerInjection === 'function'
       && isDuplicateSteerInjection(msg as { sessionId?: string; content?: string; clientMsgId?: string; steerClientMsgId?: string });
+
+    // B-1989: the echo is not stored twice, but it proves the agent read the steer.
+    const echoed = msg as { steerClientMsgId?: string; deliveryStatus?: SteerDeliveryStatus };
+    if (isSteerDuplicate && msg.sessionId && echoed.steerClientMsgId && echoed.deliveryStatus) {
+      sessionStore.setSteerDeliveryStatus(msg.sessionId, echoed.steerClientMsgId, echoed.deliveryStatus);
+    }
 
     if (msg.sessionId && shouldPersist && !isSteerDuplicate) {
       // Preserve only the run identity needed to attach a later *persisted*

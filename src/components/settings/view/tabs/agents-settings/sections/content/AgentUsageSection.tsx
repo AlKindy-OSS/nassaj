@@ -26,6 +26,10 @@ import {
   resolveCreditDisplay,
   resolveWindowLength,
 } from '../../../../../../quick-settings-panel/providerQuotaHelpers';
+import {
+  CLAUDE_WINDOW_CYCLE_MS,
+  windowSecondsToCycleMs,
+} from '../../../../../../quick-settings-panel/cycleElapsed';
 import ClaudeUsageBar from '../../../../../../quick-settings-panel/view/ClaudeUsageBar';
 import SettingsSection from '../../../../SettingsSection';
 
@@ -109,6 +113,7 @@ export default function AgentUsageSection({ agent }: AgentUsageSectionProps) {
                     label={t(labelKey)}
                     utilization={win.utilization}
                     resetsAt={win.resetsAt}
+                    cycleMs={CLAUDE_WINDOW_CYCLE_MS[key]}
                   />
                 );
               })}
@@ -186,6 +191,7 @@ export default function AgentUsageSection({ agent }: AgentUsageSectionProps) {
                     label={label}
                     utilization={clampUtilization(win.usedPercent)}
                     resetsAt={win.resetsAt}
+                    cycleMs={windowSecondsToCycleMs(win.windowSeconds)}
                   />
                 );
               })}

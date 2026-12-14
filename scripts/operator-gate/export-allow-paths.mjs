@@ -68,6 +68,19 @@ const DENY_EXACT = new Set([
     'scripts/run-isolated-node-tests.release-gate.test.mjs',
     'scripts/fixtures/runner-hang-probe.mjs',
     'scripts/prepare-release-version.test.mjs',
+    // T-2197: the green worker and record import the excluded orchestrator internals.
+    'scripts/release-green-worker.mjs',
+    'scripts/release-green-worker.test.mjs',
+    'scripts/release-green-record.test.mjs',
+    'scripts/lib/release-green-worker.mjs',
+    'scripts/lib/release-green-record.mjs',
+    'scripts/lib/release-green-record.fixture.mjs',
+    // T-2213: auto-start imports the excluded worker; the release target imports the record.
+    'scripts/release-green-autostart.mjs',
+    'scripts/release-green-autostart.test.mjs',
+    'scripts/lib/release-green-autostart.mjs',
+    'scripts/lib/release-target.mjs',
+    'scripts/release-target.test.mjs',
 ]);
 
 // Directory trees that must not ship even though they sit under an allowed prefix.
@@ -149,6 +162,9 @@ export function isPublicExportPath(relative) {
     if (/^README(?:\.[^/]+)?\.md$/.test(relative)) return true;
     // The team wiki ships as user documentation.
     if (relative.startsWith('docs/team-wiki/')) return true;
+    // T-2213 (ADR-256): the release-note fragments of the next version. The client reads
+    // them at build time for its "What's new" dialog, so the public build needs them.
+    if (relative.startsWith('docs/releases/next/')) return true;
 
     return false;
 }

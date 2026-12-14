@@ -1,4 +1,7 @@
-import { ArrowUpRight, Check, CircleAlert, Clock, Loader2, MessagesSquare, Send, XCircle, type LucideIcon } from 'lucide-react';
+import {
+  ArrowUpRight, Check, CircleAlert, CirclePause, Clock, CornerDownRight, Loader2, MessagesSquare, Send, XCircle,
+  type LucideIcon,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { resolveTextDirection } from '../../utils/textDirection';
@@ -12,7 +15,9 @@ const NEUTRAL_DELIVERED_CAUSES = new Set(['repaired']);
 const STATE_ICON: Record<PeerDisplayState, LucideIcon> = {
   queued: Clock,
   deferred: Clock,
+  parked: CirclePause,
   delivering: Loader2,
+  joined: CornerDownRight,
   delivered: Check,
   refused: XCircle,
   failed: CircleAlert,
@@ -24,7 +29,7 @@ const PROBLEM_STATES = new Set<PeerDisplayState>(['refused', 'failed']);
 const PURGE_CAUSE = 'session_deleted';
 
 /** The neutral line shown in place of a body blanked with its session (B-1880). */
-export function PurgedBody({ className = '' }: { className?: string }) {
+function PurgedBody({ className = '' }: { className?: string }) {
   const { t } = useTranslation('chat');
   return (
     <p className={`text-xs italic text-[color:var(--session-peer-muted)] ${className}`} data-peer-body-purged>
@@ -52,11 +57,11 @@ function useStateLabel(message: PeerMessageView) {
   const cause = message.cause && !hidden
     ? t(`peerRelay.cause.${message.cause}`, { defaultValue: t('peerRelay.cause.unknown', { code: message.cause }) })
     : null;
-  return { state, label, cause: state === 'queued' ? null : cause };
+  return { state, label, cause: state === 'queued' || state === 'joined' ? null : cause };
 }
 
-/** One state chip on the fixed --session-peer-* tokens; shared by message and hold cards. */
-export function PeerChip({ icon: Icon, label, state, problem, spin }: {
+/** One state chip on the fixed --session-peer-* tokens. */
+function PeerChip({ icon: Icon, label, state, problem, spin }: {
   icon: LucideIcon; label: string; state: string; problem: boolean; spin: boolean;
 }) {
   const tone = problem ? 'text-[color:var(--session-peer-problem)]' : 'text-[color:var(--session-peer-accent)]';
@@ -75,7 +80,7 @@ function StatusChip({ state, label }: { state: PeerDisplayState; label: string }
 }
 
 /** Session name as a link when the viewer can open it, plain text otherwise. */
-export function SessionName({ name, sessionId, onOpenSession, linkLabel }: {
+function SessionName({ name, sessionId, onOpenSession, linkLabel }: {
   name: string; sessionId: string; onOpenSession?: (sessionId: string) => void; linkLabel: string;
 }) {
   if (!onOpenSession) return <bdi className="font-semibold">{name}</bdi>;

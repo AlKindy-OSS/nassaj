@@ -33,22 +33,22 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('DarkModeToggle', () => {
-  it('cycles light → dark → system → light with a label naming current and next', () => {
+  it('cycles light → system → dark → light, the order of the knob positions', () => {
     localStorage.setItem('theme', 'light');
     render(<ThemeProvider><DarkModeToggle /></ThemeProvider>);
     const button = screen.getByRole('button');
 
-    expect(button.getAttribute('aria-label')).toBe('Theme: Light. Switch to Dark');
+    expect(button.getAttribute('aria-label')).toBe('Theme: Light. Switch to System');
     expect(button.getAttribute('data-theme-mode')).toBe('light');
 
     fireEvent.click(button);
-    expect(button.getAttribute('aria-label')).toBe('Theme: Dark. Switch to System');
-    expect(button.getAttribute('data-theme-mode')).toBe('dark');
-
-    fireEvent.click(button);
-    expect(button.getAttribute('aria-label')).toBe('Theme: System. Switch to Light');
+    expect(button.getAttribute('aria-label')).toBe('Theme: System. Switch to Dark');
     expect(button.getAttribute('data-theme-mode')).toBe('system');
     expect(localStorage.getItem('theme')).toBe('system');
+
+    fireEvent.click(button);
+    expect(button.getAttribute('aria-label')).toBe('Theme: Dark. Switch to Light');
+    expect(button.getAttribute('data-theme-mode')).toBe('dark');
 
     fireEvent.click(button);
     expect(button.getAttribute('data-theme-mode')).toBe('light');

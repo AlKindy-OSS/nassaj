@@ -142,7 +142,7 @@ afterEach(() => {
 
 function renderHeader(sessionProvider?: string | null) {
   const { container } = render(
-    <HeaderUsageIndicator tabsMode="full" sessionProvider={sessionProvider} />,
+    <HeaderUsageIndicator sessionProvider={sessionProvider} />,
   );
   return {
     container,
@@ -222,11 +222,5 @@ describe('HeaderUsageIndicator — فرع الدورة', () => {
     const { text } = renderHeader(null);
     assert.equal(text.includes('3'), true, 'يجب أن يعرض 3 أيام');
     assert.equal(text.includes('12'), false);
-  });
-
-  it('tabsMode=hidden يُخفي فرع الدورة كما يُخفي النوافذ', () => {
-    setSelectedProvider('codex');
-    const { container } = render(<HeaderUsageIndicator tabsMode="hidden" sessionProvider={null} />);
-    assert.equal(container.querySelectorAll('span[aria-label]').length, 0);
   });
 });

@@ -52,6 +52,7 @@ import { useOptionalAuth } from '../../../../contexts/AuthContext';
 import type { SessionParticipant } from '../../../participants';
 
 import SessionRowStatusIndicator from './SessionRowStatusIndicator';
+import SessionDraftMarker from './SessionDraftMarker';
 import { deriveSessionRowIndicatorState } from './sessionRowIndicatorState';
 
 /**
@@ -636,6 +637,7 @@ export default function SidebarSessionItem({
                   >
                     {sessionView.sessionName}
                   </div>
+                  <SessionDraftMarker sessionId={session.id} muted={isClosed} />
                   {/* العمر منذ آخر نشاط (B-1668): على كل صفّ، بالفأرة واللمس، ومع
                       صور المشاركين أيضاً — الترتيب بآخر نشاط ولا يُقرأ بلا وقت.
                       مكانه آخر سطر العنوان داخل عمود المحتوى، قبل سكة النهاية،

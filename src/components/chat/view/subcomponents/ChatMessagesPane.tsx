@@ -23,14 +23,14 @@ import NoteBubble from '../../../chat-notes/NoteBubble';
 import { useSessionNotes } from '../../../chat-notes/sessionNoteStore';
 import { useInternalSessionChatCapability } from '../../../../stores/serverCapabilitiesStore';
 import type { InternalMessage } from '../../../internal-session-chat/internalSessionChatApi';
-import PeerHoldCard from '../../../peer-relay/PeerHoldCard';
 import PeerMessageCard from '../../../peer-relay/PeerMessageCard';
 import { isPeerTurnStart } from '../../../peer-relay/peerDisplay';
 import { usePeerTimeline } from '../../../peer-relay/usePeerTimeline';
 import type { EngineProvider } from '../../hooks/engineProviderSession';
 
 import MessageComponent from './MessageComponent';
-import { getHiddenErrorIndexes, showsErrorSurfaces } from './hideErrors';
+import { getHiddenErrorIndexes } from './hideErrors';
+import HiddenErrorsChip from './HiddenErrorsChip';
 import ProviderSelectionEmptyState from './ProviderSelectionEmptyState';
 import DateSeparator from './DateSeparator';
 import SessionIdleWarning from './SessionIdleWarning';
@@ -250,9 +250,13 @@ export default function ChatMessagesPane({
   onQuickReply,
 }: ChatMessagesPaneProps) {
   const { t } = useTranslation('chat');
+  // B-1969: "show hidden errors" is remembered for the open chat only.
+  const errorRevealKey = currentSessionId ?? selectedSession?.id ?? '';
+  const [errorsRevealedFor, setErrorsRevealedFor] = useState<string | null>(null);
+  const errorsRevealed = errorsRevealedFor === errorRevealKey;
   const hiddenErrorIndexes = useMemo(
-    () => getHiddenErrorIndexes(visibleMessages, hideErrors),
-    [visibleMessages, hideErrors],
+    () => getHiddenErrorIndexes(visibleMessages, hideErrors && !errorsRevealed),
+    [visibleMessages, hideErrors, errorsRevealed],
   );
   const olderHistoryHidden = hasMoreMessages || chatMessages.length > visibleMessages.length;
   const teamPlacement = useMemo(
@@ -274,21 +278,9 @@ export default function ChatMessagesPane({
     [visibleMessages, peerTimeline.items, olderHistoryHidden],
   );
   const renderPeer = (entry: (typeof peerTimeline.items)[number]) => {
-    const peer = entry.kind === 'message' ? entry.message : entry.hold;
+    const peer = entry.message;
     const otherId = peer.toSessionId === peerSessionId ? peer.fromSessionId : peer.toSessionId;
     const openOther = onOpenPeerSession && peerTimeline.isReadable(otherId) ? onOpenPeerSession : undefined;
-    if (entry.kind === 'hold') {
-      return (
-        <PeerHoldCard
-          key={entry.id}
-          hold={entry.hold}
-          linked={entry.linked}
-          currentSessionId={peerSessionId}
-          viewerUserId={peerTimeline.viewerUserId}
-          onOpenSession={openOther}
-        />
-      );
-    }
     return (
       <PeerMessageCard
         key={entry.id}
@@ -410,7 +402,7 @@ export default function ChatMessagesPane({
         {/* T-1821: حُذف زرّ التحديث من هنا — الزرّ الموحَّد (jump-down) في ChatComposer
               يتولّى دور retryHistory عند وجود historyError. النصّ يبقى للإعلام، إلا «revision»
               فحلّه التحديث وحده، فيكفي ظهور السهم. */}
-        {historyError && historyFailureKey !== 'revision' && showsErrorSurfaces(hideErrors) && (
+        {historyError && historyFailureKey !== 'revision' && (
           <div role="alert" className="sticky top-0 z-10 mx-3 rounded-lg border border-border bg-muted p-3 text-sm sm:mx-0">
             <p>{t(`session.historyError.${historyFailureKey}`)}</p>
             {chatMessages.length > 0 && <p className="mt-1 text-muted-foreground">{t('session.historyError.retained')}</p>}
@@ -597,6 +589,12 @@ export default function ChatMessagesPane({
             ))}
             {peerPlacement.trailing.map(renderPeer)}
             {notePlacement.trailing.map((note) => <NoteBubble key={`note-${note.id}`} note={note} />)}
+            {hiddenErrorIndexes.size > 0 && (
+              <HiddenErrorsChip
+                count={hiddenErrorIndexes.size}
+                onReveal={() => setErrorsRevealedFor(errorRevealKey)}
+              />
+            )}
 
             {/* تنبيه الخمول — يظهر بعد مدة كاش الهارنس على آخر رسالة خارج البثّ.
                 يُعرض داخل منطقة التمرير لأنه يتبع آخر رسالة بصرياً، لا بعدها. */}

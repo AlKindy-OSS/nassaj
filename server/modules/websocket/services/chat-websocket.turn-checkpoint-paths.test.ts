@@ -169,3 +169,29 @@ for (const provider of ['claude', 'codex', 'opencode']) {
     assert.equal(final.clientMsgId, turnKey);
   });
 }
+
+test('ADR-219 P2 (T-2208): a member\'s Stop parks the session\'s peer messages first; a socketless stop does not', async () => {
+  const parked: string[] = [];
+  const dependencies = {
+    getSessionProvider: () => 'claude',
+    abortClaudeSDKSession: async () => ({ aborted: true, reason: null, sessionId: 'peer-park-s1' }),
+    parkPeerDeliveries: (sessionId: string) => { parked.push(sessionId); },
+  };
+  const stop = await abortSessionTurn(dependencies as never, 'peer-park-s1', 'claude' as never, 7, { readyState: 1 });
+  assert.equal(stop.success, true);
+  assert.deepEqual(parked, ['peer-park-s1']);
+  await abortSessionTurn(dependencies as never, 'peer-park-s1', 'claude' as never, 7, null);
+  assert.deepEqual(parked, ['peer-park-s1'], 'access-loss stops (no socket) park nothing');
+  // qa M1: the park lands BEFORE the stop, so no dispatcher pass can claim in between; qa L2: a Stop
+  // that stopped nothing undoes it.
+  const order: string[] = [];
+  const ordered = { getSessionProvider: () => 'claude',
+    parkPeerDeliveries: () => { order.push('park'); return () => { order.push('undo'); }; },
+    abortClaudeSDKSession: async () => { order.push('abort'); return { aborted: false, reason: 'not running', sessionId: null }; } };
+  await abortSessionTurn(ordered as never, 'peer-park-s1', 'claude' as never, 7, { readyState: 1 });
+  assert.deepEqual(order, ['park', 'abort', 'undo']);
+  order.length = 0;
+  const stopped = { ...ordered, abortClaudeSDKSession: async () => { order.push('abort'); return { aborted: true, reason: null, sessionId: 'peer-park-s1' }; } };
+  await abortSessionTurn(stopped as never, 'peer-park-s1', 'claude' as never, 7, { readyState: 1 });
+  assert.deepEqual(order, ['park', 'abort'], 'a stop that stopped a turn keeps the park');
+});

@@ -80,16 +80,6 @@ describe('ترحيل أشكال التخزين المدعومة إلى enterBeha
     });
   }
 
-  /* ثابتة `tabsIconOnly`/`tabsDisplayMode` القائمة لا تنكسر بإضافة المفتاح
-   * الجديد — الحالة الأولى تمثّل الصفّ المضموم. */
-  it('ثابتة التبويبات تبقى سليمة على الصفّ المضموم', () => {
-    seed(SYNTHETIC_ROWS[1]);
-    const { result } = renderHook(() => useUiPreferences());
-
-    expect(result.current.preferences.tabsDisplayMode).toBe('compact');
-    expect(result.current.preferences.tabsIconOnly).toBe(true);
-  });
-
   it('حساب فارغ تماماً يبدأ على auto (‏Enter حسب الجهاز)', () => {
     const { result } = renderHook(() => useUiPreferences());
     expect(result.current.preferences.enterBehavior).toBe('auto');

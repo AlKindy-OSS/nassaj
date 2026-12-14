@@ -22,6 +22,12 @@ describe('SteerBubble', () => {
     expect(screen.getByText(/Delivered/i)).not.toBeNull();
   });
 
+  it('B-1989: shows a rejected steer as not delivered, never as still queued', () => {
+    render(<SteerBubble senderName="Sara" content="late" deliveryStatus="rejected" />);
+    expect(screen.getByText('Not delivered')).not.toBeNull();
+    expect(screen.queryByText('Queued')).toBeNull();
+  });
+
   it('carries a data-steer-injected marker and a descriptive aria-label', () => {
     const { container } = render(
       <SteerBubble senderName="Sara" content="hello" deliveryStatus="queued" />,

@@ -44,9 +44,9 @@ export function SkillCounters({ summary }: { summary: SkillSummary }) {
   </div>;
 }
 
-/** Status mark matching the tool-call list: tick = used, red = failed only, amber = unresolved. */
-function SkillMark({ summary, label }: { summary: SkillSummary; label: string }) {
-  if (summary.readSucceeded + summary.invocationSucceeded > 0) {
+/** Status mark matching the tool-call list: tick = used or preloaded, red = failed only, amber = unresolved. */
+function SkillMark({ summary, label, preloaded }: { summary: SkillSummary; label: string; preloaded: boolean }) {
+  if (preloaded || summary.readSucceeded + summary.invocationSucceeded > 0) {
     return <svg className="h-2.5 w-2.5 shrink-0 text-green-600 dark:text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-label={label}>
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
     </svg>;
@@ -57,7 +57,8 @@ function SkillMark({ summary, label }: { summary: SkillSummary; label: string })
 
 /**
  * One line per skill, styled like the agent's tool-call list: mark + name,
- * plus ×N only when the skill was invoked more than once. No raw evidence.
+ * plus ×N only when the skill was invoked more than once, and a "preloaded"
+ * tag when the skill came from the subagent's card. No raw evidence.
  */
 export function ObservedSkillsList({ observations }: { observations: SkillObservation[] }) {
   const { t, i18n } = useTranslation('chat');
@@ -66,10 +67,12 @@ export function ObservedSkillsList({ observations }: { observations: SkillObserv
   return <ul className="py-0.5">
     {[...groups].map(([key, items]) => {
       const summary = summarizeSkillObservations(items);
-      const outcome = summary.readSucceeded + summary.invocationSucceeded > 0 ? 'succeeded' : summary.invocationFailed + summary.readFailed > 0 ? 'failed' : 'unknown';
+      const preloaded = items.some(item => item.origin === 'preloaded');
+      const outcome = summary.readSucceeded + summary.invocationSucceeded > 0 ? 'succeeded' : preloaded ? 'preloaded' : summary.invocationFailed + summary.readFailed > 0 ? 'failed' : 'unknown';
       return <li key={key} className="flex items-center gap-1.5 py-0.5 text-[11px]">
-        <SkillMark summary={summary} label={t(`skillObservations.outcome.${outcome}`)} />
+        <SkillMark summary={summary} preloaded={preloaded} label={t(`skillObservations.outcome.${outcome}`)} />
         <bdi className="truncate font-mono text-foreground/80">{skillLabel(items[0].skillName, t('skillObservations.unresolved'))}</bdi>
+        {preloaded && <span className="shrink-0 rounded bg-muted px-1 text-[10px] leading-4 text-muted-foreground">{t('skillObservations.preloaded')}</span>}
         {summary.invocationAttempts > 1 && <span className="shrink-0 tabular-nums text-muted-foreground">×{formatObservedCount(summary.invocationAttempts, i18n.language)}</span>}
       </li>;
     })}

@@ -42,6 +42,8 @@ export type PeerMessageView = {
   createdAt: number;
   updatedAt: number;
   deliveredAt: number | null;
+  /** `resume`, or `steer` once it joined the target's running turn (T-2208); null before a claim. */
+  deliveryPath: string | null;
 };
 
 /** Cap on remembered messages; the oldest by `updatedAt` is dropped first. */
@@ -85,6 +87,7 @@ export function parsePeerMessageView(value: unknown): PeerMessageView | null {
     createdAt: m.createdAt,
     updatedAt: m.updatedAt,
     deliveredAt: isTime(m.deliveredAt) ? m.deliveredAt : null,
+    deliveryPath: optionalText(m.deliveryPath),
   };
 }
 

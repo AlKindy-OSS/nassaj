@@ -19,6 +19,7 @@ import {
   readSettingsDestination,
   writeSettingsDestination,
 } from '../components/settings/settingsUrl';
+import { deleteDraft } from '../components/chat/drafts/draftStore';
 import { cancelSessionReveal, requestSessionReveal } from '../components/sidebar/utils/sessionReveal';
 import {
   SESSION_BUCKET_KEYS,
@@ -1131,6 +1132,8 @@ export function useProjectsState({
        * يُفتح — فتبقى علامتُها على عنوان التبويب أبداً بلا سبيل إلى إزالتها.
        */
       clearSessionOutcome(sessionIdToDelete);
+      // T-2206: its unsent composer draft goes with it.
+      deleteDraft(sessionIdToDelete);
 
       if (selectedSession?.id === sessionIdToDelete) {
         setSelectedSession(null);

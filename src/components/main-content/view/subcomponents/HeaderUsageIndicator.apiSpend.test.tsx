@@ -80,7 +80,7 @@ function success(spendCents: number, hasData: boolean) {
 }
 
 function renderHeader(sessionProvider: string | null = 'claude') {
-  const { container } = render(<HeaderUsageIndicator tabsMode="full" sessionProvider={sessionProvider} />);
+  const { container } = render(<HeaderUsageIndicator sessionProvider={sessionProvider} />);
   const badge = container.querySelector('[data-testid="api-spend-badge"]');
   const error = container.querySelector('[data-testid="api-spend-error-badge"]');
   return {

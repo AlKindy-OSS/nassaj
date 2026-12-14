@@ -7,7 +7,7 @@ import test from 'node:test';
 
 import { createHarnessReachabilityProbe, defaultExec } from '../peer-harness-probe.js';
 import {
-  chargeFromTotals, decideIntake, effectiveHop, isThrottled, modeCategory, nextHop, quotaPercent, schedulingDenied,
+  chargeFromTotals, decideIntake, effectiveHop, modeCategory, nextHop, quotaPercent, schedulingDenied,
 } from '../peer-policy.js';
 
 test('mode categories: bypass, auto, plan and acceptEdits are their own; default and dontAsk are prompting', () => {
@@ -18,11 +18,12 @@ test('mode categories: bypass, auto, plan and acceptEdits are their own; default
   for (const mode of ['default', 'dontAsk', undefined, 'weird']) assert.equal(modeCategory(mode), 'prompting');
 });
 
-test('test 10 (P2a-min): same user + same category queued; cross-member same category held; rest refused', () => {
+test('test 10 (T-2212): a writer in the same category is queued, the same member or another; the rest refused', () => {
   const base = { senderUserId: 1, senderMode: 'bypass', targetUserId: 1, targetMode: 'bypass', senderCanWriteTarget: true,
     platform: false } as const;
   assert.deepEqual(decideIntake(base), { kind: 'queue' });
-  assert.deepEqual(decideIntake({ ...base, targetUserId: 2 }), { kind: 'hold', causes: 'cross_member' });
+  assert.deepEqual(decideIntake({ ...base, targetUserId: 2 }), { kind: 'queue' }, 'no hold, no approval');
+  assert.deepEqual(decideIntake({ ...base, targetUserId: 2, targetMode: 'prompting' }), { kind: 'refuse', cause: 'mode_mismatch' });
   assert.deepEqual(decideIntake({ ...base, targetUserId: 2, platform: true }), { kind: 'refuse', cause: 'cross_user' });
   assert.deepEqual(decideIntake({ ...base, targetUserId: null }), { kind: 'refuse', cause: 'owner_unknown' });
   assert.deepEqual(decideIntake({ ...base, targetMode: 'prompting' }), { kind: 'refuse', cause: 'mode_mismatch' });
@@ -39,10 +40,7 @@ test('test 13: hop is max(run, agent origin) + 1, capped at 4; scheduling is den
   assert.equal(schedulingDenied(effectiveHop(0, 2)), true);
 });
 
-test('throttles 20/h per session and 60/h per member; quota uses the highest window', () => {
-  assert.equal(isThrottled({ sessionLastHour: 19, userLastHour: 59 }), false);
-  assert.equal(isThrottled({ sessionLastHour: 20, userLastHour: 0 }), true);
-  assert.equal(isThrottled({ sessionLastHour: 0, userLastHour: 60 }), true);
+test('quota uses the highest window', () => {
   assert.equal(quotaPercent([{ utilization: 35 }, { utilization: 91 }]), 91);
   assert.equal(quotaPercent([null, undefined]), null);
 });

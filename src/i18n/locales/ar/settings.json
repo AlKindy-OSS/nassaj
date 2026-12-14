@@ -431,17 +431,32 @@
     "showToolCalls": "إظهار استدعاءات الأدوات",
     "hideErrors": "إخفاء الأخطاء",
     "autoScrollToBottom": "التمرير التلقائي إلى الأسفل",
-    "tabsIconOnly": "أيقونات فقط (تبويبات مضغوطة)",
     "showHardwareUsage": "إظهار استهلاك العتاد",
-    "sendByCtrlEnter": "الإرسال بـ Ctrl+Enter",
-    "sendByCtrlEnterDescription": "عند التفعيل، يؤدّي الضغط على Ctrl+Enter إلى إرسال الرسالة بدلاً من Enter فقط. مفيد لمستخدمي IME لتجنّب الإرسال غير المقصود.",
     "dragHandle": {
       "dragging": "سحب المقبض",
       "closePanel": "إغلاق لوحة الإعدادات",
       "openPanel": "فتح لوحة الإعدادات",
       "draggingStatus": "جارٍ السحب...",
       "toggleAndMove": "اضغط للتبديل، اسحب للتحريك"
+    },
+    "enterBehavior": {
+      "title": "مفتاح Enter",
+      "auto": "حسب الجهاز",
+      "send": "إرسال",
+      "newline": "سطر جديد",
+      "autoSends": "على هذا الجهاز: يُرسل الرسالة",
+      "autoNewline": "على هذا الجهاز: سطر جديد",
+      "hint": "يبقى Ctrl+Enter يُرسل دائماً، وShift+Enter سطراً جديداً.",
+      "syncNote": "يسري على كل أجهزتك. «حسب الجهاز»: سطر جديد في الجوال، وإرسال في الكمبيوتر."
+    },
+    "toolDependency": {
+      "needsToolCalls": "يعمل حين يكون «{{parent}}» مفعّلاً",
+      "rawParamsScope": "لبطاقات الأدوات القابلة للتوسيع فقط، لا الأدوات ذات السطر الواحد"
     }
+  },
+  "usageCycle": {
+    "nowDay": "الآن: اليوم {{index}} من {{total}}",
+    "nowHour": "الآن: الساعة {{index}} من {{total}}"
   },
   "claudeUsage": {
     "title": "استخدام Claude",
@@ -459,7 +474,8 @@
       "weeklySonnet": "Sonnet فقط",
       "weeklyOpus": "Opus فقط",
       "extraUsage": "رصيد الاستخدام الإضافي"
-    }
+    },
+    "pendingRefresh": "بانتظار التحديث"
   },
   "apiSpend": {
     "mark": "API",

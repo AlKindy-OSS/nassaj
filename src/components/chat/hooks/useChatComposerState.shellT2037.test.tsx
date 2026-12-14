@@ -124,6 +124,8 @@ import { getCurrentDialog, settleDialog } from '../../../shared/dialogs';
 import { resetDialogsForTests } from '../../../shared/dialogs/dialogService';
 import { requestComposerInsert, resetComposerInsertForTests, setComposerShellModeActive } from '../../../stores/composerInsertStore';
 
+import { hasDraft, readDraft } from '../drafts/draftStore';
+
 import { readBashSnippets, useChatComposerState } from './useChatComposerState';
 
 const fakeSubmitEvent = { preventDefault: () => {} } as any;
@@ -266,9 +268,9 @@ describe('composer insert from the Shell tab (T-2037)', () => {
     const view = renderComposer('claude');
     setComposerShellModeActive(true);
     act(() => view.result.current.setInput('rm -rf build'));
-    expect(localStorage.getItem('draft_input_p1')).toBeNull();
+    expect(hasDraft('s1')).toBe(false);
     setComposerShellModeActive(false);
     act(() => view.result.current.setInput('hello'));
-    expect(localStorage.getItem('draft_input_p1')).toBe('hello');
+    expect(readDraft('s1').text).toBe('hello');
   });
 });

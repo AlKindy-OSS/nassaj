@@ -2,9 +2,12 @@
  * ADR-219 S1 — runs one peer delivery as a resume turn through the NORMAL
  * provider dispatch (permission gateway, workspace binding, run fence), under
  * the sanctioned internal-service principal pattern of scheduled messages
- * (B-1390): the target owner's persisted principal with
+ * (B-1390): the RUN USER's persisted principal with
  * `authenticationKind: 'internal_service'` and a purpose-bound credential id
- * `peer-message:<id>`. No permission layer is bypassed.
+ * `peer-message:<id>`. No permission layer is bypassed. The run user
+ * (`peerRunUserId`, computed once by the dispatcher) is the target's spawn owner,
+ * for another member's row too (T-2212); the turn runs on that member's own
+ * identity, Claude tree and quota, never the sender's.
  *
  * The delivery descriptor rides under a Symbol key the Claude runner reads; a
  * path that does not consume it (a hosted supervision cell) is refused before
@@ -40,8 +43,16 @@ export type PeerTurnRunnerDependencies<W extends TurnWriter> = {
 
 const DEFAULT_MAX_TURN_MS = 15 * 60 * 1000;
 
-/** Not-started codes that retrying cannot fix. */
-const PERMANENT_CODES = new Set(['peer_delivery_unavailable', 'mode_mismatch_at_delivery']);
+/**
+ * Not-started codes that retrying cannot fix: a run user's launch refused for their
+ * own credential, workspace or shared-writer resume ends permanently, never retried
+ * and never rerouted to another member's tree.
+ */
+const PERMANENT_CODES = new Set([
+  'peer_delivery_unavailable', 'mode_mismatch_at_delivery', 'CREDENTIAL_NOT_LINKED', 'session_workspace_forbidden',
+  'shared_writing_unsupported', 'shared_write_transcript_conflict', 'shared_write_transcript_unavailable',
+  'shared_writing_cli_unproven', 'shared_writing_forbidden',
+]);
 
 /** The wall-clock cap from the environment (provisional default 15 min). */
 export function peerTurnMaxMs(env: NodeJS.ProcessEnv = process.env): number {
@@ -56,7 +67,7 @@ function isTerminal(payload: unknown): payload is TerminalFrame {
   return kind === 'complete' || kind === 'error';
 }
 
-/** The principal of the target owner for this delivery, or null when not active. */
+/** The principal of the run user for this delivery, or null when not active. */
 function principalFor(user: ActiveUser | undefined, row: PeerMessageRow): Record<string, unknown> | null {
   if (!user || (user.status !== undefined && user.status !== 'active')) return null;
   return {
@@ -102,17 +113,23 @@ async function underLease<W extends TurnWriter>(deps: PeerTurnRunnerDependencies
   });
 }
 
-/** Creates the `runTurn` the dispatcher calls (`permissionMode` is the gate's single read, qa ح-2). */
+/**
+ * Creates the `runTurn` the dispatcher calls (`permissionMode` is the gate's single read,
+ * qa ح-2; `runUserId` is the dispatcher's single `peerRunUserId`).
+ */
 export function createPeerTurnRunner<W extends TurnWriter>(deps: PeerTurnRunnerDependencies<W>) {
   const maxTurnMs = deps.maxTurnMs ?? peerTurnMaxMs();
-  return async (row: PeerMessageRow, turn: PeerDeliveryTurn, permissionMode: string): Promise<PeerTurnOutcome> => {
-    if (row.to_user_id === null) return notStarted('target_owner_unresolved', true);
+  return async (row: PeerMessageRow, turn: PeerDeliveryTurn, permissionMode: string,
+    runUserId: number | null): Promise<PeerTurnOutcome> => {
+    if (runUserId === null || !Number.isSafeInteger(runUserId) || runUserId <= 0) {
+      return notStarted('target_owner_unresolved', true);
+    }
     if (deps.isUnsupportedPath()) return notStarted('unsupported_dispatch_path', true);
     const session = deps.getSession(row.to_session_id);
     if (!session?.project_path || session.provider !== 'claude') return notStarted('session_unavailable', true);
-    const principal = principalFor(deps.getUser(row.to_user_id), row);
+    const principal = principalFor(deps.getUser(runUserId), row);
     if (!principal) return notStarted('target_owner_inactive', true);
-    const writer = deps.createWriter(row.to_user_id, row.to_session_id);
+    const writer = deps.createWriter(runUserId, row.to_session_id);
     let terminal: TerminalFrame | null = null;
     const forward = writer.send.bind(writer);
     writer.send = (payload: unknown) => {
@@ -125,7 +142,7 @@ export function createPeerTurnRunner<W extends TurnWriter>(deps: PeerTurnRunnerD
     cap.unref?.();
     const data = deliveryData(row, turn, session.project_path, permissionMode);
     const refused = await underLease(deps, () => deps.dispatchProviderCommand('claude-command', data, writer,
-      row.to_user_id as number, principal)).finally(() => clearTimeout(cap));
+      runUserId, principal)).finally(() => clearTimeout(cap));
     if (refused) return notStarted('update_maintenance_active');
     const code = capped ? 'wall_clock_cap' : readCode(terminal);
     if (!turn.consumed) return notStarted(code ?? 'not_started', code !== null && PERMANENT_CODES.has(code));

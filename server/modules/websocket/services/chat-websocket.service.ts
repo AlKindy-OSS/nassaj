@@ -91,6 +91,7 @@ import {
   AGY_BRAIN_ID_PATTERN,
   AGY_SPAWN_KEY_PATTERN,
 } from '@/modules/providers/list/antigravity/agy-session-ids.js';
+import { SESSION_CONTROL_TURN, type StopOutcome } from '@/modules/session-control/index.js';
 import { createSessionHandoverGate } from '@/modules/websocket/services/session-handover.js';
 import { activeTurnRegistry, type ActiveTurnRegistry } from '@/modules/websocket/services/active-turn-registry.js';
 import { pendingTurnStarts, type PendingTurnStarts } from '@/modules/websocket/services/pending-turn-starts.js';
@@ -306,6 +307,12 @@ export function __resetBtwFloodStateForTests(): void {
 }
 
 export type ChatWebSocketDependencies = {
+  /**
+   * ADR-219 P2 (T-2208): a member (or their agent, qa M3) is stopping a turn; the relay
+   * parks that session's peer messages until the next interactive human turn there.
+   * Returns the undo the caller runs when the stop stopped nothing (qa L2).
+   */
+  parkPeerDeliveries?: (sessionId: string) => (() => void) | void;
   /** ADR-249: the excerpt resolver; absent = the production resolver, loaded on first use. */
   sessionExcerpts?: SessionExcerptCore;
   /**
@@ -3142,10 +3149,12 @@ async function dispatchFencedProviderCommand(
     if (!claudeOptions) return;
     // Same order as the admitted adapters: a revoked run never pays for a capture.
     if ((writer as FencedWriter).runFenceRevoked === true) return;
+    // ADR-254 (qa I1): only a member's chat turn may carry the session-control tool.
+    const chatTurnOptions = Object.freeze({ ...claudeOptions, [SESSION_CONTROL_TURN]: true });
     await runCheckpointedTurn('claude', () => runLegacyProviderCallWithShadow(writer, () =>
       dependencies.queryClaudeSDK(
         command,
-        claudeOptions,
+        chatTurnOptions,
         writer,
       )));
     return;
@@ -3406,6 +3415,35 @@ export async function abortSessionTurn(
   userId: number | null,
   rawWs: unknown = null,
   expectedTurnKey: string | null = null,
+  options: { parkPeers?: boolean } = {},
+): Promise<TurnAbortOutcome & { provider: ReturnType<typeof resolveSessionControlProvider> }> {
+  // ADR-219 P2 (T-2208): a member's Stop (a socket) or their agent's control_sessions stop
+  // (qa M3) parks relayed messages; access-loss stops do not. The park lands BEFORE the
+  // stop, so no relay pass can claim in between (qa M1), and is undone when nothing was
+  // stopped (qa L2).
+  const parkPeers = options.parkPeers ?? Boolean(rawWs);
+  const park = (id: string | null | undefined): (() => void) | null => {
+    if (!parkPeers || !id) return null;
+    try { return dependencies.parkPeerDeliveries?.(id) ?? null; } catch { return null; /* never fails the stop */ }
+  };
+  const undo = park(sessionId);
+  const outcome = await abortSessionTurnOnce(dependencies, sessionId, requestedProvider, userId, rawWs, expectedTurnKey);
+  if (!outcome.success) {
+    try { undo?.(); } catch { /* the stop's answer stands */ }
+  } else if (outcome.resolvedSessionId && outcome.resolvedSessionId !== sessionId) {
+    park(outcome.resolvedSessionId);
+  }
+  return outcome;
+}
+
+/** The stop itself, without the relay's park (see abortSessionTurn). */
+async function abortSessionTurnOnce(
+  dependencies: ChatWebSocketDependencies,
+  sessionId: string,
+  requestedProvider: ReturnType<typeof readProvider>,
+  userId: number | null,
+  rawWs: unknown,
+  expectedTurnKey: string | null,
 ): Promise<TurnAbortOutcome & { provider: ReturnType<typeof resolveSessionControlProvider> }> {
   const provider = resolveSessionControlProvider(sessionId, requestedProvider, dependencies.getSessionProvider);
   const base = {
@@ -3431,6 +3469,37 @@ export async function abortSessionTurn(
   const result = await bridge(dependencies, context);
   if (typeof result === 'boolean') return { ...base, success: result, notRunning: !result };
   return { ...base, ...result, resolvedSessionId: result.resolvedSessionId ?? base.resolvedSessionId };
+}
+
+/**
+ * ADR-254 (T-2209): stops `sessionId`'s running turn for `userId` with no socket —
+ * the agent `control_sessions` tool. The caller has passed the write gate. Same
+ * stop right as abort-session (ADR-173 P5: starter, project owner or admin, any
+ * writer once stuck), scoped to the turn the registry names now (T-2093: a newer
+ * turn is never killed). An empty id is refused: it must never reach the
+ * connection fallback. Viewers receive the aborted `complete` naming the stopper.
+ */
+export async function stopSessionTurnForUser(
+  dependencies: ChatWebSocketDependencies,
+  sessionId: string,
+  userId: number,
+  broadcast: (sessionId: string, serialized: string) => number = websocketWriterService.broadcastToSessionMirrors,
+): Promise<StopOutcome> {
+  if (!sessionId) return { stopped: false, code: 'stop_failed' };
+  const decision = decideTurnStopRequest(dependencies, sessionId, null, userId);
+  if (decision.refusal) return { stopped: false, code: 'stop_forbidden' };
+  const registry = dependencies.activeTurnRegistry ?? activeTurnRegistry;
+  const expectedTurnKey = registry.get(sessionId)?.turnKey ?? null;
+  const outcome = await abortSessionTurn(dependencies, sessionId, null, userId, null, expectedTurnKey, { parkPeers: true });
+  if (outcome.staleTarget) return { stopped: false, code: 'turn_changed' };
+  if (outcome.success) {
+    try {
+      broadcast(sessionId, JSON.stringify(abortCompleteFrame(outcome, sessionId, decision.stoppedBy)));
+    } catch { /* the stop happened; a lost frame is not a failed stop */ }
+    return { stopped: true, code: null };
+  }
+  if (outcome.abortReason === 'provider runtime unavailable') return { stopped: false, code: 'provider_runtime_unavailable' };
+  return outcome.notRunning ? { stopped: false, code: 'not_running' } : { stopped: false, code: 'stop_failed' };
 }
 
 /**

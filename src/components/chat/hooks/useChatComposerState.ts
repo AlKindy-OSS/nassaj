@@ -41,6 +41,9 @@ import { useInternalSessionChatCapability } from '../../../stores/serverCapabili
 import { DEFAULT_EFFORT_MODE, effortModes } from '../constants/thinkingModes';
 import { grantClaudeToolPermission } from '../utils/chatPermissions';
 import { safeLocalStorage } from '../utils/chatStorage';
+import { draftKeyFor, readDraft } from '../drafts/draftStore';
+import { useConversationDraft } from '../drafts/useConversationDraft';
+import { useDraftVolatile } from '../drafts/useHasDraft';
 import {
   createClientMsgId,
   createOutboxReceiptRecovery,
@@ -118,7 +121,7 @@ import {
 /**
  * مفتاح تخزين مستوى التفكير المثبَّت لمحادثة بعينها. مُعرَّف الجلسة هو المفتاح
  * (لا المشروع): المستوى خاصية المحادثة الواحدة، ومحادثتان في مشروع واحد قد
- * تستحقّان مستويين مختلفين. يوازي عُرف `draft_input_${projectId}` القائم.
+ * تستحقّان مستويين مختلفين. يوازي مفتاح المسوّدة لكل محادثة (T-2206).
  */
 const effortStorageKey = (sessionId: string) => `thinking_mode_${sessionId}`;
 const coordinationLevelStorageKey = (sessionId: string) => `coordination_level_${sessionId}`;
@@ -231,6 +234,8 @@ interface UseChatComposerStateArgs {
   selectedProject: Project | null;
   selectedSession: ProjectSession | null;
   currentSessionId: string | null;
+  /** Bumped by each new-session click; carries the open draft into the new conversation (T-2206). */
+  newSessionTrigger?: number;
   provider: LLMProvider;
   /**
    * T-1029 / B-247 — مزوّد الجلسة المفتوحة فعلياً
@@ -274,13 +279,6 @@ interface UseChatComposerStateArgs {
   onSteerSend?: (text: string, images?: unknown[], files?: SteerFileUpload[]) => Promise<boolean> | void;
   /** T-1903: أهلية إظهار مدخلة «/steer» — من useSessionSteer.canSteer. */
   steerAvailable?: boolean;
-  /**
-   * ‏T-1319 — **لم يعد يقرّر سلوك Enter**. القرار صار ثلاثيّ القيم
-   * (`enterBehavior`) ويُحلّ محلياً عبر `useResolvedEnterBehavior` داخل هذا
-   * الخطّاف، فلا يمرّ عبر سلسلة الـprops. المفتاح باقٍ في الواجهة لأن
-   * `ChatComposer` ما زال يقرؤه لسطر التلميح وحده.
-   */
-  sendByCtrlEnter?: boolean;
   onSessionActive?: (sessionId?: string | null) => void;
   onSessionProcessing?: (sessionId?: string | null) => void;
   /**
@@ -496,6 +494,7 @@ export function useChatComposerState({
   selectedProject,
   selectedSession,
   currentSessionId,
+  newSessionTrigger = 0,
   provider,
   displayProvider,
   engineProvider,
@@ -547,14 +546,9 @@ export function useChatComposerState({
     const numeric = typeof raw === 'number' ? raw : Number(raw);
     return Number.isInteger(numeric) ? numeric : undefined;
   }, [user?.id]);
-  const [input, setInput] = useState(() => {
-    if (typeof window !== 'undefined' && selectedProject) {
-      // Draft inputs are keyed by the DB projectId so per-project drafts
-      // survive display-name changes.
-      return safeLocalStorage.getItem(`draft_input_${selectedProject.projectId}`) || '';
-    }
-    return '';
-  });
+  // T-2206: the draft (text, images, files) belongs to the conversation on screen.
+  const draftKey = draftKeyFor(selectedProject?.projectId, currentSessionId ?? selectedSession?.id);
+  const [input, setInput] = useState(() => (draftKey ? readDraft(draftKey).text : ''));
   const [attachedImages, setAttachedImages] = useState<File[]>([]);
   const [uploadingImages, setUploadingImages] = useState<Map<string, number>>(new Map());
   const [imageErrors, setImageErrors] = useState<Map<string, string>>(new Map());
@@ -612,7 +606,22 @@ export function useChatComposerState({
     ((event: FormEvent<HTMLFormElement> | MouseEvent | TouchEvent | KeyboardEvent<HTMLTextAreaElement>) => Promise<void>) | null
   >(null);
   const inputValueRef = useRef(input);
-  const selectedProjectId = selectedProject?.projectId;
+  const setDraftInput = useCallback((text: string) => {
+    inputValueRef.current = text;
+    setInput(text);
+  }, []);
+  const draftAttachmentsVolatile = useDraftVolatile(draftKey);
+  const { currentDraftKey, discardDraft } = useConversationDraft({
+    draftKey,
+    newSessionTrigger,
+    input,
+    setInput: setDraftInput,
+    images: attachedImages,
+    setImages: setAttachedImages,
+    files: attachedFiles,
+    setFiles: setAttachedFiles,
+    isShellMode: isComposerShellModeActive,
+  });
 
   /**
    * ‏T-1319 — هل تُرسل ضغطةُ Enter المجرّدة على هذا الجهاز الآن؟ محلولةٌ من
@@ -1760,6 +1769,7 @@ export function useChatComposerState({
     ) => {
       event.preventDefault();
       const hasAttachments = attachedImages.length > 0 || attachedFiles.length > 0;
+      const submitDraftKey = currentDraftKey();
 
       // Execute-style slash commands own a synchronous lock for their session
       // until their fetch settles. Other conversations remain available.
@@ -1799,9 +1809,7 @@ export function useChatComposerState({
         if (textareaRef.current) {
           textareaRef.current.style.height = 'auto';
         }
-        if (selectedProject) {
-          safeLocalStorage.removeItem(`draft_input_${selectedProject.projectId}`);
-        }
+        discardDraft(submitDraftKey);
         return;
       }
 
@@ -1919,7 +1927,7 @@ export function useChatComposerState({
           resetCommandMenuState();
           setIsTextareaExpanded(false);
           if (textareaRef.current) textareaRef.current.style.height = 'auto';
-          if (selectedProject) safeLocalStorage.removeItem(`draft_input_${selectedProject.projectId}`);
+          discardDraft(submitDraftKey);
         } finally {
           noteSendingRef.current = false;
         }
@@ -2048,6 +2056,7 @@ export function useChatComposerState({
           type: 'error',
           content: `Failed to upload files: ${reason}`,
           timestamp: new Date(),
+          actionableError: true,
         });
         return;
       }
@@ -2203,15 +2212,18 @@ export function useChatComposerState({
         // السحب يستهدف `withdrawKey` المضبوط وقت الإضافة (item 2) لا قراءةً
         // جديدة لـ`effectiveSessionId` قد تخصّ محادثةً بُدِّلت أثناء الإرسال.
         withdrawOptimisticUserMessage?.(withdrawKey, clientMsgId);
-        setInput('');
-        inputValueRef.current = '';
-        setAttachedImages([]);
-        setAttachedFiles([]);
-        setIsTextareaExpanded(false);
-        if (textareaRef.current) {
-          textareaRef.current.style.height = 'auto';
+        // T-2206: a conversation switched to during the upload keeps its own draft.
+        if (currentDraftKey() === submitDraftKey) {
+          setInput('');
+          inputValueRef.current = '';
+          setAttachedImages([]);
+          setAttachedFiles([]);
+          setIsTextareaExpanded(false);
+          if (textareaRef.current) {
+            textareaRef.current.style.height = 'auto';
+          }
         }
-        safeLocalStorage.removeItem(`draft_input_${selectedProject.projectId}`);
+        discardDraft(submitDraftKey);
         return;
       }
 
@@ -2222,28 +2234,31 @@ export function useChatComposerState({
         sendErrorTimerRef.current = null;
       }
 
-      setInput('');
-      inputValueRef.current = '';
-      resetCommandMenuState();
-      setAttachedImages([]);
-      setUploadingImages(new Map());
-      setImageErrors(new Map());
-      setAttachedFiles([]);
-      setUploadingFiles(new Map());
-      setFileErrors(new Map());
-      setIsTextareaExpanded(false);
       // مستوى التفكير لا يُصفَّر بعد الإرسال: هو خاصية المحادثة لا خاصية الرسالة
       // الواحدة. تصفيره هنا كان يجعل كل رسالة تالية تعود للافتراضي بصمت، فيدفع
       // المستخدم كلفة مستوى لم يخترْه. الثبات + الاستعادة في effort-sticky أدناه.
-
-      if (textareaRef.current) {
-        textareaRef.current.style.height = 'auto';
+      // T-2206: a conversation switched to during the upload keeps its own draft.
+      if (currentDraftKey() === submitDraftKey) {
+        setInput('');
+        inputValueRef.current = '';
+        resetCommandMenuState();
+        setAttachedImages([]);
+        setUploadingImages(new Map());
+        setImageErrors(new Map());
+        setAttachedFiles([]);
+        setUploadingFiles(new Map());
+        setFileErrors(new Map());
+        setIsTextareaExpanded(false);
+        if (textareaRef.current) {
+          textareaRef.current.style.height = 'auto';
+        }
       }
-
-      safeLocalStorage.removeItem(`draft_input_${selectedProject.projectId}`);
+      discardDraft(submitDraftKey);
     },
     [
       activeCommandKey,
+      currentDraftKey,
+      discardDraft,
       selectedSession,
       sideSessionId,
       attachedImages,
@@ -2556,7 +2571,7 @@ export function useChatComposerState({
    *
    * كان الإدخال يبقى محفوظاً بعد التعديل خشيةَ أن تعود الرسالة إلى حقلٍ متطاير
    * وحيد. والواقع أنها لا تعود إليه وحده: المُؤلِّف يحفظ مسوّدته في
-   * `draft_input_*` عند كل ضغطة مفتاح، فتصمد أمام إعادة التحميل. وبقاءُ
+   * مسوّدة المحادثة (T-2206) عند كل ضغطة مفتاح، فتصمد أمام إعادة التحميل. وبقاءُ
    * البطاقة فوق النصّ المنقول كان يعرض نسختين من كلامٍ واحد ويترك إنذاراً
    * قائماً عن رسالةٍ صار أمرُها بيد صاحبها — فيضغط «حذف» ليصمت الإنذار،
    * وذلك بعينه الخطر الذي خُشي منه.
@@ -2779,31 +2794,6 @@ export function useChatComposerState({
       }
     };
   }, []);
-
-  useEffect(() => {
-    if (!selectedProjectId) {
-      return;
-    }
-    const savedInput = safeLocalStorage.getItem(`draft_input_${selectedProjectId}`) || '';
-    setInput((previous) => {
-      const next = previous === savedInput ? previous : savedInput;
-      inputValueRef.current = next;
-      return next;
-    });
-  }, [selectedProjectId]);
-
-  useEffect(() => {
-    if (!selectedProjectId) {
-      return;
-    }
-    // A shell-mode draft is not saved: after a reload it would come back as
-    // chat text, out of the mode it was typed in (T-2037).
-    if (input !== '' && !isComposerShellModeActive()) {
-      safeLocalStorage.setItem(`draft_input_${selectedProjectId}`, input);
-    } else {
-      safeLocalStorage.removeItem(`draft_input_${selectedProjectId}`);
-    }
-  }, [input, selectedProjectId]);
 
   useEffect(() => {
     if (!textareaRef.current) {
@@ -3240,6 +3230,8 @@ export function useChatComposerState({
   );
 
   return {
+    /** B-1970: what a bare Enter does on this device now (drives the composer hint). */
+    enterSends: enterSendsLive,
     input,
     setInput,
     textareaRef,
@@ -3287,6 +3279,8 @@ export function useChatComposerState({
     imageErrors,
     attachedFiles,
     setAttachedFiles,
+    /** T-2206: part of this draft's attachments will not survive a reload (over the cap). */
+    draftAttachmentsVolatile,
     uploadingFiles,
     fileErrors,
     handleImageFiles,

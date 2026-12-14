@@ -1,4 +1,5 @@
 import { clearOutbox } from '../chat/utils/messageOutbox';
+import { DRAFT_DB_NAME } from '../chat/drafts/draftBlobStore';
 
 import { AUTH_TOKEN_STORAGE_KEY } from './constants';
 
@@ -79,7 +80,7 @@ export async function purgeAccountIdentityState(): Promise<void> {
   removeAccountBoundStorage(localStorage);
   removeAccountBoundStorage(sessionStorage);
   await Promise.all([
-    ...['nassaj-outbox', 'nassaj-outbox-v2'].map(deleteDatabase),
+    ...['nassaj-outbox', 'nassaj-outbox-v2', DRAFT_DB_NAME].map(deleteDatabase),
     clearRuntimeCaches(),
   ]);
 }

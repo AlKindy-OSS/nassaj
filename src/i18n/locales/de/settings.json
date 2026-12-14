@@ -115,10 +115,7 @@
     "showToolCalls": "Tool-Aufrufe anzeigen",
     "hideErrors": "Fehler ausblenden",
     "autoScrollToBottom": "Automatisch nach unten scrollen",
-    "tabsIconOnly": "Kompakte Tabs (nur Symbole)",
     "showHardwareUsage": "Hardwarenutzung anzeigen",
-    "sendByCtrlEnter": "Mit Strg+Enter senden",
-    "sendByCtrlEnterDescription": "Wenn aktiviert, sendet Strg+Enter die Nachricht anstelle von Enter. Dies ist nützlich für IME-Benutzer:innen, um versehentliches Senden zu vermeiden.",
     "dragHandle": {
       "dragging": "Handle wird gezogen",
       "closePanel": "Einstellungspanel schließen",
@@ -126,6 +123,10 @@
       "draggingStatus": "Wird gezogen...",
       "toggleAndMove": "Klicken zum Umschalten, ziehen zum Verschieben"
     }
+  },
+  "usageCycle": {
+    "nowDay": "Jetzt: Tag {{index}} von {{total}}",
+    "nowHour": "Jetzt: Stunde {{index}} von {{total}}"
   },
   "claudeUsage": {
     "title": "Claude-Nutzung",

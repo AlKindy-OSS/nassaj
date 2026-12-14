@@ -107,7 +107,7 @@ import HeaderUsageIndicator from '../../../main-content/view/subcomponents/Heade
 import { ClaudeUsageCollapsed } from './ClaudeUsageCollapsed';
 
 function renderBoth(sessionProvider: string | null = 'codex') {
-  const header = render(<HeaderUsageIndicator sessionProvider={sessionProvider} tabsMode="full" />);
+  const header = render(<HeaderUsageIndicator sessionProvider={sessionProvider} />);
   const collapsed = render(<ClaudeUsageCollapsed sessionProvider={sessionProvider} />);
   return { header: header.container, collapsed: collapsed.container };
 }

@@ -3,11 +3,12 @@ import { describe, it } from 'node:test';
 
 import type { ChatMessage } from '../../types/types';
 
-import { getHiddenErrorIndexes, showsErrorSurfaces } from './hideErrors.js';
+import { getHiddenErrorIndexes } from './hideErrors.js';
 
-// "Hide errors" preference (default OFF). When ON no error reaches the chat:
-// errored tool cards and every error-type row are dropped, whatever the turn or
-// error code. Only non-errors stay: interactive tool prompts and notices.
+// "Hide errors" preference (default OFF). When ON, errored tool cards and error
+// rows with nothing for the user to do are dropped. Actionable failures (stale
+// resume, sign-in, quota, send/upload refusals) always stay, as do notices and
+// interactive tool prompts.
 
 const msg = (over: Partial<ChatMessage>): ChatMessage =>
   ({ type: 'assistant', content: '', timestamp: 1, ...over }) as ChatMessage;
@@ -49,24 +50,34 @@ describe('getHiddenErrorIndexes', () => {
     assert.deepEqual(hidden([user, thinking, toolOk, cancelled]), [3]);
   });
 
-  it('hides error rows of every code, including actionable and connection codes', () => {
-    for (const code of ['conversation_not_found', 'stream_recovery_gap', 'oidc_reauth_required',
-      'credential_revoked', 'disconnected', 'network', undefined]) {
+  it('hides error rows with no action for the user (generic provider and connection codes)', () => {
+    for (const code of ['provider_failed', 'disconnected', 'network', 'codex_turn_failed', undefined]) {
       const row = msg({ type: 'error', content: 'x', errorCode: code });
       assert.deepEqual(hidden([user, row]), [1], String(code));
     }
   });
 
+  it('keeps actionable error rows: stale resume, recovery gap, sign-in and quota codes', () => {
+    for (const code of ['conversation_not_found', 'stream_recovery_gap', 'authentication_required',
+      'provider_auth_failed', 'oidc_reauth_required', 'credential_revoked', 'usage_limit',
+      'rate_limited', 'attachment_rejected']) {
+      const row = msg({ type: 'error', content: 'x', errorCode: code });
+      assert.deepEqual(hidden([user, row]), [], code);
+    }
+  });
+
+  it('keeps a stale-resume row identified only by staleSessionId', () => {
+    const stale = msg({ type: 'error', content: 'x', staleSessionId: 'old-1' });
+    assert.deepEqual(hidden([user, stale]), []);
+  });
+
+  it('keeps a client-side failure flagged as actionable (file upload)', () => {
+    const upload = msg({ type: 'error', content: 'Failed to upload files: too big', actionableError: true });
+    assert.deepEqual(hidden([user, upload]), []);
+  });
+
   it('never hides notices', () => {
     const notice = msg({ type: 'error', isNotice: true, content: 'n' });
     assert.deepEqual(hidden([user, notice, reply]), []);
-  });
-});
-
-describe('showsErrorSurfaces', () => {
-  it('shows error banners only while the preference is not on', () => {
-    assert.equal(showsErrorSurfaces(undefined), true);
-    assert.equal(showsErrorSurfaces(false), true);
-    assert.equal(showsErrorSurfaces(true), false);
   });
 });

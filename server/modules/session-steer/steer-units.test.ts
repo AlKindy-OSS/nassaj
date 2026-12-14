@@ -79,12 +79,39 @@ test('run queue: no queue or per-turn cap (left to the harness), take order', as
   assert.equal(events[0].text, 't0');
 });
 
+test('B-1989: steer-queued carries the send time (queuedAt), so a late viewer shows it at its real minute', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-14T10:03:00.000Z') });
+  const { run, events } = makeRun();
+  run.enqueue(item(0));
+  const queued = events.find(e => e.type === 'steer-queued');
+  assert.equal(queued?.queuedAt, '2026-12-14T10:03:00.000Z');
+});
+
 test('run queue: a self-steer and a member steer are queued alike (ADR-250: no taint state)', () => {
   const { run } = makeRun();
   assert.deepEqual(run.enqueue({ ...item(0), senderUserId: 1, senderName: 'alice' }), { ok: true });
   assert.equal(run.everInjected(), true);
   assert.deepEqual(run.enqueue(item(1)), { ok: true });
   assert.equal('isTainted' in run, false, 'the run carries no steered-turn state');
+});
+
+test('ADR-254: only a steer from someone other than the starter is reported as foreign', () => {
+  const { run } = makeRun();
+  assert.equal(run.everForeignInjected(), false);
+  run.enqueue({ ...item(0), senderUserId: 1, senderName: 'alice' });
+  assert.equal(run.everForeignInjected(), false, 'the starter\'s own steer is not foreign');
+  assert.deepEqual(run.foreignSenderUserIds(), []);
+  run.enqueue(item(1));
+  assert.equal(run.everForeignInjected(), true);
+  assert.deepEqual(run.foreignSenderUserIds(), [item(1).senderUserId], 'ADR-219 qa H2/C1: every foreign author is kept');
+  run.enqueue({ ...item(3), senderUserId: 77, senderName: 'c' });
+  run.enqueue({ ...item(4) });
+  assert.deepEqual(run.foreignSenderUserIds(), [77, item(1).senderUserId], 'each once, the latest last');
+  const closed = makeRun().run;
+  closed.close('input_closed');
+  closed.enqueue(item(2));
+  assert.equal(closed.everForeignInjected(), false, 'a refused steer was never accepted');
+  assert.deepEqual(closed.foreignSenderUserIds(), []);
 });
 
 test('wrapper: a self-steer is tagged role="owner" and still unwraps for display', () => {

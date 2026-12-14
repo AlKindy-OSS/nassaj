@@ -1,0 +1,276 @@
+/**
+ * T-2206 — one composer draft per conversation: its text, images and files.
+ *
+ * A draft is keyed by the conversation it belongs to: the session id, or
+ * `new:<projectId>` for a conversation not sent yet. The record (text plus the
+ * list of persisted attachments) lives in localStorage under a `draft_input_`
+ * key, so the account purge and the pending-work check keep covering it
+ * (accountIdentityIsolation.ts). Attachment bytes live in IndexedDB
+ * (draftBlobStore.ts); the File objects of this page stay in memory, so
+ * switching conversations restores them at once and an over-cap file still
+ * stays in its draft until reload. Every read and write of drafts goes
+ * through this module.
+ */
+import { safeLocalStorage } from '../utils/chatStorage';
+
+import { defaultDraftBlobStore, nullDraftBlobStore, type DraftBlobStore } from './draftBlobStore';
+
+export const DRAFT_STORAGE_PREFIX = 'draft_input_v2:';
+const LEGACY_DRAFT_PREFIX = 'draft_input_';
+const NEW_CONVERSATION_PREFIX = 'new:';
+export const DRAFT_MAX_BYTES = 25 * 1024 * 1024;
+export const DRAFTS_TOTAL_MAX_BYTES = 100 * 1024 * 1024;
+export const DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+export type DraftContent = { text: string; images: File[]; files: File[] };
+type AttachmentKind = 'image' | 'file';
+type AttachmentMeta = { id: string; kind: AttachmentKind; size: number };
+type StoredDraft = { text: string; updatedAt: number; attachments: AttachmentMeta[] };
+/** `volatile`: attachments over the cap, kept in memory only (lost on reload). */
+type MemoryDraft = DraftContent & { volatile: number };
+
+const memory = new Map<string, MemoryDraft>();
+const fileIds = new WeakMap<File, string>();
+const listeners = new Set<() => void>();
+let blobStore: DraftBlobStore = defaultDraftBlobStore();
+let prepared = false;
+
+/** The draft key of a conversation: its session id, else the project's new-conversation slot. */
+export function draftKeyFor(projectId: string | null | undefined, sessionId: string | null | undefined): string | null {
+  if (sessionId) return sessionId;
+  return projectId ? `${NEW_CONVERSATION_PREFIX}${projectId}` : null;
+}
+
+/** True for the slot of a conversation that has not been sent yet. */
+export function isNewDraftKey(key: string | null | undefined): boolean {
+  return Boolean(key?.startsWith(NEW_CONVERSATION_PREFIX));
+}
+
+export function isDraftEmpty(content: DraftContent): boolean {
+  return content.text === '' && content.images.length === 0 && content.files.length === 0;
+}
+
+function isStoredDraft(value: unknown): value is StoredDraft {
+  const draft = value as StoredDraft | null;
+  return typeof draft?.text === 'string' && typeof draft.updatedAt === 'number' && Array.isArray(draft.attachments);
+}
+
+function readStored(key: string): StoredDraft | null {
+  const raw = safeLocalStorage.getItem(DRAFT_STORAGE_PREFIX + key);
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isStoredDraft(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStored(key: string, draft: StoredDraft): void {
+  safeLocalStorage.setItem(DRAFT_STORAGE_PREFIX + key, JSON.stringify(draft));
+}
+
+function storedKeys(): string[] {
+  try {
+    return Object.keys(localStorage)
+      .filter((name) => name.startsWith(DRAFT_STORAGE_PREFIX))
+      .map((name) => name.slice(DRAFT_STORAGE_PREFIX.length));
+  } catch {
+    return [];
+  }
+}
+
+function fileIdOf(file: File): string {
+  let id = fileIds.get(file);
+  if (!id) {
+    id = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+    fileIds.set(file, id);
+  }
+  return id;
+}
+
+const blobKey = (key: string, id: string) => `${key}#${id}`;
+
+function notify(): void {
+  listeners.forEach((listener) => listener());
+}
+
+/** Subscribe to changes in which conversations hold a draft (and its volatility). */
+export function subscribeDrafts(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+/** True when the conversation holds an unsent draft. */
+export function hasDraft(key: string): boolean {
+  ensurePrepared();
+  return memory.has(key) || readStored(key) !== null;
+}
+
+/** True when part of the draft's attachments will not survive a reload. */
+export function isDraftVolatile(key: string): boolean {
+  return (memory.get(key)?.volatile ?? 0) > 0;
+}
+
+/**
+ * The draft as far as it is known synchronously. `complete` is false when its
+ * attachments still have to be read back from IndexedDB (after a reload).
+ */
+export function readDraft(key: string): DraftContent & { complete: boolean } {
+  ensurePrepared();
+  const stored = readStored(key);
+  const text = stored?.text ?? '';
+  const inMemory = memory.get(key);
+  if (inMemory) return { text, images: inMemory.images, files: inMemory.files, complete: true };
+  return { text, images: [], files: [], complete: !stored?.attachments.length };
+}
+
+/** Reads the draft's persisted attachments back from IndexedDB. */
+export async function loadDraftAttachments(key: string): Promise<{ images: File[]; files: File[] }> {
+  const metas = readStored(key)?.attachments ?? [];
+  const loaded = { images: [] as File[], files: [] as File[] };
+  if (metas.length === 0) return loaded;
+  const found = await blobStore.getMany(metas.map((meta) => blobKey(key, meta.id)));
+  metas.forEach((meta) => {
+    const file = found.get(blobKey(key, meta.id));
+    if (!file) return;
+    fileIds.set(file, meta.id);
+    (meta.kind === 'image' ? loaded.images : loaded.files).push(file);
+  });
+  return loaded;
+}
+
+/** Splits attachments into the ones persisted (within the per-draft cap) and the volatile count. */
+function planAttachments(content: DraftContent): { persisted: AttachmentMeta[]; volatile: number } {
+  const all: Array<[File, AttachmentKind]> = [
+    ...content.images.map((file): [File, AttachmentKind] => [file, 'image']),
+    ...content.files.map((file): [File, AttachmentKind] => [file, 'file']),
+  ];
+  const persisted: AttachmentMeta[] = [];
+  let bytes = 0;
+  let volatile = 0;
+  for (const [file, kind] of all) {
+    if (bytes + file.size > DRAFT_MAX_BYTES) { volatile += 1; continue; }
+    bytes += file.size;
+    persisted.push({ id: fileIdOf(file), kind, size: file.size });
+  }
+  return { persisted, volatile };
+}
+
+const sameAttachments = (left: AttachmentMeta[], right: AttachmentMeta[]) =>
+  left.length === right.length && left.every((meta, index) => meta.id === right[index].id);
+
+function syncBlobs(key: string, before: AttachmentMeta[], after: AttachmentMeta[], content: DraftContent): void {
+  const kept = new Set(after.map((meta) => meta.id));
+  const had = new Set(before.map((meta) => meta.id));
+  const removed = before.filter((meta) => !kept.has(meta.id)).map((meta) => blobKey(key, meta.id));
+  if (removed.length > 0) void blobStore.deleteMany(removed);
+  [...content.images, ...content.files].forEach((file) => {
+    const id = fileIdOf(file);
+    if (kept.has(id) && !had.has(id)) void blobStore.put(blobKey(key, id), file);
+  });
+}
+
+/** Stores the conversation's draft; an empty draft is deleted. */
+export function saveDraft(key: string, content: DraftContent): void {
+  if (isDraftEmpty(content)) { deleteDraft(key); return; }
+  const previous = readStored(key);
+  const { persisted, volatile } = planAttachments(content);
+  const volatileChanged = (memory.get(key)?.volatile ?? 0) !== volatile;
+  memory.set(key, { ...content, volatile });
+  if (previous && previous.text === content.text && sameAttachments(previous.attachments, persisted)) {
+    if (volatileChanged) notify();
+    return;
+  }
+  writeStored(key, { text: content.text, updatedAt: Date.now(), attachments: persisted });
+  syncBlobs(key, previous?.attachments ?? [], persisted, content);
+  enforceTotalCap(key);
+  if (!previous || volatileChanged) notify();
+}
+
+/** Removes the conversation's draft: record, attachment bytes and in-memory files. */
+export function deleteDraft(key: string): void {
+  const stored = readStored(key);
+  const existed = memory.delete(key) || stored !== null;
+  if (stored?.attachments.length) void blobStore.deleteMany(stored.attachments.map((meta) => blobKey(key, meta.id)));
+  safeLocalStorage.removeItem(DRAFT_STORAGE_PREFIX + key);
+  if (existed) notify();
+}
+
+/** Moves a draft to another conversation, replacing what that one held. */
+export function moveDraft(from: string, to: string, content: DraftContent): void {
+  saveDraft(to, content);
+  deleteDraft(from);
+}
+
+/** Over the total cap, the oldest other drafts lose their stored attachments first (text stays). */
+function enforceTotalCap(currentKey: string): void {
+  const drafts = storedKeys().flatMap((key) => {
+    const stored = readStored(key);
+    return stored ? [{ key, stored }] : [];
+  });
+  const bytesOf = (stored: StoredDraft) => stored.attachments.reduce((sum, meta) => sum + meta.size, 0);
+  let total = drafts.reduce((sum, draft) => sum + bytesOf(draft.stored), 0);
+  const oldestFirst = drafts
+    .filter((draft) => draft.key !== currentKey && draft.stored.attachments.length > 0)
+    .sort((left, right) => left.stored.updatedAt - right.stored.updatedAt);
+  for (const { key, stored } of oldestFirst) {
+    if (total <= DRAFTS_TOTAL_MAX_BYTES) break;
+    total -= bytesOf(stored);
+    void blobStore.deleteMany(stored.attachments.map((meta) => blobKey(key, meta.id)));
+    if (stored.text === '') safeLocalStorage.removeItem(DRAFT_STORAGE_PREFIX + key);
+    else writeStored(key, { ...stored, attachments: [] });
+    const inMemory = memory.get(key);
+    if (inMemory) inMemory.volatile = inMemory.images.length + inMemory.files.length;
+  }
+}
+
+/** One-time move of the old per-project text drafts into their project's new-conversation slot. */
+function migrateLegacyDrafts(now: number): void {
+  let names: string[] = [];
+  try { names = Object.keys(localStorage); } catch { return; }
+  names
+    .filter((name) => name.startsWith(LEGACY_DRAFT_PREFIX) && !name.startsWith(DRAFT_STORAGE_PREFIX))
+    .forEach((name) => {
+      const text = safeLocalStorage.getItem(name) ?? '';
+      const key = draftKeyFor(name.slice(LEGACY_DRAFT_PREFIX.length), null);
+      if (key && text !== '' && !readStored(key)) writeStored(key, { text, updatedAt: now, attachments: [] });
+      safeLocalStorage.removeItem(name);
+    });
+}
+
+/** Deletes drafts untouched for 30 days, empty records, and attachment bytes no draft lists. */
+export async function pruneDrafts(now = Date.now()): Promise<void> {
+  migrateLegacyDrafts(now);
+  storedKeys().forEach((key) => {
+    const stored = readStored(key);
+    const empty = stored && stored.text === '' && stored.attachments.length === 0;
+    if (!stored || empty || now - stored.updatedAt > DRAFT_TTL_MS) deleteDraft(key);
+  });
+  const listed = new Set(storedKeys().flatMap((key) =>
+    (readStored(key)?.attachments ?? []).map((meta) => blobKey(key, meta.id))));
+  const orphans = (await blobStore.listKeys()).filter((name) => !listed.has(name));
+  if (orphans.length > 0) await blobStore.deleteMany(orphans);
+}
+
+function ensurePrepared(): void {
+  if (prepared) return;
+  prepared = true;
+  void pruneDrafts();
+}
+
+if (typeof window !== 'undefined') {
+  // The account purge removes the stored records; the files of this page go with them.
+  window.addEventListener('auth:identity-changing', () => { memory.clear(); notify(); });
+}
+
+/** Replaces the attachment store (tests, or an environment without IndexedDB). */
+export function setDraftBlobStore(store: DraftBlobStore | null): void {
+  blobStore = store ?? nullDraftBlobStore;
+}
+
+/** Forgets this page's in-memory files and the prune flag, as a reload would. */
+export function resetDraftMemoryForTests(): void {
+  memory.clear();
+  prepared = false;
+}

@@ -1,9 +1,11 @@
 import { createRef } from 'react';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../../../participants', () => ({ useSessionParticipants: () => ({ participants: [] }) }));
-vi.mock('./MessageComponent', () => ({ default: ({ message }: any) => <p>{message.content}</p> }));
+vi.mock('./MessageComponent', () => ({
+  default: ({ message, hiddenAsError }: any) => (hiddenAsError ? null : <p>{message.content}</p>),
+}));
 vi.mock('./ProviderSelectionEmptyState', () => ({ default: () => <div>ordinary-empty-state</div> }));
 import ChatMessagesPane from './ChatMessagesPane';
 const props = { scrollContainerRef: createRef<HTMLDivElement>(), onWheel: () => {}, onTouchMove: () => {},
@@ -59,14 +61,45 @@ describe('removed-harness conversation (ADR-229 S5)', () => {
 
 describe('"Hide errors" preference', () => {
   const busy = { ok: false, status: 503, code: 'HISTORY_BUSY', retryAfterMs: null, retryAt: 0, operation: 'initial' } as const;
+  const user = { id: 'u', type: 'user', content: 'go', timestamp: new Date() };
+  const failure = { id: 'e1', type: 'error', content: 'quiet failure', errorCode: 'provider_failed', timestamp: new Date() };
+  const failure2 = { id: 'e2', type: 'error', content: 'second failure', errorCode: 'network', timestamp: new Date() };
+  const list = [user, failure, failure2];
 
-  it('drops the history error banner while the preference is on', () => {
+  it('keeps the history error banner while the preference is on (actionable: reload)', () => {
     render(<ChatMessagesPane {...props} hideErrors historyError={busy} />);
-    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('alert')).toBeTruthy();
   });
 
   it('keeps the banner while the preference is off', () => {
     render(<ChatMessagesPane {...props} hideErrors={false} historyError={busy} />);
     expect(screen.getByRole('alert')).toBeTruthy();
+  });
+
+  it('shows a chip counting the hidden errors, and reveals them on click for this chat only', () => {
+    render(<ChatMessagesPane {...props} hideErrors chatMessages={list} visibleMessages={list} />);
+    const chip = screen.getByRole('button', { name: /hiddenErrors.reveal/ });
+    expect(chip.textContent).toContain('hiddenErrors.count');
+    expect(screen.queryByText('quiet failure')).toBeNull();
+    fireEvent.click(chip);
+    expect(screen.getByText('quiet failure')).toBeTruthy();
+    expect(screen.getByText('second failure')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /hiddenErrors.reveal/ })).toBeNull();
+  });
+
+  it('shows no chip while the preference is off or nothing is hidden', () => {
+    render(<ChatMessagesPane {...props} hideErrors={false} chatMessages={list} visibleMessages={list} />);
+    expect(screen.queryByRole('button', { name: /hiddenErrors.reveal/ })).toBeNull();
+    cleanup();
+    render(<ChatMessagesPane {...props} hideErrors chatMessages={[user]} visibleMessages={[user]} />);
+    expect(screen.queryByRole('button', { name: /hiddenErrors.reveal/ })).toBeNull();
+  });
+
+  it('hides the chip again when another chat opens (reveal is per chat)', () => {
+    const { rerender } = render(<ChatMessagesPane {...props} hideErrors chatMessages={list} visibleMessages={list} />);
+    fireEvent.click(screen.getByRole('button', { name: /hiddenErrors.reveal/ }));
+    rerender(<ChatMessagesPane {...props} hideErrors currentSessionId="s2" selectedSession={{ id: 's2' }}
+      chatMessages={list} visibleMessages={list} />);
+    expect(screen.getByRole('button', { name: /hiddenErrors.reveal/ })).toBeTruthy();
   });
 });

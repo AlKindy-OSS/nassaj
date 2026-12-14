@@ -26,6 +26,8 @@ let calls: Call[] = [];
 let scripts: Step[][] = [];
 let profileInputs: Array<Record<string, unknown>> = [];
 let grantBearer: { source: string; expiresAt: number } | null = null;
+/** Called as each query starts (T-2208: park the session just before the relaunch runs). */
+let onQuery: ((n: number) => void) | null = null;
 /** AT16: the grantor token the turn env carries must never reach a WS frame or a log. */
 const SENTINEL_BEARER = `SENTINEL-WS-${process.pid}-${Date.now()}`;
 
@@ -48,6 +50,7 @@ mock.module('@anthropic-ai/claude-agent-sdk', {
     query: (arg: Record<string, unknown>) => {
       const call: Call = { arg, firstPrompt: null, promptClosedAt: null, resultAt: null };
       calls.push(call);
+      onQuery?.(calls.length);
       watchPrompt(call);
       const steps = scripts.shift() ?? [RESULT_OK];
       return {
@@ -132,6 +135,20 @@ beforeEach(() => {
   scripts = [];
   profileInputs = [];
   grantBearer = { source: 'oauth', expiresAt: Date.now() + 6 * 3_600_000 };
+  onQuery = null;
+});
+
+test('T-2208: the grant relaunch is not a member message: it does not release a parked session', async () => {
+  const park = await import('./modules/peer-relay/peer-park.js');
+  park.resetPeerParkForTests();
+  scripts = [[RESULT_401], [RESULT_OK]];
+  onQuery = (n) => { if (n === 2) park.parkPeerRowsAfterHumanStop('grant-session'); };
+  await inSandbox(async () => {
+    await sdk.queryClaudeSDK('long task', { sessionId: 'grant-session', cwd: process.cwd() }, writer());
+  });
+  assert.equal(calls.length, 2, 'the relaunch ran');
+  assert.equal(park.isPeerSessionParked('grant-session'), true);
+  park.releaseParkedPeerRowsForTurn('grant-session', { authenticationKind: 'session' });
 });
 
 test('a grant 401 relaunches once: synthetic resume, no files, forced renewal, notice after start; no bearer in frames or logs', async () => {

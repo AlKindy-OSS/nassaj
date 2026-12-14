@@ -115,10 +115,7 @@
     "showToolCalls": "도구 호출 표시",
     "hideErrors": "오류 숨기기",
     "autoScrollToBottom": "자동 스크롤",
-    "tabsIconOnly": "컴팩트 탭 (아이콘만)",
     "showHardwareUsage": "하드웨어 사용량 표시",
-    "sendByCtrlEnter": "Ctrl+Enter로 전송",
-    "sendByCtrlEnterDescription": "활성화하면 Enter 대신 Ctrl+Enter로 메시지를 전송합니다. IME 사용자가 실수로 전송하는 것을 방지하는 데 유용합니다.",
     "dragHandle": {
       "dragging": "드래그 핸들",
       "closePanel": "설정 패널 닫기",
@@ -126,6 +123,10 @@
       "draggingStatus": "드래그 중...",
       "toggleAndMove": "클릭하여 토글, 드래그하여 이동"
     }
+  },
+  "usageCycle": {
+    "nowDay": "현재: {{total}}일 중 {{index}}일째",
+    "nowHour": "현재: {{total}}시간 중 {{index}}시간째"
   },
   "claudeUsage": {
     "title": "Claude 사용량",

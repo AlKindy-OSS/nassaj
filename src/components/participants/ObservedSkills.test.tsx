@@ -14,12 +14,13 @@ import type { SessionSkillsState } from './useSessionSkills';
 
 import AgentStatusCard from '../chat/view/subcomponents/AgentStatusCard';
 
-import { attachObservedSkills } from './skillObservationHelpers';
+import { attachObservedSkills, summarizeSkillObservations } from './skillObservationHelpers';
+import { readSessionSkillProjection } from './skillObservationPayload';
 
 afterEach(cleanup);
 function setup(language = 'en') {
   const i18n = createInstance();
-  void i18n.init({ lng: language, fallbackLng: 'en', ns: ['chat'], defaultNS: 'chat', resources: { en: { chat: en }, ar: { chat: ar } }, initImmediate: false });
+  void i18n.init({ lng: language, fallbackLng: 'en', ns: ['chat'], defaultNS: 'chat', resources: { en: { chat: en }, ar: { chat: ar } }, initAsync: false });
   return i18n;
 }
 const state = (): SessionSkillsState => ({ projection: projection(), status: 'ready', stale: false, refresh: vi.fn() });
@@ -110,5 +111,36 @@ describe('observed skills disclosure', () => {
     render(<I18nextProvider i18n={i18n}><ProjectSkillsSection skills={{ ...data, rows: [], eligibleSessions: 10, scannedSessions: 0, partialSessions: 0, unavailableSessions: 10 }} /></I18nextProvider>);
     expect(screen.getByText('Observation data unavailable')).toBeTruthy();
     expect(screen.queryByText('Successful instruction reads: 0')).toBeNull();
+  });
+  it('renders card-preloaded skills from a server payload with a preloaded marker', () => {
+    const i18n = setup('ar');
+    const preloaded = { evidence: 'read' as const, outcome: 'succeeded' as const, origin: 'preloaded' as const, occurredAt: null };
+    const wire = JSON.parse(JSON.stringify(projection([
+      observation({ id: 'p1', skillKey: 'k-ui', skillName: 'ui-delivery', ...preloaded }),
+      observation({ id: 'p2', skillKey: 'k-cc', skillName: 'creative-coding', ...preloaded }),
+      observation({ id: 't1', skillKey: 'k-db', skillName: 'diagnosing-bugs' }),
+    ])));
+    const parsed = readSessionSkillProjection(wire);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.summary.readSucceeded).toBe(1);
+    render(<I18nextProvider i18n={i18n}><SessionSkillsSection state={{ ...state(), projection: parsed! }} /></I18nextProvider>);
+    for (const name of ['ui-delivery', 'creative-coding']) {
+      const row = screen.getByText(name).closest('li')!;
+      expect(within(row).getByText('محمّلة مسبقاً')).toBeTruthy();
+    }
+    expect(within(screen.getByText('diagnosing-bugs').closest('li')!).queryByText('محمّلة مسبقاً')).toBeNull();
+  });
+  it('accepts legacy observations without origin and rejects unknown origins', () => {
+    const legacy = JSON.parse(JSON.stringify(projection()));
+    expect(legacy.observations[0].origin).toBeUndefined();
+    expect(readSessionSkillProjection(legacy)).not.toBeNull();
+    legacy.observations[0].origin = 'guessed';
+    expect(readSessionSkillProjection(legacy)).toBeNull();
+  });
+  it('counts preloaded skills as observed but not as reads or invocations', () => {
+    const summary = summarizeSkillObservations([observation({ origin: 'preloaded' }), observation({ id: 'e2', skillKey: 'k2', evidence: 'invocation' })]);
+    expect(summary.observedDistinct).toBe(2);
+    expect(summary.readSucceeded).toBe(0);
+    expect(summary.invocationAttempts).toBe(1);
   });
 });

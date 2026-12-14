@@ -145,7 +145,6 @@ export default function SidebarProjectItem({
   project,
   activeProjectTool,
   onOpenProjectTool,
-  onProjectToolbarPresence,
   selectedProject,
   selectedSession,
   isExpanded,
@@ -970,7 +969,6 @@ export default function SidebarProjectItem({
         {sessionsRendered && <SidebarProjectSessions
           activeProjectTool={isSelected ? activeProjectTool : undefined}
           onOpenProjectTool={onOpenProjectTool}
-          onProjectToolbarPresence={isSelected ? onProjectToolbarPresence : undefined}
           contentDirection={i18n.dir()}
           participantsSummary={isExpanded && showParticipantAvatars ? (
             // Owner decision (2026-09-30): the add-member circle now sits

@@ -44,3 +44,12 @@ export function withSteerPrefix(input: string): string {
   if (isReservedSteerCommand(current)) return current;
   return STEER_PREFIX + current.replace(/^\s+/, '');
 }
+
+/**
+ * عكس `withSteerPrefix`: يُزيل رمز «/steer» (والفراغ الواحد الذي يليه) من
+ * بداية الإدخال ويُبقي بقية النصّ كما هي؛ إدخال لا يبدأ بالرمز يُعاد كما هو.
+ */
+export function stripSteerPrefix(input: string): string {
+  if (!isReservedSteerCommand(input)) return input;
+  return input.replace(/^\s*\/steer(?:\s|$)/iu, '');
+}

@@ -82,7 +82,6 @@ export type SidebarTerminalsProps = {
 export type ProjectToolbarProps = {
   activeProjectTool?: import('../../../types/app').AppTab;
   onOpenProjectTool?: (project: Project, tool: 'board' | 'git' | 'files') => void;
-  onProjectToolbarPresence?: (projectId: string | null) => void;
 };
 
 export type SidebarProps = ProjectToolbarProps & {

@@ -1,16 +1,15 @@
 /**
- * ADR-219 S1 policy — pure decisions over server-derived facts.
+ * ADR-219 policy — pure decisions over server-derived facts.
  *
- * S1 relays only between sessions of the SAME user in the SAME permission-mode
- * category; P2a-min (decideIntake) holds a cross-member send whose modes match
- * for the target owner's approval, and refuses everything else with explicit text. Hop is a run property capped at 4; sends are throttled
- * per sender session (20/h) and per sender user (60/h). All numbers are
- * provisional (ADR-219 "Estimate").
+ * A send is queued when its sender can write the target session's project and both
+ * sessions run in the SAME permission-mode category, whoever the sender is (T-2212,
+ * owner 2026-12-14: no hold, no approval, no trust list); everything else is refused
+ * with an explicit reason. Hop is a run property capped at 4; sends have no hourly
+ * limit (T-2210) but a session pair has a loop guard and a target a queue cap (P2d).
+ * All numbers are provisional (ADR-219 "Estimate").
  */
 
 export const PEER_HOP_MAX = 4;
-export const PEER_SESSION_SENDS_PER_HOUR = 20;
-export const PEER_USER_SENDS_PER_HOUR = 60;
 export const PEER_QUOTA_DEFER_PERCENT = 90;
 /** Provisional per-turn USD cap of a peer-woken resume turn (ح-1). */
 export const PEER_TURN_MAX_BUDGET_USD = 1.5;
@@ -32,8 +31,6 @@ export function modeCategory(mode: unknown): PeerModeCategory {
   if (mode === 'auto' || mode === 'plan' || mode === 'acceptEdits') return mode;
   return 'prompting';
 }
-
-export const S1_REFUSAL_TEXT = 'cross-member or mode-mismatch relay is not enabled on this node yet';
 
 export type AclFacts = {
   senderUserId: number;
@@ -62,13 +59,6 @@ export function schedulingDenied(effective: number): boolean {
   return effective > 0;
 }
 
-export type ThrottleCounts = { sessionLastHour: number; userLastHour: number };
-
-/** True when another send would exceed a throttle. */
-export function isThrottled(counts: ThrottleCounts): boolean {
-  return counts.sessionLastHour >= PEER_SESSION_SENDS_PER_HOUR || counts.userLastHour >= PEER_USER_SENDS_PER_HOUR;
-}
-
 /** Highest utilization (percent) over the usage windows that gate a turn; null when unknown. */
 export function quotaPercent(windows: ReadonlyArray<{ utilization: number } | null | undefined>): number | null {
   const values = windows.filter((w): w is { utilization: number } => Boolean(w) && Number.isFinite(w!.utilization))
@@ -83,34 +73,35 @@ export function chargeFromTotals(lastTotal: number | null, baseline: number | nu
   return delta >= 0 ? delta : null;
 }
 
-/** ADR-219 P2a-min: a held row (and an approved, undelivered one) lives 72 h. */
-export const PEER_HOLD_TTL_MS = 72 * 60 * 60 * 1000;
+/** A row parked after a Stop (or a close) that no human released within this time fails `parked_expired` (L5). */
+export const PEER_PARKED_TTL_MS = 72 * 60 * 60 * 1000;
 
-/** م-7 overflow caps: held rows per target user, per sender within it, per session pair. */
-export const PEER_HOLD_LIMITS = { perTargetUser: 50, perSenderWithinTarget: 10, perSessionPair: 10 } as const;
+/** P2d loop guard: more than `perOrderedPair` sends from one session to another within `windowMs` are refused. */
+export const PEER_LOOP_GUARD = { perOrderedPair: 6, windowMs: 10 * 60 * 1000 } as const;
+
+/** At most this many rows wait (queued, deferred or delivering) for one target session; the newest beyond is refused. */
+export const PEER_TARGET_QUEUE_MAX = 50;
 
 export type IntakeFacts = AclFacts & {
   /** IS_PLATFORM: every session authenticates as the first user, so a target owner cannot be told apart. */
   platform: boolean;
 };
 
-export type IntakeVerdict =
-  | { kind: 'queue' }
-  | { kind: 'hold'; causes: 'cross_member' }
-  | { kind: 'refuse'; cause: 'unwritable' | 'owner_unknown' | 'cross_user' | 'mode_unknown' | 'mode_mismatch' };
+export type IntakeRefusalCause = 'unwritable' | 'owner_unknown' | 'cross_user' | 'mode_unknown' | 'mode_mismatch';
+
+export type IntakeVerdict = { kind: 'queue' } | { kind: 'refuse'; cause: IntakeRefusalCause };
 
 /**
- * P2a-min intake (§4): same user keeps the S1 rule; a cross-member send whose
- * modes match is HELD for the target owner; a mode mismatch stays refused (P2c
- * holds it); a null owner is `owner_unknown`; under IS_PLATFORM cross-member keeps
- * the S1 refusal.
+ * Intake (T-2212): a sender who can write the target's project is queued like the
+ * target's own owner, when both modes are in one category; a null owner is
+ * `owner_unknown` (no profile to run the turn on); under IS_PLATFORM another
+ * member's send is refused (`cross_user`: owners cannot be told apart there).
  */
 export function decideIntake(facts: IntakeFacts): IntakeVerdict {
   if (!facts.senderCanWriteTarget) return { kind: 'refuse', cause: 'unwritable' };
   if (facts.targetUserId === null) return { kind: 'refuse', cause: 'owner_unknown' };
-  const crossMember = facts.targetUserId !== facts.senderUserId;
-  if (crossMember && facts.platform) return { kind: 'refuse', cause: 'cross_user' };
+  if (facts.targetUserId !== facts.senderUserId && facts.platform) return { kind: 'refuse', cause: 'cross_user' };
   if (facts.targetMode === null) return { kind: 'refuse', cause: 'mode_unknown' };
   if (facts.targetMode !== facts.senderMode) return { kind: 'refuse', cause: 'mode_mismatch' };
-  return crossMember ? { kind: 'hold', causes: 'cross_member' } : { kind: 'queue' };
+  return { kind: 'queue' };
 }

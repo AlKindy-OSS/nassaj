@@ -461,6 +461,18 @@ export function useChatSessionState({
     ? sessionStore.getSessionSlot(activeSessionId)?.responseTurnDurationTotalMs ?? null
     : null;
 
+  // B-1965: a read that supersedes the initial load (reconnect tail merge,
+  // stuck-indicator probe, delivery check) drops that load's result, so the
+  // pagination it would have set never arrives. Mirror a slot that reports
+  // older history so the "load earlier" bar cannot vanish over a bare tail.
+  const slotHasMore = activeSessionId ? sessionStore.getSessionSlot(activeSessionId)?.hasMore === true : false;
+  const slotTotal = activeSessionId ? sessionStore.getSessionSlot(activeSessionId)?.total ?? 0 : 0;
+  useEffect(() => {
+    if (!slotHasMore || hasMoreMessages || allMessagesLoadedRef.current) return;
+    setHasMoreMessages(true);
+    setTotalMessages(slotTotal);
+  }, [slotHasMore, slotTotal, hasMoreMessages]);
+
   // Reset viewHiddenCount when store messages change
   const prevStoreLenRef = useRef(0);
   if (storeMessages.length !== prevStoreLenRef.current) {

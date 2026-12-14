@@ -5,10 +5,10 @@
  * seams that live in other modules (run liveness, usage, cost, dispatch).
  */
 
-import { sessionsDb, type PeerMessageRow } from '@/modules/database/index.js';
+import { closedSessionsDb, sessionsDb, type PeerMessageRow } from '@/modules/database/index.js';
 // eslint-disable-next-line boundaries/dependencies -- ADR-219: the relay's own tables as a leaf (see peer-relay.service.ts).
 import { peerMessagesDb } from '@/modules/database/repositories/peer-messages.db.js';
-// eslint-disable-next-line boundaries/dependencies -- ADR-219 P2: the relay's own hold table as a leaf.
+// eslint-disable-next-line boundaries/dependencies -- T-2212: the retired hold table as a leaf (one retiring write).
 import { peerHoldsDb } from '@/modules/database/repositories/peer-holds.db.js';
 import {
   ledgerHasDelivery, readLedger, scanJsonlForProofFrom, transcriptByteSize, writeDeliveryLedgerEntries,
@@ -18,21 +18,27 @@ import { createHarnessReachabilityProbe } from './peer-harness-probe.js';
 import {
   createPeerDispatcher, isPeerDeliveryEnabled, type PeerDispatcher, type PeerDispatcherDependencies,
 } from './peer-dispatcher.js';
-import { quotaPercent } from './peer-policy.js';
-import { configurePeerRelay, publishPeerMessage, readSessionMode, senderName } from './peer-relay.service.js';
-import { checkHoldAtGate, releaseHoldForEndedRow, sweepPeerHolds } from './peer-holds.service.js';
-import { createPeerTurnRunner, type PeerTurnRunnerDependencies } from './peer-turn-runner.js';
+import { PEER_PARKED_TTL_MS, quotaPercent } from './peer-policy.js';
+import {
+  configurePeerRelay, peerRelayDeps, publishPeerMessage, readSessionMode, senderName,
+} from './peer-relay.service.js';
+import { isPeerSessionParked } from './peer-park.js';
+import { isPeerSteerEnabled, type PeerSteerTarget } from './peer-steer.js';
+import { createPeerTurnRunner, peerTurnMaxMs, type PeerTurnRunnerDependencies } from './peer-turn-runner.js';
 
 type UsageWindow = { utilization: number } | null | undefined;
 type TurnWriter = { send(payload: unknown): void };
 
 export type PeerRelayRuntimeInput<W extends TurnWriter> = Omit<PeerTurnRunnerDependencies<W>, 'getSession'> & {
   isSessionRunLive: (sessionId: string) => boolean;
+  /** P2 live steer: the target's live steerable Claude run, or null. */
+  findSteerTarget?: (sessionId: string) => PeerSteerTarget | null;
   resolveClaudeBinary: () => string;
   /** Usage windows of the user's own credentials (CLAUDE_CONFIG_DIR). */
   readUsage: (userId: number) => Promise<{ session: UsageWindow; weeklyAllModels: UsageWindow }>;
   /** Measured session total from the cost ledger, null when unavailable. */
   ledgerCostUsd: (sessionId: string, userId: number) => Promise<number | null>;
+  /** ADR-089 write predicate: the one admission rule of a relayed message (T-2212). */
   canWriteSession: (sessionId: string, userId: number) => boolean;
   notifySession: (sessionId: string, serialized: string) => void;
   activeMemberCount: () => number;
@@ -55,11 +61,20 @@ function log(level: 'info' | 'warn' | 'error', msg: string, meta: Record<string,
 export type PeerDispatcherSeams = {
   env: NodeJS.ProcessEnv;
   isSessionRunLive: (sessionId: string) => boolean;
+  findSteerTarget?: (sessionId: string) => PeerSteerTarget | null;
   harnessReachable: () => Promise<boolean>;
   readUsage: PeerRelayRuntimeInput<TurnWriter>['readUsage'];
   ledgerCostUsd: PeerRelayRuntimeInput<TurnWriter>['ledgerCostUsd'];
   runTurn: PeerDispatcherDependencies['runTurn'];
 };
+
+/** L5: parked rows nobody released for 72 h fail `parked_expired`; each is published (the notice). */
+function expireParkedRows(nowMs: number): void {
+  for (const id of peerMessagesDb.expireParked(nowMs - PEER_PARKED_TTL_MS, nowMs)) {
+    const row = peerMessagesDb.get(id);
+    if (row) publishPeerMessage(row);
+  }
+}
 
 /** The dispatcher over the real repository, ledger and proof scan; external seams injected. */
 export function buildPeerDispatcherDependencies(seams: PeerDispatcherSeams): PeerDispatcherDependencies {
@@ -68,10 +83,17 @@ export function buildPeerDispatcherDependencies(seams: PeerDispatcherSeams): Pee
     enabled: () => isPeerDeliveryEnabled(seams.env),
     listDeliverable: (nowMs, limit) => peerMessagesDb.listDeliverable(nowMs, limit),
     listDelivering: () => peerMessagesDb.listDelivering(),
-    claim: (id, nowMs, offset) => peerMessagesDb.claim(id, nowMs, offset),
+    claim: (id, nowMs, offset, path) => peerMessagesDb.claim(id, nowMs, offset, path),
     transition: (id, from, to, change) => peerMessagesDb.transition(id, from, to, change),
+    defer: (id, nextAttemptAt, nowMs) => peerMessagesDb.defer(id, nextAttemptAt, nowMs),
+    senderCanWrite: (row) => peerRelayDeps().canWriteSession(row.to_session_id, row.from_user_id),
+    isSessionClosed: (sessionId) => closedSessionsDb.isClosed(sessionId),
     getRow: (id) => peerMessagesDb.get(id),
     isSessionRunLive: seams.isSessionRunLive,
+    steerEnabled: () => isPeerSteerEnabled(seams.env),
+    isParked: isPeerSessionParked,
+    steerMaxTurnMs: () => peerTurnMaxMs(seams.env),
+    findSteerTarget: seams.findSteerTarget,
     harnessReachable: seams.harnessReachable,
     quotaPercent: async (userId) => {
       const usage = await seams.readUsage(userId);
@@ -90,10 +112,9 @@ export function buildPeerDispatcherDependencies(seams: PeerDispatcherSeams): Pee
     runTurn: seams.runTurn,
     publish: publishPeerMessage,
     log,
-    holdGate: checkHoldAtGate,
-    memberName: (userId) => peerHoldsDb.memberName(userId) ?? 'member',
-    sweep: () => { sweepPeerHolds(); },
-    onHoldRowEnded: releaseHoldForEndedRow,
+    memberName: (userId) => peerMessagesDb.memberName(userId) ?? 'member',
+    sweep: expireParkedRows,
+    retireHolds: () => peerHoldsDb.retireHeld(Date.now()),
   };
 }
 
@@ -104,6 +125,7 @@ export function createPeerRelayRuntime<W extends TurnWriter>(input: PeerRelayRun
   const dispatcher = createPeerDispatcher(buildPeerDispatcherDependencies({
     env,
     isSessionRunLive: input.isSessionRunLive,
+    findSteerTarget: input.findSteerTarget,
     harnessReachable: createHarnessReachabilityProbe(input.resolveClaudeBinary),
     readUsage: input.readUsage,
     ledgerCostUsd: input.ledgerCostUsd,

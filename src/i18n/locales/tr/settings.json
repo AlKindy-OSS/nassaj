@@ -115,10 +115,7 @@
     "showToolCalls": "Araç çağrılarını göster",
     "hideErrors": "Hataları gizle",
     "autoScrollToBottom": "Otomatik en alta kaydır",
-    "tabsIconOnly": "Kompakt sekmeler (yalnızca simgeler)",
     "showHardwareUsage": "Donanım kullanımını göster",
-    "sendByCtrlEnter": "Ctrl+Enter ile gönder",
-    "sendByCtrlEnterDescription": "Etkinleştirildiğinde, Ctrl+Enter'a basmak yalnız Enter yerine mesajı gönderir. IME (girdi metot düzenleyici) kullananlar için yanlışlıkla göndermeyi önler.",
     "dragHandle": {
       "dragging": "Tutamaç sürükleniyor",
       "closePanel": "Ayarlar panelini kapat",
@@ -126,6 +123,10 @@
       "draggingStatus": "Sürükleniyor...",
       "toggleAndMove": "Açıp kapamak için tıkla, taşımak için sürükle"
     }
+  },
+  "usageCycle": {
+    "nowDay": "Şimdi: {{total}} günün {{index}}. günü",
+    "nowHour": "Şimdi: {{total}} saatin {{index}}. saati"
   },
   "claudeUsage": {
     "title": "Claude Kullanımı",

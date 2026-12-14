@@ -6,6 +6,7 @@ import type { ClaudeUsage } from '../claudeUsageTypes';
 import { useClaudeUsageShared as useClaudeUsage } from '../hooks/useClaudeUsageShared';
 import { useAuth } from '../../auth/context/AuthContext';
 import { formatCredits, hasDisplayableExtraUsageCredits } from '../claudeUsageHelpers';
+import { CLAUDE_WINDOW_CYCLE_MS } from '../cycleElapsed';
 import { getProviderCapabilities } from '../../chat/constants/providerCapabilities';
 import { usageSourceLabel } from '../../credential-switch/claudeCredentialOptions';
 
@@ -54,6 +55,7 @@ function UsageContent({ data }: { data: ClaudeUsage }) {
             label={t(labelKey)}
             utilization={window.utilization}
             resetsAt={window.resetsAt}
+            cycleMs={CLAUDE_WINDOW_CYCLE_MS[key]}
           />
         );
       })}

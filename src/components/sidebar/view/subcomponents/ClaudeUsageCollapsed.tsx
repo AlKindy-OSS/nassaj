@@ -27,6 +27,11 @@ import {
 } from '../../../../stores/selectedProviderStore';
 import { useProviderCycles } from '../../../quick-settings-panel/hooks/useProviderCycles';
 import { useCycleCountdown } from '../../../quick-settings-panel/hooks/useCycleCountdown';
+import { useCycleElapsedResolver } from '../../../quick-settings-panel/hooks/useCycleElapsed';
+import {
+  CLAUDE_WINDOW_CYCLE_MS,
+  windowSecondsToCycleMs,
+} from '../../../quick-settings-panel/cycleElapsed';
 import { useProviderQuota } from '../../../quick-settings-panel/hooks/useProviderQuota';
 import {
   looksLikeAnthropicModel,
@@ -154,6 +159,8 @@ export function ClaudeUsageCollapsed({ sessionProvider }: ClaudeUsageCollapsedPr
     cyclesState.status === 'success' ? cyclesState.rows : null,
     wantsCycle ? effectiveProvider : null,
   );
+  // «الآن: اليوم N من 7» — الشريط المطويّ لا يتّسع لعلامة، فيذهب لـtitle/aria.
+  const resolveCycleElapsed = useCycleElapsedResolver();
 
   // On wide viewports the header already shows usage — skip rendering here.
   if (!isNarrow) return null;
@@ -180,10 +187,14 @@ export function ClaudeUsageCollapsed({ sessionProvider }: ClaudeUsageCollapsedPr
               const lengthText = length
                 ? t(`providerQuota.length.${length.kind}`, { value: length.value })
                 : t('providerQuota.windowGeneric');
+              const nowCaption = resolveCycleElapsed(
+                window.resetsAt,
+                windowSecondsToCycleMs(window.windowSeconds),
+              )?.caption;
               const ariaLabel = `${t('providerQuota.windowGeneric')} · ${lengthText}: ${percent} — ${t(
                 'providerQuota.resetsIn',
                 { horizon: horizonText },
-              )}`;
+              )}${nowCaption ? ` — ${nowCaption}` : ''}`;
               return (
                 <div
                   key={window.key}
@@ -312,7 +323,8 @@ export function ClaudeUsageCollapsed({ sessionProvider }: ClaudeUsageCollapsedPr
         const resetSuffix = resetText
           ? ` — ${t('claudeUsage.resetsIn', { time: resetText })}`
           : '';
-        const ariaLabel = `${windowLabel}: ${percent}${resetSuffix}`;
+        const nowCaption = resolveCycleElapsed(window.resetsAt, CLAUDE_WINDOW_CYCLE_MS[key])?.caption;
+        const ariaLabel = `${windowLabel}: ${percent}${resetSuffix}${nowCaption ? ` — ${nowCaption}` : ''}`;
 
         return (
           <div

@@ -1,0 +1,138 @@
+/**
+ * T-2206 — binds the composer to the draft of the conversation on screen.
+ *
+ * When the conversation changes, the whole draft (text, images, files) swaps.
+ * One exception carries it: leaving an existing conversation through the
+ * new-session button moves its non-empty draft into the new conversation. A
+ * send from a not-yet-born conversation that then receives its session id
+ * keeps whatever was typed meanwhile instead of hiding it in the old slot.
+ */
+import { useCallback, useEffect, useMemo, useRef } from 'react';
+import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
+
+import {
+  deleteDraft,
+  isDraftEmpty,
+  isNewDraftKey,
+  loadDraftAttachments,
+  moveDraft,
+  readDraft,
+  saveDraft,
+  type DraftContent,
+} from './draftStore';
+
+type UseConversationDraftArgs = {
+  draftKey: string | null;
+  newSessionTrigger: number;
+  input: string;
+  setInput: (text: string) => void;
+  images: File[];
+  setImages: Dispatch<SetStateAction<File[]>>;
+  files: File[];
+  setFiles: Dispatch<SetStateAction<File[]>>;
+  /** Shell-mode text is never saved: it would come back as chat text (T-2037). */
+  isShellMode: () => boolean;
+};
+
+const mergeLoaded = (loaded: File[]) => (current: File[]) =>
+  [...loaded, ...current.filter((file) => !loaded.includes(file))];
+
+type DraftRefs = {
+  activeKeyRef: MutableRefObject<string | null>;
+  /** The conversation whose stored attachments are being read back; it is not saved meanwhile. */
+  loadingKeyRef: MutableRefObject<string | null>;
+  contentRef: MutableRefObject<DraftContent>;
+};
+
+/**
+ * Reads the conversation's draft into the composer; stored attachments follow
+ * asynchronously. Until they arrive the composer holds only the text, and
+ * saving that would record the attachments as removed and delete them.
+ */
+function useApplyDraft(args: UseConversationDraftArgs, refs: DraftRefs) {
+  const { setInput, setImages, setFiles } = args;
+  const restoreStoredAttachments = useCallback((key: string) => {
+    refs.loadingKeyRef.current = key;
+    void loadDraftAttachments(key).then((loaded) => {
+      if (refs.loadingKeyRef.current === key) refs.loadingKeyRef.current = null;
+      if (refs.activeKeyRef.current !== key) return;
+      if (loaded.images.length + loaded.files.length === 0) saveDraft(key, refs.contentRef.current);
+      if (loaded.images.length > 0) setImages(mergeLoaded(loaded.images));
+      if (loaded.files.length > 0) setFiles(mergeLoaded(loaded.files));
+    });
+  }, [refs, setFiles, setImages]);
+
+  const applyDraft = useCallback((key: string | null) => {
+    const draft = key ? readDraft(key) : { text: '', images: [], files: [], complete: true };
+    setInput(draft.text);
+    setImages(draft.images);
+    setFiles(draft.files);
+    if (key && !draft.complete) restoreStoredAttachments(key);
+  }, [restoreStoredAttachments, setFiles, setImages, setInput]);
+
+  useEffect(() => {
+    // Mount: the text came from the initial state; stored attachments are read back.
+    const key = refs.activeKeyRef.current;
+    if (key && !readDraft(key).complete) restoreStoredAttachments(key);
+  }, [refs, restoreStoredAttachments]);
+
+  return applyDraft;
+}
+
+/** Whether leaving `previous` for `next` moves the composer's draft along instead of swapping it. */
+function carriesDraft(previous: string | null, next: string | null, carryPending: boolean, sentFromNew: string | null) {
+  if (!previous || !next) return false;
+  const carry = carryPending && isNewDraftKey(next);
+  const adopt = sentFromNew === previous && !isNewDraftKey(next);
+  return carry || adopt;
+}
+
+/** Keeps the composer and the conversation's stored draft in step. */
+export function useConversationDraft(args: UseConversationDraftArgs) {
+  const { draftKey, newSessionTrigger, input, images, files, isShellMode } = args;
+  const activeKeyRef = useRef<string | null>(draftKey);
+  const triggerRef = useRef(newSessionTrigger);
+  const carryPendingRef = useRef(false);
+  const sentFromNewRef = useRef<string | null>(null);
+  const skipSaveRef = useRef(false);
+  const loadingKeyRef = useRef<string | null>(null);
+  const contentRef = useRef<DraftContent>({ text: input, images, files });
+  contentRef.current = { text: isShellMode() ? '' : input, images, files };
+  const refs = useMemo(() => ({ activeKeyRef, loadingKeyRef, contentRef }), []);
+  const applyDraft = useApplyDraft(args, refs);
+
+  useEffect(() => {
+    if (newSessionTrigger !== triggerRef.current) {
+      triggerRef.current = newSessionTrigger;
+      carryPendingRef.current = !isNewDraftKey(activeKeyRef.current);
+    }
+    const previous = activeKeyRef.current;
+    if (previous === draftKey) return;
+    const carries = carriesDraft(previous, draftKey, carryPendingRef.current, sentFromNewRef.current);
+    carryPendingRef.current = false;
+    sentFromNewRef.current = null;
+    activeKeyRef.current = draftKey;
+    skipSaveRef.current = true;
+    if (carries && previous && draftKey && !isDraftEmpty(contentRef.current)) moveDraft(previous, draftKey, contentRef.current);
+    else applyDraft(draftKey);
+  }, [applyDraft, draftKey, newSessionTrigger]);
+
+  useEffect(() => {
+    if (skipSaveRef.current) { skipSaveRef.current = false; return; }
+    if (draftKey && activeKeyRef.current === draftKey && loadingKeyRef.current !== draftKey) {
+      saveDraft(draftKey, contentRef.current);
+    }
+  }, [draftKey, input, images, files]);
+
+  /** The conversation the composer is bound to now (capture it when a send starts). */
+  const currentDraftKey = useCallback(() => activeKeyRef.current, []);
+
+  /** A confirmed send consumed the draft of `key`. */
+  const discardDraft = useCallback((key: string | null) => {
+    if (!key) return;
+    deleteDraft(key);
+    if (isNewDraftKey(key) && activeKeyRef.current === key) sentFromNewRef.current = key;
+  }, []);
+
+  return { currentDraftKey, discardDraft };
+}

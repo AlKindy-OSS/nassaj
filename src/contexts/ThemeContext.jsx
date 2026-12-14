@@ -140,7 +140,7 @@ export const ThemeProvider = ({ children }) => {
     setThemeModeState(mode);
   };
 
-  /** Quick toggle: cycles light → dark → system → light (keeps 'system' reachable). */
+  /** Quick toggle: cycles light → system → dark → light (keeps 'system' reachable). */
   const cycleThemeMode = () => {
     explicitChoiceRef.current = true;
     setThemeModeState(nextThemeMode);

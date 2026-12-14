@@ -21,10 +21,12 @@
     "outcomes": "Succeeded: {{succeeded}} · Failed: {{failed}} · Pending: {{pending}} · Unknown: {{unknown}}",
     "otherReads": "Other reads — Failed: {{failed}} · Pending: {{pending}} · Unknown: {{unknown}}",
     "unresolved": "Unresolved skill",
+    "preloaded": "Preloaded",
     "outcome": {
       "succeeded": "Succeeded",
       "failed": "Failed",
-      "unknown": "Unknown result"
+      "unknown": "Unknown result",
+      "preloaded": "Preloaded from the agent card"
     },
     "scope": "This conversation — all turns",
     "loading": "Loading skill observations…",
@@ -907,7 +909,8 @@
       "blockedOffline": "Connection to the server is lost; sending resumes when it is back",
       "blockedCropping": "Close the image crop window first",
       "blockedCommandRunning": "A previous command is still running in this conversation",
-      "dismiss": "Dismiss"
+      "dismiss": "Dismiss",
+      "draftNotPersisted": "Some attachments are too large to keep in the draft; they will be lost if the page reloads."
     }
   },
   "ws": {
@@ -1453,7 +1456,8 @@
     "status": {
       "queued": "Queued",
       "delivered": "Delivered",
-      "unconfirmed": "Unconfirmed"
+      "unconfirmed": "Unconfirmed",
+      "rejected": "Not delivered"
     },
     "starterNotice": {
       "text": "{{name}} steered this run",
@@ -1665,14 +1669,16 @@
     "state": {
       "queued": "Queued",
       "deferred": "Deferred",
+      "parked": "Paused",
       "delivering": "Delivering",
+      "joined": "Joined the running turn",
       "delivered": "Delivered",
       "refused": "Refused",
       "failed": "Failed"
     },
     "cause": {
       "unwritable": "This session cannot write to the target session.",
-      "cross_user": "The target session belongs to another member.",
+      "cross_user": "Messages to another member's session are not available on this server.",
       "mode_mismatch": "The two sessions run in different permission modes.",
       "unverified_cli": "The target session's Claude version is not verified for relayed messages.",
       "no_transcript": "The target session has no conversation record yet.",
@@ -1686,89 +1692,22 @@
       "target_owner_inactive": "The target session's owner is not active.",
       "session_unavailable": "The target session is unavailable.",
       "unsupported_dispatch_path": "This server cannot deliver relayed messages in its current mode.",
-      "budget_stop": "Delivered; the reply stopped at its cost limit.",
+      "budget_stop": "Delivered; the cost limit for a relayed message was reached.",
       "repaired_requeue": "Requeued after a server restart.",
       "unknown": "Reason code: {{code}}",
-      "session_deleted": "The other session was deleted."
-    },
-    "hold": {
-      "heading": "Message from another member",
-      "headingHeld": "Message from another member awaiting your approval",
-      "unknownMember": "another member",
-      "from": "From",
-      "sessionWord": "session",
-      "to": "To session",
-      "modeLabel": "Last run mode",
-      "modeNote": "(this session's last run)",
-      "modeUnknown": "unknown",
-      "timeLeft": "{{hours}} and {{minutes}} left to decide (72-hour window in total).",
-      "timeUp": "The 72-hour window has ended; it expires now.",
-      "bodyNote": "Shown exactly as sent. Hidden characters appear as <token>⟨U+…⟩</token>. Links and formatting are not active.",
-      "deliver": "Deliver",
-      "reject": "Reject",
-      "confirmDeliverPrompt": "Deliver this message now? The session will act on it in the last run mode shown above.",
-      "confirmDeliver": "Confirm delivery",
-      "confirmReject": "Confirm rejection",
-      "reasonLabel": "Reason for the sender (optional, up to 200 characters)",
-      "reasonShown": "Reason:",
-      "cancel": "Cancel",
-      "sending": "Sending…",
-      "readOnly": "Only the owner of the receiving session can deliver or reject this message.",
-      "state": {
-        "held": "Awaiting approval",
-        "approved": "Approved · delivering",
-        "delivered": "Delivered",
-        "failed": "Delivery failed",
-        "rejected": "Rejected",
-        "expired": "Expired",
-        "cancelled": "Cancelled"
-      },
-      "outbound": {
-        "held": "Waiting for approval",
-        "heldNote": "The other member must approve it before it is delivered."
-      },
-      "cause": {
-        "rejected": "The receiving member rejected it.",
-        "expired": "Nobody decided within 72 hours.",
-        "sender_disabled": "The sender's account was disabled.",
-        "target_archived": "The receiving session was archived.",
-        "rehold": "The session's run mode or owner changed after approval, so it needs a new decision.",
-        "approval_expired": "It was approved but not delivered within 72 hours.",
-        "session_deleted": "The other session was deleted."
-      },
-      "error": {
-        "invalid_request": "The request was not accepted. Reload and try again.",
-        "platform_mode": "This server does not accept decisions in its current mode.",
-        "interactive_credential_required": "Decisions need a signed-in browser session, not an API key.",
-        "not_target_owner": "Only the owner of the receiving session can decide.",
-        "hold_not_found": "This message no longer exists.",
-        "hold_not_held": "This message was already decided. The card shows its current state.",
-        "stale_version": "The message changed since you opened it. Read the card again, then decide.",
-        "text_hash_mismatch": "The message text changed. Read the card again, then decide.",
-        "target_mode_changed": "The session's run mode changed. Check the new mode, then decide.",
-        "owner_changed": "The receiving session changed owner.",
-        "network": "The server could not be reached. Nothing was sent.",
-        "unknown": "The decision was refused (code: {{code}})."
-      },
-      "timeLeftMinutes": "{{minutes}} left to decide (72-hour window in total).",
-      "confirmRejectPrompt": "Reject this message? The sender sees that it was rejected, and the reason if you give one.",
-      "bodyLabel": "Message text",
-      "hiddenChar": "hidden character {{code}}",
-      "modes": {
-        "default": "Asks before each action",
-        "acceptEdits": "Accepts file edits",
-        "plan": "Plans only, no changes",
-        "bypassPermissions": "Skips every permission prompt",
-        "auto": "Decides permissions automatically"
-      }
-    },
-    "inbox": {
-      "button": "Messages awaiting your approval",
-      "buttonAria": "{{label}}: {{count}}",
-      "title": "Messages awaiting your approval",
-      "description": "Messages other members' sessions sent to your sessions. Nothing is delivered until you approve it.",
-      "empty": "No messages are waiting for you.",
-      "emptyAnnounce": "No messages are waiting for your approval."
+      "session_deleted": "The other session was deleted.",
+      "wall_clock_cap": "Delivered; the time limit for a relayed message was reached.",
+      "parked_after_stop": "Paused because a member stopped the session. It is delivered after a member writes there again.",
+      "parked_session_closed": "Paused because the session is closed. It is delivered after it is reopened and a member writes there.",
+      "parked_expired": "Not delivered: the session stayed stopped for 72 hours.",
+      "steer_not_taken": "The running turn ended before reading it; it will be delivered in a new turn.",
+      "session_busy": "The session was busy; it will be retried.",
+      "mode_unknown": "The target session's permission mode is not known yet.",
+      "owner_unknown": "The target session has no single owner.",
+      "mode_mismatch_at_delivery": "Not delivered: the target session's permission mode changed before delivery.",
+      "unwritable_at_delivery": "Not delivered: the sender can no longer write in the target session's project.",
+      "loop_guard": "Refused: these two sessions exchanged too many messages in a short time (loop guard).",
+      "target_queue_full": "Refused: too many messages are already waiting for the target session."
     },
     "bodyPurged": "Message removed because its session was deleted."
   },
@@ -1900,5 +1839,10 @@
       "omitted_other": "{{count}} older messages left out",
       "open": "Open the attached session “{{title}}”"
     }
+  },
+  "hiddenErrors": {
+    "count_one": "{{count}} error hidden",
+    "count_other": "{{count}} errors hidden",
+    "reveal": "Show"
   }
 }

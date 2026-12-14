@@ -1,7 +1,7 @@
 /**
  * B-273 — رجفة شريط الرأس: عاصفة كتابة `uiPreferences`.
  *
- * القياس الميداني الذي وُلد منه هذا الملف: ضغطة واحدة على زرّ عرض التبويبات
+ * القياس الميداني الذي وُلد منه هذا الملف: ضغطة واحدة على زرّ عرض التبويبات (أُزيل في T-2207)
  * أنتجت 1510 كتابة للمفتاح و1849 تحوّل DOM في 5.5 ثانية، لأن كل مستهلك كان
  * نسخةً كاتبة تبثّ حالتها، ولأن مسار `storage` بين التبويبات كان بلا حارس.
  *
@@ -33,8 +33,8 @@ function Consumer({
   onReady?: (setMode: (mode: string) => void) => void;
 }) {
   const { preferences, setPreference } = useUiPreferences();
-  onReady?.((mode: string) => setPreference('tabsDisplayMode', mode));
-  return <span data-testid={id}>{preferences.tabsDisplayMode}</span>;
+  onReady?.((mode: string) => setPreference('codeHighlightScope', mode));
+  return <span data-testid={id}>{preferences.codeHighlightScope}</span>;
 }
 
 /** يُركّب `count` مستهلكاً للخطّاف ويُعيد دالة تغيير الوضع من أوّلهم. */
@@ -92,11 +92,11 @@ describe('useUiPreferences — مخزن واحد وحارس صدى (B-273)', () 
     const { setMode } = renderConsumers(6);
     writes = []; // نتجاهل كتابة التطبيع عند التركيب
 
-    act(() => { setMode('compact'); });
+    act(() => { setMode('extended'); });
 
     expect(writeCount()).toBe(1);
     for (let index = 0; index < 6; index += 1) {
-      expect(screen.getByTestId(`consumer-${index}`).textContent).toBe('compact');
+      expect(screen.getByTestId(`consumer-${index}`).textContent).toBe('extended');
     }
   });
 
@@ -104,49 +104,49 @@ describe('useUiPreferences — مخزن واحد وحارس صدى (B-273)', () 
     const { setMode } = renderConsumers(6);
     writes = [];
 
-    act(() => { setMode('compact'); });
-    act(() => { setMode('minimal'); });
-    act(() => { setMode('hidden'); });
+    act(() => { setMode('extended'); });
     act(() => { setMode('full'); });
+    act(() => { setMode('extended'); });
+    act(() => { setMode('core'); });
 
     expect(writeCount()).toBe(4);
-    expect(screen.getByTestId('consumer-5').textContent).toBe('full');
+    expect(screen.getByTestId('consumer-5').textContent).toBe('core');
   });
 
   it('يُهمل صدى تبويب آخر بإصدار أقدم فلا حالة تتغيّر ولا كتابة', () => {
     const { setMode } = renderConsumers(6);
-    act(() => { setMode('hidden'); });
+    act(() => { setMode('full'); });
     const versionAfterWrite = storedVersion();
     writes = [];
 
     act(() => {
-      window.dispatchEvent(storageEvent({ tabsDisplayMode: 'full', __v: versionAfterWrite - 1 }));
+      window.dispatchEvent(storageEvent({ codeHighlightScope: 'core', __v: versionAfterWrite - 1 }));
     });
 
-    expect(screen.getByTestId('consumer-0').textContent).toBe('hidden');
+    expect(screen.getByTestId('consumer-0').textContent).toBe('full');
     expect(writeCount()).toBe(0);
   });
 
   it('يتبنّى قيمة تبويب آخر أحدث بلا إعادة كتابة (لا ارتداد)', () => {
     const { setMode } = renderConsumers(6);
-    act(() => { setMode('compact'); });
+    act(() => { setMode('extended'); });
     const version = storedVersion();
     writes = [];
 
     act(() => {
-      window.dispatchEvent(storageEvent({ tabsDisplayMode: 'minimal', __v: version + 1 }));
+      window.dispatchEvent(storageEvent({ codeHighlightScope: 'full', __v: version + 1 }));
     });
 
-    expect(screen.getByTestId('consumer-3').textContent).toBe('minimal');
+    expect(screen.getByTestId('consumer-3').textContent).toBe('full');
     expect(writeCount()).toBe(0);
   });
 
   it('يطبّق قيمة الحساب ولو كان وسمها أقدم، ويثبّتها بكتابة واحدة', () => {
     const { setMode } = renderConsumers(2);
-    act(() => { setMode('hidden'); });
+    act(() => { setMode('full'); });
     writes = [];
 
-    const accountValue = JSON.stringify({ tabsDisplayMode: 'compact', __v: 1 });
+    const accountValue = JSON.stringify({ codeHighlightScope: 'extended', __v: 1 });
     act(() => {
       nativeSetItem.call(localStorage, UI_PREFERENCES_STORAGE_KEY, accountValue);
       window.dispatchEvent(
@@ -156,7 +156,7 @@ describe('useUiPreferences — مخزن واحد وحارس صدى (B-273)', () 
       );
     });
 
-    expect(screen.getByTestId('consumer-1').textContent).toBe('compact');
+    expect(screen.getByTestId('consumer-1').textContent).toBe('extended');
     expect(writeCount()).toBe(1); // تطبيع الوسم كي تتبنّاه بقية التبويبات
   });
 
@@ -164,24 +164,14 @@ describe('useUiPreferences — مخزن واحد وحارس صدى (B-273)', () 
     nativeSetItem.call(
       localStorage,
       UI_PREFERENCES_STORAGE_KEY,
-      JSON.stringify({ tabsDisplayMode: 'minimal', showThinking: false }),
+      JSON.stringify({ codeHighlightScope: 'full', showThinking: false }),
     );
     writes = [];
 
     renderConsumers(6);
 
-    expect(screen.getByTestId('consumer-0').textContent).toBe('minimal');
+    expect(screen.getByTestId('consumer-0').textContent).toBe('full');
     expect(writeCount()).toBe(1);
     expect(storedVersion()).toBeGreaterThan(0);
-  });
-
-  it('يحافظ على تلازم tabsIconOnly مع الوضع عبر كل المستهلكين', () => {
-    const { setMode } = renderConsumers(3);
-
-    act(() => { setMode('compact'); });
-    expect(JSON.parse(writes[writes.length - 1]).tabsIconOnly).toBe(true);
-
-    act(() => { setMode('full'); });
-    expect(JSON.parse(writes[writes.length - 1]).tabsIconOnly).toBe(false);
   });
 });

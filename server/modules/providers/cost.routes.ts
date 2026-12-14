@@ -32,6 +32,7 @@ import { PRICES_AS_OF } from '@/modules/providers/services/cost/model-pricing.js
 import { providerCycleService } from '@/modules/providers/services/cost/provider-cycle.service.js';
 import { sessionCostService } from '@/modules/providers/services/cost/session-cost.service.js';
 import { subscriptionConfigService } from '@/modules/providers/services/cost/subscription-config.service.js';
+import { subscriptionCostCache } from '@/modules/providers/services/cost/subscription-cost-cache.js';
 import { applySubscriptionAmountVisibility } from '@/modules/providers/services/cost/subscription-visibility.js';
 import type { SubscriptionPatch } from '@/modules/providers/services/cost/subscription-config.service.js';
 import { assertSessionAccessible } from '@/modules/providers/services/sessions.service.js';
@@ -219,12 +220,16 @@ router.get(
 // side would leave this endpoint answering the full figure to anyone who called
 // it directly. Per-conversation costs (/costs/session/:id) and the project
 // boards are deliberately NOT gated — the owner's decision was per surface.
+//
+// L-8 (B-1966): the scan is served through a per-USER cache (TTL + in-flight
+// coalescing). Masking stays below it, per request, so a cached row is never
+// handed to another user nor unmasked for a lower role.
 router.get(
   '/subscriptions',
   asyncHandler(async (req: Request, res: Response) => {
     const userId = readAuthenticatedUserId(req);
     const role = readAuthenticatedUserRole(req);
-    const subscriptions: ProviderSubscriptionCost[] = await sessionCostService.getSubscriptionCosts(userId);
+    const subscriptions: ProviderSubscriptionCost[] = await subscriptionCostCache.get(userId);
     res.json({
       success: true,
       pricesAsOf: PRICES_AS_OF,
@@ -282,6 +287,9 @@ router.put(
     // B-597: الكتابة في شجرة صاحب الطلب. المعرّف من `req.user` لا من العميل،
     // ودورةُ الفوترة شأنُ اشتراكه هو — لا إعدادَ خادمٍ يضبطه أحدُهم للجميع.
     subscriptionConfigService.update(provider, patch, userId);
+    // The write moves this user's cycle window: drop their cached scan so the
+    // recompute below (and the next GET) reflects it.
+    subscriptionCostCache.invalidate(userId);
 
     // Answer with the RECOMPUTED cost row, not the stored config entry. Moving
     // the anchor day moves the cycle window, so the amount and the dates the
@@ -290,7 +298,7 @@ router.put(
     // hidden} where it expects a cost row, blanking the very figure the user
     // was looking at. Recomputing is cheap: the per-transcript cache is warm
     // from the GET that rendered the row being edited.
-    const subscriptions: ProviderSubscriptionCost[] = await sessionCostService.getSubscriptionCosts(userId);
+    const subscriptions: ProviderSubscriptionCost[] = await subscriptionCostCache.get(userId);
     const subscription = subscriptions.find((entry) => entry.provider === provider);
 
     if (!subscription) {

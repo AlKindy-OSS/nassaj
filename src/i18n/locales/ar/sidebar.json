@@ -116,6 +116,7 @@
     "unnamed": "بدون اسم",
     "loading": "جارٍ التحميل...",
     "showMore": "عرض المزيد من الجلسات",
+    "draftMarker": "مسودة لم تُرسَل",
     "age": {
       "now": "الآن",
       "minutes": "{{count}} د",
@@ -242,6 +243,11 @@
     "storageUsage": "استهلاك القرص",
     "swapUsage": "استهلاك swap",
     "tmpfsUsage": "مسار يعيش في الذاكرة — ما يُكتب فيه لا يتحرّر إلا بحذفه",
+    "cores_one": "نواة واحدة",
+    "cores_two": "نواتان",
+    "cores_few": "{{count}} أنوية",
+    "cores_many": "{{count}} نواة",
+    "cores_other": "{{count}} نواة",
     "loadLabel": "استهلاك العتاد",
     "toggle": "استهلاك العتاد",
     "load": {

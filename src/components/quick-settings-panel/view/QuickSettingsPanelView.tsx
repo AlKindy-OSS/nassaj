@@ -1,11 +1,9 @@
-import { useCallback, useMemo, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import type { MouseEvent as ReactMouseEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react';
 
 import { useDeviceSettings } from '../../../hooks/useDeviceSettings';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
 import { useUiPreferences } from '../../../hooks/useUiPreferences';
-import { useResolvedTabsMode } from '../../../hooks/useResolvedTabsMode';
 import { useTheme } from '../../../contexts/ThemeContext';
 import { FINE_POINTER_QUERY, resolveEnterSends, type EnterBehavior } from '../../../lib/enter-behavior';
 import { useQuickSettingsDrag } from '../hooks/useQuickSettingsDrag';
@@ -25,7 +23,10 @@ export default function QuickSettingsPanelView() {
   // T-5: provider of the chat on screen (null elsewhere) for the usage section.
   const sessionProvider = useQuickSettingsSessionProvider();
   const [isOpen, setIsOpen] = useState(false);
-  const { t, i18n } = useTranslation('settings');
+  const handleRef = useRef<HTMLButtonElement>(null);
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const drawerId = useId();
+  const titleId = useId();
   const { isMobile } = useDeviceSettings({ trackPWA: false });
   const { isDarkMode } = useTheme();
   const { preferences, setPreference } = useUiPreferences();
@@ -36,17 +37,6 @@ export default function QuickSettingsPanelView() {
     consumeSuppressedClick,
   } = useQuickSettingsDrag({ isMobile });
 
-  // ‏T-1319: المربّع يعرض الوضع **المعروض فعلاً** لا القيمة المخزَّنة، وحين
-  // تفرض البيئةُ الضمَّ (شاشة دون `lg` أو مؤشّر خشن) يُعطَّل مع سبب.
-  //
-  // ولمَ التعطيل لا مجرّد عرض المحلول؟ لأنّ المربّع ثنائي والفضاء رباعي: لو
-  // بقي فعّالاً لألغى المستخدم التأشير فكتب `full`، ثمّ حلّته البيئةُ إلى
-  // `compact` فارتدّ مؤشَّراً أمام عينه. ولو قرأ المخزَّنة لما أحدثت ضغطتُه
-  // أثراً مرئياً. التعطيل هو الفرع الوحيد الذي لا يكذب ولا يرتدّ — والزرّ
-  // الدوّار في الرأس يبقى المسار الكامل بحالاته الأربع.
-  const resolvedTabsMode = useResolvedTabsMode();
-  const tabsModeIsForced = resolvedTabsMode !== preferences.tabsDisplayMode;
-
   const quickSettingsPreferences = useMemo<QuickSettingsPreferences>(() => ({
     autoExpandTools: preferences.autoExpandTools,
     showRawParameters: preferences.showRawParameters,
@@ -54,7 +44,6 @@ export default function QuickSettingsPanelView() {
     showToolCalls: preferences.showToolCalls,
     hideErrors: preferences.hideErrors,
     autoScrollToBottom: preferences.autoScrollToBottom,
-    tabsIconOnly: resolvedTabsMode === 'compact',
     showHardwareUsage: preferences.showHardwareUsage,
   }), [
     preferences.autoExpandTools,
@@ -64,7 +53,6 @@ export default function QuickSettingsPanelView() {
     preferences.showRawParameters,
     preferences.showThinking,
     preferences.showHardwareUsage,
-    resolvedTabsMode,
   ]);
 
   // ‏T-1319: نتيجة `'auto'` على هذا الجهاز الآن، تُعرض تحت المنتقي. حسابُ عرضٍ
@@ -77,21 +65,6 @@ export default function QuickSettingsPanelView() {
       setPreference('enterBehavior', value);
     },
     [setPreference],
-  );
-
-  // نصّ السبب بـ`defaultValue` لا بمفتاح ترجمة جديد: ملفّات `src/i18n/locales`
-  // تحت تعديل جلسة أخرى الآن، والسابقة قائمة في `MainContentHeader`.
-  const lockedToggles = useMemo(
-    () => (tabsModeIsForced
-      ? {
-        tabsIconOnly: t('quickSettings.tabsIconOnlyForced', {
-          defaultValue: i18n.language?.startsWith('ar')
-            ? 'مفروض على هذه الشاشة — لا تتّسع للنصوص'
-            : 'Forced on this screen — no room for labels',
-        }),
-      }
-      : undefined),
-    [tabsModeIsForced, t, i18n.language],
   );
 
   const handlePreferenceChange = useCallback(
@@ -114,9 +87,32 @@ export default function QuickSettingsPanelView() {
     [consumeSuppressedClick],
   );
 
+  // Closing from inside the drawer (Escape, backdrop) hands focus back to the
+  // handle, so keyboard users are not dropped at the top of the page (B-1967).
+  const closeAndRestoreFocus = useCallback(() => {
+    setIsOpen(false);
+    handleRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (isOpen) drawerRef.current?.focus();
+  }, [isOpen]);
+
+  const handleDrawerKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (event.key !== 'Escape') return;
+      // The drawer is the top layer; Escape must not also close what lies beneath.
+      event.stopPropagation();
+      closeAndRestoreFocus();
+    },
+    [closeAndRestoreFocus],
+  );
+
   return (
     <>
       <QuickSettingsHandle
+        buttonRef={handleRef}
+        controlsId={drawerId}
         isOpen={isOpen}
         isDragging={isDragging}
         style={handleStyle}
@@ -125,18 +121,28 @@ export default function QuickSettingsPanelView() {
         onTouchStart={startDrag}
       />
 
+      {/* Closed = off-screen and inert, so it leaves the Tab order and the a11y tree. */}
       <div
-        className={`fixed end-0 top-0 z-[10001] h-full w-64 transform border-s border-border bg-background shadow-xl transition-transform duration-150 ease-out ${isOpen ? 'translate-x-0' : 'ltr:translate-x-full rtl:-translate-x-full'} ${isMobile ? 'h-screen' : ''}`}
+        ref={drawerRef}
+        id={drawerId}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-hidden={isOpen ? undefined : true}
+        {...(isOpen ? {} : { inert: '' })}
+        tabIndex={-1}
+        onKeyDown={handleDrawerKeyDown}
+        data-testid="quick-settings-drawer"
+        className={`fixed end-0 top-0 z-[10001] outline-none h-full w-64 transform border-s border-border bg-background shadow-xl transition-transform duration-150 ease-out ${isOpen ? 'translate-x-0' : 'ltr:translate-x-full rtl:-translate-x-full'} ${isMobile ? 'h-screen' : ''}`}
       >
         <div className="flex h-full flex-col">
-          <QuickSettingsPanelHeader />
+          <QuickSettingsPanelHeader titleId={titleId} />
           <QuickSettingsContent
             isDarkMode={isDarkMode}
             isOpen={isOpen}
             preferences={quickSettingsPreferences}
             onPreferenceChange={handlePreferenceChange}
             sessionProvider={sessionProvider}
-            lockedToggles={lockedToggles}
             enterBehavior={preferences.enterBehavior}
             onEnterBehaviorChange={handleEnterBehaviorChange}
             enterAutoSends={enterAutoSends}
@@ -146,8 +152,10 @@ export default function QuickSettingsPanelView() {
 
       {isOpen && (
         <div
+          aria-hidden="true"
+          data-quick-settings-backdrop
           className="fixed inset-0 z-[10000] bg-background/80 backdrop-blur-sm transition-opacity duration-150 ease-out"
-          onClick={() => setIsOpen(false)}
+          onClick={closeAndRestoreFocus}
         />
       )}
     </>

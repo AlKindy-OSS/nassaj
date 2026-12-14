@@ -106,14 +106,39 @@ function extractBullets(sectionText: string, category: HighlightCategory): Relea
   return bullets;
 }
 
+/** عناوين قسمي اللغتين في جسم الإصدار العام (scripts/lib/public-release-body.mjs) */
+const LANGUAGE_HEADINGS = { ar: 'العربية', en: 'English' } as const;
+
+/** نص القسم الذي عنوانه `heading` بالضبط (بعنوانه)، أو null إن غاب */
+function languageSection(body: string, heading: string): string | null {
+  const lines = body.split('\n');
+  const start = lines.findIndex((line) => /^#{2,3}[ \t]+/.test(line) && line.replace(/^#{2,3}[ \t]+/, '').trim() === heading);
+  if (start < 0) return null;
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((line) => /^#{2,3}[ \t]+/.test(line));
+  return [lines[start], ...(end < 0 ? rest : rest.slice(0, end))].join('\n');
+}
+
+/**
+ * يختار من جسم إصدار ثنائي اللغة قسم لغة القارئ (العربية لـ ar*، والإنجليزية لغيرها)
+ * حتى تعرض نافذة الموافقة بنود «ما الجديد» نفسها بلغة الواجهة. الجسم الذي لا يحمل
+ * القسمين معاً يُعاد كما هو.
+ */
+export function selectReleaseNotesLanguage(body: string, language: string): string {
+  const arabic = languageSection(body, LANGUAGE_HEADINGS.ar);
+  const english = languageSection(body, LANGUAGE_HEADINGS.en);
+  if (arabic === null || english === null) return body;
+  return language.toLowerCase().startsWith('ar') ? arabic : english;
+}
+
 /**
  * استخراج أبرز التغييرات من نص ملاحظات إصدار بصيغة Markdown.
  *
  * @param body   نص الـbody من GitHub Releases API
- * @param maxItems الحدّ الأقصى للبنود (افتراضي 6)
+ * @param maxItems الحدّ الأقصى للبنود (افتراضي 5)
  * @returns قائمة بنود نظيفة مرتّبة بحسب الأهمية
  */
-export function extractReleaseHighlights(body: string, maxItems = 6): ReleaseHighlight[] {
+export function extractReleaseHighlights(body: string, maxItems = 5): ReleaseHighlight[] {
   if (!body || !body.trim()) return [];
 
   // تقسيم النص إلى أقسام بحسب عناوين ### أو ## (مستوى 2/3)
