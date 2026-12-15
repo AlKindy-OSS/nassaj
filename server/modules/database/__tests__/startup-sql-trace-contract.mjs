@@ -48,6 +48,9 @@ import assert from 'node:assert/strict';
 // T-2212 (writers-direct): peer dispatcher start retires every still-`held` peer_holds row once
 // (expired / hold_retired, bound params, WHERE state = 'held' only), after the turn-lease
 // heartbeats and before the ADR-239 M1 mention sweep.
+// B-2005 (B-2002, d1370bdd2): right after that retirement, dispatcher start requeues every
+// `deferred_quota` peer_messages row once (queued, cause/next_attempt_at cleared, bound updated_at,
+// WHERE state = 'deferred_quota' only), still before the ADR-239 M1 mention sweep.
 const reviewedEffects = [
   {
     "phase": "security_startup_authorized",
@@ -1217,6 +1220,12 @@ const reviewedEffects = [
     "phase": "security_startup_authorized",
     "method": "run",
     "sql": "UPDATE peer_holds SET state = 'expired', cause = ?, hold_version = hold_version + 1,\n      updated_at = ? WHERE state = 'held'",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "UPDATE peer_messages SET state = 'queued', cause = NULL, next_attempt_at = NULL,\n      updated_at = ? WHERE state = 'deferred_quota'",
     "shadow": null
   },
   {

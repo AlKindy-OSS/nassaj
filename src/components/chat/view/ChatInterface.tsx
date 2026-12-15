@@ -967,7 +967,9 @@ function ChatInterface({
 
   // صندوق كتابة ذكي: أثناء دورٍ قابلٍ للتوجيه يُسبَق «/steer » لأوّل نصّ يُكتب،
   // ويُزال حين ينتهي الدور قبل الإرسال (تفاصيل القواعد في الخطّاف).
-  useAutoSteerPrefix({ input, setInput, canSteer, textareaRef });
+  useAutoSteerPrefix({
+    input, setInput, canSteer, hasAttachments: attachedImages.length + attachedFiles.length > 0, textareaRef,
+  });
 
   const excerptPreview = useSessionExcerptPreview({
     input,

@@ -70,7 +70,7 @@ import {
   registerMidTurnInjection,
   steerTranscriptOpener,
 } from './modules/session-steer/index.js';
-import { claudeCacheSnapshot, claudeCacheTtlMinutes, claudeCompactBoundarySnapshot, claudeContextSnapshot, readClaudeContextSnapshot } from './modules/providers/list/claude/claude-token-usage.js';
+import { claudeCacheSnapshot, claudeCacheTtlMinutes, claudeCompactBoundarySnapshot, claudeLiveContextSnapshot, readClaudeContextSnapshot } from './modules/providers/list/claude/claude-token-usage.js';
 import { messageCoordinationDb, providerRunFailuresDb, auditLogDb, messageAuthorsDb, participantsDb, sessionsDb  } from './modules/database/index.js';
 import { createStartedTurnAcceptor } from './modules/database/repositories/started-turn.db.js';
 import {
@@ -3488,6 +3488,17 @@ function readInputTokens(usage) {
 }
 
 /**
+ * B-1295: context snapshot identity. The picker alias (sdkOptions.model) matches
+ * sessionCurrentModel on the client; the native id stands in only for 'default'.
+ * @param {string|null|undefined} pickerModel - sdkOptions.model
+ * @param {string|null} nativeModelId - model id reported by the SDK
+ * @returns {string|null}
+ */
+function claudeSnapshotModelId(pickerModel, nativeModelId) {
+  return (pickerModel && pickerModel !== CLAUDE_FALLBACK_MODELS.DEFAULT ? pickerModel : nativeModelId) || null;
+}
+
+/**
  * Extracts token usage from SDK messages.
  * Reads only the main-chain assistant request. Result/modelUsage totals are
  * cumulative and cannot describe the current context.
@@ -3497,7 +3508,7 @@ function readInputTokens(usage) {
  * @param {Object} sdkMessage - SDK stream message
  * @returns {Object|null} Token budget object or null
  */
-function extractTokenBudget(sdkMessage, sessionId = null) {
+function extractTokenBudget(sdkMessage, sessionId = null, identityModelId = null) {
   if (!sdkMessage || typeof sdkMessage !== 'object') {
     return null;
   }
@@ -3512,10 +3523,8 @@ function extractTokenBudget(sdkMessage, sessionId = null) {
     cacheSnapshot,
     used: null, total: null, inputTokens: full, outputTokens,
     breakdown: { input: full, output: outputTokens, cacheRead, cacheCreation },
-    contextSnapshot: claudeContextSnapshot(null, {
-      sessionId: sessionId || sdkMessage.session_id || null,
-      modelId: sdkMessage.message.model || null,
-    }, full),
+    contextSnapshot: claudeLiveContextSnapshot(sessionId || sdkMessage.session_id || null,
+      sdkMessage.message.model || null, full, identityModelId || sdkMessage.message.model || null),
   };
 }
 
@@ -5714,8 +5723,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
         // so it matches sessionCurrentModel on the client (both come from the same
         // resolveResumeModel source). Fall back to the native contextModelId only
         // when sdkOptions.model is the 'default' sentinel (no resolved model).
-        const snapshotModelId = (sdkOptions.model && sdkOptions.model !== CLAUDE_FALLBACK_MODELS.DEFAULT
-          ? sdkOptions.model : contextModelId) || null;
+        const snapshotModelId = claudeSnapshotModelId(sdkOptions.model, contextModelId);
         const contextSnapshot = await readClaudeContextSnapshot(queryInstance, {
           sessionId: capturedSessionId || sessionId || null,
           modelId: snapshotModelId,
@@ -5806,7 +5814,8 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       }
 
       // Extract and send token budget updates from assistant/result usage payloads (#807)
-      const tokenBudgetData = extractTokenBudget(message, capturedSessionId || sessionId || null);
+      // B-1998: live readings share the result path's identity so the ring can show them.
+      const tokenBudgetData = extractTokenBudget(message, capturedSessionId || sessionId || null, claudeSnapshotModelId(sdkOptions.model, message.message?.model || null));
       if (tokenBudgetData) {
         lastCacheSnapshot = tokenBudgetData.cacheSnapshot;
         // Subagent requests keep their own cache, so only main-chain writes count.

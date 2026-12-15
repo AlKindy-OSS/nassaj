@@ -51,24 +51,8 @@ describe.each(['ar', 'en'] as const)('Quick Settings strings in %s', (lng) => {
     expect(i18n.exists(key, { ns: 'settings' })).toBe(true);
   });
 
-  it('hidden-errors chip strings resolve', () => {
-    expect(i18n.exists('hiddenErrors.reveal', { ns: 'chat' })).toBe(true);
-    expect(i18n.t('hiddenErrors.count', { ns: 'chat', count: 3 })).toContain('3');
-  });
-});
-
-describe('Arabic hidden-errors count agreement', () => {
-  const i18n = instanceFor('ar');
-  const count = (n: number) => i18n.t('hiddenErrors.count', { ns: 'chat', count: n });
-
-  it.each([
-    [1, 'خطأ واحد مخفي'],
-    [2, 'خطآن مخفيّان'],
-    [3, '3 أخطاء مخفيّة'],
-    [11, '11 خطأً مخفيّاً'],
-    [100, '100 خطأ مخفي'],
-  ])('count %i reads %s', (n, text) => {
-    expect(count(n)).toBe(text);
+  it('carries no hidden-errors chip strings (chip removed, B-1969 follow-up)', () => {
+    expect(i18n.exists('hiddenErrors.reveal', { ns: 'chat' })).toBe(false);
   });
 });
 

@@ -189,7 +189,9 @@
     "copyAsMarkdown": "Copy as markdown",
     "copyAsText": "Copy as text",
     "markdownShort": "MD",
-    "textShort": "TXT"
+    "textShort": "TXT",
+    "copyId": "Copy message ID",
+    "idCopied": "ID copied"
   },
   "messageTypes": {
     "user": "U",
@@ -1666,6 +1668,7 @@
     "openSession": "Open session {{name}}",
     "unknownSession": "another session",
     "startedBy": "Started by a session message",
+    "undelivered": "Not delivered yet",
     "state": {
       "queued": "Queued",
       "deferred": "Deferred",
@@ -1839,10 +1842,5 @@
       "omitted_other": "{{count}} older messages left out",
       "open": "Open the attached session “{{title}}”"
     }
-  },
-  "hiddenErrors": {
-    "count_one": "{{count}} error hidden",
-    "count_other": "{{count}} errors hidden",
-    "reveal": "Show"
   }
 }

@@ -29,7 +29,7 @@ after(async () => { await world.close(); });
 
 type Turn = (turn: PeerDeliveryTurn, mode: string) => PeerTurnOutcome | Promise<PeerTurnOutcome>;
 type Seams = {
-  live?: boolean | (() => boolean); reachable?: boolean; percent?: number; ledgerUsd?: number[]; turn?: Turn;
+  live?: boolean | (() => boolean); reachable?: boolean; ledgerUsd?: number[]; turn?: Turn;
   env?: NodeJS.ProcessEnv;
 };
 
@@ -59,7 +59,6 @@ function dispatcher(seams: Seams = {}) {
     env: seams.env ?? world.env,
     isSessionRunLive: () => (typeof live === 'function' ? live() : live ?? false),
     harnessReachable: async () => seams.reachable ?? true,
-    readUsage: async () => ({ session: { utilization: seams.percent ?? 10 }, weeklyAllModels: { utilization: 5 } }),
     ledgerCostUsd: async () => (ledger.length > 0 ? ledger.shift()! : null),
     runTurn: async (_row, turn, mode) => { turns++; modes.push(mode); return (seams.turn ?? deliveringTurn)(turn, mode); },
   }));
@@ -144,7 +143,7 @@ test('test 8: ledger written but row still delivering ⇒ repaired from the ledg
   const id = queue();
   peerMessagesDb.claim(id, Date.now(), 0);
   const deps = buildPeerDispatcherDependencies({ env: world.env, isSessionRunLive: () => false,
-    harnessReachable: async () => true, readUsage: async () => ({ session: null, weeklyAllModels: null }),
+    harnessReachable: async () => true,
     ledgerCostUsd: async () => null, runTurn: async () => ({ started: false, code: null, permanent: false }) });
   deps.ledgerCommit(world.b, peerMessagesDb.get(id)!);
   createPeerDispatcher(deps).repairOnBoot();
@@ -162,13 +161,33 @@ test('test 14: drain — a paused dispatcher claims nothing; the next process de
   assert.equal(peerMessagesDb.get(id)!.state, 'delivered');
 });
 
-test('test 14: target quota ≥ 90 % defers (deferred_quota with a retry time), the turn never starts', async () => {
+test('B-2002: quota never holds a peer message (owner 2026-10-28): the dispatcher has no usage seam at all', async () => {
+  const deps = buildPeerDispatcherDependencies({ env: world.env, isSessionRunLive: () => false,
+    harnessReachable: async () => true, ledgerCostUsd: async () => null,
+    runTurn: async () => ({ started: false, code: null, permanent: false }) });
+  assert.equal('quotaPercent' in deps, false);
   const id = queue();
-  await dispatcher({ percent: 90 }).tick();
+  await dispatcher().tick();
   const row = peerMessagesDb.get(id)!;
-  assert.equal(row.state, 'deferred_quota');
-  assert.ok((row.next_attempt_at ?? 0) > Date.now());
-  assert.equal(turns, 0);
+  assert.equal(row.state, 'delivered');
+  assert.equal(row.attempts, 1);
+  assert.equal(turns, 1);
+});
+
+test('B-2002: a row left deferred_quota by an older build is requeued at start and delivered', async () => {
+  const id = queue();
+  getConnection().prepare(`UPDATE peer_messages SET state = 'deferred_quota', cause = 'deferred_quota',
+    next_attempt_at = ? WHERE id = ?`).run(Date.now() + 15 * 60 * 1000, id);
+  const started = dispatcher();
+  started.start();
+  started.stop();
+  const requeued = peerMessagesDb.get(id)!;
+  assert.equal(requeued.state, 'queued');
+  assert.equal(requeued.cause, null);
+  assert.equal(requeued.next_attempt_at, null);
+  await dispatcher().tick();
+  assert.equal(peerMessagesDb.get(id)!.state, 'delivered');
+  assert.equal(turns, 1);
 });
 
 test('a live target run waits; an unreachable harness waits (T-2188: no version gate)', async () => {

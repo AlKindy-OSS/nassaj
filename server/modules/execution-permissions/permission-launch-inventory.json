@@ -10,7 +10,6 @@
       "anchor": "export async function runManagedClaudeLauncher",
       "primitive": "injected_spawn",
       "expression": "managed claude launcher",
-      "line": 134,
       "classification": "provider_effect_denied",
       "owner": "managed Claude terminal launcher",
       "purpose": "spawn",
@@ -26,7 +25,6 @@
       "anchor": "export async function startCodexCompaction",
       "primitive": "injected_spawn",
       "expression": "codex app-server compaction",
-      "line": 558,
       "classification": "provider_effect_enclosed",
       "owner": "Codex manual compaction",
       "purpose": "sdk_turn",
@@ -41,7 +39,6 @@
       "anchor": "async function executeCodexAppServerRpc",
       "primitive": "injected_spawn",
       "expression": "codex app-server RPC",
-      "line": 161,
       "classification": "provider_effect_enclosed",
       "owner": "Codex bounded App Server RPC",
       "purpose": "sdk_turn or mcp",
@@ -56,7 +53,6 @@
       "anchor": "export async function spawnCodexSideQuery",
       "primitive": "injected_spawn",
       "expression": "codex app-server side query",
-      "line": 354,
       "classification": "provider_effect_enclosed",
       "owner": "Codex /btw app-server",
       "purpose": "sdk_turn",
@@ -71,7 +67,6 @@
       "anchor": "async setApiKey(",
       "primitive": "injected_spawn",
       "expression": "codex login",
-      "line": 326,
       "classification": "provider_effect_denied",
       "owner": "Codex credential writer",
       "purpose": "spawn",
@@ -87,7 +82,6 @@
       "anchor": "export const runCodexModelsRefreshProcess",
       "primitive": "injected_spawn",
       "expression": "codex debug models",
-      "line": 178,
       "classification": "provider_effect_enclosed",
       "owner": "Codex per-user models cache refresh",
       "purpose": "catalog",
@@ -103,7 +97,6 @@
       "anchor": "const runCursorListModels",
       "primitive": "injected_spawn",
       "expression": "cursor-agent --list-models",
-      "line": 650,
       "classification": "provider_effect_enclosed",
       "owner": "Cursor catalog",
       "purpose": "catalog",
@@ -118,7 +111,6 @@
       "anchor": "async function spawnCursor",
       "primitive": "injected_spawn",
       "expression": "cursor CLI",
-      "line": 45,
       "classification": "provider_effect_enclosed",
       "owner": "Cursor CLI adapter",
       "purpose": "spawn",
@@ -133,7 +125,6 @@
       "anchor": "const runOpenCodeModelsCommand",
       "primitive": "injected_spawn",
       "expression": "opencode models",
-      "line": 512,
       "classification": "provider_effect_enclosed",
       "owner": "OpenCode catalog",
       "purpose": "catalog",
@@ -148,7 +139,6 @@
       "anchor": "async function spawnOpenCode",
       "primitive": "injected_spawn",
       "expression": "opencode CLI",
-      "line": 431,
       "classification": "provider_effect_enclosed",
       "owner": "OpenCode CLI adapter",
       "purpose": "spawn",
@@ -163,7 +153,6 @@
       "anchor": "export const resolveRuntimePermissionIdentity",
       "primitive": "permission_env.read",
       "expression": "sealed child permission identity",
-      "line": 25,
       "classification": "sealed_identity_reader",
       "owner": "permission runtime composition",
       "purpose": "release_identity",
@@ -178,7 +167,6 @@
       "anchor": "const liveRead = () => reader(userId, deps);",
       "primitive": "injected_http",
       "expression": "provider balance HTTP client",
-      "line": 204,
       "classification": "provider_effect_enclosed",
       "owner": "provider balance refresh",
       "purpose": "balance",
@@ -193,7 +181,6 @@
       "anchor": "export function buildCagedSdkSpawn",
       "primitive": "injected_spawn",
       "expression": "provider cage spawn",
-      "line": 518,
       "classification": "provider_effect_enclosed",
       "owner": "Claude cage subprocess adapter",
       "purpose": "inherited from enclosing effect",
@@ -208,7 +195,6 @@
       "anchor": "const request = runCatalogProbe(provider, userId, authenticatedPrincipal, loadCatalog)",
       "primitive": "runtime.provider_call",
       "expression": "provider live catalog adapter",
-      "line": 391,
       "classification": "provider_effect_enclosed",
       "owner": "provider catalog refresh",
       "purpose": "catalog",
@@ -223,7 +209,6 @@
       "anchor": "const liveRead = () => reader(userId, deps);",
       "primitive": "injected_http",
       "expression": "provider quota HTTP client",
-      "line": 611,
       "classification": "provider_effect_enclosed",
       "owner": "provider quota refresh",
       "purpose": "quota",
@@ -238,7 +223,6 @@
       "anchor": "fetchImpl(descriptor.url, {",
       "primitive": "injected_http",
       "expression": "admitted in-process provider read (GET, allowlisted origin)",
-      "line": 70,
       "classification": "provider_effect_enclosed",
       "owner": "provider quota refresh (codex, glm, kimi)",
       "purpose": "quota",
@@ -253,7 +237,6 @@
       "anchor": "router.post('/', agentLimiter",
       "primitive": "runtime.provider_call",
       "expression": "REST provider dispatch",
-      "line": 1311,
       "classification": "provider_effect_enclosed",
       "owner": "REST agent provider dispatch",
       "purpose": "spawn or sdk_turn",
@@ -268,7 +251,6 @@
       "anchor": "router.post('/generate-commit-message'",
       "primitive": "runtime.provider_call",
       "expression": "commit-message provider dispatch",
-      "line": 1937,
       "classification": "provider_effect_enclosed",
       "owner": "REST commit-message generation",
       "purpose": "spawn or sdk_turn",
@@ -283,7 +265,6 @@
       "anchor": "return async function spawnVendor",
       "primitive": "runtime.provider_call",
       "expression": "spawnVendor",
-      "line": 101,
       "classification": "provider_effect_enclosed",
       "owner": "vendor CLI adapter",
       "purpose": "spawn",
@@ -298,7 +279,6 @@
       "anchor": "if (targetProvider === 'antigravity')",
       "primitive": "runtime.provider_call",
       "expression": "spawnAntigravity",
-      "line": 3100,
       "classification": "provider_effect_enclosed",
       "owner": "main WS provider dispatch",
       "purpose": "spawn",
@@ -313,7 +293,6 @@
       "anchor": "const spawnSideQuery = sessionProvider === 'codex'",
       "primitive": "runtime.provider_call",
       "expression": "spawnSideQuery",
-      "line": 4090,
       "classification": "provider_effect_enclosed",
       "owner": "WS side query",
       "purpose": "sdk_turn",
@@ -328,7 +307,6 @@
       "anchor": "if (targetProvider === 'cursor')",
       "primitive": "runtime.provider_call",
       "expression": "spawnCursor",
-      "line": 3086,
       "classification": "provider_effect_enclosed",
       "owner": "main WS provider dispatch",
       "purpose": "spawn",
@@ -343,7 +321,6 @@
       "anchor": "if (messageType === 'cursor-resume') {\n        let lease",
       "primitive": "runtime.provider_call",
       "expression": "dispatchProviderCommand cursor resume",
-      "line": 3695,
       "classification": "provider_effect_enclosed",
       "owner": "Cursor resume WS branch",
       "purpose": "spawn",
@@ -358,7 +335,6 @@
       "anchor": "if (targetProvider === 'dsh')",
       "primitive": "runtime.provider_call",
       "expression": "spawnDsh",
-      "line": 3132,
       "classification": "provider_effect_enclosed",
       "owner": "main WS provider dispatch",
       "purpose": "spawn",
@@ -373,7 +349,6 @@
       "anchor": "if (targetProvider === 'glm')",
       "primitive": "runtime.provider_call",
       "expression": "spawnGlm",
-      "line": 3110,
       "classification": "provider_effect_enclosed",
       "owner": "main WS provider dispatch",
       "purpose": "spawn",
@@ -388,7 +363,6 @@
       "anchor": "if (targetProvider === 'opencode')",
       "primitive": "runtime.provider_call",
       "expression": "spawnOpenCode",
-      "line": 3105,
       "classification": "provider_effect_enclosed",
       "owner": "main WS provider dispatch",
       "purpose": "spawn",
@@ -400,7 +374,6 @@
     {
       "id": "server/agy-cli.js#child_process.spawn#1",
       "file": "server/agy-cli.js",
-      "line": 1005,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "provider_effect_enclosed",
@@ -414,7 +387,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#1",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 3963,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -428,7 +400,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#10",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 6079,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -442,7 +413,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#11",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 6575,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -456,7 +426,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#12",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 6707,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -470,7 +439,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#13",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 7437,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -484,7 +452,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#14",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 7576,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -498,7 +465,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#15",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 8109,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -512,7 +478,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#16",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 8776,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -526,7 +491,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#17",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 8798,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -540,7 +504,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#18",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 9079,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -554,7 +517,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#19",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 11962,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -568,7 +530,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#2",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 3998,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -582,7 +543,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#20",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 11974,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -596,7 +556,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#21",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 13143,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -610,7 +569,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#22",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 13144,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -624,7 +582,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#3",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 4075,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -638,7 +595,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#4",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 4389,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -652,7 +608,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#5",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 4409,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -666,7 +621,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#6",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 4458,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -680,7 +634,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#7",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 4497,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -694,7 +647,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#8",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 4513,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -708,7 +660,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#9",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
-      "line": 5606,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -722,7 +673,6 @@
     {
       "id": "server/assets/design-tools/impeccable/scripts/modern-screenshot.umd.js#http.fetch#1",
       "file": "server/assets/design-tools/impeccable/scripts/modern-screenshot.umd.js",
-      "line": 7,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "vendored_browser_asset",
@@ -736,7 +686,6 @@
     {
       "id": "server/bootstrap-startup-context.js#child_process.spawn#1",
       "file": "server/bootstrap-startup-context.js",
-      "line": 189,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "release_infrastructure_effect",
@@ -750,7 +699,6 @@
     {
       "id": "server/claude-sdk.js#claude_sdk.query#1",
       "file": "server/claude-sdk.js",
-      "line": 2329,
       "primitive": "claude_sdk.query",
       "expression": "query",
       "classification": "provider_effect_enclosed",
@@ -764,7 +712,6 @@
     {
       "id": "server/claude-sdk.js#claude_sdk.query#2",
       "file": "server/claude-sdk.js",
-      "line": 3000,
       "primitive": "claude_sdk.query",
       "expression": "query",
       "classification": "provider_effect_enclosed",
@@ -778,7 +725,6 @@
     {
       "id": "server/claude-sdk.js#claude_sdk.query#3",
       "file": "server/claude-sdk.js",
-      "line": 5247,
       "primitive": "claude_sdk.query",
       "expression": "query",
       "classification": "provider_effect_enclosed",
@@ -792,7 +738,6 @@
     {
       "id": "server/claude-sdk.js#claude_sdk.query#4",
       "file": "server/claude-sdk.js",
-      "line": 5264,
       "primitive": "claude_sdk.query",
       "expression": "query",
       "classification": "provider_effect_enclosed",
@@ -806,7 +751,6 @@
     {
       "id": "server/cli.js#child_process.execFileSync#1",
       "file": "server/cli.js",
-      "line": 210,
       "primitive": "child_process.execFileSync",
       "expression": "execFileSync",
       "classification": "operator_infrastructure",
@@ -820,7 +764,6 @@
     {
       "id": "server/cli.js#child_process.execFileSync#2",
       "file": "server/cli.js",
-      "line": 254,
       "primitive": "child_process.execFileSync",
       "expression": "execFileSync",
       "classification": "operator_infrastructure",
@@ -834,7 +777,6 @@
     {
       "id": "server/cli.js#child_process.execFileSync#3",
       "file": "server/cli.js",
-      "line": 386,
       "primitive": "child_process.execFileSync",
       "expression": "execFileSync",
       "classification": "operator_infrastructure",
@@ -848,7 +790,6 @@
     {
       "id": "server/cli.js#child_process.spawn#1",
       "file": "server/cli.js",
-      "line": 458,
       "primitive": "child_process.spawn",
       "expression": "spawnProcess",
       "classification": "operator_infrastructure",
@@ -862,7 +803,6 @@
     {
       "id": "server/cli.js#child_process.spawn#2",
       "file": "server/cli.js",
-      "line": 537,
       "primitive": "child_process.spawn",
       "expression": "spawnProcess",
       "classification": "operator_infrastructure",
@@ -876,7 +816,6 @@
     {
       "id": "server/glm-cli.js#provider_launcher.import#1",
       "file": "server/glm-cli.js",
-      "line": 11,
       "primitive": "provider_launcher.import",
       "expression": "import {\n  abortVendorSession,\n  createVendorSpawn,\n  getActiveVendorSessions,\n  isVendorSessionActive,\n} from './modules/providers/shared/vendor/vendor-runtime",
       "classification": "composition_binding",
@@ -890,7 +829,6 @@
     {
       "id": "server/index.js#child_process.spawn#1",
       "file": "server/index.js",
-      "line": 777,
       "primitive": "child_process.spawn",
       "expression": "spawnChildProcess",
       "classification": "read_only_process_query",
@@ -904,7 +842,6 @@
     {
       "id": "server/index.js#provider_launcher.import#1",
       "file": "server/index.js",
-      "line": 137,
       "primitive": "provider_launcher.import",
       "expression": "import {\n    queryClaudeSDK,\n    spawnClaudeSideQuery,\n    abortClaudeSDKSession,\n    authorizeClaudeTurnStop,\n    isClaudeSDKSessionActive,\n    findClaudePeerS",
       "classification": "composition_binding",
@@ -918,7 +855,6 @@
     {
       "id": "server/index.js#provider_launcher.import#2",
       "file": "server/index.js",
-      "line": 158,
       "primitive": "provider_launcher.import",
       "expression": "import {\n    spawnCursor,\n    abortCursorSession,\n    isCursorSessionActive,\n    getActiveCursorSessions,\n} from './cursor-cli.js';",
       "classification": "composition_binding",
@@ -932,7 +868,6 @@
     {
       "id": "server/index.js#provider_launcher.import#3",
       "file": "server/index.js",
-      "line": 164,
       "primitive": "provider_launcher.import",
       "expression": "import {\n    queryCodex,\n    abortCodexSession,\n    isCodexSessionActive,\n    getActiveCodexSessions,\n} from './openai-codex.js';",
       "classification": "composition_binding",
@@ -946,7 +881,6 @@
     {
       "id": "server/index.js#provider_launcher.import#4",
       "file": "server/index.js",
-      "line": 171,
       "primitive": "provider_launcher.import",
       "expression": "import {\n    spawnAntigravity,\n    abortAntigravitySession,\n    isAntigravitySessionActive,\n    getActiveAntigravitySessions,\n    attachAntigravitySession,\n} fr",
       "classification": "composition_binding",
@@ -960,7 +894,6 @@
     {
       "id": "server/index.js#provider_launcher.import#5",
       "file": "server/index.js",
-      "line": 178,
       "primitive": "provider_launcher.import",
       "expression": "import {\n    spawnOpenCode,\n    abortOpenCodeSession,\n    isOpenCodeSessionActive,\n    getActiveOpenCodeSessions,\n} from './opencode-cli.js';",
       "classification": "composition_binding",
@@ -974,7 +907,6 @@
     {
       "id": "server/index.js#provider_launcher.import#6",
       "file": "server/index.js",
-      "line": 197,
       "primitive": "provider_launcher.import",
       "expression": "import {\n    spawnDsh,\n    abortDshSession,\n    isDshSessionActive,\n    countDshRuns,\n    stopDshProcesses,\n} from './modules/providers/list/dsh/dsh-acp-runtime",
       "classification": "composition_binding",
@@ -988,7 +920,6 @@
     {
       "id": "server/mcp-servers/canva.ts#http.fetch#1",
       "file": "server/mcp-servers/canva.ts",
-      "line": 128,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "forbidden_surface_isolated",
@@ -1002,7 +933,6 @@
     {
       "id": "server/mcp-servers/canva.ts#http.fetch#2",
       "file": "server/mcp-servers/canva.ts",
-      "line": 183,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "forbidden_surface_isolated",
@@ -1016,7 +946,6 @@
     {
       "id": "server/mcp-servers/remote-bridge.ts#http.fetch#1",
       "file": "server/mcp-servers/remote-bridge.ts",
-      "line": 137,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "forbidden_surface_isolated",
@@ -1030,7 +959,6 @@
     {
       "id": "server/mcp-servers/remote-bridge.ts#http.fetch#2",
       "file": "server/mcp-servers/remote-bridge.ts",
-      "line": 201,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "forbidden_surface_isolated",
@@ -1044,7 +972,6 @@
     {
       "id": "server/mcp-servers/rest-connector.ts#http.fetch#1",
       "file": "server/mcp-servers/rest-connector.ts",
-      "line": 69,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "forbidden_surface_isolated",
@@ -1058,7 +985,6 @@
     {
       "id": "server/mcp-servers/wafeq.ts#http.fetch#1",
       "file": "server/mcp-servers/wafeq.ts",
-      "line": 169,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "forbidden_surface_isolated",
@@ -1072,7 +998,6 @@
     {
       "id": "server/modules/connectors/connector-auth-safe-fetch.ts#child_process.execFile#1",
       "file": "server/modules/connectors/connector-auth-safe-fetch.ts",
-      "line": 370,
       "primitive": "child_process.execFile",
       "expression": "execFile",
       "classification": "connector_management_effect",
@@ -1086,7 +1011,6 @@
     {
       "id": "server/modules/connectors/connector-auto-setup.ts#child_process.spawnSync#1",
       "file": "server/modules/connectors/connector-auto-setup.ts",
-      "line": 350,
       "primitive": "child_process.spawnSync",
       "expression": "spawnSync",
       "classification": "infrastructure_effect",
@@ -1100,7 +1024,6 @@
     {
       "id": "server/modules/connectors/connector-oauth-flow.ts#http.fetch#1",
       "file": "server/modules/connectors/connector-oauth-flow.ts",
-      "line": 175,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "connector_management_effect",
@@ -1114,7 +1037,6 @@
     {
       "id": "server/modules/conversations/writer-lock.ts#child_process.spawnSync#1",
       "file": "server/modules/conversations/writer-lock.ts",
-      "line": 29,
       "primitive": "child_process.spawnSync",
       "expression": "childProcess.spawnSync",
       "classification": "infrastructure_effect",
@@ -1128,7 +1050,6 @@
     {
       "id": "server/modules/execution-permissions/runtime-release-identity.ts#permission_env.read#1",
       "file": "server/modules/execution-permissions/runtime-release-identity.ts",
-      "line": 44,
       "primitive": "permission_env.read",
       "expression": "environment.NASSAJ_PERMISSION_PROTOCOL_GENERATION",
       "classification": "sealed_identity_reader",
@@ -1142,7 +1063,6 @@
     {
       "id": "server/modules/execution-permissions/runtime-release-identity.ts#permission_env.read#2",
       "file": "server/modules/execution-permissions/runtime-release-identity.ts",
-      "line": 47,
       "primitive": "permission_env.read",
       "expression": "environment.NASSAJ_PERMISSION_PROFILE",
       "classification": "sealed_identity_reader",
@@ -1156,7 +1076,6 @@
     {
       "id": "server/modules/execution-permissions/runtime-release-identity.ts#permission_env.read#3",
       "file": "server/modules/execution-permissions/runtime-release-identity.ts",
-      "line": 48,
       "primitive": "permission_env.read",
       "expression": "environment.NASSAJ_PERMISSION_CONTRACT_VERSION",
       "classification": "sealed_identity_reader",
@@ -1170,7 +1089,6 @@
     {
       "id": "server/modules/execution-permissions/runtime-release-identity.ts#permission_env.read#4",
       "file": "server/modules/execution-permissions/runtime-release-identity.ts",
-      "line": 49,
       "primitive": "permission_env.read",
       "expression": "environment.NASSAJ_PERMISSION_PROFILE_DIGEST",
       "classification": "sealed_identity_reader",
@@ -1184,7 +1102,6 @@
     {
       "id": "server/modules/execution-permissions/runtime-release-identity.ts#permission_env.read#5",
       "file": "server/modules/execution-permissions/runtime-release-identity.ts",
-      "line": 50,
       "primitive": "permission_env.read",
       "expression": "environment.NASSAJ_PERMISSION_CAPABILITY_DIGEST",
       "classification": "sealed_identity_reader",
@@ -1198,7 +1115,6 @@
     {
       "id": "server/modules/execution-permissions/runtime-release-identity.ts#permission_env.read#6",
       "file": "server/modules/execution-permissions/runtime-release-identity.ts",
-      "line": 53,
       "primitive": "permission_env.read",
       "expression": "environment.NASSAJ_PERMISSION_MINIMUM_BUILD",
       "classification": "sealed_identity_reader",
@@ -1212,7 +1128,6 @@
     {
       "id": "server/modules/execution-permissions/runtime-release-identity.ts#permission_env.read#7",
       "file": "server/modules/execution-permissions/runtime-release-identity.ts",
-      "line": 54,
       "primitive": "permission_env.read",
       "expression": "environment.NASSAJ_PERMISSION_MANIFEST_SHA256",
       "classification": "sealed_identity_reader",
@@ -1226,7 +1141,6 @@
     {
       "id": "server/modules/net/pinned-transport.ts#http_client.request#1",
       "file": "server/modules/net/pinned-transport.ts",
-      "line": 85,
       "primitive": "http_client.request",
       "expression": "(input.url.protocol === 'http:' ? httpRequest : httpsRequest)",
       "classification": "pinned_outbound_fetch_effect",
@@ -1240,7 +1154,6 @@
     {
       "id": "server/modules/peer-relay/peer-harness-probe.ts#child_process.execFile#1",
       "file": "server/modules/peer-relay/peer-harness-probe.ts",
-      "line": 25,
       "primitive": "child_process.execFile",
       "expression": "execFile",
       "classification": "read_only_process_query",
@@ -1254,7 +1167,6 @@
     {
       "id": "server/modules/projects/services/git-transport-security.service.ts#child_process.spawn#1",
       "file": "server/modules/projects/services/git-transport-security.service.ts",
-      "line": 142,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "repository_effect",
@@ -1268,7 +1180,6 @@
     {
       "id": "server/modules/projects/services/project-clone.service.ts#child_process.spawn#1",
       "file": "server/modules/projects/services/project-clone.service.ts",
-      "line": 114,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "repository_effect",
@@ -1282,7 +1193,6 @@
     {
       "id": "server/modules/providers/harness-update/npm-lock/dsh-contract-run.js#child_process.spawn#1",
       "file": "server/modules/providers/harness-update/npm-lock/dsh-contract-run.js",
-      "line": 210,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "release_infrastructure_effect",
@@ -1296,7 +1206,6 @@
     {
       "id": "server/modules/providers/harness-update/npm-lock/dsh-contract-run.js#child_process.spawnSync#1",
       "file": "server/modules/providers/harness-update/npm-lock/dsh-contract-run.js",
-      "line": 105,
       "primitive": "child_process.spawnSync",
       "expression": "spawnSync",
       "classification": "release_infrastructure_effect",
@@ -1310,7 +1219,6 @@
     {
       "id": "server/modules/providers/harness-update/run-command.ts#child_process.spawn#1",
       "file": "server/modules/providers/harness-update/run-command.ts",
-      "line": 162,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "release_infrastructure_effect",
@@ -1324,7 +1232,6 @@
     {
       "id": "server/modules/providers/harness-update/version-status.service.ts#child_process.spawn#1",
       "file": "server/modules/providers/harness-update/version-status.service.ts",
-      "line": 213,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "read_only_process_query",
@@ -1338,7 +1245,6 @@
     {
       "id": "server/modules/providers/harness-update/version-status.service.ts#http.fetch#1",
       "file": "server/modules/providers/harness-update/version-status.service.ts",
-      "line": 235,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "release_infrastructure_effect",
@@ -1352,7 +1258,6 @@
     {
       "id": "server/modules/providers/harness-update/version-status.service.ts#http.fetch#2",
       "file": "server/modules/providers/harness-update/version-status.service.ts",
-      "line": 259,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "release_infrastructure_effect",
@@ -1366,7 +1271,6 @@
     {
       "id": "server/modules/providers/list/antigravity/agy-acp-runner.js#child_process.spawn#1",
       "file": "server/modules/providers/list/antigravity/agy-acp-runner.js",
-      "line": 144,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "provider_effect_enclosed",
@@ -1380,7 +1284,6 @@
     {
       "id": "server/modules/providers/list/antigravity/agy-acp-runner.js#child_process.spawn#2",
       "file": "server/modules/providers/list/antigravity/agy-acp-runner.js",
-      "line": 230,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "provider_effect_enclosed",
@@ -1394,7 +1297,6 @@
     {
       "id": "server/modules/providers/list/antigravity/antigravity-catalog.client.ts#http.fetch#1",
       "file": "server/modules/providers/list/antigravity/antigravity-catalog.client.ts",
-      "line": 163,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "provider_effect_enclosed",
@@ -1408,7 +1310,6 @@
     {
       "id": "server/modules/providers/list/antigravity/antigravity-models-cli.client.ts#child_process.spawn#1",
       "file": "server/modules/providers/list/antigravity/antigravity-models-cli.client.ts",
-      "line": 75,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "provider_effect_enclosed",
@@ -1422,7 +1323,6 @@
     {
       "id": "server/modules/providers/list/claude/claude-catalog.client.ts#claude_sdk.query#1",
       "file": "server/modules/providers/list/claude/claude-catalog.client.ts",
-      "line": 325,
       "primitive": "claude_sdk.query",
       "expression": "query",
       "classification": "provider_effect_enclosed",
@@ -1436,7 +1336,6 @@
     {
       "id": "server/modules/providers/list/dsh/dsh-acp-runtime.js#child_process.spawn#1",
       "file": "server/modules/providers/list/dsh/dsh-acp-runtime.js",
-      "line": 451,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "provider_effect_enclosed",
@@ -1450,7 +1349,6 @@
     {
       "id": "server/modules/providers/list/dsh/dsh-dump-config-check.js#child_process.spawnSync#1",
       "file": "server/modules/providers/list/dsh/dsh-dump-config-check.js",
-      "line": 45,
       "primitive": "child_process.spawnSync",
       "expression": "spawnSync",
       "classification": "provider_effect_enclosed",
@@ -1464,7 +1362,6 @@
     {
       "id": "server/modules/providers/services/claude-oauth-exchange.ts#http.fetch#1",
       "file": "server/modules/providers/services/claude-oauth-exchange.ts",
-      "line": 45,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "provider_effect_enclosed",
@@ -1478,7 +1375,6 @@
     {
       "id": "server/modules/providers/services/claude-usage.service.ts#http.fetch#1",
       "file": "server/modules/providers/services/claude-usage.service.ts",
-      "line": 480,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "provider_effect_enclosed",
@@ -1492,7 +1388,6 @@
     {
       "id": "server/modules/providers/services/engine-restamp-model-store.service.ts#child_process.spawn#1",
       "file": "server/modules/providers/services/engine-restamp-model-store.service.ts",
-      "line": 223,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "infrastructure_effect",
@@ -1506,7 +1401,6 @@
     {
       "id": "server/modules/providers/shared/vendor/vendor-catalog.client.ts#http.fetch#1",
       "file": "server/modules/providers/shared/vendor/vendor-catalog.client.ts",
-      "line": 226,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "provider_effect_enclosed",
@@ -1520,7 +1414,6 @@
     {
       "id": "server/modules/providers/shared/vendor/vendor-delegate-mcp.js#http.fetch#1",
       "file": "server/modules/providers/shared/vendor/vendor-delegate-mcp.js",
-      "line": 125,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "forbidden_surface_isolated",
@@ -1534,7 +1427,6 @@
     {
       "id": "server/modules/providers/shared/vendor/vendor-runtime.js#http.fetch#1",
       "file": "server/modules/providers/shared/vendor/vendor-runtime.js",
-      "line": 203,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "provider_effect_enclosed",
@@ -1548,7 +1440,6 @@
     {
       "id": "server/modules/session-workspaces/session-workspace-overlay.js#child_process.spawnSync#1",
       "file": "server/modules/session-workspaces/session-workspace-overlay.js",
-      "line": 15,
       "primitive": "child_process.spawnSync",
       "expression": "spawnSync",
       "classification": "isolation_infrastructure_effect",
@@ -1562,7 +1453,6 @@
     {
       "id": "server/modules/turn-checkpoints/checkpoint-git.js#child_process.spawn#1",
       "file": "server/modules/turn-checkpoints/checkpoint-git.js",
-      "line": 69,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "infrastructure_effect",
@@ -1576,7 +1466,6 @@
     {
       "id": "server/modules/turn-supervisor/adapters/claude-sdk-adapter.ts#claude_sdk.query#1",
       "file": "server/modules/turn-supervisor/adapters/claude-sdk-adapter.ts",
-      "line": 71,
       "primitive": "claude_sdk.query",
       "expression": "query",
       "classification": "provider_effect_enclosed",
@@ -1590,7 +1479,6 @@
     {
       "id": "server/modules/turn-supervisor/adapters/codex-cli-adapter.ts#child_process.spawn#1",
       "file": "server/modules/turn-supervisor/adapters/codex-cli-adapter.ts",
-      "line": 87,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "provider_effect_enclosed",
@@ -1604,7 +1492,6 @@
     {
       "id": "server/modules/turn-supervisor/adapters/extended-cli-adapter.ts#child_process.spawn#1",
       "file": "server/modules/turn-supervisor/adapters/extended-cli-adapter.ts",
-      "line": 74,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "provider_effect_enclosed",
@@ -1618,7 +1505,6 @@
     {
       "id": "server/modules/turn-supervisor/adapters/isolated-cli-cage.ts#child_process.spawn#1",
       "file": "server/modules/turn-supervisor/adapters/isolated-cli-cage.ts",
-      "line": 127,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "provider_effect_enclosed",
@@ -1632,7 +1518,6 @@
     {
       "id": "server/modules/turn-supervisor/adapters/isolated-cli-cage.ts#child_process.spawn#2",
       "file": "server/modules/turn-supervisor/adapters/isolated-cli-cage.ts",
-      "line": 138,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "provider_effect_enclosed",
@@ -1646,7 +1531,6 @@
     {
       "id": "server/modules/websocket/services/chat-websocket.test-git-project.ts#child_process.execFileSync#1",
       "file": "server/modules/websocket/services/chat-websocket.test-git-project.ts",
-      "line": 20,
       "primitive": "child_process.execFileSync",
       "expression": "execFileSync",
       "classification": "test_only",
@@ -1660,7 +1544,6 @@
     {
       "id": "server/modules/websocket/services/shell-websocket.service.ts#node_pty.spawn#1",
       "file": "server/modules/websocket/services/shell-websocket.service.ts",
-      "line": 1623,
       "primitive": "node_pty.spawn",
       "expression": "pty.spawn",
       "classification": "interactive_shell_effect",
@@ -1674,7 +1557,6 @@
     {
       "id": "server/modules/workflow-supervisor/chat-turn-lock.ts#child_process.spawn#1",
       "file": "server/modules/workflow-supervisor/chat-turn-lock.ts",
-      "line": 101,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "infrastructure_effect",
@@ -1688,7 +1570,6 @@
     {
       "id": "server/modules/workflow-supervisor/resume-turn-runner.ts#child_process.spawn#1",
       "file": "server/modules/workflow-supervisor/resume-turn-runner.ts",
-      "line": 132,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "provider_effect_denied",
@@ -1702,7 +1583,6 @@
     {
       "id": "server/modules/workflow-supervisor/supervisor-lock.ts#child_process.spawnSync#1",
       "file": "server/modules/workflow-supervisor/supervisor-lock.ts",
-      "line": 60,
       "primitive": "child_process.spawnSync",
       "expression": "childProcess.spawnSync",
       "classification": "infrastructure_effect",
@@ -1716,7 +1596,6 @@
     {
       "id": "server/modules/workflow-supervisor/task-runner.ts#child_process.spawn#1",
       "file": "server/modules/workflow-supervisor/task-runner.ts",
-      "line": 145,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "provider_effect_denied",
@@ -1730,7 +1609,6 @@
     {
       "id": "server/modules/workflow-supervisor/tierb-pass.ts#provider_launcher.import#1",
       "file": "server/modules/workflow-supervisor/tierb-pass.ts",
-      "line": 49,
       "primitive": "provider_launcher.import",
       "expression": "import { defaultRunResumeTurn } from './resume-turn-runner.js';",
       "classification": "provider_effect_denied",
@@ -1744,7 +1622,6 @@
     {
       "id": "server/openai-codex.js#codex_sdk.runStreamed#1",
       "file": "server/openai-codex.js",
-      "line": 1122,
       "primitive": "codex_sdk.runStreamed",
       "expression": "thread.runStreamed",
       "classification": "provider_effect_enclosed",
@@ -1758,7 +1635,6 @@
     {
       "id": "server/openai-codex.js#codex_sdk.startThread#1",
       "file": "server/openai-codex.js",
-      "line": 1052,
       "primitive": "codex_sdk.startThread",
       "expression": "codex.startThread",
       "classification": "provider_effect_enclosed",
@@ -1772,7 +1648,6 @@
     {
       "id": "server/routes/agent.js#child_process.spawn#1",
       "file": "server/routes/agent.js",
-      "line": 241,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "infrastructure_effect",
@@ -1786,7 +1661,6 @@
     {
       "id": "server/routes/agent.js#child_process.spawn#2",
       "file": "server/routes/agent.js",
-      "line": 511,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "infrastructure_effect",
@@ -1800,7 +1674,6 @@
     {
       "id": "server/routes/agent.js#child_process.spawn#3",
       "file": "server/routes/agent.js",
-      "line": 1811,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "infrastructure_effect",
@@ -1814,7 +1687,6 @@
     {
       "id": "server/routes/agent.js#child_process.spawn#4",
       "file": "server/routes/agent.js",
-      "line": 1833,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "infrastructure_effect",
@@ -1828,7 +1700,6 @@
     {
       "id": "server/routes/agent.js#child_process.spawn#5",
       "file": "server/routes/agent.js",
-      "line": 1878,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "infrastructure_effect",
@@ -1842,7 +1713,6 @@
     {
       "id": "server/routes/agent.js#child_process.spawn#6",
       "file": "server/routes/agent.js",
-      "line": 1884,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "infrastructure_effect",
@@ -1856,7 +1726,6 @@
     {
       "id": "server/routes/agent.js#provider_launcher.import#1",
       "file": "server/routes/agent.js",
-      "line": 26,
       "primitive": "provider_launcher.import",
       "expression": "import { queryClaudeSDK, abortClaudeSDKSession, isClaudeSDKSessionActive } from '../claude-sdk.js';",
       "classification": "infrastructure_effect",
@@ -1870,7 +1739,6 @@
     {
       "id": "server/routes/agent.js#provider_launcher.import#2",
       "file": "server/routes/agent.js",
-      "line": 28,
       "primitive": "provider_launcher.import",
       "expression": "import { spawnCursor } from '../cursor-cli.js';",
       "classification": "infrastructure_effect",
@@ -1884,7 +1752,6 @@
     {
       "id": "server/routes/agent.js#provider_launcher.import#3",
       "file": "server/routes/agent.js",
-      "line": 29,
       "primitive": "provider_launcher.import",
       "expression": "import { queryCodex } from '../openai-codex.js';",
       "classification": "infrastructure_effect",
@@ -1898,7 +1765,6 @@
     {
       "id": "server/routes/agent.js#provider_launcher.import#4",
       "file": "server/routes/agent.js",
-      "line": 30,
       "primitive": "provider_launcher.import",
       "expression": "import { spawnOpenCode } from '../opencode-cli.js';",
       "classification": "infrastructure_effect",
@@ -1912,7 +1778,6 @@
     {
       "id": "server/routes/commands.js#provider_launcher.import#1",
       "file": "server/routes/commands.js",
-      "line": 8,
       "primitive": "provider_launcher.import",
       "expression": "import { getClaudeBuiltInCommands } from \"../claude-sdk.js\";",
       "classification": "composition_binding",
@@ -1926,7 +1791,6 @@
     {
       "id": "server/routes/git.js#child_process.spawn#1",
       "file": "server/routes/git.js",
-      "line": 298,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "repository_effect",
@@ -1940,7 +1804,6 @@
     {
       "id": "server/routes/git.js#provider_launcher.import#1",
       "file": "server/routes/git.js",
-      "line": 22,
       "primitive": "provider_launcher.import",
       "expression": "import { queryClaudeSDK } from '../claude-sdk.js';",
       "classification": "repository_effect",
@@ -1954,7 +1817,6 @@
     {
       "id": "server/routes/git.js#provider_launcher.import#2",
       "file": "server/routes/git.js",
-      "line": 23,
       "primitive": "provider_launcher.import",
       "expression": "import { spawnCursor } from '../cursor-cli.js';",
       "classification": "repository_effect",
@@ -1968,7 +1830,6 @@
     {
       "id": "server/routes/system.js#child_process.spawn#1",
       "file": "server/routes/system.js",
-      "line": 1199,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "operator_infrastructure",
@@ -1982,7 +1843,6 @@
     {
       "id": "server/routes/system.js#child_process.spawn#2",
       "file": "server/routes/system.js",
-      "line": 1252,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "operator_infrastructure",
@@ -1996,7 +1856,6 @@
     {
       "id": "server/routes/system.js#child_process.spawn#3",
       "file": "server/routes/system.js",
-      "line": 3191,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "operator_infrastructure",
@@ -2010,7 +1869,6 @@
     {
       "id": "server/routes/system.js#child_process.spawn#4",
       "file": "server/routes/system.js",
-      "line": 3944,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "release_infrastructure_effect",
@@ -2024,7 +1882,6 @@
     {
       "id": "server/routes/system.js#child_process.spawn#5",
       "file": "server/routes/system.js",
-      "line": 4122,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "release_infrastructure_effect",
@@ -2038,7 +1895,6 @@
     {
       "id": "server/routes/system.js#child_process.spawn#6",
       "file": "server/routes/system.js",
-      "line": 4466,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "operator_infrastructure",
@@ -2052,7 +1908,6 @@
     {
       "id": "server/services/coordinator-ground-truth.js#child_process.execFile#1",
       "file": "server/services/coordinator-ground-truth.js",
-      "line": 110,
       "primitive": "child_process.execFile",
       "expression": "execFile",
       "classification": "infrastructure_effect",
@@ -2066,7 +1921,6 @@
     {
       "id": "server/services/coordinator-marker-lock.js#child_process.execFile#1",
       "file": "server/services/coordinator-marker-lock.js",
-      "line": 225,
       "primitive": "child_process.execFile",
       "expression": "execFile",
       "classification": "infrastructure_effect",
@@ -2080,7 +1934,6 @@
     {
       "id": "server/services/document-share-preview.js#child_process.spawn#1",
       "file": "server/services/document-share-preview.js",
-      "line": 25,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "bounded_local_compute",
@@ -2094,7 +1947,6 @@
     {
       "id": "server/services/git-tag-release-discovery.js#child_process.spawn#1",
       "file": "server/services/git-tag-release-discovery.js",
-      "line": 32,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "read_only_process_query",
@@ -2108,7 +1960,6 @@
     {
       "id": "server/services/isolation/codex-local-header-echo.fixture.mjs#codex_sdk.runStreamed#1",
       "file": "server/services/isolation/codex-local-header-echo.fixture.mjs",
-      "line": 84,
       "primitive": "codex_sdk.runStreamed",
       "expression": "thread.runStreamed",
       "classification": "test_only",
@@ -2122,7 +1973,6 @@
     {
       "id": "server/services/isolation/codex-local-header-echo.fixture.mjs#codex_sdk.startThread#1",
       "file": "server/services/isolation/codex-local-header-echo.fixture.mjs",
-      "line": 80,
       "primitive": "codex_sdk.startThread",
       "expression": "codex.startThread",
       "classification": "test_only",
@@ -2136,7 +1986,6 @@
     {
       "id": "server/services/isolation/dsh-local-header-echo.fixture.mjs#child_process.spawn#1",
       "file": "server/services/isolation/dsh-local-header-echo.fixture.mjs",
-      "line": 120,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "test_only",
@@ -2150,7 +1999,6 @@
     {
       "id": "server/services/isolation/engine-pin-header-echo.fixture.mjs#child_process.spawn#1",
       "file": "server/services/isolation/engine-pin-header-echo.fixture.mjs",
-      "line": 69,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "test_only",
@@ -2164,7 +2012,6 @@
     {
       "id": "server/services/isolation/netns-recorder.fixture-helper.ts#child_process.spawnSync#1",
       "file": "server/services/isolation/netns-recorder.fixture-helper.ts",
-      "line": 22,
       "primitive": "child_process.spawnSync",
       "expression": "spawnSync",
       "classification": "test_only",
@@ -2178,7 +2025,6 @@
     {
       "id": "server/services/isolation/netns-recorder.fixture-helper.ts#child_process.spawnSync#2",
       "file": "server/services/isolation/netns-recorder.fixture-helper.ts",
-      "line": 27,
       "primitive": "child_process.spawnSync",
       "expression": "spawnSync",
       "classification": "test_only",
@@ -2192,7 +2038,6 @@
     {
       "id": "server/services/isolation/netns-recorder.fixture-helper.ts#child_process.spawnSync#3",
       "file": "server/services/isolation/netns-recorder.fixture-helper.ts",
-      "line": 46,
       "primitive": "child_process.spawnSync",
       "expression": "spawnSync",
       "classification": "test_only",
@@ -2206,7 +2051,6 @@
     {
       "id": "server/services/listen-with-guard.service.ts#http.fetch#1",
       "file": "server/services/listen-with-guard.service.ts",
-      "line": 82,
       "primitive": "http.fetch",
       "expression": "fetch",
       "classification": "infrastructure_effect",
@@ -2220,7 +2064,6 @@
     {
       "id": "server/services/permission-parity/claude-hook-runner.js#child_process.spawn#1",
       "file": "server/services/permission-parity/claude-hook-runner.js",
-      "line": 142,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "provider_effect_enclosed",
@@ -2234,7 +2077,6 @@
     {
       "id": "server/services/preview-runtime-attestation.js#child_process.spawnSync#1",
       "file": "server/services/preview-runtime-attestation.js",
-      "line": 48,
       "primitive": "child_process.spawnSync",
       "expression": "spawnSync",
       "classification": "read_only_process_query",
@@ -2248,7 +2090,6 @@
     {
       "id": "server/services/public-page-publisher-lock.mjs#child_process.spawn#1",
       "file": "server/services/public-page-publisher-lock.mjs",
-      "line": 54,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "infrastructure_effect",
@@ -2262,7 +2103,6 @@
     {
       "id": "server/services/source-update-candidate-retention.js#child_process.spawn#1",
       "file": "server/services/source-update-candidate-retention.js",
-      "line": 366,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "release_infrastructure_effect",
@@ -2276,7 +2116,6 @@
     {
       "id": "server/services/source-update-effect-launcher.js#child_process.spawn#1",
       "file": "server/services/source-update-effect-launcher.js",
-      "line": 67,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "release_infrastructure_effect",
@@ -2290,7 +2129,6 @@
     {
       "id": "server/services/source-updater.js#child_process.spawn#1",
       "file": "server/services/source-updater.js",
-      "line": 351,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "release_infrastructure_effect",
@@ -2304,7 +2142,6 @@
     {
       "id": "server/services/source-updater.js#child_process.spawnSync#1",
       "file": "server/services/source-updater.js",
-      "line": 230,
       "primitive": "child_process.spawnSync",
       "expression": "spawnSync",
       "classification": "read_only_process_query",
@@ -2318,7 +2155,6 @@
     {
       "id": "server/services/source-updater.js#child_process.spawnSync#2",
       "file": "server/services/source-updater.js",
-      "line": 460,
       "primitive": "child_process.spawnSync",
       "expression": "spawnSync",
       "classification": "read_only_process_query",
@@ -2332,7 +2168,6 @@
     {
       "id": "server/services/standalone-terminals/standalone-terminal-registry.ts#node_pty.spawn#1",
       "file": "server/services/standalone-terminals/standalone-terminal-registry.ts",
-      "line": 549,
       "primitive": "node_pty.spawn",
       "expression": "pty.spawn",
       "classification": "interactive_shell_effect",
@@ -2346,7 +2181,6 @@
     {
       "id": "server/services/tests/source-activation-fixture.js#child_process.execFileSync#1",
       "file": "server/services/tests/source-activation-fixture.js",
-      "line": 43,
       "primitive": "child_process.execFileSync",
       "expression": "execFileSync",
       "classification": "test_only",
@@ -2360,7 +2194,6 @@
     {
       "id": "server/services/tests/source-activation-fixture.js#child_process.execFileSync#2",
       "file": "server/services/tests/source-activation-fixture.js",
-      "line": 148,
       "primitive": "child_process.execFileSync",
       "expression": "execFileSync",
       "classification": "test_only",
@@ -2374,7 +2207,6 @@
     {
       "id": "server/services/tests/source-activation-fixture.js#child_process.execFileSync#3",
       "file": "server/services/tests/source-activation-fixture.js",
-      "line": 157,
       "primitive": "child_process.execFileSync",
       "expression": "execFileSync",
       "classification": "test_only",
@@ -2388,7 +2220,6 @@
     {
       "id": "server/services/tests/source-activation-fixture.js#child_process.execFileSync#4",
       "file": "server/services/tests/source-activation-fixture.js",
-      "line": 172,
       "primitive": "child_process.execFileSync",
       "expression": "execFileSync",
       "classification": "test_only",
@@ -2402,7 +2233,6 @@
     {
       "id": "server/services/tests/source-activation-fixture.js#child_process.spawn#1",
       "file": "server/services/tests/source-activation-fixture.js",
-      "line": 242,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "test_only",
@@ -2416,7 +2246,6 @@
     {
       "id": "server/services/update-maintenance-gate.js#child_process.spawn#1",
       "file": "server/services/update-maintenance-gate.js",
-      "line": 453,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "release_infrastructure_effect",
@@ -2430,7 +2259,6 @@
     {
       "id": "server/services/update-maintenance-gate.js#child_process.spawnSync#1",
       "file": "server/services/update-maintenance-gate.js",
-      "line": 822,
       "primitive": "child_process.spawnSync",
       "expression": "spawnSync",
       "classification": "release_infrastructure_effect",
@@ -2444,7 +2272,6 @@
     {
       "id": "server/services/update-prestage-identity.js#child_process.execFile#1",
       "file": "server/services/update-prestage-identity.js",
-      "line": 39,
       "primitive": "child_process.execFile",
       "expression": "execFile",
       "classification": "read_only_process_query",
@@ -2458,7 +2285,6 @@
     {
       "id": "server/services/update-prestage-slot.js#child_process.spawn#1",
       "file": "server/services/update-prestage-slot.js",
-      "line": 196,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "release_infrastructure_effect",
@@ -2472,7 +2298,6 @@
     {
       "id": "server/shared/codex-executable.js#child_process.execFileSync#1",
       "file": "server/shared/codex-executable.js",
-      "line": 227,
       "primitive": "child_process.execFileSync",
       "expression": "execFileSync",
       "classification": "read_only_process_query",
@@ -2486,7 +2311,6 @@
     {
       "id": "server/shared/codex-runtime-compat.js#child_process.spawn#1",
       "file": "server/shared/codex-runtime-compat.js",
-      "line": 114,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "infrastructure_effect",
@@ -2500,7 +2324,6 @@
     {
       "id": "server/utils/gitConfig.js#child_process.spawn#1",
       "file": "server/utils/gitConfig.js",
-      "line": 6,
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "repository_effect",

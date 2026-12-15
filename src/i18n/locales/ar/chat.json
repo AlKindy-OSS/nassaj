@@ -196,7 +196,9 @@
     "copyAsMarkdown": "نسخ كـ Markdown",
     "copyAsText": "نسخ كنص",
     "markdownShort": "ماركداون",
-    "textShort": "نص"
+    "textShort": "نص",
+    "copyId": "نسخ معرّف الرسالة",
+    "idCopied": "تم نسخ المعرّف"
   },
   "messageTypes": {
     "user": "أ",
@@ -1749,6 +1751,7 @@
     "openSession": "افتح الجلسة {{name}}",
     "unknownSession": "جلسة أخرى",
     "startedBy": "بدأها رسالة من جلسة",
+    "undelivered": "لم تُسلَّم بعد",
     "state": {
       "queued": "في الطابور",
       "deferred": "مؤجَّلة",
@@ -1942,14 +1945,5 @@
       "omitted_other": "حُذفت {{count}} رسالة أقدم",
       "open": "افتح الجلسة المرفقة «{{title}}»"
     }
-  },
-  "hiddenErrors": {
-    "count_zero": "لا أخطاء مخفية",
-    "count_one": "خطأ واحد مخفي",
-    "count_two": "خطآن مخفيّان",
-    "count_few": "{{count}} أخطاء مخفيّة",
-    "count_many": "{{count}} خطأً مخفيّاً",
-    "count_other": "{{count}} خطأ مخفي",
-    "reveal": "إظهار"
   }
 }

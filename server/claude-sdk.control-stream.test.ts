@@ -283,6 +283,8 @@ const ENV_KEYS = [
 let savedEnv: Record<string, string | undefined> = {};
 let tmpConfigDir = '';
 let logLines: string[] = [];
+/** Date.now() when the run logged its [CONTROL-STREAM-CLOSE] line (B-2004), or null. */
+let closeLoggedAt: number | null = null;
 const originalLog = console.log;
 
 /** The reason of this run's [CONTROL-STREAM-CLOSE] line, or null. */
@@ -315,7 +317,12 @@ beforeEach(() => {
   tmpConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'b117-cfg-'));
   process.env.CLAUDE_CONFIG_DIR = tmpConfigDir;
   logLines = [];
-  console.log = (...args: unknown[]) => { logLines.push(args.map(String).join(' ')); };
+  closeLoggedAt = null;
+  console.log = (...args: unknown[]) => {
+    const line = args.map(String).join(' ');
+    if (closeLoggedAt === null && line.startsWith('[CONTROL-STREAM-CLOSE]')) closeLoggedAt = Date.now();
+    logLines.push(line);
+  };
 });
 
 afterEach(() => {
@@ -1670,14 +1677,23 @@ const GRANT_LEAD_MS = 10 * 60_000;
 const grantCredential = (expiresInMs: number) => ({ principalId: 2, grantedBy: 2, unit: 'claude', ownOnly: false,
   grantBearer: { source: 'oauth', expiresAt: Date.now() + GRANT_LEAD_MS + expiresInMs } });
 
+// B-2004: the expiry timer is armed from an absolute expiresAt, so under host load
+// startRun() can outlast the 400 ms window. The hold is judged by when the run logged
+// its close (synchronous with the release) against the expiry instant, not by a fixed
+// window after startRun(). 5 ms covers Date.now() rounding between arming and firing.
+const EXPIRY_CLOCK_SLACK_MS = 5;
+
 test('ADR-248: a wake-up hold ended by the grant expiry closes with a member notice', async () => {
   process.env.CLAUDE_SDK_INPUT_CLOSE_GRACE_MS = '50';
   profileCredential = grantCredential(400);
+  const expiryInstant = (profileCredential.grantBearer as { expiresAt: number }).expiresAt - GRANT_LEAD_MS;
   scriptedMessages = wakeScenario('scheduleWakeup', 600_000).scheduling;
   const { run } = await startRun();
 
-  assert.equal(await promptClosedWithin(200), false, 'held for the wake-up before the expiry');
-  assert.equal(await promptClosedWithin(1500), true, 'released at T-10 min of the grant bearer');
+  assert.equal(await promptClosedWithin(Math.max(0, expiryInstant - Date.now()) + 1500), true,
+    'released at T-10 min of the grant bearer');
+  assert.ok(closeLoggedAt! >= expiryInstant - EXPIRY_CLOCK_SLACK_MS,
+    `held for the wake-up until the expiry (closed ${expiryInstant - closeLoggedAt!} ms early)`);
   assert.equal(closeReason(), 'scheduled-wakeup-credential-expiring');
   assert.deepEqual(wakeClosedReasons(), ['grant_expired']);
   releaseMessageStream();

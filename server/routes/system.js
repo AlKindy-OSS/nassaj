@@ -138,10 +138,13 @@ import {
 import { getBootSecurityWarnings } from '../services/isolation/boot-security-status.js';
 import { setOperatorPolicyKey } from '../services/isolation/claude-managed-settings.js';
 import { createUpdateMaintenanceGate, readUpdateMaintenanceRecoveryEvidence } from '../services/update-maintenance-gate.js';
+import { planActivationCarry, preHandoffCarryProof } from '../services/dependency-carry-context.js';
+import { CARRY_GENERATION_NAMES } from '../../scripts/lib/dependency-carry.mjs';
 import { resolveDegraded } from '../services/health-degraded.js';
 import { readRuntimeIdentity } from '../services/runtime-identity.js';
 import { hashTree } from '../../scripts/lib/source-update-tree-identity.mjs';
 import { createStepTimer } from '../utils/update-step-timing.js';
+import { pickActivatorMarks } from '../../scripts/lib/update-stage-timing.mjs';
 import {
     applySourceManifest,
     assertActivationIdentity,
@@ -151,6 +154,7 @@ import {
     planSourceManifest,
     readActivationIdentity,
     recordActivationStageTimings,
+    recordHandoffStageMarks,
     rollbackGenerations,
     rollbackSourceManifest,
     validateCandidate,
@@ -388,14 +392,19 @@ export function setSourceUpdateActivationResolverForTests(resolver) {
  * pinned first; `recheck` re-reads it cheaply and throws on any change. The
  * plan is an early refusal only (C1): the apply re-runs the full per-path CAS
  * inside the gate. Only CANDIDATE trees are hashed here (H1).
- * @param {{action: object, projectRoot: string, hashTrees: (sides: string[]) => Promise<object>}} context
+ * ADR-257 §1 (S8): the carry plan (conditions 1–7) is decided here and is
+ * authoritative; a carried `node_modules` is not hashed, a refusal's reason
+ * rides the receipt and the three trees are hashed as today.
+ * @param {{action: object, projectRoot: string,
+ *   hashTrees: (sides: string[], names?: readonly string[]) => Promise<object>}} context
  * @returns {Promise<{validation: object, recheck: () => void}>} recheck already passed once
  */
 async function prepareGitActivation({ action, projectRoot, hashTrees }) {
     const scope = { projectRoot, candidateRoot: action.candidateRoot, manifestPath: action.manifestPath };
     const pinned = readActivationIdentity(scope);
     planSourceManifest({ projectRoot, originalHead: action.originalHead, targetCommit: action.targetCommit });
-    const candidateTrees = await hashTrees(['candidate']);
+    const plan = planActivationCarry({ jobs: sourceUpdateJobsDb, projectRoot, action });
+    const candidateTrees = await hashTrees(['candidate'], plan.carry ? CARRY_GENERATION_NAMES : undefined);
     const validation = validateCandidate({
         projectRoot,
         candidateRoot: action.candidateRoot,
@@ -405,6 +414,7 @@ async function prepareGitActivation({ action, projectRoot, hashTrees }) {
         manifestPath: action.manifestPath,
         manifestSha256: action.manifestSha256,
         treeDigests: { candidate: candidateTrees.candidate },
+        ...(plan.carry ? { carried: plan.carried } : { carryRefusal: plan.reason }),
     });
     const recheck = () => assertActivationIdentity(pinned, scope);
     recheck();
@@ -599,27 +609,61 @@ function sourceActivationDeferral(error, row) {
  * ADR-252 S0: wall-clock marks of the closed-gate stages. They are persisted on
  * the activation receipt (the record that survives the restart) only after the
  * generations exchanged, and never decide anything: a failed write loses a
- * measurement, never the activation.
+ * measurement, never the activation. ADR-257 L1: once `handOff()` is called,
+ * new marks go to the receipt's sidecar and the receipt is never rewritten.
  */
-function createActivationStageClock(requestedAtMs, idleAtMs) {
-    const marks = { activationRequestedAtMs: Number.isSafeInteger(requestedAtMs) ? requestedAtMs : Date.now() };
+function createActivationStageClock(requestedAtMs, idleAtMs, activatorMarks) {
+    const requested = Number.isSafeInteger(requestedAtMs) ? requestedAtMs : Date.now();
+    // ADR-257 S0: the activator's first tick and idle wait, never after the request.
+    const marks = { ...pickActivatorMarks(activatorMarks, requested), activationRequestedAtMs: requested };
     // ADR-252 S5: T0, when the activator's idle debounce ended; never after the request.
     if (Number.isSafeInteger(idleAtMs) && idleAtMs >= 0 && idleAtMs <= marks.activationRequestedAtMs) {
         marks.idleAtMs = idleAtMs;
     }
     let validation = null;
+    let afterHandoff = null;
+    const set = (name, value) => {
+        marks[name] = value;
+        if (afterHandoff) afterHandoff[name] = value;
+    };
     const persist = () => {
         if (!validation) return;
-        try { recordActivationStageTimings(validation, marks); } catch { /* measurement only */ }
+        try {
+            if (afterHandoff) recordHandoffStageMarks(validation, afterHandoff);
+            else recordActivationStageTimings(validation, marks);
+        } catch { /* measurement only */ }
     };
     return {
-        mark(name) { if (!Object.hasOwn(marks, name)) marks[name] = Date.now(); },
+        mark(name) { if (!Object.hasOwn(marks, name)) set(name, Date.now()); },
         /** ADR-252 S1 L1: a boolean fact (hashFallback) beside the marks; never digested. */
-        flag(name) { marks[name] = true; },
+        flag(name) { set(name, true); },
         bind(value) { validation = value; },
+        handOff() { afterHandoff = {}; },
         persist,
         markAndPersist(name) { this.mark(name); persist(); },
     };
+}
+
+/** ADR-257 S0: the stage clock of the activation this process handed off; its drain is timed on it. */
+let handedOffStageClock = null;
+const DRAIN_MARKS = Object.freeze(['drainStartedAtMs', 'drainEndedAtMs']);
+
+/**
+ * ADR-257 S0: record a drain fact of the outgoing process beside the activation
+ * it handed off (L1: in the receipt's sidecar, never the receipt itself):
+ * `drainStartedAtMs`, `drainEndedAtMs`, or the flag
+ * `drainedSessions`. Measurement only; false when there is no handed-off
+ * activation or the name is not a drain fact.
+ * @param {string} name
+ * @returns {boolean}
+ */
+export function recordHandoffDrainMark(name) {
+    if (!handedOffStageClock) return false;
+    if (name === 'drainedSessions') handedOffStageClock.flag(name);
+    else if (DRAIN_MARKS.includes(name)) handedOffStageClock.mark(name);
+    else return false;
+    handedOffStageClock.persist();
+    return true;
 }
 
 /**
@@ -630,7 +674,7 @@ function createActivationStageClock(requestedAtMs, idleAtMs) {
  * `options.timer` logs each step's duration (B-1954).
  */
 export async function executeSourceUpdateActivation(row, resolved, {
-    requestedAtMs, idleAtMs, timer = createStepTimer('update-activation'),
+    requestedAtMs, idleAtMs, activatorMarks, timer = createStepTimer('update-activation'),
 } = {}) {
     assertLegacyTransitionAllowed();
     if (resolved === undefined) resolved = findSourceUpdateActivation(row);
@@ -778,7 +822,7 @@ export async function executeSourceUpdateActivation(row, resolved, {
     let update = null;
     let validation = null;
     let phase = 'PREPARED';
-    const stageClock = createActivationStageClock(requestedAtMs, idleAtMs);
+    const stageClock = createActivationStageClock(requestedAtMs, idleAtMs, activatorMarks);
     let sourceApplied = false;
     let generationsExchanged = false;
     // ADR-252 S1 (H2): this process's own rename proofs, in memory only, for its own rollback.
@@ -836,15 +880,15 @@ export async function executeSourceUpdateActivation(row, resolved, {
         return true;
     };
     try {
-        const hashTrees = async (sides) => {
-            const hashed = await hashActivationTrees({ projectRoot, candidateRoot: action.candidateRoot, sides });
+        const hashTrees = async (sides, names) => {
+            const hashed = await hashActivationTrees({ projectRoot, candidateRoot: action.candidateRoot, sides, names });
             if (hashed.hashFallback) stageClock.flag('hashFallback');
             return hashed;
         };
         // ADR-252 S3: candidate validation and the early-refusal plan before the
         // gate closes; inside it only the cheap identity re-check runs.
         const prepared = await timer.step('prepare_source_activation', () => prepareSourceActivation({
-            action, projectRoot, hashTrees: (sides) => timer.step('hash_candidate_trees', () => hashTrees(sides)),
+            action, projectRoot, hashTrees: (sides, names) => timer.step('hash_candidate_trees', () => hashTrees(sides, names)),
         }));
         validation = prepared.validation;
         update = await timer.step('begin_update', () => maintenance.beginUpdate(identity));
@@ -885,14 +929,17 @@ export async function executeSourceUpdateActivation(row, resolved, {
         // qa-critic follow-up: a failed live hash moved nothing, so the rollback
         // must not ask the generations back; only the exchange call can move one.
         // B-1954: each step is timed.
-        const liveTrees = await timer.step('hash_live_trees', () => hashTrees(['live']));
+        // ADR-257 §1 (S8): a carried node_modules is neither hashed nor moved;
+        // before the handoff it is proven again by its stat walk (condition 7).
+        const liveTrees = await timer.step('hash_live_trees', () => hashTrees(['live'], validation.names));
         generationsExchanged = true;
         timer.step('exchange_generations', () => exchangeGenerations(validation, {
-            names: ['nodeModules', 'server', 'client'], liveDigests: liveTrees.live, renames,
+            names: [...validation.names], liveDigests: liveTrees.live, renames,
         }));
         // The one real full verify before the handoff: every promoted tree hashed again (workers).
-        const promoted = await timer.step('hash_promoted_trees', () => hashTrees(['live']));
-        timer.step('verify_runtime_identities', () => verifyRuntimeIdentities(validation, { digests: promoted.live }));
+        const promoted = await timer.step('hash_promoted_trees', () => hashTrees(['live'], validation.names));
+        timer.step('verify_runtime_identities', () => verifyRuntimeIdentities(validation, { digests: promoted.live,
+            proveCarried: validation.carried ? preHandoffCarryProof({ jobs: sourceUpdateJobsDb, projectRoot }) : undefined }));
         stageClock.mark('exchangedVerifiedAtMs');
         transition('VERIFIED');
         transition('ACTIVATION_QUEUED');
@@ -911,6 +958,8 @@ export async function executeSourceUpdateActivation(row, resolved, {
         }
         stageClock.bind(validation);
         stageClock.markAndPersist('handoffAtMs');
+        stageClock.handOff();
+        handedOffStageClock = stageClock;
         const markStage = (name) => stageClock.markAndPersist(name);
         return Object.freeze({ action, update, validation, handoff, rollback, markStage });
     } catch (error) {
@@ -3852,7 +3901,8 @@ async function executeActionRow(req, res, { id }) {
             try {
                 sourceActivationContext = await activationTimer.step('execute_source_activation',
                     () => executeSourceUpdateActivation(row, sourceUpdate, {
-                        requestedAtMs: executeRequestedAtMs, idleAtMs: req.updateActivationIdleAtMs, timer: activationTimer,
+                        requestedAtMs: executeRequestedAtMs, idleAtMs: req.updateActivationIdleAtMs,
+                        activatorMarks: req.updateActivationStageMarks, timer: activationTimer,
                     }));
             } catch (error) {
                 const deferredCode = sourceActivationDeferral(error, row);
@@ -4246,19 +4296,21 @@ async function executeActionRow(req, res, { id }) {
  * this only supplies the request shape executeActionRow reads and captures the
  * reply it would have sent.
  *
- * `idleAtMs` (ADR-252 S5) is the activator's debounced idle mark; a measurement
- * fact only, recorded beside the stage marks and never consulted by a gate.
+ * `idleAtMs` (ADR-252 S5) is the activator's debounced idle mark and
+ * `stageMarks` (ADR-257 S0) its first tick and idle wait; measurement facts
+ * only, recorded beside the stage marks and never consulted by a gate.
  *
  * @param {{ id: number, user: { id: number, role: string }, wss?: object|null, trigger: string,
- *   idleAtMs?: number }} input
+ *   idleAtMs?: number, stageMarks?: Record<string, number> }} input
  * @returns {Promise<{ status: number, body: any }>}
  */
-export async function executeActionRowAs({ id, user, wss = null, trigger, idleAtMs }) {
+export async function executeActionRowAs({ id, user, wss = null, trigger, idleAtMs, stageMarks }) {
     const reply = { status: 200, body: null };
     const req = {
         user, body: {}, updateActivationTrigger: trigger, app: { locals: { wss } },
         headers: { 'user-agent': `nassaj-${trigger}` }, socket: {},
         ...(Number.isSafeInteger(idleAtMs) ? { updateActivationIdleAtMs: idleAtMs } : {}),
+        ...(stageMarks && typeof stageMarks === 'object' ? { updateActivationStageMarks: stageMarks } : {}),
     };
     const res = {
         headersSent: false,

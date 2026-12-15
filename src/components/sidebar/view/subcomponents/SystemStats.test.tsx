@@ -319,9 +319,8 @@ describe('SystemStats display (B-77 precision + B-79 bidi isolation)', () => {
 });
 
 describe('SystemStats CPU core count', () => {
-  /** i18n stub that renders the plural key with its count, like i18next would. */
-  const tCount = ((key: string, opts?: { count?: number }) =>
-    key === 'systemStats.cores' ? `${opts?.count} cores` : key) as unknown as TFunction;
+  /** Key-echo stub: the core count is a fixed English literal, not a translation. */
+  const tCount = ((key: string) => key) as unknown as TFunction;
 
   beforeEach(() => {
     localStorage.setItem('nassaj.systemStats.collapsed', '0');
@@ -335,8 +334,8 @@ describe('SystemStats CPU core count', () => {
 
     expect(screen.getAllByText(rowText(/^CPU 80\.05%$/)).length).toBeGreaterThan(0);
     const cores = screen.getByText('· 8 cores');
-    // The count sits outside the LTR-isolated value span so Arabic flows in the page direction.
-    expect(cores.getAttribute('dir')).toBeNull();
+    // Visible panel text is English in every locale, so the count is LTR too.
+    expect(cores.getAttribute('dir')).toBe('ltr');
   });
 
   it('renders exactly as before when an older server omits cores', async () => {

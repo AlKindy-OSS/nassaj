@@ -469,3 +469,65 @@ test('S4: the tree hash runs in a child — the event loop keeps ticking while a
     t.diagnostic(`in-process hashTree blocked ${inProcessMs.toFixed(0)} ms; child ${childMs.toFixed(0)} ms, max loop gap ${maxGap.toFixed(0)} ms`);
     assert.ok(maxGap < Math.max(100, inProcessMs / 2), `event loop gap ${maxGap} ms`);
 });
+
+test('ADR-257 S0: the adopted path times each worker phase in order under the handed timer', async (t) => {
+    const env = fixture(t);
+    await readySlot(env);
+    const steps = [];
+    const stepTimer = { step: (name, fn) => { steps.push(name); return fn(); } };
+    const result = await createSourceUpdater(updaterDeps(env))(VERSION, jobIdentity(env, { stepTimer }));
+    assert.equal(result.success, true);
+    assert.deepEqual(steps, [
+        'verify_local_source', 'resolve_release_identity', 'release_checks', 'adopt_prestage', 'verify_adopted_trees',
+        'publish_client_generation', 'seal_activation', 'queue_activation', 'assert_live_source_unchanged',
+        'advance_tracking_ref',
+    ]);
+});
+
+// ── ADR-257 §1 (S8): carry advisory at adoption ─────────────────────────────
+
+/** The node_modules argument of every tree-hash child this run spawned. */
+const hashedTreeNames = (env) => env.state.calls.filter((call) => call.args[0] === TREE_HASHER)
+    .map((call) => Object.keys(JSON.parse(call.args[1])).sort());
+
+test('S8 adoption: when the carry advisory holds, only client and server are hashed (node_modules is not read)', async (t) => {
+    const env = fixture(t);
+    const prestaged = await readySlot(env);
+    // A change the skipped pass cannot see; the plan before the gate hashes it whenever it does not carry.
+    fs.appendFileSync(path.join(prestaged.outputs.nodeModules, 'lib', 'f3.js'), '// not read at adoption\n');
+    const advised = [];
+    const deps = { ...updaterDeps(env), adoptionCarry: (input) => { advised.push(input); return true; } };
+    const result = await createSourceUpdater(deps)(VERSION, jobIdentity(env));
+    assert.equal(result.success, true);
+    assert.deepEqual(hashedTreeNames(env), [['client', 'server']]);
+    assert.equal(prestageReceipts(env)[0].prestage, 'adopted');
+    assert.equal(advised.length, 1);
+    assert.equal(advised[0].serverDirectory, prestaged.outputs.server);
+    assert.equal(advised[0].manifest.txId, prestaged.transactionId);
+});
+
+test('S8 adoption: an advisory that refuses, or throws, hashes the three trees as today', async (t) => {
+    for (const adoptionCarry of [() => false, () => { throw new Error('boom'); }]) {
+        const env = fixture(t);
+        await readySlot(env);
+        const result = await createSourceUpdater({ ...updaterDeps(env), adoptionCarry })(VERSION, jobIdentity(env));
+        assert.equal(result.success, true);
+        assert.deepEqual(hashedTreeNames(env), [['client', 'nodeModules', 'server']]);
+    }
+});
+
+test('S8 hasher: client and server are required; node_modules is optional; nothing else is accepted', async () => {
+    const { hashCandidateTrees } = await import('./update-prestage-tree-hasher.js');
+    const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/var/tmp', 'nassaj-s8-hasher-'));
+    try {
+        for (const name of ['client', 'server', 'nodeModules']) fs.mkdirSync(path.join(base, name));
+        const at = (names) => Object.fromEntries(names.map((name) => [name, path.join(base, name)]));
+        assert.deepEqual(Object.keys(hashCandidateTrees(at(['client', 'server']))).sort(), ['client', 'server']);
+        assert.deepEqual(Object.keys(hashCandidateTrees(at(['client', 'server', 'nodeModules']))).sort(),
+            ['client', 'nodeModules', 'server']);
+        for (const names of [['client'], ['server', 'nodeModules'], []]) {
+            assert.throws(() => hashCandidateTrees(at(names)), /prestage_tree_input_invalid/);
+        }
+        assert.throws(() => hashCandidateTrees({ ...at(['client', 'server']), other: base }), /prestage_tree_input_invalid/);
+    } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});

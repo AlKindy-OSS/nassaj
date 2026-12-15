@@ -10,6 +10,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { buildPeerRelayHookMatcher, decidePeerToolUse, PEER_HOOK_MATCHER, type PeerHookDependencies } from '../peer-hook.js';
+import { PEER_TURN_DEFAULT_BUDGET_USD } from '../peer-policy.js';
 import { classifyRecipient } from '../peer-recipient.js';
 import type { PeerSendRequest } from '../peer-relay.service.js';
 import { createPeerRunState, createPeerDeliveryTurn, type PeerRunState } from '../peer-run.js';
@@ -125,7 +126,7 @@ test('tests 4/12: scheduling tools are denied in a peer-woken run, subagent call
   // ADR-254: a delivery turn also has no session control.
   assert.deepEqual(delivery.disallowedTools,
     ['CronCreate', 'ScheduleWakeup', 'RemoteTrigger', 'Workflow', 'mcp__nassaj-sessions__control_sessions']);
-  assert.equal(delivery.maxBudgetUsd, 1.5);
+  assert.equal(delivery.maxBudgetUsd, PEER_TURN_DEFAULT_BUDGET_USD, 'T-2214: the owner default when none is stored');
 });
 
 test('test 13: a subagent in a peerHop=4 run is refused; an agent born at originHop=4 stays refused in a human run', () => {

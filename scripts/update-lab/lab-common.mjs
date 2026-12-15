@@ -154,6 +154,12 @@ export function parseArgs(argv) {
  */
 export function assertLabSafety({ port } = {}) {
     if (port !== undefined && Number(port) === 3004) fail('port 3004 belongs to the live nassaj-dev install; choose another');
+    // pm2 merges the starting client's environment into the app, so a lab started
+    // from inside a pm2-managed process (an agent session under the live service)
+    // would inherit that service's environment: origins, SSO, connector settings.
+    if (process.env.pm_id !== undefined || process.env.pm_exec_path !== undefined) {
+        fail('this shell carries a pm2 app environment; run the lab from a clean one (env -i PATH=... HOME=...)');
+    }
     if (!fs.existsSync(path.join(REPO_ROOT, '.git'))) fail(`${REPO_ROOT} is not a git working copy`);
 }
 

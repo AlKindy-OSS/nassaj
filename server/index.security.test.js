@@ -351,12 +351,15 @@ test('boot completes handoff proof and opens the gate before starting the update
   // B-1837: the worker starts through the main-worktree guard (null-safe inside).
   const workerStart = INDEX_SOURCE.indexOf('await startSourceUpdateWriters({', complete);
   assert.ok(complete >= 0 && workerStart > complete);
+  const helperStart = INDEX_SOURCE.indexOf('function recordRuntimeCompletionAndOpenGate(');
+  const helper = INDEX_SOURCE.slice(helperStart, INDEX_SOURCE.indexOf('\n}\n', helperStart));
+  const at = (source, needle) => { const index = source.indexOf(needle); assert.ok(index >= 0, needle); return index; };
+  assert.ok(at(helper, 'appendActivationReceipt') < at(helper, 'durableReceiptFile'));
+  assert.ok(at(helper, 'durableReceiptFile') < at(helper, 'ownership.complete'));
   const functionStart = INDEX_SOURCE.indexOf('function completeBootstrappedSourceUpdate(');
   const functionEnd = INDEX_SOURCE.indexOf('// Initialize database and start server', functionStart);
   const body = INDEX_SOURCE.slice(functionStart, functionEnd);
-  assert.ok(body.indexOf('appendActivationReceipt') < body.indexOf('durableReceiptFile'));
-  assert.ok(body.indexOf('durableReceiptFile') < body.indexOf('ownership.complete'));
-  assert.ok(body.indexOf('ownership.complete') < body.indexOf("['runtime_verifying'], 'activated'"));
+  assert.ok(at(body, 'recordRuntimeCompletionAndOpenGate(') < at(body, "['runtime_verifying'], 'activated'"));
   assert.match(INDEX_SOURCE, /listRuntimeVerifying\(\)/);
   assert.match(INDEX_SOURCE, /source_update_runtime_recovery_cas_failed/);
   assert.match(INDEX_SOURCE, /verifyReleaseLayoutRuntimeRecovery\(job\)/);

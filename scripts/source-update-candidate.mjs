@@ -16,6 +16,7 @@ import {
     installAndBuildCandidate, buildInstalledCandidateArtifact, dependencyEnvironment, sanitizedStderrTail,
 } from './lib/candidate-build-steps.mjs';
 import { readOidSourceInventory, verifyOidSourceInventory, verifyOidLinkedWorktree } from './lib/oid-candidate-source.mjs';
+import { sealDependencyKey } from './lib/dependency-key.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
@@ -174,6 +175,8 @@ export async function buildSourceUpdateCandidate(planFile, injected = {}) {
         buildClient: injected.buildClient || targetBuilder('client'),
         buildServer: injected.buildServer || targetBuilder('server'),
     });
+    // ADR-257 D1: sealed here only, over the verified source and the runtime that installed it.
+    const dependencyKey = sealDependencyKey(plan.sourceRoot, run, env, injected.readDependencyRuntime);
     realDirectory(stagedModules, 'Staged node_modules');
     renameSync(stagedModules, plan.outputs.nodeModules);
     const trees = {
@@ -195,7 +198,7 @@ export async function buildSourceUpdateCandidate(planFile, injected = {}) {
         },
         packageJsonSha256: sha256(readFileSync(path.join(plan.sourceRoot, 'package.json'))),
         packageLockSha256: sha256(readFileSync(path.join(plan.sourceRoot, 'package-lock.json'))),
-        npmLsSha256: sha256(canonicalJson(JSON.parse(npmList.stdout))), trees,
+        npmLsSha256: sha256(canonicalJson(JSON.parse(npmList.stdout))), trees, dependencyKey,
         sourceIdentity: (() => {
             const value = statSync(plan.sourceRoot);
             return { dev: value.dev, ino: value.ino, ctimeMs: value.ctimeMs };

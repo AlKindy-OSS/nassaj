@@ -1,11 +1,10 @@
 /**
  * ADR-219 S1 — the single relay dispatcher.
  *
- * Claims `queued` rows (and `deferred_quota` rows whose retry time passed), one
- * per target session and at most three at a time, and delivers each by a RESUME
- * TURN when the target has no live run, under the target owner's profile (T-2212:
- * for another member's row too; computed ONCE per delivery and used for the quota
- * gate, both cost reads and the turn) and the mode read ONCE at the gate (qa ح-2),
+ * Claims `queued` rows, one per target session and at most three at a time, and
+ * delivers each by a RESUME TURN when the target has no live run, under the target
+ * owner's profile (T-2212: for another member's row too; computed ONCE per delivery
+ * and used for both cost reads and the turn) and the mode read ONCE at the gate (qa ح-2),
  * with a USD cap, a wall-clock cap and the scheduling tools disallowed. The sender
  * must still be able to write the target at delivery (`unwritable_at_delivery`).
  *
@@ -33,6 +32,10 @@
  * any claim, a `delivering` row is repaired from the ledger or the proof — never
  * re-run — or returned to `queued`.
  *
+ * NO QUOTA GATE (B-2002, owner 2026-10-28: quota never stops work or delegation):
+ * usage percent is never read here. Rows an older build left `deferred_quota` are
+ * requeued once at start; nothing produces that state any more.
+ *
  * DRAIN / KILL SWITCH: paused (drain) or disabled (NASSAJ_PEER_RELAY_DELIVERY=0)
  * ⇒ nothing is claimed; `refuse` stays on every spawn regardless.
  */
@@ -41,7 +44,7 @@ import {
   PEER_PARKED_CAUSE, PEER_PARKED_CLOSED_CAUSE, PEER_PARKED_UNTIL, type PeerDeliveryPath, type PeerMessageRow,
 } from '@/modules/database/index.js';
 
-import { chargeFromTotals, modeCategory, PEER_QUOTA_DEFER_PERCENT } from './peer-policy.js';
+import { chargeFromTotals, modeCategory } from './peer-policy.js';
 import { createPeerDeliveryTurn, peerRunUserId, type PeerDeliveryTurn, type PeerTurnResult } from './peer-run.js';
 import {
   admitPeerSteer, rowMaySteer, runAcceptsRow, steerBaseline, type PeerSteerSettlement, type PeerSteerTarget,
@@ -54,7 +57,6 @@ const BATCH = 3;
 const MAX_ATTEMPTS = 3;
 const RETRY_BACKOFF_MS = 60 * 1000;
 const BUSY_RETRY_MS = 15 * 1000;
-const QUOTA_RETRY_MS = 15 * 60 * 1000;
 /** A steered row the run never read: requeued at once, no attempt spent. */
 const STEER_NOT_TAKEN = 'steer_not_taken';
 /** Without a recorded offset (a legacy row), only this tail is scanned. */
@@ -97,8 +99,6 @@ export type PeerDispatcherDependencies = {
   steerMaxTurnMs?: () => number;
   /** True when the harness binary a resume turn would run can be launched (T-2188: any version). */
   harnessReachable: () => Promise<boolean>;
-  /** Highest usage percent on the run user's own CLAUDE_CONFIG_DIR; null when unknown. */
-  quotaPercent: (userId: number) => Promise<number | null>;
   /** The target's recorded effective mode for its owner, read once per delivery (null = unknown). */
   sessionMode: (sessionId: string, ownerUserId: number | null) => string | null;
   senderName: (sessionId: string) => string;
@@ -119,6 +119,8 @@ export type PeerDispatcherDependencies = {
   sweep?: (nowMs: number) => void;
   /** Run once at start: retires the holds T-2212 left without a decider. */
   retireHolds?: () => number;
+  /** Run once at start: requeues rows an older build left `deferred_quota` (B-2002); the count. */
+  requeueQuotaDeferred?: (nowMs: number) => number;
 };
 
 function isProven(deps: PeerDispatcherDependencies, row: PeerMessageRow): boolean {
@@ -193,23 +195,17 @@ function targetPath(deps: PeerDispatcherDependencies, row: PeerMessageRow): Peer
   return path;
 }
 
-/** The member who started the target's running turn (the one a steered row's spend lands on), or null. */
-function steerStarter(deps: PeerDispatcherDependencies, row: PeerMessageRow): number | null {
-  return deps.findSteerTarget?.(row.to_session_id)?.steer.starterUserId ?? null;
-}
-
 /**
  * Pre-claim gates. A closed or stopped target parks the row; a live target that
  * cannot be steered, or an unreachable harness for a resume turn, leaves it waiting
  * (not due for BUSY_RETRY_MS); no transcript fails it (no proof possible); the
  * harness version is never a gate (T-2188); a sender who can no longer write the
  * target refuses it; a target mode no longer in the sender's category refuses it
- * (ح-2); ≥ 90 % quota defers it; no recorded mode refuses it (mode_unknown). The mode
- * returned — the target's recorded effective mode, never the transcript — is the ONE
+ * (ح-2); no recorded mode refuses it (mode_unknown); usage quota is never a gate
+ * (B-2002). The mode returned — the target's recorded effective mode, never the transcript — is the ONE
  * the turn runs under.
  */
-async function gate(deps: PeerDispatcherDependencies, row: PeerMessageRow,
-  runUserId: number | null): Promise<GateVerdict> {
+async function gate(deps: PeerDispatcherDependencies, row: PeerMessageRow): Promise<GateVerdict> {
   const path = targetPath(deps, row);
   if (!path) return { go: false };
   const jsonlPath = deps.transcriptPath(row.to_session_id);
@@ -221,13 +217,6 @@ async function gate(deps: PeerDispatcherDependencies, row: PeerMessageRow,
   const mode = deps.sessionMode(row.to_session_id, row.to_user_id);
   if (mode === null) { end(deps, row, 'refused', 'mode_unknown'); return { go: false }; }
   if (modeCategory(mode) !== row.from_mode) { end(deps, row, 'refused', 'mode_mismatch_at_delivery'); return { go: false }; }
-  // qa P1: a steered row spends the running turn's starter's quota, a resume turn the run user's.
-  const payer = path === 'steer' ? steerStarter(deps, row) ?? runUserId : runUserId;
-  const percent = payer === null ? null : await deps.quotaPercent(payer).catch(() => null);
-  if (percent !== null && percent >= PEER_QUOTA_DEFER_PERCENT) {
-    end(deps, row, 'deferred_quota', 'deferred_quota', deps.now() + QUOTA_RETRY_MS);
-    return { go: false };
-  }
   return { go: true, mode, jsonlPath, path };
 }
 
@@ -367,7 +356,7 @@ function wrapperFor(deps: PeerDispatcherDependencies, row: PeerMessageRow, path:
 export async function deliverPeerRow(deps: PeerDispatcherDependencies, row: PeerMessageRow,
   steering: Set<string> = new Set()): Promise<void> {
   const runUserId = peerRunUserId(row);
-  const verdict = await gate(deps, row, runUserId);
+  const verdict = await gate(deps, row);
   if (!verdict.go) return;
   // Both baselines before the turn: the total delta first, the cost ledger for a missing/negative one.
   const costs: Costs = { runUserId, baseline: deps.costBaseline(row.to_session_id),
@@ -453,6 +442,8 @@ export function createPeerDispatcher(deps: PeerDispatcherDependencies): PeerDisp
         if (repaired > 0) deps.log('info', 'peer relay boot repair', { repaired });
         const retired = deps.retireHolds?.() ?? 0;
         if (retired > 0) deps.log('info', 'peer relay holds retired (T-2212)', { retired });
+        const requeued = deps.requeueQuotaDeferred?.(deps.now()) ?? 0;
+        if (requeued > 0) deps.log('info', 'peer relay quota-deferred rows requeued (B-2002)', { requeued });
       } catch (error) {
         deps.log('error', 'peer relay boot repair failed', { error: error instanceof Error ? error.message : String(error) });
       }

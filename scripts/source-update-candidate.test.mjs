@@ -8,6 +8,7 @@ import test from 'node:test';
 import { normalizeReleaseViteEnvironment } from './client-build-atomic.mjs';
 import { installReleaseBootstrapEntry } from './server-build-atomic.mjs';
 import { buildSourceUpdateCandidate, command, readCandidatePlan } from './source-update-candidate.mjs';
+import { NPM_INSTALL_CONFIG_DEFAULTS, computeDependencyKey } from './lib/dependency-key.mjs';
 
 function fixture() {
     const root = mkdtempSync(path.join(os.tmpdir(), 'nassaj-update-candidate-'));
@@ -135,6 +136,43 @@ test('orchestrator installs staged dependencies and emits a verified immutable m
         assert.match(result.trees.nodeModules.sha256, /^[a-f0-9]{64}$/);
         assert.equal(result.trees.nodeModules.files, 1);
     } finally { rmSync(value.root, { recursive: true, force: true }); }
+});
+
+test('the builder seals the dependency key of the runtime that installed it, or null (ADR-257 S7)', async () => {
+    const runtime = {
+        nodeVersion: process.version, nodeModuleAbi: process.versions.modules, napi: process.versions.napi,
+        platform: process.platform, arch: process.arch, npmVersion: '11.16.0',
+        nodeBinarySha256: 'a'.repeat(64), npmCliSha256: 'b'.repeat(64),
+    };
+    for (const readDependencyRuntime of [() => ({ installRuntime: runtime, libc: '2.41', npmConfig: NPM_INSTALL_CONFIG_DEFAULTS }), undefined]) {
+        const value = fixture();
+        try {
+            const result = await buildSourceUpdateCandidate(value.planFile, {
+                commonDir: value.commonDir, env: { PATH: process.env.PATH }, readDependencyRuntime,
+                run(executable, args) {
+                    if (executable === 'git' && args.includes('--show-toplevel')) return { status: 0, stdout: `${value.sourceRoot}\n` };
+                    if (executable === 'git' && args.includes('HEAD^{commit}')) return { status: 0, stdout: `${'a'.repeat(40)}\n` };
+                    if (executable === 'git' && args[0] === 'status') return { status: 0, stdout: '' };
+                    if (executable === 'npm' && args[0] === 'ci') {
+                        mkdirSync(path.join(value.sourceRoot, 'node_modules'));
+                        return { status: 0, stdout: '' };
+                    }
+                    if (executable === 'npm' && args[0] === 'ls') return { status: 0, stdout: '{}' };
+                    throw new Error(`unexpected command: ${executable} ${args.join(' ')}`);
+                },
+                buildClient(options) { mkdirSync(options.outputRoot); return { buildId: 'b'.repeat(64) }; },
+                buildServer(options) { mkdirSync(options.outputRoot); return { buildId: 'c'.repeat(64) }; },
+            });
+            const sealed = JSON.parse(readFileSync(value.outputs.manifest, 'utf8')).dependencyKey;
+            const expected = readDependencyRuntime
+                ? computeDependencyKey({
+                    sourceRoot: value.sourceRoot, installRuntime: runtime, libc: '2.41', npmConfig: NPM_INSTALL_CONFIG_DEFAULTS,
+                }) : null;
+            if (readDependencyRuntime) assert.match(sealed.sha256, /^[0-9a-f]{64}$/);
+            assert.deepEqual(sealed, expected);
+            assert.deepEqual(result.dependencyKey, expected);
+        } finally { rmSync(value.root, { recursive: true, force: true }); }
+    }
 });
 
 test('orchestrator rejects a mismatched HEAD and lifecycle source mutations', async () => {

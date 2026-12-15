@@ -349,6 +349,11 @@ export type NormalizedMessage = {
   deliveryStatus?: 'queued' | 'delivered' | 'unconfirmed' | 'rejected';
   /** T-1903: the sender's clientMsgId of an injected message (pairs the live bubble). */
   steerClientMsgId?: string;
+  /**
+   * B-1991: ISO send time of a verified injection (when the server accepted it).
+   * The row's `timestamp` stays the transcript pickup time; the client shows this.
+   */
+  queuedAt?: string;
   /** Inbox names and sizes of the non-image files an injected message carried (never paths). */
   steerFiles?: Array<{ name: string; size: number }>;
   /**

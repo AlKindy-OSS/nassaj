@@ -46,14 +46,44 @@ function publicRegistry(value) {
     return url.href;
 }
 
+const RUNTIME_FACTS_PROGRAM = 'JSON.stringify({nodeVersion:process.version,nodeModuleAbi:process.versions.modules,napi:process.versions.napi,platform:process.platform,arch:process.arch})';
+
+function installExecutables(env) {
+    const npmCli = resolveExecutable('npm', env), node = resolveExecutable('node', env);
+    return { node, npmCli };
+}
+
+function npmVersionOf(npmCli, sourceRoot, run, env) {
+    return String(run(npmCli, ['--version'], { cwd: sourceRoot, env }).stdout).trim();
+}
+
+function runtimeFacts(node, sourceRoot, run, env) {
+    return JSON.parse(run(node, ['-p', RUNTIME_FACTS_PROGRAM], { cwd: sourceRoot, env }).stdout);
+}
+
+function installRuntimeOf(facts, npmVersion, { node, npmCli }) {
+    return { ...facts, npmVersion, nodeBinarySha256: digest(fs.readFileSync(node)), npmCliSha256: digest(fs.readFileSync(npmCli)) };
+}
+
+/**
+ * Read the identity of the Node and npm that `env.PATH` resolves, in the exact `installRuntime`
+ * shape, without enforcing any install policy (ADR-257 D1 keys dependencies on it).
+ */
+export function readInstallRuntime(sourceRoot, run, env) {
+    const executablePaths = installExecutables(env);
+    const npmVersion = npmVersionOf(executablePaths.npmCli, sourceRoot, run, env);
+    const facts = runtimeFacts(executablePaths.node, sourceRoot, run, env);
+    return { installRuntime: installRuntimeOf(facts, npmVersion, executablePaths), executablePaths };
+}
+
 /** Inspect effective npm settings and pin the actual Node/npm executables before any lifecycle script. */
 export function inspectCandidateInstallPolicy(sourceRoot, run, env) {
     const pkg = JSON.parse(fs.readFileSync(path.join(sourceRoot, 'package.json')));
     const lock = JSON.parse(fs.readFileSync(path.join(sourceRoot, 'package-lock.json')));
     const inventory = validateInstallScriptInventory(pkg, lock);
-    const npmCli = resolveExecutable('npm', env), node = resolveExecutable('node', env);
+    const executablePaths = installExecutables(env), { node, npmCli } = executablePaths;
     if (node !== fs.realpathSync(process.execPath)) fail('candidate_install_node_runtime_conflict');
-    const version = String(run(npmCli, ['--version'], { cwd: sourceRoot, env }).stdout).trim();
+    const version = npmVersionOf(npmCli, sourceRoot, run, env);
     if (!/^(?:1[2-9]|[2-9]\d)\.\d+\.\d+$/.test(version)
         && !/^11\.(?:1[6-9]|[2-9]\d)\.\d+$/.test(version)) fail('candidate_install_npm_policy_unsupported');
     const get = key => String(run(npmCli, ['config', 'get', key], { cwd: sourceRoot, env }).stdout).trim();
@@ -62,11 +92,11 @@ export function inspectCandidateInstallPolicy(sourceRoot, run, env) {
     }
     const replaceRegistryHost = get('replace-registry-host');
     if (!/^(?:npmjs|never|[a-z0-9.-]+(?::\d+)?)$/.test(replaceRegistryHost)) fail('candidate_install_registry_rewrite_invalid');
-    const facts = JSON.parse(run(node, ['-p', 'JSON.stringify({nodeVersion:process.version,nodeModuleAbi:process.versions.modules,napi:process.versions.napi,platform:process.platform,arch:process.arch})'], { cwd: sourceRoot, env }).stdout);
+    const facts = runtimeFacts(node, sourceRoot, run, env);
     if (facts.nodeVersion !== process.version || facts.nodeModuleAbi !== process.versions.modules
         || facts.platform !== process.platform || facts.arch !== process.arch) fail('candidate_install_node_runtime_conflict');
-    const installRuntime = { ...facts, npmVersion: version, nodeBinarySha256: digest(fs.readFileSync(node)), npmCliSha256: digest(fs.readFileSync(npmCli)) };
+    const installRuntime = installRuntimeOf(facts, version, executablePaths);
     const policy = { ...inventory, registry: publicRegistry(get('registry')), replaceRegistryHost };
     return { installRuntime, installPolicy: policy, installPolicySha256: digest(canonicalTripleJson(policy)),
-        executablePaths: { node, npmCli } };
+        executablePaths };
 }

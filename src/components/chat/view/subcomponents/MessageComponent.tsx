@@ -38,6 +38,7 @@ import TurnChangesChip from './TurnChangesChip';
 import AgyTextToolCalls from './AgyTextToolCalls';
 import ChatMessageImage from './ChatMessageImage';
 import MessageCopyControl from './MessageCopyControl';
+import MessageIdChip from './MessageIdChip';
 import ToolExitCodeResult from './ToolExitCodeResult';
 import QuickReplies from './QuickReplies';
 import MessageModelBadge from './MessageModelBadge';
@@ -96,6 +97,8 @@ type MessageComponentProps = {
   /** T-2027: this is the one message whose quick replies are interactive. */
   quickReplyEligible?: boolean;
   onQuickReply?: (option: string) => void;
+  /** T-2217: the copyable id of this row, decided in the pane (user rows and final replies). */
+  displayId?: string | null;
 };
 
 type InteractiveOption = {
@@ -106,7 +109,7 @@ type InteractiveOption = {
 
 const COPY_HIDDEN_TOOL_NAMES = new Set(['Bash', 'Edit', 'Write', 'ApplyPatch']);
 
-const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, onStartNewSession, onForkFromMessage, isForkingMessage, autoExpandTools, showRawParameters, showThinking, showToolCalls, hiddenAsError = false, selectedProject, owner, participantsById, isMultiAuthor = false, provider, onRequestDeferredHistory, onResumeStreamRecovery, sessionId = null, quickReplyEligible = false, onQuickReply }: MessageComponentProps) => {
+const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, onStartNewSession, onForkFromMessage, isForkingMessage, autoExpandTools, showRawParameters, showThinking, showToolCalls, hiddenAsError = false, selectedProject, owner, participantsById, isMultiAuthor = false, provider, onRequestDeferredHistory, onResumeStreamRecovery, sessionId = null, quickReplyEligible = false, onQuickReply, displayId = null }: MessageComponentProps) => {
   const { t, i18n } = useTranslation('chat');
   // خريطة الأدوار (turns) من TurnCostContext — بلا جلب إضافي (البيانات يجلبها
   // ChatInterface مرّة واحدة وتُشارَك عبر السياق).
@@ -573,6 +576,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
               {message.content}
             </div>
             <div className="mt-1 flex items-center justify-end gap-1 text-[11px] text-amber-500 dark:text-amber-400">
+              {displayId && <MessageIdChip id={displayId} />}
               {shouldShowUserCopyControl && (
                 <MessageCopyControl content={userCopyContent} messageType="user" />
               )}
@@ -716,6 +720,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
               </button>
             )}
             <div className="mt-1 flex items-center justify-end gap-1 text-xs text-[hsl(var(--user-bubble-muted-foreground,var(--primary-foreground)))]">
+              {displayId && <MessageIdChip id={displayId} tone="user-bubble" />}
               {shouldShowUserCopyControl && (
                 <MessageCopyControl content={userCopyContent} messageType="user" tone="user-bubble" />
               )}
@@ -1239,6 +1244,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
                   {formattedTime}
                 </time>
               )}
+              {displayId && message.type === 'assistant' && <MessageIdChip id={displayId} />}
               </div>
             </div>
         </div>

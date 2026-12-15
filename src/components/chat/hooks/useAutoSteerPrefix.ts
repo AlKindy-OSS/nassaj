@@ -9,6 +9,7 @@ import { isReservedSteerCommand, stripSteerPrefix, withSteerPrefix } from '../ut
  * harness that registers steering), the first text entering an empty composer
  * gets «/steer » prepended. That applies to typing, paste and quick-reply
  * inserts alike, since all of them change `input` from empty to non-empty.
+ * Attaching an image or file to an empty composer counts the same as typing.
  * Text starting with «/» is left alone so other slash commands still work.
  * If the user removes the prefix, it stays removed for that draft until the
  * composer is emptied or a new steerable turn starts. When steering ends,
@@ -17,6 +18,7 @@ import { isReservedSteerCommand, stripSteerPrefix, withSteerPrefix } from '../ut
 export interface AutoSteerState {
   prevInput: string;
   prevCanSteer: boolean;
+  prevHasAttachments: boolean;
   optedOut: boolean;
 }
 
@@ -27,26 +29,34 @@ export function decideAutoSteer(
   state: AutoSteerState,
   input: string,
   canSteer: boolean,
+  hasAttachments = false,
 ): { state: AutoSteerState; nextInput: string | null } {
   let optedOut = state.optedOut;
-  if (isBlank(input) || (canSteer && !state.prevCanSteer)) optedOut = false;
+  const hadContent = !isBlank(state.prevInput) || state.prevHasAttachments;
+  const hasContent = !isBlank(input) || hasAttachments;
+  if (!hasContent || (canSteer && !state.prevCanSteer)) optedOut = false;
   const removedPrefix = isReservedSteerCommand(state.prevInput) && !isBlank(input) && !isReservedSteerCommand(input);
   if (canSteer && removedPrefix) optedOut = true;
 
   let nextInput: string | null = null;
   if (!canSteer && state.prevCanSteer && isReservedSteerCommand(input)) {
     nextInput = stripSteerPrefix(input);
-  } else if (canSteer && !optedOut && isBlank(state.prevInput) && !isBlank(input)
+  } else if (canSteer && !optedOut && !hadContent && hasContent
     && !input.trimStart().startsWith('/')) {
     nextInput = withSteerPrefix(input);
   }
-  return { state: { prevInput: nextInput ?? input, prevCanSteer: canSteer, optedOut }, nextInput };
+  return {
+    state: { prevInput: nextInput ?? input, prevCanSteer: canSteer, prevHasAttachments: hasAttachments, optedOut },
+    nextInput,
+  };
 }
 
 interface UseAutoSteerPrefixArgs {
   input: string;
   setInput: Dispatch<SetStateAction<string>>;
   canSteer: boolean;
+  /** True while an image or file is attached; attaching to an empty composer counts as its first content. */
+  hasAttachments?: boolean;
   textareaRef: RefObject<HTMLTextAreaElement>;
 }
 
@@ -55,8 +65,12 @@ interface UseAutoSteerPrefixArgs {
  * Runs as a layout effect so the unprefixed keystroke is never painted, and
  * shifts the caret by the inserted or removed length.
  */
-export function useAutoSteerPrefix({ input, setInput, canSteer, textareaRef }: UseAutoSteerPrefixArgs): void {
-  const stateRef = useRef<AutoSteerState>({ prevInput: input, prevCanSteer: canSteer, optedOut: false });
+export function useAutoSteerPrefix({
+  input, setInput, canSteer, hasAttachments = false, textareaRef,
+}: UseAutoSteerPrefixArgs): void {
+  const stateRef = useRef<AutoSteerState>({
+    prevInput: input, prevCanSteer: canSteer, prevHasAttachments: hasAttachments, optedOut: false,
+  });
   const pendingCaretRef = useRef<number | null>(null);
 
   useLayoutEffect(() => {
@@ -67,7 +81,7 @@ export function useAutoSteerPrefix({ input, setInput, canSteer, textareaRef }: U
       pendingCaretRef.current = null;
     }
 
-    const { state, nextInput } = decideAutoSteer(stateRef.current, input, canSteer);
+    const { state, nextInput } = decideAutoSteer(stateRef.current, input, canSteer, hasAttachments);
     stateRef.current = state;
     if (nextInput == null || nextInput === input) return;
     if (el) {
@@ -75,5 +89,5 @@ export function useAutoSteerPrefix({ input, setInput, canSteer, textareaRef }: U
       pendingCaretRef.current = Math.max(0, (el.selectionStart ?? input.length) + shift);
     }
     setInput(nextInput);
-  }, [input, canSteer, setInput, textareaRef]);
+  }, [input, canSteer, hasAttachments, setInput, textareaRef]);
 }

@@ -209,6 +209,25 @@
       "saveFailed": "Could not save the setting. Your changes are kept; you can save again."
     }
   },
+  "peerRelayBudget": {
+    "title": "Messages between sessions",
+    "description": "Spending limit when a message from another session wakes this one.",
+    "loading": "Loading…",
+    "label": "Cost cap per turn for messages between sessions (USD)",
+    "hint": "The most one turn started by another session's message may spend; the turn stops when it reaches it. Default {{amount}}.",
+    "rangeError": "Enter an amount from {{min}} to {{max}}.",
+    "save": "Save",
+    "saving": "Saving…",
+    "saved": "Setting saved.",
+    "loadFailed": "Could not load the messaging cost cap.",
+    "retry": "Retry",
+    "errors": {
+      "invalid": "The server rejected the amount. Enter {{min}} to {{max}} and save again.",
+      "rateLimited": "Too many save attempts. Wait a minute and try again.",
+      "forbidden": "Only the owner can change this setting.",
+      "saveFailed": "Could not save the setting. Your changes are kept; you can save again."
+    }
+  },
   "permissionFences": {
     "title": "Permission fences",
     "description": "When a run ends and its effect is unknown, Nassaj pauses launches as a precaution until the owner reviews it.",

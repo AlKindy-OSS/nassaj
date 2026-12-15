@@ -100,6 +100,12 @@ export type ShutdownDrainDeps = {
    * `sent` (settled at acceptance) with a partial reply and is not retried.
    */
   onDrainStart?: () => void;
+  /**
+   * ADR-257 S0: runs once when the drain ends, right before teardown, on every
+   * path (sessions finished, deadline, second signal), with whether it waited
+   * for at least one session. Measurement only: a throw is logged, never fatal.
+   */
+  onDrainEnd?: (facts: { waitedForSessions: boolean }) => void;
   /** 0 = wait with no deadline (the owner-mandated default, B-N-DRAIN). */
   drainTimeoutMs?: number;
   pollMs?: number;
@@ -133,6 +139,7 @@ export function createShutdownDrain(deps: ShutdownDrainDeps): (signal: string) =
     exit,
     cancelPendingApprovals,
     onDrainStart,
+    onDrainEnd,
     drainTimeoutMs = 0,
     pollMs = DEFAULT_DRAIN_POLL_MS,
     logger = console,
@@ -224,10 +231,23 @@ export function createShutdownDrain(deps: ShutdownDrainDeps): (signal: string) =
    * `exit` becomes anything but process.exit.
    */
   let exiting = false;
+  let waitedForSessions = false;
+  let drainEnded = false;
+
+  const endDrain = (): void => {
+    if (drainEnded || !onDrainEnd) return;
+    drainEnded = true;
+    try {
+      onDrainEnd({ waitedForSessions });
+    } catch (error) {
+      logger.warn('[DRAIN] drain-end hook failed:', (error as Error)?.message ?? error);
+    }
+  };
 
   const shutdownNow = async (signal: string): Promise<void> => {
     if (exiting) return;
     exiting = true;
+    endDrain();
     // Release the port / close sockets as the FIRST act of actually exiting,
     // so the gap between "no listener" and "process gone" is milliseconds —
     // PM2 (restart successor or autorestart after a stray kill) takes over
@@ -254,6 +274,7 @@ export function createShutdownDrain(deps: ShutdownDrainDeps): (signal: string) =
       // is synchronous and individually try/caught.
       if (!exiting) {
         exiting = true;
+        endDrain();
         releaseListener(signal);
         exit(0);
       }
@@ -275,6 +296,7 @@ export function createShutdownDrain(deps: ShutdownDrainDeps): (signal: string) =
       return;
     }
 
+    waitedForSessions = true;
     const deadline = drainTimeoutMs > 0 ? now() + drainTimeoutMs : Infinity;
     logger.log(
       `[DRAIN] ${signal} received with ${total} active session(s); ` +

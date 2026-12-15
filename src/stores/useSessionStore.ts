@@ -209,6 +209,8 @@ export interface NormalizedMessage {
   injected?: boolean;
   deliveryStatus?: 'queued' | 'delivered' | 'unconfirmed' | 'rejected';
   steerClientMsgId?: string;
+  /** B-1991: server-stored send time of a verified steer; the merge shows it as the row's time. */
+  queuedAt?: string;
   /** T-1904 e2e — see ChatMessage.steerSenderDisplayName. */
   steerSenderDisplayName?: string;
   /** See ChatMessage.steerFiles. */
@@ -808,22 +810,37 @@ function dedupeAdjacentAssistantEchoes(merged: NormalizedMessage[]): NormalizedM
   return out;
 }
 
+/** The earliest parseable ISO time among `times`, or undefined. */
+function earliestTime(times: ReadonlyArray<string | undefined>): string | undefined {
+  let best: string | undefined;
+  for (const time of times) {
+    if (!time || Number.isNaN(Date.parse(time))) continue;
+    if (best === undefined || Date.parse(time) < Date.parse(best)) best = time;
+  }
+  return best;
+}
+
 /**
- * B-1990: a history steer row that retires a live bubble (same
- * `steerClientMsgId`) takes the bubble's send time, so the card does not move
- * down to the CLI pickup time. Returns `server` itself when no row changes.
+ * B-1990/B-1991: a history steer row shows its send time, not the CLI pickup
+ * time: the earliest of its own time, the server's stored `queuedAt` (survives
+ * a reload) and any live row with the same `steerClientMsgId` (a late echo at
+ * the pickup time never wins). Returns `server` itself when no row changes.
  */
 function keepSteerSendTimes(server: NormalizedMessage[], realtime: NormalizedMessage[]): NormalizedMessage[] {
-  const sentAt = new Map(realtime.flatMap(m => (m.steerClientMsgId ? [[m.steerClientMsgId, m.timestamp] as const] : [])));
-  if (sentAt.size === 0) return server;
-  let changed = false;
-  const retimed = server.map((row) => {
-    const timestamp = row.steerClientMsgId ? sentAt.get(row.steerClientMsgId) : undefined;
-    if (timestamp === undefined || timestamp === row.timestamp) return row;
-    changed = true;
-    return { ...row, timestamp };
-  });
-  return changed ? retimed : server;
+  const liveTimes = new Map<string, string[]>();
+  for (const m of realtime) {
+    if (m.steerClientMsgId) liveTimes.set(m.steerClientMsgId, [...(liveTimes.get(m.steerClientMsgId) ?? []), m.timestamp]);
+  }
+  let retimed: NormalizedMessage[] | null = null;
+  for (let index = 0; index < server.length; index += 1) {
+    const row = server[index];
+    if (!row.steerClientMsgId) continue;
+    const sentAt = earliestTime([row.timestamp, row.queuedAt, ...(liveTimes.get(row.steerClientMsgId) ?? [])]);
+    if (sentAt === undefined || sentAt === row.timestamp) continue;
+    retimed ??= [...server];
+    retimed[index] = { ...row, timestamp: sentAt };
+  }
+  return retimed ?? server;
 }
 
 /**
@@ -840,7 +857,8 @@ const STEER_STATUS_RANK: Record<SteerDeliveryStatus, number> = {
 };
 
 export function computeMerged(server: NormalizedMessage[], realtime: NormalizedMessage[]): NormalizedMessage[] {
-  if (realtime.length === 0) return server;
+  const history = keepSteerSendTimes(server, realtime);
+  if (realtime.length === 0) return history === server ? server : [...history].sort(compareMessagesByTimestamp);
   if (server.length === 0) {
     return dedupeAdjacentAssistantEchoes(foldSharedTurns([...realtime].sort(compareMessagesByTimestamp)));
   }
@@ -857,7 +875,6 @@ export function computeMerged(server: NormalizedMessage[], realtime: NormalizedM
     if (isOptimisticUser(m) && !pendingUsers.has(m)) return false;
     return true;
   });
-  const history = keepSteerSendTimes(server, realtime);
   if (extra.length === 0 && history === server) return server;
   const merged = [...history, ...extra].sort(compareMessagesByTimestamp);
   return dedupeAdjacentAssistantEchoes(foldSharedTurns(merged));
@@ -959,8 +976,9 @@ export function resolveTailBookmark(slot: Pick<SessionSlot, 'offset' | 'serverMe
  *
  * الإلصاق كان بلا فحص هوية إطلاقاً، فأي تداخل في النافذة (انزلاق العلامة، أو
  * كتابة جديدة بين قراءة `total` والتقطيع) يُنتج نسخةً من أحدث الصفوف جالسةً
- * فوق أقدمها. والترتيب الزمني لا يحميه: `computeMerged` لا يرتّب شيئاً حين
- * تكون `realtimeMessages` فارغة، فيُعرض ترتيب المصفوفة كما هو.
+ * فوق أقدمها. والترتيب الزمني لا يحميه: `computeMerged` لا يرتّب حين تكون
+ * `realtimeMessages` فارغة إلا إذا أُعيد توقيت صفّ توجيه (B-1991)، فيُعرض ترتيب
+ * المصفوفة غالباً كما هو.
  */
 export function selectTrulyOlder(
   held: NormalizedMessage[],
@@ -1393,7 +1411,9 @@ export function useSessionStore() {
     const reachesFurther = !heldOldest || slot.serverMessages[0]?.id !== heldOldest.id;
     if (reachesFurther) slot.historyCursor = snapshot.nextCursor;
     slot.total = Math.max(slot.total, snapshot.total);
-    slot.hasMore = slot.hasMore && snapshot.hasMore;
+    // B-1995: with no history page held, the empty slot's `hasMore: false` is
+    // a default, not a reach; this page is the first one, so its reach stands.
+    slot.hasMore = heldOldest ? slot.hasMore && snapshot.hasMore : snapshot.hasMore;
     slot.offset = slot.serverMessages.length;
     slot.responseTurnDurationTotalMs = snapshot.responseTurnDurationTotalMs;
     slot.historyRevision = snapshot.revision;

@@ -30,9 +30,12 @@ export function contextUsagePresentation(usage: Record<string, unknown> | null, 
   // A transcript snapshot (observedAt absent) whose usageKind is last_request_input carries
   // the last request's input tokens — the best available context-size estimate for past sessions.
   const transcriptEstimate = identityValid && !valid && snapshot?.usageKind === 'last_request_input';
+  // B-1998: a live Claude last-request input is shown as an estimate only against a known window.
+  const liveEstimate = valid && provider === 'claude' && snapshot?.usageKind === 'last_request_input'
+    && positiveCount(snapshot?.windowTokens) !== null;
   // B-1803 / B-1356: a preserved (stale) reading may over-state, never under-state.
-  const stale = current && snapshot?.stale === true;
-  const nativeUsed = current || transcriptEstimate ? finiteCount(snapshot?.usedTokens) : null;
+  const stale = liveEstimate || ((current || transcriptEstimate) && snapshot?.stale === true);
+  const nativeUsed = current || transcriptEstimate || liveEstimate ? finiteCount(snapshot?.usedTokens) : null;
   const liveInput = stale ? finiteCount(snapshot?.liveInputTokens) : null;
   const used = nativeUsed !== null && liveInput !== null ? Math.max(nativeUsed, liveInput) : nativeUsed;
   const window = valid || transcriptEstimate ? positiveCount(snapshot?.windowTokens) : null;
@@ -63,21 +66,26 @@ function positiveCount(value: unknown): number | null {
 const hasObservedAt = (snapshot: Record<string, unknown>) =>
   typeof snapshot.observedAt === 'string' && Number.isFinite(Date.parse(snapshot.observedAt));
 
+/** B-1803 native reading, or B-1997 transcript estimate (history hydration, no observedAt). */
+const isPreservableReading = (snapshot: Record<string, unknown>) => snapshot.provider === 'claude'
+  && (snapshot.usageKind === 'native_reported_context' ? hasObservedAt(snapshot)
+    : snapshot.usageKind === 'last_request_input' && snapshot.observedAt == null);
+
 /**
- * B-1803: whether an incoming live Claude snapshot must keep the previous native reading.
+ * B-1803: whether an incoming live Claude snapshot must keep the previous reading.
  * Model-switch rule: only result-path snapshots (native readings, failed reads, invalidations)
  * carry the picker alias, so only those are compared with the preserved reading's modelId.
  * A live `last_request_input` carries the native id of the same model and is never a switch.
  * Explicit invalidations (`invalidatedBy`, or the legacy null-model `unknown` reset) clear.
  */
 function keepsNativeReading(previous: Record<string, unknown>, incoming: Record<string, unknown>) {
-  if (previous.provider !== 'claude' || previous.usageKind !== 'native_reported_context' || !hasObservedAt(previous)) return false;
+  if (!isPreservableReading(previous)) return false;
   if (incoming.usageKind === 'native_reported_context' || incoming.invalidatedBy) return false;
   if (incoming.usageKind === 'last_request_input') return true;
   return incoming.usageKind === 'unknown' && incoming.modelId != null && incoming.modelId === previous.modelId;
 }
 
-/** Previous native reading, marked stale, carrying the latest live last-request input. */
+/** Previous preserved reading, marked stale, carrying the latest live last-request input. */
 function staleReading(previous: Record<string, unknown>, incoming: Record<string, unknown>) {
   const liveInputTokens = incoming.usageKind === 'last_request_input'
     ? finiteCount(incoming.usedTokens) : finiteCount(previous.liveInputTokens);

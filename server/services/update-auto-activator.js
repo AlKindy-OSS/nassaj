@@ -27,6 +27,8 @@ export const AUTO_ACTIVATE_DEADLINE_MS = 24 * 60 * 60 * 1000;
  */
 export const AUTO_ACTIVATE_IDLE_DEBOUNCE_MS = 3_000;
 const IDLE_DEBOUNCE_MIN_MS = 3_000;
+/** ADR-257 S0: verdicts that wait on the node becoming idle (not on the worker or a person). */
+const WAITING_STATES = new Set(['waiting_sessions', 'waiting_terminals', 'waiting_scheduled']);
 const IDLE_DEBOUNCE_MAX_MS = 5_000;
 
 /**
@@ -225,6 +227,7 @@ function isRowListed(listQueuedRestarts, rowId) {
  * @param {number} [deps.idleDebounceMs] ADR-252 §E: idle time required after an activity ends
  * @param {(fn: () => void, ms: number) => any} [deps.setTimer] one-shot timer (injected under test)
  * @param {(handle: any) => void} [deps.clearTimer]
+ * @param {{step: Function, note: Function}} [deps.stepTimer] ADR-257 S0: the `auto-activate` step timer
  */
 export function createUpdateAutoActivator({
     jobs, listQueuedRestarts, countSessions, executeAsOwner, getUser, openTerminals = null,
@@ -233,6 +236,7 @@ export function createUpdateAutoActivator({
     intervalMs = AUTO_ACTIVATE_INTERVAL_MS, deadlineMs = AUTO_ACTIVATE_DEADLINE_MS,
     scheduledDueSoon = null, scheduledCapMs = SCHEDULED_DEFERRAL_CAP_MS,
     idleDebounceMs = AUTO_ACTIVATE_IDLE_DEBOUNCE_MS, setTimer = setTimeout, clearTimer = clearTimeout,
+    stepTimer = createStepTimer('auto-activate'),
 } = {}) {
     if (!jobs || typeof listQueuedRestarts !== 'function' || typeof countSessions !== 'function'
         || typeof executeAsOwner !== 'function' || typeof getUser !== 'function') {
@@ -262,14 +266,30 @@ export function createUpdateAutoActivator({
     let pendingIdleAtMs = null;
     // ADR-252 S6: T0 of the latest attempt that carried one, read by the job endpoint.
     let attemptIdle = null;
+    // ADR-257 S0: jobId → { activatorFirstTickAtMs, idleWaitStartedAtMs? }, measurement only.
+    const stageMarks = new Map();
 
     const say = (jobId, message) => { try { jobLog?.line(jobId, message); } catch { /* never fatal */ } };
+
+    /**
+     * ADR-257 S0: one bounded timing line per verdict change, and the first
+     * waiting verdict as the start of the idle wait. Never affects the verdict.
+     */
+    const observeVerdict = (job, previous, status) => {
+        if (WAITING_STATES.has(status.state)) {
+            const marks = stageMarks.get(job.id);
+            if (marks && !Object.hasOwn(marks, 'idleWaitStartedAtMs')) marks.idleWaitStartedAtMs = status.checkedAt;
+        }
+        if (previous?.state === status.state && previous?.code === status.code) return;
+        stepTimer.note('verdict', { state: status.state, code: status.code, liveSessions: status.liveSessions });
+    };
 
     /** Record a status; log only when what the owner would read has changed. */
     const settle = (job, deadlineAt, next, message) => {
         const previous = statuses.get(job.id);
         const status = { ...next, deadlineAt, checkedAt: now() };
         statuses.set(job.id, status);
+        try { observeVerdict(job, previous, status); } catch { /* measurement only */ }
         if (message && (previous?.state !== status.state || previous?.liveSessions !== status.liveSessions
             || previous?.code !== status.code || previous?.openTerminals?.count !== status.openTerminals?.count
             || previous?.requeued !== status.requeued)) say(job.id, message);
@@ -307,7 +327,15 @@ export function createUpdateAutoActivator({
         holdLapseTimer?.unref?.();
     };
 
+    /** ADR-257 S0: the marks handed to this attempt; the wait ends at T0, else now. */
+    const attemptMarks = (jobId, idleAtMs) => {
+        const marks = { ...stageMarks.get(jobId) };
+        if (Object.hasOwn(marks, 'idleWaitStartedAtMs')) marks.idleWaitEndedAtMs = idleAtMs ?? now();
+        return marks;
+    };
+
     const considerJob = async (job, idleAtMs = null) => {
+        if (!stageMarks.has(job.id)) stageMarks.set(job.id, { activatorFirstTickAtMs: now() });
         // Every tick stamps the job; a deferring tick charges the cap with the
         // interval since the previous stamp.
         const hold = scheduledHolds.get(job.id) ?? { accumulatedMs: 0, lastTickAt: null, capped: false };
@@ -377,8 +405,10 @@ export function createUpdateAutoActivator({
         audit('update_auto_activate_attempt', { sourceUpdateJobId: job.id, pendingActionId: row.id });
         attemptIdle = idleAtMs === null ? null : { jobId: job.id, idleAtMs };
         // B-1954: the whole attempt is timed; executeActionRow times each step inside it.
-        const outcome = outcomeOf(await createStepTimer('auto-activate').step('execute_restart_action',
-            () => executeAsOwner({ id: row.id, user: currentOwner, ...(idleAtMs === null ? {} : { idleAtMs }) })));
+        const marks = attemptMarks(job.id, idleAtMs);
+        const outcome = outcomeOf(await stepTimer.step('execute_restart_action', () => executeAsOwner({
+            id: row.id, user: currentOwner, stageMarks: marks, ...(idleAtMs === null ? {} : { idleAtMs }),
+        })));
         if (outcome.code === 'update_lock_contended' && outcome.state === 'waiting_sessions') {
             const streak = (backoff?.streak ?? 0) + 1;
             const nextAttemptAt = now() + contentionBackoffMs(streak);
@@ -433,6 +463,7 @@ export function createUpdateAutoActivator({
             for (const id of scheduledOverrides) if (!live.has(id)) scheduledOverrides.delete(id);
             for (const id of contentionBackoff.keys()) if (!live.has(id)) contentionBackoff.delete(id);
             for (const id of terminalFailures.keys()) if (!live.has(id)) terminalFailures.delete(id);
+            for (const id of stageMarks.keys()) if (!live.has(id)) stageMarks.delete(id);
             // One restart ends this process; never attempt a second in the same tick.
             for (const job of pending) {
                 const status = await considerJob(job, idleAtMs);

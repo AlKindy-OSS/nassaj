@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  assistantText, errorRow, interactivePrompt, streamDelta, thinking, toChat, toolUse, userText,
+  assistantText, errorRow, interactivePrompt, streamDelta, thinking, toChat, toolUse, turnCheckpoint, userText,
 } from './__fixtures__/choicesTranscript';
 import {
   buildQuickReplyGate, findQuickReplyEligibleIndex, type QuickReplyGate, type QuickReplyGateInput,
@@ -50,6 +50,18 @@ describe('findQuickReplyEligibleIndex', () => {
     const messages = toChat([userText('u1', 'q'), assistantText('a1'), thinking('th1')]);
     expect(messages.at(-1)?.isThinking).toBe(true);
     expect(findQuickReplyEligibleIndex(messages, OPEN)).toBe(1);
+  });
+
+  it('a trailing turn checkpoint row (live overlay turn end) keeps the reply above it eligible', () => {
+    const messages = toChat([userText('u1', 'q'), assistantText('a1'), turnCheckpoint('turn_checkpoint_1797348149166_19d8b7f759b81')]);
+    expect(messages.at(-1)?.turnCheckpoint?.status).toBe('skipped');
+    expect(messages.at(-1)?.content).toBe('');
+    expect(findQuickReplyEligibleIndex(messages, OPEN)).toBe(1);
+  });
+
+  it('a turn checkpoint does not revive a reply that a later user message made old', () => {
+    const messages = toChat([assistantText('a1'), userText('u2', 'شغّلته'), turnCheckpoint('tc1')]);
+    expect(findQuickReplyEligibleIndex(messages, OPEN)).toBe(-1);
   });
 
   it('history reload: freshly converted rows keep the last reply eligible and older ones not', () => {

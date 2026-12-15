@@ -10,9 +10,20 @@
  */
 
 export const PEER_HOP_MAX = 4;
-export const PEER_QUOTA_DEFER_PERCENT = 90;
-/** Provisional per-turn USD cap of a peer-woken resume turn (ح-1). */
-export const PEER_TURN_MAX_BUDGET_USD = 1.5;
+/**
+ * Per-turn USD cap of a peer-woken resume turn (ح-1). The owner sets it (T-2214,
+ * owner 2026-12-14); it is read at turn time from `peer-turn-budget.ts`. The
+ * default and bounds below stay provisional (ADR-219 "Estimate").
+ */
+export const PEER_TURN_DEFAULT_BUDGET_USD = 5;
+export const PEER_TURN_BUDGET_MIN_USD = 0.5;
+export const PEER_TURN_BUDGET_MAX_USD = 50;
+
+/** Clamps a finite USD cap into the allowed range; a non-finite value is the default. */
+export function clampPeerTurnBudgetUsd(value: number): number {
+  if (!Number.isFinite(value)) return PEER_TURN_DEFAULT_BUDGET_USD;
+  return Math.min(Math.max(value, PEER_TURN_BUDGET_MIN_USD), PEER_TURN_BUDGET_MAX_USD);
+}
 
 /** Tools a peer-woken turn may never call (ح-2 a). */
 export const PEER_SCHEDULING_TOOLS = ['CronCreate', 'ScheduleWakeup', 'RemoteTrigger', 'Workflow'] as const;
@@ -57,13 +68,6 @@ export function nextHop(effective: number): number | null {
 /** True while scheduling tools must be denied (a peer-woken run, or an agent born in one). */
 export function schedulingDenied(effective: number): boolean {
   return effective > 0;
-}
-
-/** Highest utilization (percent) over the usage windows that gate a turn; null when unknown. */
-export function quotaPercent(windows: ReadonlyArray<{ utilization: number } | null | undefined>): number | null {
-  const values = windows.filter((w): w is { utilization: number } => Boolean(w) && Number.isFinite(w!.utilization))
-    .map((w) => w.utilization);
-  return values.length > 0 ? Math.max(...values) : null;
 }
 
 /** Charge of a peer turn: last total minus the baseline, clamped at ≥ 0; null when unmeasurable. */

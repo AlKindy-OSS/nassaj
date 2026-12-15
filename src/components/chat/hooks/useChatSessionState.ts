@@ -830,7 +830,10 @@ export function useChatSessionState({
     }
     queue.light400TornRetries = 0;
     if (result.snapshot.payloadMode !== 'light') return;
-    sessionStore.applyLightHistoryRebase(sessionId, result.snapshot);
+    // B-1995: this page may be the first one the view holds; report its reach.
+    const slot = sessionStore.applyLightHistoryRebase(sessionId, result.snapshot);
+    setHasMoreMessages(slot.hasMore);
+    setTotalMessages(slot.total);
     queue.fullDone = false;
     if (processingSessionsRef.current?.has(sessionId)) {
       deferredEnrichmentSessionRef.current = sessionId;
@@ -865,9 +868,17 @@ export function useChatSessionState({
 
     queue.running = true;
     const controller = new AbortController();
-    historyRequestRef.current = controller;
-    const generation = sessionStore.beginHistoryRequest(sessionId);
+    let generation = 0;
     try {
+      // B-1995: a stream-gap recovery can queue `light400` while the initial
+      // tail is still in flight (a reload during a running turn replays an
+      // evicted head). Starting now would supersede that tail and its
+      // pagination with it, so the first page always lands before any widening.
+      const pendingInitial = initialLoadRef.current;
+      if (pendingInitial?.sessionId === sessionId) await pendingInitial.promise.catch(() => undefined);
+      if (selectedSessionIdRef.current !== sessionId || historyEpochRef.current !== epoch) return;
+      historyRequestRef.current = controller;
+      generation = sessionStore.beginHistoryRequest(sessionId);
       // B-1666: light400 never pins a revision — see applyLight400Result.
       const skipRevision = kind === 'light400' || queue.fullSkipRevision;
       const result = await sessionStore.requestHistorySnapshot(sessionId, {

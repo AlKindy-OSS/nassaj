@@ -41,6 +41,13 @@
 //                                     previous activator's receipt and
 //                                     schemaVersion 1 (additive, invariant 9)
 //   candidate-boot-of-candidate-receipt candidate boots and rolls back its own receipt
+//   candidate-carried-writer          (ADR-257 S10) candidate stages the next update on
+//                                     a third node, for:
+//   candidate-carried-activator       candidate carries the live node_modules and
+//                                     exchanges server and client only (`carried`)
+//   candidate-boot-of-carried-receipt candidate boots that receipt: the carried tree
+//                                     must still be the `carried` digest, then it
+//                                     rolls back without moving node_modules
 //   candidate-leaves                  (ADR-204 S0) the candidate, installed and
 //                                     RUNNING under a sandbox pm2, updates to the
 //                                     synthetic next release through the real
@@ -106,6 +113,9 @@ export const LEGS = Object.freeze([
     { id: 'previous-reader-of-candidate-action', blocking: false },
     { id: 'candidate-activator', blocking: true },
     { id: 'candidate-boot-of-candidate-receipt', blocking: true },
+    { id: 'candidate-carried-writer', blocking: true },
+    { id: 'candidate-carried-activator', blocking: true },
+    { id: 'candidate-boot-of-carried-receipt', blocking: true },
     { id: LEAVES_LEG, blocking: true },
 ]);
 
@@ -114,6 +124,7 @@ export const RECEIPT_ONLY = 'activation-receipt';
 /** The generation names each activator leg exchanges. */
 const ALL_GENERATIONS = Object.freeze(['nodeModules', 'server', 'client']);
 const SERVER_EXCHANGED = Object.freeze(['nodeModules', 'server']);
+const CARRIED = Object.freeze(['server', 'client']);
 
 /**
  * Legs a known-incompatible entry may name: a blocking reader, never a writer,
@@ -302,10 +313,10 @@ function updateLegs(ctx, { name, fromCommit, writerTree, writerLeg, target, read
     return legs;
 }
 
-/** An activator leg, then the candidate's boot of the receipt it wrote (ADR-252 M3). */
-function receiptLegs(ctx, { activator, activatorTree, names, boot, proveFullHash }) {
+/** An activator leg, then the candidate's boot of the receipt it wrote (ADR-252 M3; carry: ADR-257). */
+function receiptLegs(ctx, { activator, activatorTree, names, boot, proveFullHash, carry = false }) {
     return [
-        { leg: activator, tree: activatorTree, role: 'activate', extra: { names } },
+        { leg: activator, tree: activatorTree, role: 'activate', extra: carry ? { names, carry } : { names } },
         { leg: boot, tree: ctx.candidateRoot, role: 'boot', after: activator, extra: { proveFullHash } },
     ];
 }
@@ -373,8 +384,14 @@ async function nextUpdateLegs(ctx) {
                 names: ALL_GENERATIONS, boot: 'candidate-boot-of-candidate-receipt', proveFullHash: false }),
         ],
     });
-    if (ctx.only === RECEIPT_ONLY) return legs;
-    return { ...legs, [LEAVES_LEG]: await candidateLeavesLeg(ctx, next) };
+    const carried = updateLegs(ctx, {
+        name: 'node-candidate-carried', fromCommit: ctx.candidateCommit, writerTree: ctx.candidateRoot,
+        writerLeg: 'candidate-carried-writer', target: next,
+        readers: receiptLegs(ctx, { activator: 'candidate-carried-activator', activatorTree: ctx.candidateRoot,
+            names: CARRIED, boot: 'candidate-boot-of-carried-receipt', proveFullHash: false, carry: true }),
+    });
+    if (ctx.only === RECEIPT_ONLY) return { ...legs, ...carried };
+    return { ...legs, ...carried, [LEAVES_LEG]: await candidateLeavesLeg(ctx, next) };
 }
 
 /**

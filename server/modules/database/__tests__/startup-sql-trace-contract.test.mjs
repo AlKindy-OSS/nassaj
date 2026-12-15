@@ -1175,6 +1175,12 @@ const baseline = [
   {
     "phase": "security_startup_authorized",
     "method": "run",
+    "sql": "UPDATE peer_messages SET state = 'queued', cause = NULL, next_attempt_at = NULL,\n      updated_at = ? WHERE state = 'deferred_quota'",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
     "sql": "UPDATE message_coordination_ingress SET mention_resolved_at=?\n      WHERE mention_origin='interactive' AND mention_resolved_at IS NULL AND accepted_at IS NOT NULL\n        AND accepted_at < ?",
     "shadow": null
   }
@@ -1191,7 +1197,8 @@ test('reviewed startup effects and explicit connection-local/read PRAGMAs pass',
   // B-1891: +2 run effects (the notification row copy and the ADR-239 M1 boot sweep).
   // ADR-242 A1: +1 run effect (the VACUUM INTO backup before the deferral rebuild).
   // T-2212: +1 run effect (the peer dispatcher's one-time held peer_holds retirement).
-  assert.equal(assertStartupSqlTrace(rows).length,13);
+  // B-2005: +1 run effect (the B-2002 boot requeue of deferred_quota peer_messages rows).
+  assert.equal(assertStartupSqlTrace(rows).length,14);
 });
 // ADR-242 moved the catch-up ahead of the scheduled-messages step; locate its probe by text.
 const probeAt=rows=>rows.findIndex(row=>row.sql==='PRAGMA table_info(scheduled_messages)');

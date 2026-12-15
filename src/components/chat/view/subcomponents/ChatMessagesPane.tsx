@@ -16,6 +16,7 @@ import type {
 import type { ProviderAuthStatusMap } from '../../../provider-auth/types';
 import { getIntrinsicMessageKey } from '../../utils/messageKeys';
 import { findQuickReplyEligibleIndex, type QuickReplyGate } from '../../utils/quickReplyEligibility';
+import { collectMessageDisplayIds } from '../../utils/messageDisplayIds';
 import { hasSeveralHumanAuthors } from '../../utils/sharedWriting';
 import TeamMessageBubble from '../../../internal-session-chat/TeamMessageBubble';
 import { placeTeamMessages } from '../../../internal-session-chat/interleaveTeamMessages';
@@ -30,7 +31,6 @@ import type { EngineProvider } from '../../hooks/engineProviderSession';
 
 import MessageComponent from './MessageComponent';
 import { getHiddenErrorIndexes } from './hideErrors';
-import HiddenErrorsChip from './HiddenErrorsChip';
 import ProviderSelectionEmptyState from './ProviderSelectionEmptyState';
 import DateSeparator from './DateSeparator';
 import SessionIdleWarning from './SessionIdleWarning';
@@ -250,15 +250,16 @@ export default function ChatMessagesPane({
   onQuickReply,
 }: ChatMessagesPaneProps) {
   const { t } = useTranslation('chat');
-  // B-1969: "show hidden errors" is remembered for the open chat only.
-  const errorRevealKey = currentSessionId ?? selectedSession?.id ?? '';
-  const [errorsRevealedFor, setErrorsRevealedFor] = useState<string | null>(null);
-  const errorsRevealed = errorsRevealedFor === errorRevealKey;
+  // B-1969 follow-up: no reveal chip; under "Hide errors" only actionable errors show.
   const hiddenErrorIndexes = useMemo(
-    () => getHiddenErrorIndexes(visibleMessages, hideErrors && !errorsRevealed),
-    [visibleMessages, hideErrors, errorsRevealed],
+    () => getHiddenErrorIndexes(visibleMessages, hideErrors),
+    [visibleMessages, hideErrors],
   );
-  const olderHistoryHidden = hasMoreMessages || chatMessages.length > visibleMessages.length;
+  // B-1994: rows with no history page behind them (`totalMessages` 0, e.g. a
+  // running session's live replay only) do not prove the conversation starts
+  // here, so older side items wait for that history instead of stacking on top.
+  const historyPageMissing = totalMessages === 0 && chatMessages.length > 0;
+  const olderHistoryHidden = hasMoreMessages || historyPageMissing || chatMessages.length > visibleMessages.length;
   const teamPlacement = useMemo(
     () => placeTeamMessages(visibleMessages, internalMessages, olderHistoryHidden),
     [visibleMessages, internalMessages, olderHistoryHidden],
@@ -387,6 +388,11 @@ export default function ChatMessagesPane({
   const quickReplyIndex = useMemo(() => (quickReplyGate && onQuickReply
     ? findQuickReplyEligibleIndex(visibleMessages, { ...quickReplyGate, isStreaming, isLoadingHistory: isLoadingSessionMessages })
     : -1), [visibleMessages, quickReplyGate, onQuickReply, isStreaming, isLoadingSessionMessages]);
+  const turnActive = isStreaming || Boolean(quickReplyGate?.isRunActive);
+  const messageDisplayIds = useMemo(
+    () => collectMessageDisplayIds(visibleMessages, turnActive),
+    [visibleMessages, turnActive],
+  );
 
   return (
     <div
@@ -580,6 +586,7 @@ export default function ChatMessagesPane({
                     sessionId={currentSessionId ?? selectedSession?.id ?? null}
                     quickReplyEligible={index === quickReplyIndex}
                     onQuickReply={onQuickReply}
+                    displayId={messageDisplayIds.get(index) ?? null}
                   />
                 </Fragment>
               );
@@ -589,12 +596,6 @@ export default function ChatMessagesPane({
             ))}
             {peerPlacement.trailing.map(renderPeer)}
             {notePlacement.trailing.map((note) => <NoteBubble key={`note-${note.id}`} note={note} />)}
-            {hiddenErrorIndexes.size > 0 && (
-              <HiddenErrorsChip
-                count={hiddenErrorIndexes.size}
-                onReveal={() => setErrorsRevealedFor(errorRevealKey)}
-              />
-            )}
 
             {/* تنبيه الخمول — يظهر بعد مدة كاش الهارنس على آخر رسالة خارج البثّ.
                 يُعرض داخل منطقة التمرير لأنه يتبع آخر رسالة بصرياً، لا بعدها. */}

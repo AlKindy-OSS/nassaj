@@ -29,3 +29,4 @@ export { PEER_MESSAGE_FRAME, toPeerMessageView } from './peer-events.js';
 export type { PeerMessageFrame, PeerMessageView } from './peer-events.js';
 export { assertPeerRelayTestSeamsAllowed, createPeerRelayTestSeamsRouter } from './peer-relay.test-seams.js';
 export { peerRelayTestSeamsEnabled } from './peer-relay.test-seams-guard.js';
+export { default as peerRelaySettingsRoutes } from './peer-relay-settings.routes.js';

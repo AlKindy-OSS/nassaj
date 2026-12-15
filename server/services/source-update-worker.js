@@ -3,10 +3,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { marksFromStateLog } from '../../scripts/lib/update-stage-timing.mjs';
 import { runSchemaGuardedTick, sourceUpdateJobsDb } from '../modules/database/index.js';
+import { createStepTimer } from '../utils/update-step-timing.js';
+
 import { normalizeManifestDrift } from './update-job-snapshot.js';
 import { SUPERSEDING_TARGET_CODES, TARGET_ALREADY_LOADED, isTargetAlreadyLoaded } from './source-update-target-guard.js';
-import { parseDbTimestamp } from './update-auto-activator.js';
 
 const LEASE_MS = 30_000;
 const POLL_MS = 1_000;
@@ -138,6 +140,7 @@ export function createSourceUpdateWorker({
     jobLog = null,
     loadedRuntimeCommit = () => null,
     afterRestartQueued = () => undefined,
+    stepTimer = createStepTimer('update-worker'),
 } = {}) {
     if (typeof runUpdate !== 'function' || typeof resolveRelease !== 'function') {
         throw new TypeError('source update worker requires runUpdate and resolveRelease');
@@ -219,8 +222,10 @@ export function createSourceUpdateWorker({
         // ADR-252 S0: wall-clock stage marks, reported on the metrics receipt only.
         const stageMarks = {};
         const markStage = (name) => { if (!Object.hasOwn(stageMarks, name)) stageMarks[name] = now(); };
-        const acceptedAtMs = parseDbTimestamp(job.created_at);
-        if (Number.isSafeInteger(acceptedAtMs)) stageMarks.acceptedAtMs = acceptedAtMs;
+        // ADR-257 S0: the click in milliseconds and the session hold, from the state log.
+        let stateLog = null;
+        try { stateLog = jobs.listStateLog?.(job.id) ?? null; } catch { stateLog = null; }
+        Object.assign(stageMarks, marksFromStateLog(stateLog, job.created_at));
         /** Measurement must never be the reason a job fails, so it swallows its own errors. */
         const measure = (phase, kind, state, transactionId = job.transaction_id ?? null) => {
             try {
@@ -314,7 +319,8 @@ export function createSourceUpdateWorker({
             if (job.state === 'resolving') {
                 markStage('resolveStartedAtMs');
                 assertFence();
-                const discovered = await resolveRelease(job.expected_version, { signal: abortController.signal, assertFence });
+                const discovered = await stepTimer.step('resolve_release',
+                    () => resolveRelease(job.expected_version, { signal: abortController.signal, assertFence }));
                 assertFence();
                 release = discovered?.release;
                 if (!release || release.version !== job.expected_version) throw new Error('release_identity_mismatch');
@@ -350,13 +356,13 @@ export function createSourceUpdateWorker({
                 receipt('candidate_sealed', 'done', facts);
                 markStage('sealedAtMs');
             };
-            const result = await runUpdate(job, release, {
+            const result = await stepTimer.step('run_update', () => runUpdate(job, release, {
                 jobId: job.id, workerId: identity.workerId, fence,
                 signal: abortController.signal, assertFence, renewLease, settleLostLease, checkpoint,
                 receipt, registerEffect, completeEffect, onOutput: logOutput,
                 effectGateRoot: receiptRoot ? path.join(path.dirname(receiptRoot), 'effect-gates') : null,
-                beforeQueue: sealBeforeQueue,
-            });
+                beforeQueue: sealBeforeQueue, stepTimer,
+            }));
             assertFence();
             if (job.state !== 'candidate_sealed') {
                 transition([job.state], 'candidate_sealed', {

@@ -288,3 +288,43 @@ test('B-1390: onDrainStart runs once, before the first wait, and a throwing hook
   await createShutdownDrain(failing.deps)('SIGTERM');
   assert.equal(failing.names().at(-1), 'exit');
 });
+
+// ---- onDrainEnd (ADR-257 S0) ----------------------------------------------
+
+test('ADR-257 S0: onDrainEnd runs once before teardown and says whether the drain waited for a session', async () => {
+  const idle = buildHarness({ countsSequence: [{ claude: 0 }] });
+  idle.deps.onDrainEnd = (facts) => { idle.calls.push({ name: 'onDrainEnd', args: [facts] }); };
+  await createShutdownDrain(idle.deps)('SIGINT');
+  assert.deepEqual(idle.calls.filter((call) => call.name === 'onDrainEnd').map((call) => call.args[0]),
+    [{ waitedForSessions: false }]);
+  assert.ok(idle.names().indexOf('onDrainEnd') < idle.names().indexOf('server.close'));
+
+  const busy = buildHarness({ countsSequence: [{ claude: 1 }, { claude: 1 }, { claude: 0 }] });
+  busy.deps.onDrainEnd = (facts) => { busy.calls.push({ name: 'onDrainEnd', args: [facts] }); };
+  await createShutdownDrain(busy.deps)('SIGINT');
+  assert.deepEqual(busy.calls.filter((call) => call.name === 'onDrainEnd').map((call) => call.args[0]),
+    [{ waitedForSessions: true }]);
+  assert.ok(busy.names().lastIndexOf('sleep') < busy.names().indexOf('onDrainEnd'));
+
+  const failing = buildHarness({ countsSequence: [{ claude: 0 }] });
+  failing.deps.onDrainEnd = () => { throw new Error('receipt unwritable'); };
+  await createShutdownDrain(failing.deps)('SIGINT');
+  assert.deepEqual(failing.calls.filter((call) => call.name === 'exit').map((call) => call.args[0]), [0]);
+});
+
+test('ADR-257 S0: the second-signal escape hatch also ends the drain once', async () => {
+  let release: () => void = () => {};
+  const harness = buildHarness({
+    countsSequence: [{ claude: 1 }],
+    sleep: () => new Promise<void>((resolve) => { release = resolve; }),
+  });
+  const ends: unknown[] = [];
+  harness.deps.onDrainEnd = (facts) => { ends.push(facts); };
+  const drain = createShutdownDrain(harness.deps);
+  const first = drain('SIGINT');
+  await new Promise((resolve) => setImmediate(resolve));
+  await drain('SIGINT');
+  release();
+  await first;
+  assert.deepEqual(ends, [{ waitedForSessions: true }]);
+});

@@ -163,3 +163,42 @@ describe('qa L4: every relay cause a viewer can meet has a label (en and ar)', (
     expect(container.querySelector('[data-peer-cause]')).toBeNull();
   });
 });
+
+describe('B-2002: an undelivered card never reads as an arrived message', () => {
+  const PENDING: Array<[PeerMessageState, string | null]> = [
+    ['deferred_quota', 'deferred_quota'], ['queued', null], ['queued', 'parked_after_stop'],
+    ['queued', 'update_maintenance_active'],
+  ];
+  const sides: Array<[string, string]> = [['inbound', TARGET], ['outbound', SENDER]];
+
+  it.each(sides)('%s: pending rows are marked "Not delivered yet" and keep their reason', async (side, viewer) => {
+    await i18n.changeLanguage('en');
+    for (const [state, cause] of PENDING) {
+      const { container, unmount } = render(
+        <PeerMessageCard message={view({ state, cause })} currentSessionId={viewer} />,
+      );
+      const card = container.querySelector(`[data-peer-message="${side}"]`)!;
+      expect(card.hasAttribute('data-peer-undelivered'), `${state}/${cause}`).toBe(true);
+      expect(card.querySelector('[data-peer-undelivered-note]')?.textContent).toBe('Not delivered yet');
+      if (state === 'deferred_quota') {
+        expect(card.textContent).toContain('Waiting for usage quota to free up.');
+      }
+      unmount();
+    }
+  });
+
+  it.each(sides)('%s: a delivered row renders without the marker', (side, viewer) => {
+    const { container } = render(<PeerMessageCard message={view()} currentSessionId={viewer} />);
+    const card = container.querySelector(`[data-peer-message="${side}"]`)!;
+    expect(card.hasAttribute('data-peer-undelivered')).toBe(false);
+    expect(card.querySelector('[data-peer-undelivered-note]')).toBeNull();
+  });
+
+  it('reads in Arabic on the recipient side', async () => {
+    await i18n.changeLanguage('ar');
+    const { container } = render(
+      <PeerMessageCard message={view({ state: 'deferred_quota', cause: 'deferred_quota' })} currentSessionId={TARGET} />,
+    );
+    expect(container.querySelector('[data-peer-undelivered-note]')?.textContent).toBe('لم تُسلَّم بعد');
+  });
+});

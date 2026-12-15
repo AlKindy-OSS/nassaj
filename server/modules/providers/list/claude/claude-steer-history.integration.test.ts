@@ -181,3 +181,40 @@ test('a reloaded steer with files carries {name,size} refs as steerFiles, never 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('B-1991: a steer queued at minute 0 and read by the CLI at minute 2 reloads with queuedAt = minute 0', async () => {
+  const dir = await mkdtemp('/var/tmp/steer-hist-time-');
+  closeConnection();
+  process.env.DATABASE_PATH = path.join(dir, 'auth.db');
+  await initializeDatabase();
+  resetHistorySnapshotCacheForTests();
+  const sentAt = '2026-12-14T10:00:00.000Z';
+  const pickedUpAt = '2026-12-14T10:02:00.000Z';
+  try {
+    const db = getConnection();
+    db.prepare("INSERT INTO users (id, username, password_hash, role) VALUES (1, 'alice', 'h', 'user'), (2, 'bob', 'h', 'user')").run();
+    const wrapped = buildSteerWrapper('bob', 'check the logs too')!;
+    assert.equal(messageCoordinationDb.insertSteer({ clientMsgId: 'time-1', userId: 2, provider: 'claude', sessionId: SID,
+      turnId: TURN, text: 'check the logs too', uuid: U1, payloadSha256: claudeTextPayloadHash(wrapped)! }), true);
+    db.prepare("UPDATE message_coordination_ingress SET created_at = ? WHERE client_msg_id = 'time-1'").run(sentAt);
+    const lines = [
+      { type: 'user', uuid: 'a1111111-2222-4333-8444-555555555555', sessionId: SID, timestamp: '2026-12-14T09:59:00.000Z',
+        message: { role: 'user', content: 'start' } },
+      { type: 'user', uuid: U1, sessionId: SID, timestamp: pickedUpAt, message: { role: 'user', content: wrapped } },
+    ];
+    const file = path.join(claudeProjectsSandbox('steer-hist-time-'), `${SID}.jsonl`);
+    await writeFile(file, `${lines.map(l => JSON.stringify(l)).join('\n')}\n`);
+    sessionsDb.createSession(SID, 'claude', dir, undefined, undefined, undefined, file);
+    participantsDb.recordSpawn(SID, 1);
+
+    const history = await sessionsService.fetchHistory(SID, 1, {});
+    const steerRow = history.messages.find(m => m.injected);
+    assert.ok(steerRow, 'the injection is stamped');
+    assert.equal(steerRow.timestamp, pickedUpAt, 'the transcript keeps the pickup time');
+    assert.equal(steerRow.queuedAt, sentAt, 'the send time survives a reload');
+  } finally {
+    resetHistorySnapshotCacheForTests();
+    closeConnection();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

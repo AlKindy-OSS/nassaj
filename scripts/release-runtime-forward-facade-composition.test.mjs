@@ -258,7 +258,10 @@ const busy=journal?.phase==='supervisor_stop_authorized'&&journal.forwardSupervi
         fs.writeFileSync(hookFile,fs.readFileSync(hookFile,'utf8').replaceAll(path.join(f.root,'dispatcher.mjs'),FIXTURE_DISPATCHER));
     }
     const approval = f.read('approval.json'); delete approval.signature;
-    Object.assign(approval, { expectedSha256: sha(config.expected), startupAdmission: f.identity, issuedAt: Date.now() - 1000, expiresAt: Date.now() + 299000 });
+    // One clock read: the guard caps expiresAt - issuedAt at exactly 300000 ms, so a tick between
+    // two Date.now() calls made the window 300001 and failed it as owner_approval_invalid (B-2001).
+    const issuedAt = Date.now() - 1000;
+    Object.assign(approval, { expectedSha256: sha(config.expected), startupAdmission: f.identity, issuedAt, expiresAt: issuedAt + 300000 });
     f.write('approval.json', { ...approval, signature: sign(null, Buffer.from(canonicalForwardValue(approval)), f.keys.privateKey).toString('base64url') });
     f.write('config.json', config);
     if (support) attestFixtureInstalledConfig(f.root,support,path.join(f.root,'config.json'),path.join(f.root,'descriptor.json'));

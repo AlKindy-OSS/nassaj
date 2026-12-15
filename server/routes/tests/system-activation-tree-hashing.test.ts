@@ -169,6 +169,29 @@ test('S1: at most one hash per tree per phase; four node_modules passes from cli
     assert.deepEqual(identities, manifest.trees);
 });
 
+test('ADR-257 S5 (D3): the post-boot pass yields the node_modules fingerprint from that same pass, identities unchanged', async () => {
+    const fx = fixture();
+    const created = job(fx);
+    const context = await activate(fx, created);
+    context.update.release();
+    hashCounts.clear();
+    const startedBefore = Date.now();
+    const { identities, nodeModulesPass } = await real.verifyBootstrappedRuntime({
+        projectRoot: fx.root, candidateRoot: fx.candidateRoot, transactionId: fx.transactionId,
+        releaseCommit: fx.targetCommit, version: VERSION, manifestPath: fx.manifestPath, manifestSha256: fx.manifestSha256,
+    });
+    assert.deepEqual(countsFor(fx).live, { client: 1, server: 1, nodeModules: 1 }, 'no extra node_modules pass');
+    const manifest = JSON.parse(fs.readFileSync(fx.manifestPath, 'utf8'));
+    assert.deepEqual(identities, manifest.trees, 'runtimeIdentities keep their exact shape');
+    const liveNodeModules = path.join(fx.root, 'node_modules');
+    const directory = fs.lstatSync(liveNodeModules, { bigint: true });
+    assert.equal(nodeModulesPass.sha256, manifest.trees.nodeModules.sha256);
+    assert.equal(nodeModulesPass.files, manifest.trees.nodeModules.files);
+    assert.deepEqual([nodeModulesPass.dev, nodeModulesPass.ino], [directory.dev, directory.ino]);
+    assert.deepEqual(nodeModulesPass.fingerprint, realIdentity.statTree(liveNodeModules));
+    assert.ok(nodeModulesPass.startedAtMs >= startedBefore && nodeModulesPass.startedAtMs <= Date.now());
+});
+
 test('S1 (H2): content changed after the pre-hash, before the rename, is caught by the pre-handoff verify and rolled back', async () => {
     const fx = fixture();
     const created = job(fx);

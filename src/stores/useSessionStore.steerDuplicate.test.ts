@@ -133,3 +133,36 @@ describe('B-1990: the steer card keeps its send-time position when history arriv
     expect(merged.find(m => m.steerClientMsgId === CLIENT_MSG_ID)?.timestamp).toBe(PICKED_UP_AT);
   });
 });
+
+describe('B-1991: the steer card keeps its send time after a page reload', () => {
+  const SENT_AT = '2026-10-20T11:30:00.000Z';
+  const PICKED_UP_AT = '2026-10-20T11:32:00.000Z';
+
+  it('no live bubble (reload): the history row shows at minute 0 from its stored send time', () => {
+    const history = [assistantRow('reply', 30), { ...historySteerRow(), timestamp: PICKED_UP_AT, queuedAt: SENT_AT }];
+    const merged = computeMerged(history, []);
+    expect(merged.find(m => m.steerClientMsgId === CLIENT_MSG_ID)?.timestamp).toBe(SENT_AT);
+    expect(merged.map(m => m.id)).toEqual(['msg-history-steer', 'reply']);
+  });
+
+  it('ignores an invalid stored send time', () => {
+    const history = [{ ...historySteerRow(), timestamp: PICKED_UP_AT, queuedAt: 'not-a-date' }];
+    expect(computeMerged(history, [])[0].timestamp).toBe(PICKED_UP_AT);
+  });
+
+  it('a stored send time later than the pickup keeps the pickup time (earliest wins)', () => {
+    const history = [{ ...historySteerRow(), timestamp: SENT_AT, queuedAt: PICKED_UP_AT }];
+    expect(computeMerged(history, [])[0].timestamp).toBe(SENT_AT);
+  });
+
+  it('no realtime rows and nothing retimed: returns the server array itself', () => {
+    const server = [{ ...historySteerRow(), timestamp: PICKED_UP_AT, queuedAt: PICKED_UP_AT }, assistantRow('reply', 30)];
+    expect(computeMerged(server, [])).toBe(server);
+  });
+
+  it('an echo saved later at the pickup time never beats the bubble send time', () => {
+    const history = [assistantRow('reply', 30), { ...historySteerRow(), timestamp: PICKED_UP_AT }];
+    const live = [liveSteerRow({ timestamp: SENT_AT }), liveSteerRow({ id: 'echo', timestamp: PICKED_UP_AT })];
+    expect(computeMerged(history, live).find(m => m.steerClientMsgId === CLIENT_MSG_ID)?.timestamp).toBe(SENT_AT);
+  });
+});

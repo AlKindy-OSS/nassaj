@@ -57,7 +57,9 @@ test('recovery runs before queue reads and closed admission defers activation un
 test('an idle node runs the job\'s own queued row as the consenting owner', async () => {
     const { activator, calls } = harness();
     await activator.tick();
-    assert.deepEqual(calls.executed, [{ id: 7, user: { id: 1, role: 'owner' } }]);
+    // ADR-257 S0: the attempt also carries its stage marks (measurement only).
+    assert.deepEqual(calls.executed, [{ id: 7, user: { id: 1, role: 'owner' },
+        stageMarks: { activatorFirstTickAtMs: QUEUED_AT + 1_000 } }]);
     assert.equal(activator.statusFor('job-1').state, 'restarting');
     assert.equal(activator.statusFor('job-1').deadlineAt, QUEUED_AT + AUTO_ACTIVATE_DEADLINE_MS);
     assert.deepEqual(calls.audit.map((entry) => entry.action), ['update_auto_activate_attempt']);

@@ -45,10 +45,13 @@ export function buildQuickReplyGate(input: QuickReplyGateInput): Omit<QuickReply
  * later row (user, tool use, error, prompt, task notice) disqualifies it.
  *   - thinking rows (reasoning that may trail a final text block)
  *   - compaction boundary markers
+ *   - turn checkpoint rows (T-2095): sent live after every overlay turn, even
+ *     a skipped capture, as an empty assistant row that history never replays
  */
 const TRAILING_NON_CONTENT: ReadonlyArray<(message: ChatMessage) => boolean> = [
   (message) => message.type === 'assistant' && message.isThinking === true,
   (message) => message.isCompactionBoundary === true,
+  (message) => message.turnCheckpoint !== undefined,
 ];
 
 const isTrailingNonContent = (message: ChatMessage) =>

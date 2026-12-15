@@ -24,6 +24,8 @@ const STATE_ICON: Record<PeerDisplayState, LucideIcon> = {
 };
 
 const PROBLEM_STATES = new Set<PeerDisplayState>(['refused', 'failed']);
+/** B-2002: rows still waiting for a delivery turn; the target model has not received them. */
+const PENDING_STATES = new Set<PeerDisplayState>(['queued', 'deferred', 'parked']);
 
 /** ADR-241 D3: the cause the purged-body line already says, so it is not repeated. */
 const PURGE_CAUSE = 'session_deleted';
@@ -79,6 +81,17 @@ function StatusChip({ state, label }: { state: PeerDisplayState; label: string }
   );
 }
 
+/** B-2002: the plain «not delivered yet» line on a pending card, above its reason. */
+function UndeliveredNote() {
+  const { t } = useTranslation('chat');
+  return (
+    <p className="mt-1 flex items-center gap-1 text-xs font-semibold text-[color:var(--session-peer-muted)]" data-peer-undelivered-note>
+      <Clock className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
+      {t('peerRelay.undelivered')}
+    </p>
+  );
+}
+
 /** Session name as a link when the viewer can open it, plain text otherwise. */
 function SessionName({ name, sessionId, onOpenSession, linkLabel }: {
   name: string; sessionId: string; onOpenSession?: (sessionId: string) => void; linkLabel: string;
@@ -113,14 +126,18 @@ export default function PeerMessageCard({ message, currentSessionId, targetName,
   const inbound = message.toSessionId === currentSessionId;
   const time = timeOf(message.createdAt, i18n.language);
   const dir = resolveTextDirection(message.body) ?? undefined;
+  const pending = PENDING_STATES.has(state);
+  const bodyTone = pending ? 'text-[color:var(--session-peer-muted)]' : 'text-foreground';
+  const ruleStyle = pending ? 'border-dashed' : '';
 
   if (inbound) {
     const name = message.fromName || t('peerRelay.unknownSession');
     return (
       <div className="px-3 sm:px-0">
         <article
-          className="w-full rounded-e-md border-s-[3px] border-[color:var(--session-peer-rule)] bg-[color:var(--session-peer-surface)] pb-2 pe-3 ps-3 pt-1.5"
+          className={`w-full rounded-e-md border-s-[3px] border-[color:var(--session-peer-rule)] bg-[color:var(--session-peer-surface)] pb-2 pe-3 ps-3 pt-1.5 ${ruleStyle}`}
           data-peer-message="inbound"
+          data-peer-undelivered={pending || undefined}
           aria-label={t('peerRelay.inbound.ariaLabel', { name })}
         >
           <header className="mb-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[color:var(--session-peer-muted)]">
@@ -140,10 +157,11 @@ export default function PeerMessageCard({ message, currentSessionId, targetName,
             <StatusChip state={state} label={label} />
           </header>
           {message.bodyPurged ? <PurgedBody /> : (
-            <div className="whitespace-pre-wrap break-words text-sm text-foreground" dir={dir} data-peer-body>
+            <div className={`whitespace-pre-wrap break-words text-sm ${bodyTone}`} dir={dir} data-peer-body>
               {message.body}
             </div>
           )}
+          {pending && <UndeliveredNote />}
           {cause && <p className="mt-1 text-xs text-[color:var(--session-peer-muted)]">{cause}</p>}
         </article>
       </div>
@@ -156,8 +174,9 @@ export default function PeerMessageCard({ message, currentSessionId, targetName,
   return (
     <div className="px-3 sm:px-0">
       <article
-        className="ms-auto w-full max-w-md rounded-md border border-[color:var(--session-peer-rule)] bg-[color:var(--session-peer-surface)] px-3 py-2"
+        className={`ms-auto w-full max-w-md rounded-md border border-[color:var(--session-peer-rule)] bg-[color:var(--session-peer-surface)] px-3 py-2 ${ruleStyle}`}
         data-peer-message="outbound"
+        data-peer-undelivered={pending || undefined}
         aria-label={t('peerRelay.outbound.ariaLabel', { name: target, state: label })}
       >
         <header className="flex flex-wrap items-center gap-1.5 text-[11px] text-[color:var(--session-peer-muted)]">
@@ -179,10 +198,11 @@ export default function PeerMessageCard({ message, currentSessionId, targetName,
           </span>
         </header>
         {message.bodyPurged ? <PurgedBody className="mt-1" /> : (
-          <p className="mt-1 line-clamp-2 whitespace-pre-wrap break-words text-xs text-foreground" dir={previewDir} data-peer-body>
+          <p className={`mt-1 line-clamp-2 whitespace-pre-wrap break-words text-xs ${bodyTone}`} dir={previewDir} data-peer-body>
             {preview}
           </p>
         )}
+        {pending && <UndeliveredNote />}
         {cause && (
           <p className={`mt-1 text-xs ${PROBLEM_STATES.has(state) ? 'text-[color:var(--session-peer-problem)]' : 'text-[color:var(--session-peer-muted)]'}`} data-peer-cause>
             {cause}

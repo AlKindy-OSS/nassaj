@@ -7,7 +7,7 @@ import test from 'node:test';
 
 import { createHarnessReachabilityProbe, defaultExec } from '../peer-harness-probe.js';
 import {
-  chargeFromTotals, decideIntake, effectiveHop, modeCategory, nextHop, quotaPercent, schedulingDenied,
+  chargeFromTotals, decideIntake, effectiveHop, modeCategory, nextHop, schedulingDenied,
 } from '../peer-policy.js';
 
 test('mode categories: bypass, auto, plan and acceptEdits are their own; default and dontAsk are prompting', () => {
@@ -38,11 +38,6 @@ test('test 13: hop is max(run, agent origin) + 1, capped at 4; scheduling is den
   assert.equal(nextHop(effectiveHop(0, 4)), null);
   assert.equal(schedulingDenied(effectiveHop(0, 0)), false);
   assert.equal(schedulingDenied(effectiveHop(0, 2)), true);
-});
-
-test('quota uses the highest window', () => {
-  assert.equal(quotaPercent([{ utilization: 35 }, { utilization: 91 }]), 91);
-  assert.equal(quotaPercent([null, undefined]), null);
 });
 
 test('test 11: the charge is the total_cost_usd delta; negative or missing is unmeasured (ledger fallback)', () => {

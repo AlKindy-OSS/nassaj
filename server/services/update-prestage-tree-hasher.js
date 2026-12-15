@@ -7,7 +7,8 @@
  * as a fenced, registered effect of the job and the server keeps serving.
  *
  * Input (argv[2]): `{"client": dir, "server": dir, "nodeModules": dir}`, all
- * absolute. Output (stdout): `{"client": {sha256, files}, ...}`. Any error is
+ * absolute; ADR-257 §1 (S8) leaves `nodeModules` out when the carry advisory
+ * holds. Output (stdout): `{"client": {sha256, files}, ...}`. Any error is
  * one line on stderr and exit code 1; the caller then builds normally.
  */
 import path from 'node:path';
@@ -18,17 +19,18 @@ import { hashTree } from '../../scripts/lib/source-update-tree-identity.mjs';
 export const TREE_NAMES = Object.freeze(['client', 'server', 'nodeModules']);
 
 /**
- * Hash each named tree; the keys must be exactly TREE_NAMES with absolute paths.
+ * Hash each named tree: client and server always, nodeModules when given; every
+ * path absolute and no other key.
  * @param {Record<string, string>} trees
  * @returns {Record<string, {sha256: string, files: number}>}
  */
 export function hashCandidateTrees(trees) {
-    const names = Object.keys(trees ?? {}).sort();
-    if (names.join(',') !== [...TREE_NAMES].sort().join(',')
-        || !TREE_NAMES.every((name) => typeof trees[name] === 'string' && path.isAbsolute(trees[name]))) {
+    const names = Object.keys(trees ?? {});
+    if (!names.includes('client') || !names.includes('server') || names.some((name) => !TREE_NAMES.includes(name))
+        || !names.every((name) => typeof trees[name] === 'string' && path.isAbsolute(trees[name]))) {
         throw new Error('prestage_tree_input_invalid');
     }
-    return Object.fromEntries(TREE_NAMES.map((name) => [name, hashTree(trees[name])]));
+    return Object.fromEntries(TREE_NAMES.filter((name) => names.includes(name)).map((name) => [name, hashTree(trees[name])]));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

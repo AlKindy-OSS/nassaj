@@ -36,6 +36,12 @@ import {
 
 const PM2_HOME = path.join(NODE_ROOT, 'pm2');
 const WF_BASE = path.join(NODE_ROOT, 'workflows');
+/**
+ * The node's own HOME. With the operator's HOME the node maps its user 1 to
+ * `~/.nassaj-users/1` (a real user's per-user home on a Nassaj host), writes
+ * that user's provider governance files and syncs real session transcripts.
+ */
+const NODE_HOME = path.join(NODE_ROOT, 'home');
 const ECOSYSTEM = path.join(NODE_ROOT, 'ecosystem.lab.config.cjs');
 const PROC_NAME = 'nassaj-lab';
 const NODE_BIN = '/usr/bin/node';
@@ -48,6 +54,7 @@ const PM2_CALL_TIMEOUT_MS = 20_000;
 function labEnvironment(meta) {
     return {
         NODE_ENV: 'production',
+        HOME: NODE_HOME,
         HOST: '127.0.0.1',
         SERVER_PORT: String(meta.port),
         DATABASE_PATH: path.join(NODE_DATA, 'auth.db'),
@@ -132,10 +139,49 @@ function writeEcosystem(meta) {
         + `    cwd: ${JSON.stringify(NODE_APP)},\n`
         + `    interpreter: ${JSON.stringify(NODE_BIN)},\n`
         + `    instances: 1,\n    exec_mode: 'fork',\n    autorestart: true,\n    max_restarts: 5,\n`
+        // merge_logs: pm2 7 otherwise writes out-0.log, and S21 reads out.log.
+        + `    merge_logs: true,\n`
         + `    out_file: ${JSON.stringify(path.join(NODE_LOGS, 'out.log'))},\n`
         + `    error_file: ${JSON.stringify(path.join(NODE_LOGS, 'err.log'))},\n`
         + `    env: ${JSON.stringify(environment, null, 6)},\n  }],\n};\n`;
     fs.writeFileSync(ECOSYSTEM, body, { mode: 0o600 });
+}
+
+/**
+ * The node's own release builders (buildServerReleaseCandidate /
+ * buildClientReleaseCandidate), as the upgrade-path gate installs a node.
+ * `npm run build` is refused on every node since 59d140fcf
+ * (`node_update_button_required`: standalone publication needs the button).
+ */
+const INSTALL_BUILD_PROGRAM = `
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [installRoot, releaseCommit, version] = process.argv.slice(1);
+const load = (file) => import(pathToFileURL(path.join(process.cwd(), 'scripts', file)).href);
+const common = { sourceRoot: process.cwd(), candidateRoot: installRoot, releaseCommit, version };
+const server = await (await load('server-build-atomic.mjs'))
+    .buildServerReleaseCandidate({ ...common, outputRoot: path.join(installRoot, 'server') });
+const client = await (await load('client-build-atomic.mjs'))
+    .buildClientReleaseCandidate({ ...common, outputRoot: path.join(installRoot, 'client') });
+process.stdout.write(JSON.stringify({ serverBuildId: server.buildId, clientBuildId: client.buildId }) + '\\n');
+`;
+
+/** Build dist-server and dist at the fixture base with the node's release builders, then place them. */
+function installGenerations(fixture) {
+    const installRoot = path.join(NODE_ROOT, 'install');
+    const home = path.join(NODE_ROOT, 'build-home');
+    fs.rmSync(installRoot, { recursive: true, force: true });
+    for (const directory of [installRoot, home]) fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    log('building the laboratory node with its release builders (server + client)');
+    const build = run(NODE_BIN, ['--input-type=module', '-e', INSTALL_BUILD_PROGRAM,
+        installRoot, fixture.baseCommit, fixture.baseVersion], {
+        cwd: NODE_APP, stdio: 'inherit',
+        env: { PATH: process.env.PATH, HOME: home, TMPDIR: LAB_TMPDIR, LANG: 'C.UTF-8', HUSKY: '0', NODE_ENV: 'production' },
+    });
+    if (build.code !== 0) fail('the laboratory node build failed');
+    fs.renameSync(path.join(installRoot, 'server'), path.join(NODE_APP, 'dist-server'));
+    fs.renameSync(path.join(installRoot, 'client'), path.join(NODE_APP, 'dist'));
+    fs.rmSync(installRoot, { recursive: true, force: true });
 }
 
 function create(options) {
@@ -147,7 +193,7 @@ function create(options) {
         fs.rmSync(NODE_APP, { recursive: true, force: true });
         fs.rmSync(NODE_DATA, { recursive: true, force: true });
     }
-    for (const directory of [NODE_ROOT, NODE_DATA, NODE_LOGS, NODE_SNAPSHOTS, WF_BASE, PM2_HOME]) {
+    for (const directory of [NODE_ROOT, NODE_DATA, NODE_LOGS, NODE_SNAPSHOTS, WF_BASE, PM2_HOME, NODE_HOME]) {
         fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     }
     return provision(fixture, options);
@@ -191,7 +237,6 @@ async function provision(fixture, options) {
     }
 
     writeJson(NODE_META, meta);
-    writeEnvFile(meta);
     writeEcosystem(meta);
 
     if (options['skip-install'] !== true) {
@@ -207,22 +252,9 @@ async function provision(fixture, options) {
         fs.rmSync(PRISTINE_MODULES, { recursive: true, force: true });
         mustRun('cp', ['-a', path.join(NODE_APP, 'node_modules'), PRISTINE_MODULES]);
     }
-    if (options['skip-build'] !== true) {
-        // The atomic builders exchange a staged generation with the LIVE
-        // directory, so both live directories must exist before the very first
-        // build of a fresh node (client-build-atomic.mjs:384).
-        // `dist/assets` too: mergeLegacyAssets walks the LIVE asset inventory
-        // before promoting (client-build-atomic.mjs:148-152), so an empty
-        // `dist/` is not enough for the first build of a fresh node.
-        for (const directory of ['dist/assets', 'dist-server']) {
-            fs.mkdirSync(path.join(NODE_APP, directory), { recursive: true });
-        }
-        log('building the laboratory node (client + server)');
-        const build = run(NPM_BIN, ['run', 'build'], {
-            cwd: NODE_APP, env: { ...labEnvironment(meta), PATH: process.env.PATH, HOME: process.env.HOME, HUSKY: '0' }, stdio: 'inherit',
-        });
-        if (build.code !== 0) fail('the laboratory node build failed');
-    }
+    if (options['skip-build'] !== true) installGenerations(fixture);
+    // After the build: the release client builder refuses a source root holding `.env`.
+    writeEnvFile(meta);
     const status = git(['status', '--porcelain=v1', '--untracked-files=all'], NODE_APP).stdout.trim();
     if (status) log(`WARNING: the node worktree is not clean after provisioning:\n${status}`);
     // The zero point every scenario restores from.
@@ -319,6 +351,8 @@ function restore(options) {
         mustRun('cp', ['-a', PRISTINE_MODULES, path.join(NODE_APP, 'node_modules')]);
     }
     fs.mkdirSync(PM2_HOME, { recursive: true, mode: 0o700 });
+    fs.rmSync(NODE_HOME, { recursive: true, force: true });
+    fs.mkdirSync(NODE_HOME, { recursive: true, mode: 0o700 });
     log(`restored the laboratory node from snapshot ${name}`);
 }
 

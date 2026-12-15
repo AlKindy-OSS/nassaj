@@ -53,13 +53,9 @@ const resumeTurn = (turn: PeerDeliveryTurn, runUserId: number | null): PeerTurnO
   return { started: true, code: null, permanent: false };
 };
 
-/** Quota percent per member (the steer path must measure the running turn's starter, qa P1). */
-let usage = new Map<number, number>();
-
 function dispatcher() {
   return createPeerDispatcher(buildPeerDispatcherDependencies({
     env: world.env, isSessionRunLive: () => runLive, harnessReachable: async () => true,
-    readUsage: async (userId) => ({ session: { utilization: usage.get(userId) ?? 10 }, weeklyAllModels: null }),
     ledgerCostUsd: async () => null,
     runTurn: async (_row, turn, _mode, runUserId) => resumeTurn(turn, runUserId),
     findSteerTarget: (sessionId) => (runLive && sessionId === world.b ? target : null),
@@ -220,18 +216,16 @@ test('I1: a same-owner row steered into a turn ANOTHER member started gets the c
   runLive = false;
 });
 
-test('P1: the steer path\'s quota gate measures the running turn\'s starter, not the session owner', async () => {
+test('B-2002: a steered row into a turn another member started is delivered with no quota read', async () => {
   await aliceTurn(world.bob);
-  usage = new Map([[world.bob, 95]]);
-  try {
-    const run = createPeerRunState({ activeMemberCount: 2, userId: world.alice, sessionId: world.a, permissionMode: 'bypassPermissions' });
-    const sent = enqueuePeerMessage({ run, senderSessionId: world.a, senderAgentId: null, targetSessionId: world.b,
-      message: 'note', summary: null, hop: 1, notifyWhenIdle: false });
-    await dispatcher().tick();
-    assert.equal(row(sent.id!).state, 'deferred_quota', 'Bob\'s subscription would pay: deferred');
-  } finally {
-    usage = new Map();
-  }
+  const run = createPeerRunState({ activeMemberCount: 2, userId: world.alice, sessionId: world.a, permissionMode: 'bypassPermissions' });
+  const sent = enqueuePeerMessage({ run, senderSessionId: world.a, senderAgentId: null, targetSessionId: world.b,
+    message: 'note', summary: null, hop: 1, notifyWhenIdle: false });
+  const pending = Promise.race([next(), new Promise<'timeout'>((resolve) => { setTimeout(() => resolve('timeout'), 3000).unref?.(); })]);
+  await dispatcher().tick();
+  assert.notEqual(await pending, 'timeout', 'admitted into Bob\'s running turn, never held for quota');
+  assert.equal(row(sent.id!).delivery_path, 'steer');
+  assert.notEqual(row(sent.id!).state, 'deferred_quota');
   endRun();
   runLive = false;
 });

@@ -29,6 +29,7 @@ import {
   createPeerHookDependencies, enqueuePeerMessage, observePeerRunMessage, resetPeerRelayForTests,
 } from '../peer-relay.service.js';
 import { buildPeerDispatcherDependencies } from '../peer-relay.runtime.js';
+import { setPeerTurnBudgetUsd } from '../peer-turn-budget.js';
 import { createPeerDeliveryTurn, createPeerRunState, markPeerRunEnded, type PeerDeliveryTurn } from '../peer-run.js';
 import type { PeerSteerTarget } from '../peer-steer.js';
 import { NON_USER_SOURCE_PREFIX, PEER_STEER_FRAMING } from '../peer-wire.js';
@@ -38,7 +39,9 @@ import { createPeerWorld, type PeerWorld } from './peer-world.test.fixture.js';
 const fixture = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '../__fixtures__/peer-relay.real.json'), 'utf8'));
 
 let world: PeerWorld;
-before(async () => { world = await createPeerWorld(); });
+// T-2214: the steer guard reads the owner's stored cap, not a constant (default 5);
+// these cases pin it at 1.50 so the totals below trip it.
+before(async () => { world = await createPeerWorld(); assert.equal(setPeerTurnBudgetUsd(1.5).ok, true); });
 after(async () => { await world.close(); });
 
 type LiveRun = {
@@ -105,7 +108,6 @@ function dispatcher(env: NodeJS.ProcessEnv = world.env, target: () => PeerSteerT
     env,
     isSessionRunLive: () => runLive,
     harnessReachable: async () => true,
-    readUsage: async () => ({ session: { utilization: 10 }, weeklyAllModels: { utilization: 5 } }),
     ledgerCostUsd: async () => null,
     runTurn: async (_row, turn) => resumeTurn(turn),
     findSteerTarget: (sessionId) => (runLive && sessionId === world.b ? target() : null),
@@ -437,8 +439,7 @@ test('drain during the async gate: the admission re-reads it and steers nothing'
   const id = queue();
   const draining: ReturnType<typeof createPeerDispatcher> = createPeerDispatcher(buildPeerDispatcherDependencies({
     env: world.env, isSessionRunLive: () => true, harnessReachable: async () => true,
-    readUsage: async () => { draining.pause(); return { session: null, weeklyAllModels: null }; },
-    ledgerCostUsd: async () => null, runTurn: async (_row, turn) => resumeTurn(turn),
+    ledgerCostUsd: async () => { draining.pause(); return null; }, runTurn: async (_row, turn) => resumeTurn(turn),
     findSteerTarget: () => live!.target,
   }));
   const pending = nextWithin(live!, 200);

@@ -50,7 +50,7 @@ function fixture(t, { sourceAt = 'target' } = {}) {
 }
 
 /** Seal a candidate whose receipt says the live trees ARE the previous ones. */
-function sealCandidate(gate, repository, { mode = 0o600, steps = null, live = true, receipt = true } = {}) {
+function sealCandidate(gate, repository, { mode = 0o600, steps = null, live = true, receipt = true, carried = undefined } = {}) {
     const candidateRoot = path.join(gate.paths.controlRoot, 'candidates', TRANSACTION);
     fs.mkdirSync(candidateRoot, { recursive: true, mode: 0o700 });
     const trees = Object.fromEntries(Object.keys(GENERATIONS).map((name) => [name, { sha256: `${name}-target`, files: 1 }]));
@@ -63,7 +63,8 @@ function sealCandidate(gate, repository, { mode = 0o600, steps = null, live = tr
     ]));
     const receiptPath = path.join(candidateRoot, 'activation-receipt.json');
     if (receipt) {
-        fs.writeFileSync(receiptPath, `${JSON.stringify({ schemaVersion: 1, txId: TRANSACTION, state: 'activating', steps: recorded }, null, 2)}\n`, { mode });
+        const body = { schemaVersion: 1, txId: TRANSACTION, state: 'activating', steps: recorded, ...(carried ? { carried } : {}) };
+        fs.writeFileSync(receiptPath, `${JSON.stringify(body, null, 2)}\n`, { mode });
         fs.chmodSync(receiptPath, mode);
     }
     return {
@@ -345,4 +346,39 @@ test('a human reopen after MANUAL counts as a human intervention, and only once 
         { human: metrics.interventionsRequired, automatic: metrics.automaticRepairs, intervention: metrics.intervention, manual: metrics.reachedManual },
         { human: 1, automatic: 0, intervention: 'human', manual: true },
     );
+});
+
+// ── ADR-257 §1 (S8): a receipt that carried node_modules ──────────────────────
+
+/** Steps for client and server only, and `carried` naming the live node_modules (or another tree). */
+function carriedReceipt(t, { carriedMatches = true } = {}) {
+    const repository = fixture(t, { sourceAt: 'original' });
+    const steps = Object.fromEntries(['client', 'server'].map((name) => [
+        name, { state: 'rolled_back', previous: hashTree(path.join(repository.root, GENERATIONS[name])) },
+    ]));
+    const live = hashTree(path.join(repository.root, 'node_modules'));
+    const nodeModules = carriedMatches ? live : { ...live, sha256: 'f'.repeat(64) };
+    return { repository, options: { sourceAt: 'original', steps, carried: { nodeModules } } };
+}
+
+async function reopenCarried(t, options) {
+    const { repository, options: sealOptions } = carriedReceipt(t, options);
+    const gate = createUpdateMaintenanceGate({ projectPath: repository.root, ownerAlive: () => false,
+        recoveryRunner: async () => { throw new Error('Activation manifest digest mismatch.'); } });
+    const sealed = sealCandidate(gate, repository, sealOptions);
+    const update = await gate.beginUpdate(identity(repository, sealed.manifestSha256), { waitMs: 100 });
+    update.transition(['PREPARED'], 'SOURCE_APPLIED');
+    update.release();
+    return gate.recoverOrDeclareManual({ waitMs: 100 });
+}
+
+test('S8 proveGenerationsAtPrevious: a carried node_modules equal to `carried` reopens on the previous generation', async (t) => {
+    const status = await reopenCarried(t);
+    assert.equal(status.state, 'OPEN');
+    assert.equal(status.phase, 'REOPENED_PREVIOUS');
+});
+
+test('S8 proveGenerationsAtPrevious: a carried node_modules that differs from `carried` is not eligible (MANUAL)', async (t) => {
+    const status = await reopenCarried(t, { carriedMatches: false });
+    assert.equal(status.state, 'MANUAL');
 });

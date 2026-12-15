@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
+import { createStepTimer } from '../utils/update-step-timing.js';
+
 import {
     createSourceUpdateWorker, durableReceiptFile, gateMetricsForTransaction, reconcileReceiptFiles, summarizeUpdateMetrics,
 } from './source-update-worker.js';
@@ -224,6 +226,41 @@ test('S0: the restart_queued receipt carries wall-clock marks for resolve, seal 
     // Marks stay out of the identity facts every other receipt carries.
     const queuedIntent = jobs.calls.find((call) => call[0] === 'receipt' && call[1] === 'restart_queued' && call[2] === 'intent');
     assert.equal('stageTimings' in queuedIntent[3], false);
+});
+
+test('ADR-257 S0: the click mark has millisecond resolution and the session hold rides as a span', async () => {
+    const jobs = fakeJobs();
+    jobs.job.created_at = '2026-12-12 10:00:00';
+    const created = Date.parse('2026-12-12T10:00:00Z');
+    jobs.listStateLog = () => [
+        { state: 'awaiting_sessions', enteredAtMs: created + 437 },
+        { state: 'accepted', enteredAtMs: created + 6_437 },
+        { state: 'resolving', enteredAtMs: created + 6_500 },
+    ];
+    const worker = createSourceUpdateWorker({
+        jobs, identity, now: () => created + 7_000, resolveRelease: async () => ({ release }), runUpdate: sealingRunUpdate(),
+    });
+    assert.equal(await worker.processOne(), true);
+    const marks = jobs.calls.find((call) => call[0] === 'receipt' && 'downtimeMs' in call[3])[3].stageTimings;
+    assert.equal(marks.acceptedAtMs, created + 437);
+    assert.equal(marks.awaitingSessionsMs, 6_000);
+});
+
+test('ADR-257 S0: the worker times its phases under update-worker and hands the timer to the updater', async () => {
+    const jobs = fakeJobs();
+    const records = [];
+    let handed = null;
+    const worker = createSourceUpdateWorker({
+        jobs, identity, resolveRelease: async () => ({ release }),
+        stepTimer: createStepTimer('update-worker', { log: (record) => records.push(record) }),
+        runUpdate: async (job, found, context) => { handed = context.stepTimer; return sealingRunUpdate()(job, found, context); },
+    });
+    assert.equal(await worker.processOne(), true);
+    const ended = records.filter((record) => record.event === 'end');
+    assert.deepEqual(ended.map((record) => [record.scope, record.step, record.ok]), [
+        ['update-worker', 'resolve_release', true], ['update-worker', 'run_update', true],
+    ]);
+    assert.equal(typeof handed?.step, 'function');
 });
 
 test('a run that healed itself is automatic, never counted as a human intervention (M3)', () => {

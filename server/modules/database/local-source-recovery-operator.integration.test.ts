@@ -19,6 +19,24 @@ const project = process.cwd(), sha = (value: string | Buffer) => createHash('sha
 const serverBuild = 'c'.repeat(64), clientBuild = 'b'.repeat(64), oldBuild = 'd'.repeat(64);
 const write = (file: string, value: string) => fs.writeFileSync(file, value, { mode: 0o600 });
 
+/**
+ * ADR-257 S10: the state a release update that carried node_modules leaves. The
+ * live seal names the candidate's own tree, which was never installed, and the
+ * last activation receipt records `carried`.
+ */
+function leaveCarriedState(root: string) {
+  const seal = `${JSON.stringify({ runtimeDependenciesSha256: 'f'.repeat(64) })}\n`;
+  write(path.join(root, 'dist-server/OID_CONTROL_MANIFEST.json'), seal);
+  const origin = path.join(root, '.git/nassaj-source-update/candidates/update-carried-origin');
+  fs.mkdirSync(origin, { recursive: true, mode: 0o700 });
+  const live = fs.lstatSync(path.join(root, 'node_modules'), { bigint: true });
+  const carried = { originTransactionId: 'update-earlier', ...hashTree(path.join(root, 'node_modules')),
+    dev: String(live.dev), ino: String(live.ino), fingerprintSha256: 'a'.repeat(64), bootId: 'fixture-boot' };
+  write(path.join(origin, 'activation-receipt.json'), JSON.stringify({ schemaVersion: 1, txId: 'update-carried-origin',
+    state: 'exchanged', steps: { server: { state: 'exchanged' }, client: { state: 'exchanged' } }, carried: { nodeModules: carried } }));
+  return seal;
+}
+
 function fixtureRoot(t: test.TestContext) {
   const root = fs.mkdtempSync(path.join(process.env.TMPDIR!, 'operator-full-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -78,10 +96,13 @@ function builds(root: string) {
     buildServer: (options: Parameters<typeof artifact>[1]) => artifact('server', options) };
 }
 
-test('packet verification and registration reuse one exact candidate with real loaded validator and process identity', async t => {
+/** A registration packet for a prepared local-source recovery candidate; `carried` leaves a carried node (ADR-257). */
+async function registrationFixture(t: test.TestContext, { carried = false } = {}) {
   const value = fixtureRoot(t), { root, oid } = value, { ownerId, database } = await privateDatabase(root);
   const processIdentity = await runtime(t, root, database.path);
-  const control = path.join(root, '.git/nassaj-source-update'); fs.mkdirSync(control, { mode: 0o700 });
+  const control = path.join(root, '.git/nassaj-source-update');
+  const controlManifest = carried ? leaveCarriedState(root) : '{}';
+  fs.mkdirSync(control, { recursive: true, mode: 0o700 });
   const configRoot = path.join(control, 'candidates/tx-1'); fs.mkdirSync(configRoot, { recursive: true, mode: 0o700 });
   const original = 'FIXTURE_SETTING=preserved\n', proposal = `${original}NASSAJ_UPDATE_MODE=local-main\n`;
   write(path.join(root, '.env'), original);
@@ -94,7 +115,7 @@ test('packet verification and registration reuse one exact candidate with real l
     jobId: 'job-1', actionId: 'action-1', transactionId: 'tx-1', ownerId, approvalReference: config.approvalReference,
     reservationReference: config.reservationReference, previousSourceOid: oid,
     previousRuntime: { oid: 'e'.repeat(40), serverBuildId: oldBuild, clientBuildId: oldBuild,
-      pid: processIdentity.pid, startTicks: processIdentity.startTicks, controlManifestSha256: sha('{}'),
+      pid: processIdentity.pid, startTicks: processIdentity.startTicks, controlManifestSha256: sha(controlManifest),
       actualTrees: { client: hashTree(path.join(root, 'dist')), server: hashTree(path.join(root, 'dist-server')), nodeModules: hashTree(path.join(root, 'node_modules')) } },
     modeTransition: { from: 'release', to: 'local-main', configReceiptId: config.id, configBindingSha256: sha(JSON.stringify(config)),
       originalEnvSha256: config.originalEnvSha256, proposalEnvSha256: config.proposalEnvSha256 } };
@@ -113,6 +134,24 @@ test('packet verification and registration reuse one exact candidate with real l
     manifestSha256: receipt.manifestSha256, loadedValidatorSha256: sha(fs.readFileSync(path.join(root, 'dist-server/scripts/lib/source-update-activation.mjs'))) };
   const packetPath = path.join(control, 'packet.json'), bytes = JSON.stringify(packet); write(packetPath, bytes);
   const options = { root, packetPath, packetSha256: sha(bytes), operation: 'register-prepared-recovery' };
+  return { value, root, oid, database, processIdentity, control, original, receipt, db, packet, packetPath, bytes, options };
+}
+
+test('ADR-257 S10: registration passes on a node whose last release update carried node_modules', async t => {
+  const { root, options, packet } = await registrationFixture(t, { carried: true });
+  const seal = JSON.parse(fs.readFileSync(path.join(root, 'dist-server/OID_CONTROL_MANIFEST.json'), 'utf8'));
+  assert.notEqual(seal.runtimeDependenciesSha256, hashTree(path.join(root, 'node_modules')).sha256, 'the seal names another tree');
+  const fetchOriginal = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init) =>
+    fetchOriginal(url === packet.publicHealthUrl ? packet.privateHealthUrl : url, init));
+  const inspected = await inspectLocalRecoveryRegistration(options);
+  assert.deepEqual(inspected.registration.operationBinding.previousRuntime.actualTrees.nodeModules,
+    hashTree(path.join(root, 'node_modules')), 'the carried tree is simply the actual tree');
+});
+
+test('packet verification and registration reuse one exact candidate with real loaded validator and process identity', async t => {
+  const { value, root, oid, database, processIdentity, control, original, receipt, db, packet, packetPath, bytes, options }
+    = await registrationFixture(t);
   const fetchOriginal = globalThis.fetch;
   let beforePublicHealthReply: (() => void) | null = null;
   t.mock.method(globalThis, 'fetch', async (url, init) => {

@@ -707,6 +707,8 @@ function createUpdateContext(deps, expectedVersion, jobIdentity) {
     // T-1768: each command and its output go to the job's live log.
     const onOutput = typeof jobIdentity.onOutput === 'function' ? jobIdentity.onOutput : undefined;
     const guardedRun = createGuardedRunner({ commandRunner: deps.commandRunner, jobIdentity, assertFence, onOutput });
+    // ADR-257 S0: the worker's `update-worker` step timer times each phase; none outside a job.
+    const step = typeof jobIdentity.stepTimer?.step === 'function' ? jobIdentity.stepTimer.step : (_name, fn) => fn();
     const git = (args, commandEnv = gitEnv) => guardedRun('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd: deps.appRoot, env: commandEnv });
     const requireGitRaw = async (args, code, operation, commandEnv = gitEnv) => {
         const result = await git(args, commandEnv);
@@ -720,7 +722,7 @@ function createUpdateContext(deps, expectedVersion, jobIdentity) {
     );
     return {
         ...deps, expectedVersion, jobIdentity, ssh, gitEnv, assertFence, renewLease, onOutput,
-        guardedRun, git, requireGitRaw, requireGit, maintenance: null, run: null,
+        guardedRun, git, requireGitRaw, requireGit, step, maintenance: null, run: null,
     };
 }
 
@@ -1199,17 +1201,22 @@ async function buildCandidate(ctx, release = null) {
  * @returns {Promise<BuiltCandidate>}
  */
 async function prepareCandidateAtClick(ctx) {
+    const { step } = ctx;
     requireNoActiveSessions(ctx.activeSessionCount);
-    const { originalHead, runtimeRemote } = await verifyLocalSource(ctx);
-    const release = await resolveReleaseIdentity(ctx, { runtimeRemote });
+    const { originalHead, runtimeRemote } = await step('verify_local_source', () => verifyLocalSource(ctx));
+    const release = await step('resolve_release_identity', () => resolveReleaseIdentity(ctx, { runtimeRemote }));
     const { releaseCommit } = release;
-    await assertFastForward(ctx, { originalHead, releaseCommit });
-    const releasePaths = await verifyReleaseContent(ctx, { originalHead, releaseCommit });
-    await recheckBeforeStage(ctx, { originalHead, releaseCommit, releasePaths });
-    await reserveReleaseWaiter(ctx, releaseCommit);
+    const releasePaths = await step('release_checks', async () => {
+        await assertFastForward(ctx, { originalHead, releaseCommit });
+        const changed = await verifyReleaseContent(ctx, { originalHead, releaseCommit });
+        await recheckBeforeStage(ctx, { originalHead, releaseCommit, releasePaths: changed });
+        await reserveReleaseWaiter(ctx, releaseCommit);
+        return changed;
+    });
     // Adopt-or-build point (ADR-207 §3.5, S4): every click-time check above
     // ran; adoption replaces only buildCandidate(), never a check.
-    const built = await adoptPrestagedCandidate(ctx, release) ?? await buildCandidate(ctx, release);
+    const built = await step('adopt_prestage', () => adoptPrestagedCandidate(ctx, release))
+        ?? await step('build_candidate', () => buildCandidate(ctx, release));
     return { ...built, originalHead, releasePaths };
 }
 
@@ -1306,13 +1313,16 @@ async function assertLiveSourceUnchanged(ctx, built) {
  * queued one stays with the activation path.
  */
 async function sealAndQueue(ctx, built) {
+    const { step } = ctx;
     try {
-        publishClientGeneration(ctx, built);
-        const sealed = sealActivation(ctx, built);
-        await queueActivation(ctx, built, sealed);
-        await assertLiveSourceUnchanged(ctx, built);
+        step('publish_client_generation', () => publishClientGeneration(ctx, built));
+        const sealed = step('seal_activation', () => sealActivation(ctx, built));
+        await step('queue_activation', () => queueActivation(ctx, built, sealed));
+        await step('assert_live_source_unchanged', () => assertLiveSourceUnchanged(ctx, built));
         ctx.run.candidatePersisted = true;
-        await advanceRemoteTrackingRef({ git: ctx.git, remote: ctx.remote, branch: ctx.branch, fetchedRef: ctx.run.branchRef, log: ctx.onOutput });
+        await step('advance_tracking_ref', () => advanceRemoteTrackingRef({
+            git: ctx.git, remote: ctx.remote, branch: ctx.branch, fetchedRef: ctx.run.branchRef, log: ctx.onOutput,
+        }));
         return {
             success: true, version: built.version, commit: built.releaseCommit,
             restartRequired: true, restartActionQueued: true,
@@ -1408,6 +1418,7 @@ export function createSourceUpdater({
     loadedRuntimeCommit = () => null,
     yieldPrestage = null,
     prestageAdoption = null,
+    adoptionCarry = null,
     builderBuildId = () => null,
     probeRuntime = probeRuntimeIdentity,
     probeNpm = probeNpmIdentity,
@@ -1417,7 +1428,7 @@ export function createSourceUpdater({
     const deps = createUpdaterDeps({
         appRoot, activeSessionCount, commandRunner, env, remote, branch, queueRestartAction, removeRestartAction,
         statfs, stat, exchangeProbe, sourcePlanner, loadedRuntimeCommit,
-        prestageAdoption, builderBuildId, probeRuntime, probeNpm, readMemAvailable,
+        prestageAdoption, adoptionCarry, builderBuildId, probeRuntime, probeNpm, readMemAvailable,
     });
     /**
      * ADR-207 §3.4 (qa S3 condition 3): the job always wins. A prestage
@@ -1627,20 +1638,33 @@ function readAdoptedManifest(ctx, plan, slot) {
 }
 
 /**
+ * ADR-257 §1 (S8), advisory: conditions 1–6 say `node_modules` may be carried.
+ * Only the plan before the gate decides; it hashes the candidate's
+ * `node_modules` whenever it does not carry, so a wrong "yes" costs nothing.
+ */
+function adoptionMayCarry(ctx, plan, manifest) {
+    if (typeof ctx.adoptionCarry !== 'function') return false;
+    try { return ctx.adoptionCarry({ manifest, serverDirectory: plan.outputs.server }) === true; } catch { return false; }
+}
+
+/**
  * ADR-207 §3.5 step 4 (M1, qa 2.1): hash the three trees in a child process
  * (update-prestage-tree-hasher.js) through the guarded runner — fenced and,
  * for a durable job, a registered effect — so the ≈1.3 GB synchronous read
  * never runs on the server's event loop. The lease is renewed around it.
+ * ADR-257 §1 (S8): client and server only when the carry advisory holds.
  */
 async function verifyAdoptedTrees(ctx, plan, manifest) {
     ctx.renewLease();
-    const input = Object.fromEntries(TREE_NAMES.map((name) => [name, plan.outputs[name]]));
+    const names = adoptionMayCarry(ctx, plan, manifest) ? TREE_NAMES.filter((name) => name !== 'nodeModules') : TREE_NAMES;
+    if (names.length < TREE_NAMES.length) ctx.onOutput?.('prestage: node_modules not hashed (dependencies unchanged)\n');
+    const input = Object.fromEntries(names.map((name) => [name, plan.outputs[name]]));
     const result = await ctx.guardedRun(process.execPath, [TREE_HASHER, JSON.stringify(input)], { cwd: ctx.appRoot, env: {} });
     ctx.renewLease();
     let hashed;
     try { hashed = result.code === 0 ? JSON.parse(result.stdout) : null; } catch { hashed = null; }
     if (!hashed) throw adoptionFailure('tree_hash_failed');
-    for (const name of TREE_NAMES) {
+    for (const name of names) {
         if (hashed[name]?.sha256 !== manifest.trees[name].sha256 || hashed[name]?.files !== manifest.trees[name].files) {
             throw adoptionFailure('tree_hash_mismatch');
         }
@@ -1663,7 +1687,7 @@ async function verifyAdoptedCandidate(ctx, slot) {
     await verifyAdoptedWorktree(ctx, paths);
     ctx.renewLease();
     const { manifest, manifestRaw } = readAdoptedManifest(ctx, plan, slot);
-    await verifyAdoptedTrees(ctx, plan, manifest);
+    await ctx.step('verify_adopted_trees', () => verifyAdoptedTrees(ctx, plan, manifest));
     return { ...paths, plan, manifest, manifestRaw };
 }
 

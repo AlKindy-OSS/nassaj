@@ -503,7 +503,18 @@ const generate = () => {
   };
 };
 
-const serialized = `${JSON.stringify(generate(), null, 2)}\n`;
+// T-2218: the committed inventory carries no line numbers. A site's review identity is its
+// id, file, primitive, expression and classification (both digests already exclude lines),
+// so an unrelated edit that only shifts lines leaves the committed bytes unchanged and
+// --check stays a byte-exact comparison. Line-sensitive checks below read the in-memory
+// `generated` inventory, whose lines come from the current source, never the committed one.
+const storedForm = inventory => ({
+  ...inventory,
+  entries: inventory.entries.map(({ line: _line, ...entry }) => entry),
+});
+
+const generated = generate();
+const serialized = `${JSON.stringify(storedForm(generated), null, 2)}\n`;
 if (process.argv.includes('--mutation-test')) {
   const mutation = sitesForSource(
     'server/__permission_inventory_mutation__.ts',
@@ -612,7 +623,8 @@ if (process.argv.includes('--mutation-test')) {
       !== 'child_process.spawn,http.fetch') {
     throw new Error('PERMISSION_LAUNCH_INVENTORY_MUTATION_NOT_DETECTED');
   }
-  const baseline = JSON.parse(serialized);
+  // Fresh source lines (T-2218): never the committed file, which stores no lines.
+  const baseline = generated;
   // B-927: exact exceptions must remain attached to the reviewed operation,
   // not become broad approval for another launch in either source file.
   const reviewedControls = [

@@ -60,7 +60,8 @@ test('startup retention is isolated: it catches, logs a code, and keeps the time
 
 test('official server startup invokes retention independently of distribution', () => {
   const source = readFileSync('server/index.js', 'utf8');
-  const databaseIndex = source.indexOf('await initializeDatabase();');
+  // ADR-257 S0: the boot call now passes the sub-step timer.
+  const databaseIndex = source.indexOf('await initializeDatabase({ step:');
   const reconciliationIndex = source.indexOf('reconcileRuntimePermissionExecutions();');
   const retentionIndex = source.indexOf('runConnectorCredentialRetentionAtStartup();');
   assert.ok(databaseIndex >= 0 && databaseIndex < reconciliationIndex);

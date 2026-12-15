@@ -50,7 +50,7 @@ const resumeTurn = (turn: PeerDeliveryTurn): PeerTurnOutcome => {
 function dispatcher() {
   return createPeerDispatcher(buildPeerDispatcherDependencies({
     env: world.env, isSessionRunLive: () => runLive, harnessReachable: async () => true,
-    readUsage: async () => ({ session: null, weeklyAllModels: null }), ledgerCostUsd: async () => null,
+    ledgerCostUsd: async () => null,
     runTurn: async (_row, turn) => resumeTurn(turn), findSteerTarget: () => (runLive ? target : null),
   }));
 }
@@ -195,8 +195,7 @@ test('M1: a Stop landing during the async gate wins: the claim of a parked row f
   const id = queue();
   const racing = createPeerDispatcher(buildPeerDispatcherDependencies({
     env: world.env, isSessionRunLive: () => false, harnessReachable: async () => true,
-    readUsage: async () => { parkPeerRowsAfterHumanStop(world.b); return { session: null, weeklyAllModels: null }; },
-    ledgerCostUsd: async () => null, runTurn: async (_row, turn) => resumeTurn(turn),
+    ledgerCostUsd: async () => { parkPeerRowsAfterHumanStop(world.b); return null; }, runTurn: async (_row, turn) => resumeTurn(turn),
   }));
   await racing.tick();
   assert.equal(resumeTurns, 0);

@@ -2,7 +2,7 @@
  * ADR-219 S1 — composition of the relay runtime: the dispatcher over the
  * `peer_messages` repository, the shared delivery ledger, the pinned transcript
  * proof scan and the sanctioned turn runner. server/index.js supplies only the
- * seams that live in other modules (run liveness, usage, cost, dispatch).
+ * seams that live in other modules (run liveness, cost, dispatch).
  */
 
 import { closedSessionsDb, sessionsDb, type PeerMessageRow } from '@/modules/database/index.js';
@@ -18,7 +18,7 @@ import { createHarnessReachabilityProbe } from './peer-harness-probe.js';
 import {
   createPeerDispatcher, isPeerDeliveryEnabled, type PeerDispatcher, type PeerDispatcherDependencies,
 } from './peer-dispatcher.js';
-import { PEER_PARKED_TTL_MS, quotaPercent } from './peer-policy.js';
+import { PEER_PARKED_TTL_MS } from './peer-policy.js';
 import {
   configurePeerRelay, peerRelayDeps, publishPeerMessage, readSessionMode, senderName,
 } from './peer-relay.service.js';
@@ -26,7 +26,6 @@ import { isPeerSessionParked } from './peer-park.js';
 import { isPeerSteerEnabled, type PeerSteerTarget } from './peer-steer.js';
 import { createPeerTurnRunner, peerTurnMaxMs, type PeerTurnRunnerDependencies } from './peer-turn-runner.js';
 
-type UsageWindow = { utilization: number } | null | undefined;
 type TurnWriter = { send(payload: unknown): void };
 
 export type PeerRelayRuntimeInput<W extends TurnWriter> = Omit<PeerTurnRunnerDependencies<W>, 'getSession'> & {
@@ -34,8 +33,6 @@ export type PeerRelayRuntimeInput<W extends TurnWriter> = Omit<PeerTurnRunnerDep
   /** P2 live steer: the target's live steerable Claude run, or null. */
   findSteerTarget?: (sessionId: string) => PeerSteerTarget | null;
   resolveClaudeBinary: () => string;
-  /** Usage windows of the user's own credentials (CLAUDE_CONFIG_DIR). */
-  readUsage: (userId: number) => Promise<{ session: UsageWindow; weeklyAllModels: UsageWindow }>;
   /** Measured session total from the cost ledger, null when unavailable. */
   ledgerCostUsd: (sessionId: string, userId: number) => Promise<number | null>;
   /** ADR-089 write predicate: the one admission rule of a relayed message (T-2212). */
@@ -63,7 +60,6 @@ export type PeerDispatcherSeams = {
   isSessionRunLive: (sessionId: string) => boolean;
   findSteerTarget?: (sessionId: string) => PeerSteerTarget | null;
   harnessReachable: () => Promise<boolean>;
-  readUsage: PeerRelayRuntimeInput<TurnWriter>['readUsage'];
   ledgerCostUsd: PeerRelayRuntimeInput<TurnWriter>['ledgerCostUsd'];
   runTurn: PeerDispatcherDependencies['runTurn'];
 };
@@ -95,10 +91,6 @@ export function buildPeerDispatcherDependencies(seams: PeerDispatcherSeams): Pee
     steerMaxTurnMs: () => peerTurnMaxMs(seams.env),
     findSteerTarget: seams.findSteerTarget,
     harnessReachable: seams.harnessReachable,
-    quotaPercent: async (userId) => {
-      const usage = await seams.readUsage(userId);
-      return quotaPercent([usage.session, usage.weeklyAllModels]);
-    },
     sessionMode: readSessionMode,
     senderName,
     transcriptPath: (sessionId) => sessionsDb.getSessionById(sessionId)?.jsonl_path ?? null,
@@ -115,6 +107,7 @@ export function buildPeerDispatcherDependencies(seams: PeerDispatcherSeams): Pee
     memberName: (userId) => peerMessagesDb.memberName(userId) ?? 'member',
     sweep: expireParkedRows,
     retireHolds: () => peerHoldsDb.retireHeld(Date.now()),
+    requeueQuotaDeferred: (nowMs) => peerMessagesDb.requeueQuotaDeferred(nowMs),
   };
 }
 
@@ -127,7 +120,6 @@ export function createPeerRelayRuntime<W extends TurnWriter>(input: PeerRelayRun
     isSessionRunLive: input.isSessionRunLive,
     findSteerTarget: input.findSteerTarget,
     harnessReachable: createHarnessReachabilityProbe(input.resolveClaudeBinary),
-    readUsage: input.readUsage,
     ledgerCostUsd: input.ledgerCostUsd,
     runTurn,
   }));

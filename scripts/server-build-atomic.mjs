@@ -146,6 +146,7 @@ export const SERVER_BUILD_INPUTS = [...new Set([
     'scripts/lib/oid-dependency-candidate.mjs',
     'scripts/lib/update-generation-reconciliation.mjs',
     'scripts/lib/candidate-install-policy.mjs',
+    'scripts/lib/dependency-key.mjs',
     'scripts/lib/oid-candidate-source.mjs',
     'scripts/oid-update-candidate.mjs',
     'scripts/lib/update-runtime-bundle.mjs',
@@ -914,6 +915,19 @@ export function installReleaseBootstrapEntry(staging) {
     copyFileSync(compiledBootstrap, compiledIndex);
 }
 
+/** What a release server tree can verify during an update; S8 reads `dependency-carry/v1` (ADR-257 §1). */
+export const SERVER_UPDATE_CAPABILITIES = Object.freeze(['dependency-carry/v1']);
+
+/** The `BUILD_PROVENANCE.json` content of a release server tree, including its update capabilities. */
+export function serverReleaseProvenance({ version, releaseCommit, buildId }) {
+    return {
+        artifact: 'server', version, commit: releaseCommit,
+        baseCommit: releaseCommit, commitShort: releaseCommit.slice(0, 8),
+        branch: null, describe: version, dirty: false, dirtyFiles: 0,
+        builtAt: releaseBuiltAt(), buildId, updateCapabilities: [...SERVER_UPDATE_CAPABILITIES],
+    };
+}
+
 /** Compile and verify a release server candidate without publishing or restarting it. */
 export function buildServerReleaseCandidate(options, injected = {}) {
     const releaseCommit = String(options.releaseCommit || '');
@@ -956,12 +970,8 @@ export function buildServerReleaseCandidate(options, injected = {}) {
             });
             writeFileSync(path.join(staging, 'STARTUP_CLOSURE.json'), `${JSON.stringify(startup.material)}\n`, { flag: 'wx', mode: 0o644 });
         }
-        writeFileSync(path.join(staging, 'BUILD_PROVENANCE.json'), `${JSON.stringify({
-            artifact: 'server', version: options.version, commit: releaseCommit,
-            baseCommit: releaseCommit, commitShort: releaseCommit.slice(0, 8),
-            branch: null, describe: options.version, dirty: false, dirtyFiles: 0,
-            builtAt: releaseBuiltAt(), buildId,
-        }, null, 2)}\n`, { mode: 0o644, flag: 'wx' });
+        writeFileSync(path.join(staging, 'BUILD_PROVENANCE.json'), `${JSON.stringify(
+            serverReleaseProvenance({ version: options.version, releaseCommit, buildId }), null, 2)}\n`, { mode: 0o644, flag: 'wx' });
         writeServerInputManifest(staging, manifest);
         installOidControlRuntime(paths.source, staging, { oid: releaseCommit, buildId });
         verifyServerArtefact(staging, {

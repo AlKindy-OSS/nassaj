@@ -38,10 +38,23 @@
  * includes the session hold and is reported only. It imports TypeScript
  * modules, so it runs under tsx (see the usage line).
  *
+ * --carry (ADR-257 S0, acceptance written first) is a release whose dependencies
+ * are unchanged: the same path with a hash counter of full `node_modules`
+ * passes, restart and boot MODELLED from the ADR-257 AlKindy timeline, and the
+ * client publication (not run here) added at its measured S3′ figure. Each run
+ * asserts no full `node_modules` pass (carry used) and an adjusted
+ * `actual_update` ≤ --budget-ms (15 s), where the lab's local fetch is replaced
+ * by --remote-ms (the S0 spike median of the live click-time fetch).
+ * S8: the candidate seals a dependency key and declares `dependency-carry/v1`;
+ * the live `node_modules` gets a live-generation record from a real post-boot
+ * style pass (setup, untimed), served by an in-memory jobs store; the run then
+ * takes the production carry plan, pre-handoff proof and post-boot proof.
+ *
  * Usage (TMPDIR must be disk-backed; /tmp and /dev/shm are refused):
  *   TMPDIR=/var/tmp node scripts/update-lab/activation-timing-lab.mjs \
  *     [--from v2.3.3.13] [--to v2.3.3.14] [--runs 1] [--cold] [--budget-ms 30000]
  *     [--db-mb 70] [--source-root <checkout with node_modules, dist, dist-server>] [--keep]
+ *   TMPDIR=/var/tmp node scripts/update-lab/activation-timing-lab.mjs --carry [--runs 3] [--remote-ms 2627]
  *   TMPDIR=/var/tmp TSX_TSCONFIG_PATH=server/tsconfig.json node --import tsx \
  *     scripts/update-lab/activation-timing-lab.mjs --deferred [--session-ms 5000]
  */
@@ -57,34 +70,70 @@ import {
     verifyRuntimeIdentities,
 } from '../lib/source-update-activation.mjs';
 import { captureDatabaseSnapshot } from '../lib/source-update-database-snapshot.mjs';
+import { captureLiveGenerationRecord } from '../lib/live-generation-record.mjs';
+import { CARRY_CAPABILITY, CARRY_GENERATION_NAMES } from '../lib/dependency-carry.mjs';
 import { hashTree } from '../lib/source-update-tree-identity.mjs';
 import { formatStageTable, stageDurations } from '../lib/update-stage-timing.mjs';
+import {
+    adoptionMayCarry, bootCarryProof, planActivationCarry, preHandoffCarryProof,
+} from '../../server/services/dependency-carry-context.js';
 
 const TMPFS_MAGIC = 0x01021994;
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const VERSION = '9.9.9.1';
 // ADR-252 timeline of job 9017cb48 (2.3.3.14, idle node): the parts no lab may run.
 const MODELLED = Object.freeze({ restartScriptMs: 1_600, processSwapMs: 2_000, bootInitMs: 2_000 });
+// ADR-257 Evidence, AlKindy 2.3.3.18 → 2.3.3.19: handoff + SIGINT + spawn, boot to verify.
+// The worker's release lookup (resolve, 0.43 s) is not run here either; it is added like the publication.
+// Client publication after S3′ (manifest capacity check), measured 2026-12-15 on this host: the
+// publishClientGeneration pair (live dist re-validated, then a 16.6 MB / 343-file candidate copied
+// and fsynced) against a 29-generation archive built from this repo's real generations; median of
+// 7 runs 802 ms (790–1137). The capacity check alone: 6.5 ms (before S3′: 375 ms warm).
+// Boot after S2′: the AlKindy boot to verify (5.98 s) less the Codex identity prewarm, now after
+// listen; live `prewarm_codex_identity` steps on this host, 2026-12-14: 891, 899, 908, 923 ms
+// (median 904). pruneAuditLog (≤0.9 ms) and auditParticipantOwnership (≤0.2 ms), measured on a
+// copy of the real database, stay before listen.
+const BOOT_TO_VERIFY_MS = 5_980;
+const PREWARM_CODEX_IDENTITY_MS = 904;
+const MODELLED_CARRY = Object.freeze({
+    restartScriptMs: 900, processSwapMs: 0, bootInitMs: BOOT_TO_VERIFY_MS - PREWARM_CODEX_IDENTITY_MS,
+    clientPublicationMs: 802, releaseLookupMs: 430,
+});
+// ADR-257 S0 spike (2026-12-15, this host): median of 12 no-op click-time fetches against the live remote.
+const LIVE_FETCH_MS = 2_627;
+/** The builder-sealed key both releases share in the carry variant (dependencies unchanged). */
+const LAB_DEPENDENCY_KEY = Object.freeze({ schema: 'nassaj-dependency-key/v1', sha256: sha256Hex('lab-dependency-key') });
+/** ADR-257 D2 racy rule: a record needs every change time 2 s older than its pass. */
+const RACY_SETTLE_MS = 2_100;
 const GENERATIONS = Object.freeze({ client: 'dist', server: 'dist-server', nodeModules: 'node_modules' });
 const SOURCES = Object.freeze({
-    resolve: 'lab-local git fetch', adopt_seal: 'lab-approx: candidate tree verify', queue_wait: 'idle node: 0',
+    resolve: 'lab-local git fetch', adopt_seal: 'lab-approx: candidate tree verify',
+    activator_wake: 'idle node: immediate tick', idle_wait: 'idle node: none', attempt_start: 'idle node',
     pre_gate: 'plan + candidate hash + validateCandidate (gate script not run)',
     validate: 'in-gate identity re-check (S3)',
     source_apply: 'applySourceManifest', db_snapshot: 'captureDatabaseSnapshot',
     exchange_verify: 'live hash + exchange + live hash + verify', handoff: 'lab: no descriptor',
     restart_trigger: 'lab: immediate', process_swap: 'MODELLED (ADR-252 timeline)', boot_init: 'MODELLED (ADR-252 timeline)',
     runtime_verify: 'verifyBootstrappedRuntime', activate: 'lab: immediate',
-    gate_closed_window: 'total', click_to_activated: 'total (asserted)',
+    gate_closed_window: 'total', click_to_activated: 'total (asserted)', drain: 'lab: no drain',
+    actual_update: 'total: click → activated without waits',
+});
+/** The rows whose source differs in the carry variant. */
+const CARRY_SOURCES = Object.freeze({
+    process_swap: 'MODELLED (ADR-257 AlKindy: handoff + SIGINT + spawn)',
+    boot_init: 'MODELLED (ADR-257 AlKindy: boot to verify − prewarm, S2′)', click_to_activated: 'total (reported)',
+    actual_update: 'raw total; the adjusted total is asserted below',
 });
 /** The rows whose source differs in the deferred variant. */
 const DEFERRED_SOURCES = Object.freeze({
-    queue_wait: 'live session, then the auto-activator idle debounce',
+    activator_wake: 'production auto-activator', idle_wait: 'live session, then the idle debounce',
+    attempt_start: 'production auto-activator',
     click_to_activated: 'total (includes the session hold; reported)', idle_to_activated: 'T0 → activated (asserted)',
 });
 
 function parseArgs(argv) {
     const options = { from: 'v2.3.3.13', to: 'v2.3.3.14', runs: 1, cold: false, budgetMs: 30_000, dbMb: 70,
-        sourceRoot: null, keep: false, deferred: false, sessionMs: 5_000 };
+        sourceRoot: null, keep: false, deferred: false, sessionMs: 5_000, carry: false, remoteMs: LIVE_FETCH_MS };
     for (let index = 0; index < argv.length; index += 1) {
         const flag = argv[index];
         const value = () => { index += 1; if (argv[index] === undefined) throw new Error(`${flag} needs a value`); return argv[index]; };
@@ -95,20 +144,26 @@ function parseArgs(argv) {
         else if (flag === '--db-mb') options.dbMb = Number(value());
         else if (flag === '--source-root') options.sourceRoot = value();
         else if (flag === '--session-ms') options.sessionMs = Number(value());
+        else if (flag === '--remote-ms') options.remoteMs = Number(value());
         else if (flag === '--deferred') options.deferred = true;
+        else if (flag === '--carry') options.carry = true;
         else if (flag === '--cold') options.cold = true;
         else if (flag === '--keep') options.keep = true;
         else throw new Error(`unknown argument: ${flag}`);
     }
-    if (![options.runs, options.budgetMs, options.dbMb, options.sessionMs]
+    if (![options.runs, options.budgetMs, options.dbMb, options.sessionMs, options.remoteMs]
         .every((number) => Number.isSafeInteger(number) && number > 0)) {
-        throw new Error('--runs, --budget-ms, --db-mb and --session-ms must be positive integers');
+        throw new Error('--runs, --budget-ms, --db-mb, --session-ms and --remote-ms must be positive integers');
     }
+    if (options.carry && options.deferred) throw new Error('--carry and --deferred are separate variants');
+    if (options.carry && !argv.includes('--budget-ms')) options.budgetMs = 15_000;
+    if (options.carry && !argv.includes('--runs')) options.runs = 3;
     return options;
 }
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-const sha256 = (value) => createHash('sha256').update(value).digest('hex');
+function sha256Hex(value) { return createHash('sha256').update(value).digest('hex'); }
+const sha256 = sha256Hex;
 
 /** The lab writes only below a disk-backed TMPDIR, never on tmpfs, never in a live install. */
 function labParent() {
@@ -172,7 +227,7 @@ function createLiveCheckout(labRoot, sourceRoot, options) {
 }
 
 /** A sealed candidate: real copies (own inodes, as a prestage build has) plus a generation marker. */
-function createCandidate(labRoot, layout) {
+function createCandidate(labRoot, layout, { carry = false } = {}) {
     const transactionId = `update-lab-${randomBytes(6).toString('hex')}`;
     const candidateRoot = path.join(labRoot, 'control', 'candidates', transactionId);
     fs.mkdirSync(candidateRoot, { recursive: true, mode: 0o700 });
@@ -182,7 +237,8 @@ function createCandidate(labRoot, layout) {
         fs.writeFileSync(path.join(candidateRoot, name, '.lab-generation'), `${transactionId}\n`);
     }
     writeProvenance(path.join(candidateRoot, 'client'), { commit: layout.targetCommit, version: VERSION, buildId: builds.client });
-    writeProvenance(path.join(candidateRoot, 'server'), { commit: layout.targetCommit, version: VERSION, buildId: builds.server });
+    writeProvenance(path.join(candidateRoot, 'server'), { commit: layout.targetCommit, version: VERSION, buildId: builds.server,
+        ...(carry ? { updateCapabilities: [CARRY_CAPABILITY] } : {}) });
     const trees = { client: hashTree(path.join(candidateRoot, 'client')), server: hashTree(path.join(candidateRoot, 'server')),
         nodeModules: hashTree(path.join(candidateRoot, 'node_modules')) };
     const manifestPath = path.join(candidateRoot, 'candidate-manifest.json');
@@ -192,7 +248,7 @@ function createCandidate(labRoot, layout) {
         sourceProvenance: { kind: 'git-worktree', commit: layout.targetCommit, clean: true },
         artifacts: { client: { commit: layout.targetCommit, buildId: builds.client },
             server: { commit: layout.targetCommit, buildId: builds.server }, nodeModules: { commit: layout.targetCommit } },
-        trees,
+        trees, ...(carry ? { dependencyKey: LAB_DEPENDENCY_KEY } : {}),
     }));
     return { transactionId, candidateRoot, manifestPath, manifestSha256, trees };
 }
@@ -215,6 +271,31 @@ function validationOptions(layout, candidate) {
     return { projectRoot: layout.live, candidateRoot: candidate.candidateRoot, transactionId: candidate.transactionId,
         releaseCommit: layout.targetCommit, version: VERSION, manifestPath: candidate.manifestPath,
         manifestSha256: candidate.manifestSha256 };
+}
+
+/** An in-memory jobs store holding one activated origin job and its `activated`/`done` record receipt. */
+function labJobsStore(record) {
+    const factsJson = JSON.stringify({ liveGenerations: record });
+    return {
+        listCandidateRetentionReferences: () => [{ id: 'lab-origin-job', state: 'activated', completedAt: '2026-01-01 00:00:00', rowOrder: 1 }],
+        listReceipts: () => [{ phase: 'activated', kind: 'done', facts_json: factsJson, facts_sha256: sha256(factsJson) }],
+    };
+}
+
+/**
+ * ADR-257 S8 setup (untimed): the live `node_modules` as an earlier exchange
+ * left it — a full pass with its stat fingerprint after the racy margin, the
+ * production record capture, and the origin's sealed key.
+ */
+async function createCarryContext(labRoot, layout) {
+    await new Promise((resolve) => { setTimeout(resolve, RACY_SETTLE_MS); });
+    const hashed = await hashActivationTrees({ projectRoot: layout.live, candidateRoot: labRoot, sides: ['live'],
+        names: ['nodeModules'], withStat: ['live:nodeModules'] });
+    const { record, refused } = await captureLiveGenerationRecord({ directory: path.join(layout.live, 'node_modules'),
+        pass: { ...hashed.live.nodeModules, startedAtMs: hashed.startedAtMs }, origin: { transactionId: 'lab-origin-tx' },
+        manifest: { dependencyKey: LAB_DEPENDENCY_KEY }, controlRoot: path.join(labRoot, 'control') });
+    if (!record) throw new Error(`the lab could not record the live node_modules (${refused})`);
+    return { jobs: labJobsStore(record), projectRoot: layout.live, env: {} };
 }
 
 /** Every path whose page cache a cold run evicts: the lab and the shared git objects. */
@@ -267,36 +348,66 @@ function dropPageCache(labRoot, samples) {
     return { files: Number(result.stdout.trim()), residentBefore: before, residentAfter: residency(samples) };
 }
 
-/** Click → restart_queued: the release fetch and the (approximated) adopt/seal. */
-function prepareJob(layout, candidate) {
+/** Count one full `node_modules` pass for each digest set that holds one (ADR-257 S0). */
+function countNodeModulesPasses(counter, ...digestSets) {
+    for (const digests of digestSets) if (digests && Object.hasOwn(digests, 'nodeModules')) counter.nodeModulesPasses += 1;
+}
+
+/**
+ * Click → restart_queued: the release fetch and the (approximated) adopt/seal.
+ * With a carry context the adoption takes the production advisory (S8).
+ */
+function prepareJob(layout, candidate, counter = { nodeModulesPasses: 0 }, carry = null) {
     const marks = { acceptedAtMs: Date.now(), resolveStartedAtMs: Date.now() };
     git(layout.live, 'fetch', '--quiet', 'origin', `refs/tags/${layout.toTag}:refs/tags/${layout.toTag}`);
     marks.resolvedAtMs = Date.now();
-    for (const name of ['client', 'server', 'nodeModules']) {
+    const manifest = JSON.parse(fs.readFileSync(candidate.manifestPath, 'utf8'));
+    const skip = carry && adoptionMayCarry({ ...carry, manifest, serverDirectory: path.join(candidate.candidateRoot, 'server') });
+    const adopted = {};
+    for (const name of skip ? ['client', 'server'] : ['client', 'server', 'nodeModules']) {
         const directory = path.join(candidate.candidateRoot, name === 'nodeModules' ? 'node_modules' : name);
-        if (hashTree(directory).sha256 !== candidate.trees[name].sha256) throw new Error(`candidate ${name} drifted`);
+        adopted[name] = hashTree(directory);
+        if (adopted[name].sha256 !== candidate.trees[name].sha256) throw new Error(`candidate ${name} drifted`);
     }
+    countNodeModulesPasses(counter, adopted);
     marks.sealedAtMs = Date.now();
     marks.restartQueuedAtMs = marks.sealedAtMs;
+    marks.activatorFirstTickAtMs = marks.restartQueuedAtMs;
     return marks;
 }
 
 /** The timed click → activated path, production functions in production order. */
-async function runActivation(layout, candidate, database) {
-    return activateJob(layout, candidate, database, prepareJob(layout, candidate));
+async function runActivation(layout, candidate, database, { modelled = MODELLED, carry = null } = {}) {
+    const counter = { nodeModulesPasses: 0 };
+    const marks = prepareJob(layout, candidate, counter, carry);
+    return { ...await activateJob(layout, candidate, database, marks, { counter, modelled, carry }), counter };
+}
+
+/** ADR-257 S8 before the gate, as prepareGitActivation: the authoritative plan, or nothing without a context. */
+function carryPlan(candidate, carry) {
+    if (!carry) return { names: undefined, options: {} };
+    const plan = planActivationCarry({ ...carry, action: candidate });
+    return { names: plan.carry ? CARRY_GENERATION_NAMES : undefined,
+        options: plan.carry ? { carried: plan.carried } : { carryRefusal: plan.reason } };
 }
 
 /** The governed safe restart onwards: pre-gate, closed gate, modelled restart, post-boot verify. */
-async function activateJob(layout, candidate, database, marks) {
+async function activateJob(layout, candidate, database, marks, { counter = { nodeModulesPasses: 0 }, modelled = MODELLED, carry = null } = {}) {
     marks.activationRequestedAtMs = Date.now();
     const source = { projectRoot: layout.live, originalHead: layout.originalHead, targetCommit: layout.targetCommit };
     const scope = { projectRoot: layout.live, candidateRoot: candidate.candidateRoot, manifestPath: candidate.manifestPath };
     const pinned = readActivationIdentity(scope);
     planSourceManifest(source);
     const roots = { projectRoot: layout.live, candidateRoot: candidate.candidateRoot };
-    const fallback = (hashed) => { if (hashed.hashFallback) marks.hashFallback = true; return hashed; };
-    const candidateTrees = fallback(await hashActivationTrees({ ...roots, sides: ['candidate'] }));
-    const validation = validateCandidate({ ...validationOptions(layout, candidate), treeDigests: { candidate: candidateTrees.candidate } });
+    const fallback = (hashed) => {
+        if (hashed.hashFallback) marks.hashFallback = true;
+        countNodeModulesPasses(counter, hashed.candidate, hashed.live);
+        return hashed;
+    };
+    const plan = carryPlan(candidate, carry);
+    const candidateTrees = fallback(await hashActivationTrees({ ...roots, sides: ['candidate'], names: plan.names }));
+    const validation = validateCandidate({ ...validationOptions(layout, candidate), treeDigests: { candidate: candidateTrees.candidate },
+        ...plan.options });
     assertActivationIdentity(pinned, scope);
     marks.gateClosedAtMs = Date.now();
     assertActivationIdentity(pinned, scope);
@@ -305,19 +416,24 @@ async function activateJob(layout, candidate, database, marks) {
     marks.sourceAppliedAtMs = Date.now();
     captureDatabaseSnapshot({ ...database, transactionId: candidate.transactionId, targetCommit: layout.targetCommit });
     marks.dbSnapshotAtMs = Date.now();
-    const liveTrees = fallback(await hashActivationTrees({ ...roots, sides: ['live'] }));
-    exchangeGenerations(validation, { names: ['nodeModules', 'server', 'client'], liveDigests: liveTrees.live, renames: [] });
-    const promoted = fallback(await hashActivationTrees({ ...roots, sides: ['live'] }));
-    verifyRuntimeIdentities(validation, { digests: promoted.live });
+    const liveTrees = fallback(await hashActivationTrees({ ...roots, sides: ['live'], names: validation.names }));
+    exchangeGenerations(validation, { names: [...validation.names], liveDigests: liveTrees.live, renames: [] });
+    const promoted = fallback(await hashActivationTrees({ ...roots, sides: ['live'], names: validation.names }));
+    verifyRuntimeIdentities(validation, { digests: promoted.live,
+        proveCarried: validation.carried ? preHandoffCarryProof(carry) : undefined });
     marks.exchangedVerifiedAtMs = Date.now();
     marks.handoffAtMs = Date.now();
     marks.restartTriggeredAtMs = marks.handoffAtMs;
-    marks.processUpAtMs = marks.restartTriggeredAtMs + MODELLED.restartScriptMs + MODELLED.processSwapMs;
+    marks.processUpAtMs = marks.restartTriggeredAtMs + modelled.restartScriptMs + modelled.processSwapMs;
     const bootStart = Date.now();
-    if ((await verifyBootstrappedRuntime(validationOptions(layout, candidate))).hashFallback) marks.hashFallback = true;
+    const booted = await verifyBootstrappedRuntime(validationOptions(layout, candidate),
+        carry ? { proveCarried: bootCarryProof(carry).prove } : {});
+    if (booted.hashFallback) marks.hashFallback = true;
+    // A full post-boot node_modules pass is exactly one that produced its pass record.
+    countNodeModulesPasses(counter, booted.nodeModulesPass ? { nodeModules: booted.nodeModulesPass } : null);
     const verifyMs = Date.now() - bootStart;
     // The modelled restart has no wall clock of its own: shift the post-boot marks past it.
-    marks.bootVerifyStartedAtMs = marks.processUpAtMs + MODELLED.bootInitMs;
+    marks.bootVerifyStartedAtMs = marks.processUpAtMs + modelled.bootInitMs;
     marks.runtimeVerifiedAtMs = marks.bootVerifyStartedAtMs + verifyMs;
     marks.gateOpenedAtMs = marks.runtimeVerifiedAtMs;
     marks.activatedAtMs = marks.runtimeVerifiedAtMs;
@@ -352,6 +468,45 @@ function report(run, marks, cold, budgetMs, deferred = null) {
     return pass;
 }
 
+/**
+ * ADR-257 S0 --carry verdict: the adjusted total replaces the lab's local fetch
+ * (the resolve row) by the live fetch, and adds the live release lookup and
+ * client publication that the lab does not run.
+ */
+function carryChecks(marks, counter, options, validation) {
+    const rows = Object.fromEntries(stageDurations(marks).map((row) => [row.stage, row.ms]));
+    const raw = rows.actual_update;
+    const adjusted = raw === null ? null
+        : raw - (rows.resolve ?? 0) + options.remoteMs + MODELLED_CARRY.releaseLookupMs + MODELLED_CARRY.clientPublicationMs;
+    return { raw, adjusted, checks: [
+        { name: 'the production plan carried node_modules', pass: Boolean(validation?.carried),
+            detail: validation?.carried ? `carried from ${validation.carried.originTransactionId}`
+                : `refused: ${validation?.carryRefusal ?? 'no plan'}` },
+        { name: 'no full node_modules pass (carry used)', pass: counter.nodeModulesPasses === 0,
+            detail: `${counter.nodeModulesPasses} full node_modules passes` },
+        { name: 'adjusted actual_update within budget', pass: adjusted !== null && adjusted <= options.budgetMs,
+            detail: `${fmtSeconds(adjusted)} <= ${fmtSeconds(options.budgetMs)}` },
+    ] };
+}
+
+function reportCarry(run, marks, counter, options, validation) {
+    const rows = stageDurations(marks).filter((row) => row.stage !== 'idle_to_activated')
+        .map((row) => ({ ...row, source: { ...SOURCES, ...CARRY_SOURCES }[row.stage] }));
+    const { raw, adjusted, checks } = carryChecks(marks, counter, options, validation);
+    console.log(`\n# run ${run} (carry: dependencies unchanged)`);
+    console.log(formatStageTable(rows));
+    console.log(`# actual_update raw ${fmtSeconds(raw)}; adjusted ${fmtSeconds(adjusted)} (resolve → live fetch `
+        + `${options.remoteMs} ms, + release lookup ${MODELLED_CARRY.releaseLookupMs} ms, `
+        + `+ client publication ${MODELLED_CARRY.clientPublicationMs} ms)`);
+    for (const check of checks) console.log(`# check ${check.name}: ${check.pass ? 'PASS' : 'FAIL'} (${check.detail})`);
+    const pass = checks.every((check) => check.pass);
+    console.log(`# assert carry run ${run}: ${pass ? 'PASS' : 'FAIL'}`);
+    console.log(`RESULT ${JSON.stringify({ run, carry: true, rawMs: raw, adjustedMs: adjusted, budgetMs: options.budgetMs,
+        nodeModulesPasses: counter.nodeModulesPasses, pass, stages: Object.fromEntries(rows.map((row) => [row.stage, row.ms])) })}`);
+    return pass;
+}
+
+const fmtSeconds = (ms) => (ms === null ? '—' : `${(ms / 1000).toFixed(1)} s`);
 const fmtShare = (value) => (value === null ? 'n/a' : `${(value * 100).toFixed(0)}%`);
 
 /** The modules the deferred variant runs: production activator and the dialog's own reading. */
@@ -393,9 +548,11 @@ async function runDeferred(layout, candidate, database, options) {
         jobs: { listAutoActivatable: () => (state.done ? [] : [job]), listReceipts: () => [] },
         listQueuedRestarts: () => (state.done ? [] : [{ id: 'lab-row', sourceUpdateJobId: job.id, status: 'pending' }]),
         countSessions: () => state.sessions, getUser: () => ({ id: 1, role: 'owner' }),
-        executeAsOwner: async ({ idleAtMs }) => {
+        executeAsOwner: async ({ idleAtMs, stageMarks }) => {
             if (state.sessions > 0) { state.attemptsWhileLive += 1; return { status: 409, body: { status: 'deferred' } }; }
-            state.done = await activateJob(layout, candidate, database, { ...marks, ...(idleAtMs ? { idleAtMs } : {}) });
+            const { activatorFirstTickAtMs: _labTick, ...queued } = marks;
+            state.done = await activateJob(layout, candidate, database,
+                { ...queued, ...stageMarks, ...(idleAtMs ? { idleAtMs } : {}) });
             return { status: 200, body: { status: 'ok' } };
         },
     });
@@ -436,15 +593,18 @@ async function main() {
     let allPass = true;
     try {
         const layout = { ...createLiveCheckout(labRoot, sourceRoot, options), toTag: options.to.replace(/^refs\/tags\//, '') };
-        const candidate = createCandidate(labRoot, layout);
+        const candidate = createCandidate(labRoot, layout, { carry: options.carry });
         const database = createDatabase(labRoot, options.dbMb);
         const samples = sampleFiles(layout, candidate);
+        const carry = options.carry ? await createCarryContext(labRoot, layout) : null;
         for (let run = 1; run <= options.runs; run += 1) {
             const cold = options.cold ? dropPageCache(labRoot, samples) : null;
-            const { marks, validation, deferred = null } = options.deferred
+            const { marks, validation, counter, deferred = null } = options.deferred
                 ? await runDeferred(layout, candidate, database, options)
-                : await runActivation(layout, candidate, database);
-            allPass = report(run, marks, cold, options.budgetMs, deferred) && allPass;
+                : await runActivation(layout, candidate, database, carry ? { modelled: MODELLED_CARRY, carry } : {});
+            const pass = options.carry ? reportCarry(run, marks, counter, options, validation)
+                : report(run, marks, cold, options.budgetMs, deferred);
+            allPass = pass && allPass;
             if (run < options.runs) resetLayout(layout, candidate, database, validation);
         }
     } finally {

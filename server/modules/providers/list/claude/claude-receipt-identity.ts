@@ -224,6 +224,8 @@ type SteerRow = {
   images?: ReadonlyArray<{ bucket: string; name: string }>;
   /** Inbox names and sizes of the steer's files; the path note stays in the transcript only. */
   files?: ReadonlyArray<{ name: string; size: number }>;
+  /** B-1991: ISO time the steer was accepted (ingress `created_at`), before the CLI read it. */
+  createdAt?: string;
 };
 
 /**
@@ -248,6 +250,7 @@ export function applyClaudeSteerInjections(messages: NormalizedMessage[], rows: 
     message.steerClientMsgId = row.clientMsgId;
     if (row.images?.length) message.images = row.images.map(({ bucket, name }) => ({ bucket, name }));
     if (row.files?.length) message.steerFiles = row.files.map(({ name, size }) => ({ name, size }));
+    if (row.createdAt && !Number.isNaN(Date.parse(row.createdAt))) message.queuedAt = row.createdAt;
     return true;
   });
 }

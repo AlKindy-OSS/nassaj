@@ -24,7 +24,7 @@ import { randomUUID } from 'node:crypto';
 import { PEER_RELEASED_CAUSE, type PeerMessageRow } from '@/modules/database/index.js';
 import { isSteeringAllowedFor, type SteerRun } from '@/modules/session-steer/index.js';
 
-import { PEER_TURN_MAX_BUDGET_USD } from './peer-policy.js';
+import { getPeerTurnBudgetUsd } from './peer-turn-budget.js';
 import type { PeerRunState, PeerTurnResult } from './peer-run.js';
 
 /** The part of a run's T-1903 steer controller the relay uses. */
@@ -103,6 +103,7 @@ function guardRun(target: PeerSteerTarget, admission: { baselineUsd: number; run
   const results: PeerTurnResult[] = [];
   let stop: PeerSteerStopCode | null = null;
   let baselineUsd = admission.baselineUsd;
+  const capUsd = getPeerTurnBudgetUsd(); // the owner's cap as of admission (T-2214)
   const trip = (code: PeerSteerStopCode) => {
     if (stop) return;
     stop = code;
@@ -114,7 +115,7 @@ function guardRun(target: PeerSteerTarget, admission: { baselineUsd: number; run
     const total = result.totalCostUsd;
     if (total === null) return;
     if (results.length === 1 && total < baselineUsd) baselineUsd = admission.runTotalUsd ?? 0;
-    if (total - baselineUsd > PEER_TURN_MAX_BUDGET_USD) trip('budget_stop');
+    if (total - baselineUsd > capUsd) trip('budget_stop');
   } });
   const timer = setTimeout(() => trip('wall_clock_cap'), admission.maxTurnMs);
   timer.unref?.();

@@ -292,7 +292,8 @@ test('runUpgradePathLegs runs every leg in order, skips readers of a failed writ
         candidateLeaves });
     assert.deepEqual(seen, ['previous-writer', 'previous-server-exchanged-writer', 'candidate-writer',
         'candidate-reader-next-update', 'candidate-bootstrap-next-update', 'previous-reader-of-candidate-action',
-        'candidate-activator', 'candidate-boot-of-candidate-receipt', 'candidate-leaves']);
+        'candidate-activator', 'candidate-boot-of-candidate-receipt', 'candidate-carried-writer',
+        'candidate-carried-activator', 'candidate-boot-of-carried-receipt', 'candidate-leaves']);
     // The leaves leg drives the SAME synthetic next release the in-process legs staged.
     assert.equal(leaves[0].next.version, '1.0.0.3');
     assert.equal(git(leaves[0].bare, ['rev-parse', 'refs/tags/v1.0.0.3^{commit}']), leaves[0].next.commit);
@@ -341,7 +342,8 @@ test('M3: the receipt legs run the old activator, the new boot and the new activ
         'candidate-bootstrap-after-restart', 'previous-activator', 'candidate-boot-of-previous-receipt',
         'previous-server-exchanged-writer', 'previous-server-exchanged-activator', 'candidate-boot-of-server-exchanged',
         'candidate-writer', 'candidate-reader-next-update', 'candidate-bootstrap-next-update',
-        'previous-reader-of-candidate-action', 'candidate-activator', 'candidate-boot-of-candidate-receipt']);
+        'previous-reader-of-candidate-action', 'candidate-activator', 'candidate-boot-of-candidate-receipt',
+        'candidate-carried-writer', 'candidate-carried-activator', 'candidate-boot-of-carried-receipt']);
     const spec = Object.fromEntries(specs);
     const prev = (id) => spec[id].treeRoot.endsWith(`${path.sep}prev`);
     assert.deepEqual(spec['previous-activator'].names, ['nodeModules', 'server', 'client']);
@@ -357,6 +359,16 @@ test('M3: the receipt legs run the old activator, the new boot and the new activ
     assert.equal(spec['candidate-boot-of-previous-receipt'].proveFullHash, false);
     assert.equal(spec['candidate-boot-of-server-exchanged'].nodeRoot, spec['previous-server-exchanged-writer'].nodeRoot);
     assert.notEqual(spec['previous-server-exchanged-writer'].nodeRoot, spec['previous-writer'].nodeRoot);
+    // ADR-257 S10: the candidate carries node_modules on its own node and boots that receipt.
+    assert.equal(spec['candidate-carried-activator'].carry, true);
+    assert.deepEqual(spec['candidate-carried-activator'].names, ['server', 'client']);
+    assert.equal(spec['candidate-boot-of-carried-receipt'].role, 'boot');
+    for (const id of ['candidate-carried-writer', 'candidate-carried-activator', 'candidate-boot-of-carried-receipt']) {
+        assert.equal(prev(id), false, `${id} runs the candidate's code`);
+    }
+    assert.equal(spec['candidate-boot-of-carried-receipt'].nodeRoot, spec['candidate-carried-writer'].nodeRoot);
+    assert.notEqual(spec['candidate-carried-writer'].nodeRoot, spec['candidate-writer'].nodeRoot);
+    assert.equal(spec['candidate-activator'].carry, undefined, 'the three-name leg stays');
     assert.equal(decideUpgradePath(result).verdict, 'pass');
 });
 

@@ -204,6 +204,22 @@ export function claudeTranscriptWindowTokens(modelId: string | null): number | n
 }
 
 /**
+ * B-1998: live last-request input of a main-chain assistant message. Carries the
+ * client-facing identity (`identityModelId`, the picker alias the result path
+ * uses) and the window of the native id, null when that id is unrecognised.
+ */
+export function claudeLiveContextSnapshot(
+  sessionId: string | null,
+  nativeModelId: string | null,
+  inputTokens: number | null,
+  identityModelId: string | null = nativeModelId,
+): ContextSnapshot {
+  const snapshot = claudeContextSnapshot(null, { sessionId, modelId: identityModelId }, inputTokens);
+  snapshot.windowTokens = snapshot.usageKind === 'last_request_input' ? claudeTranscriptWindowTokens(nativeModelId) : null;
+  return snapshot;
+}
+
+/**
  * Snapshot for a transcript-restored session: last-request input against the
  * model's known window. Not a runtime observation, so `observedAt` stays null
  * and usageKind stays `last_request_input`. B-1803: `identityModelId` is the
@@ -216,9 +232,8 @@ export function claudeTranscriptContextSnapshot(
   inputTokens: number,
   identityModelId: string | null = modelId,
 ): ContextSnapshot {
-  const snapshot = claudeContextSnapshot(null, { sessionId, modelId: identityModelId }, modelId ? inputTokens : null);
+  const snapshot = claudeLiveContextSnapshot(sessionId, modelId, modelId ? inputTokens : null, identityModelId);
   snapshot.observedAt = null;
-  snapshot.windowTokens = snapshot.usageKind === 'last_request_input' ? claudeTranscriptWindowTokens(modelId) : null;
   return snapshot;
 }
 

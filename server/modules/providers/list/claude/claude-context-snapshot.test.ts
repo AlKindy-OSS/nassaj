@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import {
   claudeCompactBoundarySnapshot,
   claudeContextSnapshot,
+  claudeLiveContextSnapshot,
   claudeTranscriptContextSnapshot,
   claudeTranscriptWindowTokens,
   readClaudeContextSnapshot,
@@ -163,4 +164,28 @@ test('B-1803: a restored snapshot carries the client-facing identity while the w
   const noNative = claudeTranscriptContextSnapshot('session-a', null, 81392, 'opus[1m]');
   assert.equal(noNative.usageKind, 'unknown');
   assert.equal(noNative.windowTokens, null);
+});
+
+test('B-1998: a live last-request snapshot carries the client identity and the native-id window', () => {
+  const snapshot = claudeLiveContextSnapshot('session-a', 'claude-opus-5-5', 70_000, 'opus[1m]');
+  assert.equal(snapshot.modelId, 'opus[1m]');
+  assert.equal(snapshot.usageKind, 'last_request_input');
+  assert.equal(snapshot.usedTokens, 70_000);
+  assert.equal(snapshot.windowTokens, 1_000_000);
+  assert.equal(typeof snapshot.observedAt, 'string');
+  assert.equal(snapshot.proposedCompactTokens, null);
+  // An unrecognised native id never gets a guessed window; the count itself stays.
+  const unknown = claudeLiveContextSnapshot('session-a', '<synthetic>', 70_000, 'opus[1m]');
+  assert.equal(unknown.usedTokens, 70_000);
+  assert.equal(unknown.windowTokens, null);
+  const noIdentity = claudeLiveContextSnapshot('session-a', 'claude-opus-5-5', 70_000);
+  assert.equal(noIdentity.modelId, 'claude-opus-5-5');
+});
+
+test('B-1998: live assistant usage uses the picker-alias identity of the result path', () => {
+  const source = readFileSync(new URL('../../../../claude-sdk.js', import.meta.url), 'utf8');
+  const at = source.indexOf('function extractTokenBudget(');
+  assert.notEqual(at, -1, 'extractTokenBudget not found');
+  assert.match(source.slice(at, at + 1600), /claudeLiveContextSnapshot\(/);
+  assert.match(source, /extractTokenBudget\(message, capturedSessionId \|\| sessionId \|\| null, claudeSnapshotModelId\(/);
 });

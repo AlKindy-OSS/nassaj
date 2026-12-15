@@ -129,7 +129,25 @@ test('the boot runs named, timed steps in order and never walks the old generati
             beforeClientExchange: (validation) => prepared.push(validation.candidates.client),
             step: (name, fn) => { steps.push(name); return fn(); },
         });
-        assert.deepEqual(steps, ['hash_live_trees', 'validate_candidate', 'prepare_client_assets', 'verify_runtime_identities']);
+        // ADR-257 §4 (S3′): the client is already exchanged, so no boot asset preparation.
+        assert.deepEqual(steps, ['hash_live_trees', 'validate_candidate', 'verify_runtime_identities']);
+        assert.equal(prepared.length, 0);
+        assert.deepEqual(identities, value.manifest.trees);
+    } finally { cleanup(value); }
+});
+
+test('an older activator\'s server_exchanged receipt prepares the boot client assets, then exchanges the client', async () => {
+    const value = fixture();
+    try {
+        exchangeGenerations(validateCandidate(value.options), { exchange: swap, names: ['server', 'nodeModules'] });
+        const steps = [];
+        const prepared = [];
+        const { identities } = await verifyBootstrappedRuntime(value.options, {
+            beforeClientExchange: (validation) => prepared.push(validation.candidates.client),
+            step: (name, fn) => { steps.push(name); return fn(); },
+        });
+        assert.deepEqual(steps, ['hash_live_trees', 'validate_candidate', 'prepare_client_assets', 'exchange_client',
+            'verify_runtime_identities']);
         assert.equal(prepared.length, 1);
         assert.deepEqual(identities, value.manifest.trees);
     } finally { cleanup(value); }

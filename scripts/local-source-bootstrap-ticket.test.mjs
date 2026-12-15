@@ -88,6 +88,26 @@ test('baseline material permits only the exact historical dependency mismatch', 
     }
 });
 
+test('ADR-257 S10: after a node_modules carry the ticket needs exactly the dependency-seal-mismatch exception', async () => {
+    const {validateBootstrapQualificationMaterial}=await import('./lib/local-source-bootstrap-ticket.mjs');
+    // The loaded seal names the candidate's own tree; the installed (carried) tree is the earlier one.
+    const sealed='d'.repeat(64), carried='e'.repeat(64);
+    const previous={oid:'b'.repeat(40),clientOid:'c'.repeat(40),mode:'release',nodeVersion:process.version,nodeModuleAbi:process.versions.modules};
+    for(const key of ['serverBuildId','clientBuildId','controlManifestSha256','serverInputManifestSha256',
+        'serverProvenanceSha256','clientProvenanceSha256','clientTreeSha256','serverTreeSha256','nodeModulesTreeSha256',
+        'nodeBinarySha256','pm2PackageTreeSha256','safeRestartSha256','admissionImplementationSha256']) previous[key]=H;
+    previous.dependencyLegacyActualSha256=carried;
+    const installation=material().installation, manifest={runtimeDependenciesSha256:sealed};
+    const qualification=exceptions=>({schema:'nassaj-bootstrap-previous-qualification/v1',installation,previous,exceptions,
+        rehearsal:{schema:'nassaj-bootstrap-previous-rehearsal/v1',reportSha256:H,evidenceIndexSha256:H,harnessClosureSha256:H,
+            verifierClosureSha256:H,previousMaterialSha256:hash(canonical({installation,previous,exceptions})),executorClosureSha256:H},
+        review:{receiptSha256:H}});
+    const exception={kind:'dependency-seal-mismatch',manifestSha256:H,expectedLegacySha256:sealed,actualLegacySha256:carried};
+    const valid=validateBootstrapQualificationMaterial(qualification([exception]),{installation,previous},manifest);
+    assert.deepEqual(valid.exceptions,[exception]);
+    assert.throws(()=>validateBootstrapQualificationMaterial(qualification([]),{installation,previous},manifest),/bootstrap_ticket_qualification_exception/);
+});
+
 test('conversation authority binds one named operation and actual mapped eligible owner', () => {
     const expected = material();
     const review = { schema: 'nassaj-bootstrap-owner-review/v1', installation: expected.installation,

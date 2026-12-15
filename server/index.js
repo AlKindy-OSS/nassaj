@@ -36,7 +36,8 @@ import {
     createScheduledMessagesRouter, createScheduledMessagesService, createScheduledTurnDispatcher,
 } from '@/modules/scheduled-messages/index.js';
 import {
-    createPeerRelayRuntime, createPeerRelayTestSeamsRouter, parkPeerRowsAfterHumanStop, peerRelayTestSeamsEnabled,
+    createPeerRelayRuntime, createPeerRelayTestSeamsRouter, parkPeerRowsAfterHumanStop, peerRelaySettingsRoutes,
+    peerRelayTestSeamsEnabled,
 } from '@/modules/peer-relay/index.js';
 import { sessionCostService } from '@/modules/providers/services/cost/session-cost.service.js';
 import {
@@ -62,6 +63,8 @@ import {
     readActivationStageTimings, readBootstrapActivationAction, verifyBootstrappedRuntime,
 } from '../scripts/lib/source-update-activation.mjs';
 import { tryCommonGitDir } from '../scripts/git-control-root.mjs';
+import { recordLiveGeneration } from '../scripts/lib/live-generation-record.mjs';
+import { adoptionMayCarry, bootCarryProof } from './services/dependency-carry-context.js';
 import { createUpdateRuntimeOrchestrator } from '../scripts/lib/update-runtime-orchestrator.mjs';
 import { bootstrapLegacy144HostCapability } from '../scripts/lib/update-runtime-capability.mjs';
 import { readReleaseActivationAction } from '../scripts/lib/update-release-layout-activation.mjs';
@@ -239,6 +242,7 @@ import userRoutes from './routes/user.js';
 import githubRoutes from './routes/github.js';
 import systemRoutes, {
     executeActionRowAs, findSourceUpdateActivation, reconcileStrandedActivationJobs, reconcileSupersededQueuedSourceUpdates,
+    recordHandoffDrainMark,
     isServerActionRestartInFlight, readSourceHead, setUpdateRouteHooks,
 } from './routes/system.js';
 import { createUpdateJobAbandoner, isSafeRestartProcessRunning, settleSourceUpdateJobRows } from './services/update-job-abandon.js';
@@ -368,6 +372,7 @@ import { recordAuthRejection } from './middleware/auth-rejection-audit.js';
 import { IS_PLATFORM } from './constants/config.js';
 import { c } from './utils/colors.js';
 import { createStepTimer } from './utils/update-step-timing.js';
+import { createPostListenTasks } from './services/post-listen-tasks.js';
 import { clearActivationProgress, markActivationProgress } from './services/activation-progress.js';
 
 
@@ -585,6 +590,10 @@ const updateNassajSource = releaseSourceInvalid ? null : createSourceUpdater({
     // instead of rebuilt; the identity key includes this process's build id.
     prestageAdoption: () => updatePrestager?.adoptionPort() ?? null,
     builderBuildId: () => SERVER_BUILD_ID_LOADED_AT_STARTUP,
+    // ADR-257 §1 (S8): advisory at adoption; the plan before the gate decides.
+    adoptionCarry: ({ manifest, serverDirectory }) => adoptionMayCarry({
+        jobs: sourceUpdateJobsDb, projectRoot: APP_ROOT, manifest, serverDirectory,
+    }),
 });
 // git-checkout-v2 discovers a release from git tags via the node's own git
 // credentials (so a private source works), not the credential-free GitHub API
@@ -1173,7 +1182,6 @@ const peerRelayDispatcher = createPeerRelayRuntime({
     // ADR-219 P2 live steer (T-2208): a row may join the target's running turn.
     findSteerTarget: (sessionId) => findClaudePeerSteerTarget(sessionId),
     resolveClaudeBinary: () => resolveHarnessBinary('claude'),
-    readUsage: (userId) => claudeUsageService.getUsage(userId),
     ledgerCostUsd: async (sessionId, userId) => {
         const cost = await sessionCostService.getSessionCost(sessionId, userId);
         return cost.available ? cost.totalUsd : null;
@@ -1979,6 +1987,8 @@ setEngineSwitchLivenessProbe(isSessionEngineSwitchBlocked);
 app.use('/api/providers', authenticateToken, harnessUpdateRoutes);
 // T-1903 (ADR-190): mid-turn steering policy (owner/admin) and personal consent.
 app.use('/api/session-steer', authenticateToken, sessionSteerRoutes);
+// T-2214: owner-only peer-relay settings (per-turn USD cap of a peer-woken turn).
+app.use('/api/peer-relay', authenticateToken, peerRelaySettingsRoutes);
 app.use('/api/providers', authenticateToken, providerRoutes);
 
 // Per-engine governance switch (owner decision 2026-08-08). Reads are open to
@@ -2274,7 +2284,7 @@ const updateAutoActivator = releaseSourceInvalid && !localActivationMode ? null 
     // B-1448: release mode only; in local-main the reading undercounts (a
     // terminal's lease is a nested retain of its request's http-handler lease).
     openTerminals: localActivationMode ? null : () => summarizeOpenTerminals(),
-    executeAsOwner: ({ id, user, idleAtMs }) => executeActionRowAs({ id, user, idleAtMs, wss: app.locals.wss, trigger: localActivationMode ? 'local-update-activate' : 'update-auto-activate' }),
+    executeAsOwner: ({ id, user, idleAtMs, stageMarks }) => executeActionRowAs({ id, user, idleAtMs, stageMarks, wss: app.locals.wss, trigger: localActivationMode ? 'local-update-activate' : 'update-auto-activate' }),
     getUser: (id) => userDb.getUserById(id),
     audit: (action, metadata) => auditLogDb.record(action, { metadata }),
     jobLog: updateJobLog,
@@ -4518,6 +4528,72 @@ function createStartupTimer(activationPending) {
     return createStepTimer('server-startup', { onStep: activationPending ? (name) => markActivationProgress(name) : null });
 }
 
+/** ADR-257 §6 (S2′): boot work activation does not need; started once normal admission is ready. */
+const postListenTasks = createPostListenTasks();
+
+/** The receipt-directory mirror of one job's live-generation record (ADR-257 D3). */
+function liveGenerationMirror(identity) {
+    return (entry) => durableReceiptFile(UPDATE_JOB_RECEIPT_ROOT, { schemaVersion: 2, jobId: identity.jobId, ...entry });
+}
+
+/**
+ * ADR-257 D3 (S5): record which `node_modules` this process runs on, from the
+ * post-boot pass of an exchanged tree. A refusal or failure is logged and
+ * leaves the activation untouched; the next update then exchanges (S8).
+ */
+function scheduleLiveGenerationRecord({ identity, validation, pass, controlRoot }) {
+    const mirror = liveGenerationMirror(identity);
+    postListenTasks.add('record_live_generation', () => recordLiveGeneration({
+        jobs: sourceUpdateJobsDb, identity, mirror, directory: validation.live.nodeModules, pass,
+        origin: { transactionId: identity.transactionId }, manifest: validation.manifest, controlRoot,
+    }));
+}
+
+/**
+ * ADR-257 D3 (S8): after the activation completed, a tree carried and proven
+ * by stat in this boot has its record restated under the new job; an exchanged
+ * tree is recorded after listen. Another boot leaves no record (next: exchange).
+ */
+function recordLiveGenerationAfterActivation({ identity, validation, pass, carry, controlRoot }) {
+    if (!validation.carried) {
+        scheduleLiveGenerationRecord({ identity, validation, pass, controlRoot });
+        return;
+    }
+    try { carry.restate({ identity, mirror: liveGenerationMirror(identity) }); } catch (error) {
+        console.warn(`[source-update] carried live-generation record failed (${String(error?.message || error).slice(0, 200)})`);
+    }
+}
+
+/**
+ * ADR-252 S1: record the durable completion receipt of a verified boot, then
+ * open the update gate (never before the receipt is durable).
+ * @returns {{completedJob: object, activationIdentity: object, publicationCompletionReceipt: string}}
+ */
+function recordRuntimeCompletionAndOpenGate({ timer, ownership, action, identities, validation, carry, postBootMarks }) {
+    const completedJob = sourceUpdateJobsDb.getByTransactionId(action.transactionId);
+    if (!completedJob) throw new Error('source_update_runtime_job_identity_mismatch');
+    const activationIdentity = {
+        jobId: completedJob.id,
+        transactionId: action.transactionId,
+        activationIdentitySha256: completedJob.activation_identity_sha256,
+    };
+    const completion = timer.step('record_runtime_receipt', () => sourceUpdateJobsDb.appendActivationReceipt(
+        activationIdentity, 'runtime_verifying', 'done', { runtimeIdentities: identities,
+            dependencyCarry: carry.fact() ?? { used: false, reason: validation.carryRefusal ?? 'not_planned' } },
+    ));
+    const publicationCompletionReceipt = durableReceiptFile(UPDATE_JOB_RECEIPT_ROOT, {
+        schemaVersion: 2, jobId: completedJob.id, sequence: completion.sequence,
+        workerFence: completion.workerFence, phase: 'runtime_verifying', kind: 'done',
+        factsJson: completion.factsJson, factsSha256: completion.factsSha256,
+    });
+    // Open the gate only after the completion proof is durable. If the process
+    // dies after this call but before the DB CAS, startup recovery below closes
+    // the narrow split using exact loaded client/server identities.
+    timer.step('open_update_gate', () => ownership.complete({ runtimeIdentities: identities }));
+    postBootMarks.gateOpenedAtMs = Date.now();
+    return { completedJob, activationIdentity, publicationCompletionReceipt };
+}
+
 async function completeBootstrappedSourceUpdate(timer) {
     const ownership = globalThis[SOURCE_UPDATE_OWNERSHIP];
     if (!ownership || ownership.artifact) return;
@@ -4532,33 +4608,20 @@ async function completeBootstrappedSourceUpdate(timer) {
     // ADR-252 S1: one full pass over the live trees (worker threads) against the
     // sealed manifest; the boot client exchange still runs for an older
     // activator's server_exchanged receipt (M3). B-1954: each step is timed.
-    const { validation, identities, hashFallback } = await verifyBootstrappedRuntime({
+    // ADR-257 §1 (S8): a carried node_modules is proven by stat in the boot that
+    // planned it (when its record reads back), else hashed in full; a record that
+    // disagrees, or a miss, aborts startup (MANUAL).
+    const carry = bootCarryProof({ jobs: sourceUpdateJobsDb, projectRoot: APP_ROOT });
+    const { validation, identities, hashFallback, nodeModulesPass } = await verifyBootstrappedRuntime({
         projectRoot: APP_ROOT, candidateRoot, transactionId: action.transactionId,
         releaseCommit: action.targetCommit, version: action.version,
         manifestPath: action.manifestPath, manifestSha256: action.manifestSha256,
-    }, { beforeClientExchange: prepareBootstrapClientAssets, step: timer.step });
+    }, { beforeClientExchange: prepareBootstrapClientAssets, step: timer.step, proveCarried: carry.prove });
     postBootMarks.runtimeVerifiedAtMs = Date.now();
     if (hashFallback) postBootMarks.hashFallback = true; // measurement fact, never in runtimeIdentities
-    const completedJob = sourceUpdateJobsDb.getByTransactionId(action.transactionId);
-    if (!completedJob) throw new Error('source_update_runtime_job_identity_mismatch');
-    const activationIdentity = {
-        jobId: completedJob.id,
-        transactionId: action.transactionId,
-        activationIdentitySha256: completedJob.activation_identity_sha256,
-    };
-    const completion = timer.step('record_runtime_receipt', () => sourceUpdateJobsDb.appendActivationReceipt(
-        activationIdentity, 'runtime_verifying', 'done', { runtimeIdentities: identities },
-    ));
-    const publicationCompletionReceipt = durableReceiptFile(UPDATE_JOB_RECEIPT_ROOT, {
-        schemaVersion: 2, jobId: completedJob.id, sequence: completion.sequence,
-        workerFence: completion.workerFence, phase: 'runtime_verifying', kind: 'done',
-        factsJson: completion.factsJson, factsSha256: completion.factsSha256,
+    const { completedJob, activationIdentity, publicationCompletionReceipt } = recordRuntimeCompletionAndOpenGate({
+        timer, ownership, action, identities, validation, carry, postBootMarks,
     });
-    // Open the gate only after the completion proof is durable. If the process
-    // dies after this call but before the DB CAS, startup recovery below closes
-    // the narrow split using exact loaded client/server identities.
-    timer.step('open_update_gate', () => ownership.complete({ runtimeIdentities: identities }));
-    postBootMarks.gateOpenedAtMs = Date.now();
     await timer.step('settle_update_waiter', () => settleReleaseUpdateWaiter(APP_ROOT, {
         jobId: completedJob.id, transactionId: action.transactionId, receiptFile: publicationCompletionReceipt,
     }));
@@ -4573,6 +4636,8 @@ async function completeBootstrappedSourceUpdate(timer) {
     try { gateStatus = gate.readPublicStatus(); } catch { /* downtime unknown */ }
     recordActivatedStageTimings({ jobs: sourceUpdateJobsDb, identity: activationIdentity, activationMarks,
         postBootMarks, gateStatus, receiptRoot: UPDATE_JOB_RECEIPT_ROOT });
+    recordLiveGenerationAfterActivation({ identity: activationIdentity, validation, pass: nodeModulesPass, carry,
+        controlRoot: gate.paths.controlRoot });
     pendingServerActionsDb.clearSatisfiedBefore(
         'safe-restart', new Date().toISOString(), action.expectedServerBuildId,
     );
@@ -4649,7 +4714,10 @@ async function startServer() {
             throw new Error('root_security_startup_admission_required');
         }
         // Initialize authentication database
-        await startupTimer.step('initialize_database', async () => { await initializeDatabase(); });
+        // ADR-257 S0: each initializeDatabase sub-step is timed as `db_<name>`.
+        await startupTimer.step('initialize_database', async () => {
+            await initializeDatabase({ step: (name, fn) => startupTimer.step(`db_${name}`, fn) });
+        });
         // ADR-233: the owner's persisted project visibility mode (env still wins).
         loadProjectVisibilityMode();
         // ADR-248 (B-1920): a grant refresh margin not below the token lifetime − 1 h
@@ -4910,10 +4978,13 @@ async function startServer() {
         // ADR-206 S2 §3.3: one reclaimer pass for codex-sdk helper leases a previous
         // instance left, once they can be stale. Off the startup path; never throws.
         scheduleCodexLeaseBootReclaim();
-        // T-1872: seal the machine Codex release once before admitting launches.
-        startupTimer.step('prewarm_codex_identity', () => prewarmCodexLaunchIdentity());
-        // T-1872 part 2: judge that release off the event loop; a failure never aborts boot.
-        void prewarmCodexRuntimeCompat(acquireCodexLaunchIdentity);
+        // T-1872: seal the machine Codex release once, then (part 2) judge it off the event
+        // loop; a failure never aborts boot. ADR-257 §6 (S2′): after listen; a Codex launch
+        // before it pays the identity hash itself, as with any cold cache.
+        postListenTasks.add('prewarm_codex_identity', () => {
+            prewarmCodexLaunchIdentity();
+            void prewarmCodexRuntimeCompat(acquireCodexLaunchIdentity);
+        });
         // T-1872 qa I6: the cage tool is the repo-pinned bundled bwrap; say so loudly if absent.
         checkBundledCageBwrap();
 
@@ -5015,6 +5086,7 @@ async function startServer() {
         if (OID_PAIR_BOOTSTRAP) runConnectorCredentialRetentionAtStartup();
         await backgroundLifecycle.start();
         normalAdmissionReady = true;
+        postListenTasks.start();
         // ADR-196 / B-1535: revoke dead session shares once serving, then every ten
         // minutes. The first sweep writes (UPDATE session_shares), so it must not run
         // in the security_startup_authorized phase; readers enforce expiry themselves.
@@ -5088,6 +5160,13 @@ async function startServer() {
                 if (wakeHolds > 0) console.log(`[DRAIN] released ${wakeHolds} scheduled-wakeup hold(s)`);
                 // ADR-207 §3.3: abort a running prestage (its launcher group dies) and discard it.
                 void updatePrestager?.stop({ drain: true });
+                // ADR-257 S0: last, measurement only; a no-op unless this process handed off an activation.
+                recordHandoffDrainMark('drainStartedAtMs');
+            },
+            // ADR-257 S0: the drain span is subtracted from the actual update only when it waited for a session.
+            onDrainEnd: ({ waitedForSessions }) => {
+                if (waitedForSessions) recordHandoffDrainMark('drainedSessions');
+                recordHandoffDrainMark('drainEndedAtMs');
             },
             // Close SQLite as the very last act before the process dies. The
             // drain calls this injected `exit` on EVERY termination path (clean

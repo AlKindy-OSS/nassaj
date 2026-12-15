@@ -15,6 +15,7 @@ A local platform that drives a complete `git-checkout-v2` update cycle on a **re
 | pm2 | عفريت خاص عبر `PM2_HOME=.artifacts/update-lab/node/pm2`، اسم العملية `nassaj-lab` | `nassaj-dev` في عفريت المستخدم، لا يراه المختبر |
 | `WF_BASE` | `.artifacts/update-lab/node/workflows` (فارغ) | نسخ الجلسات الحقيقية لا تُفحص |
 | `TMPDIR` | `/var/tmp` (قرص) | — |
+| `HOME` | `<lab>/node/home` (منذ B-2008) | بـHOME المشغّل يربط المختبر مستخدمه 1 بـ`~/.nassaj-users/1` الحقيقي فيكتب ملفات حوكمة مزوّداته ويزامن جلساته |
 | المصدر / remote | `git@github.com:your-org/nassaj-update-lab.git` يخدمه **shim محلي للـssh** من مستودع `bare` | لا اتصال بالشبكة إطلاقاً |
 
 `pm2 save` الذي ينفّذه `safe-restart.sh` يكتب في عفريت المختبر وحده، فقائمة إحياء العمليات الحيّة لا تتغيّر.
@@ -39,6 +40,14 @@ The shim's name is free since `462fcabd8`: the governed environment composes the
 
 ## الاستخدام / Usage
 
+**بيئة نظيفة / clean environment (B-2008):** شغّل أدوات المختبر من بيئة نظيفة لا من صدفة جلسة تعمل تحت الخدمة الحيّة: pm2 يدمج بيئة العميل الذي يبدأ العملية في بيئة التطبيق، فترث العقدة أصول الخدمة الحيّة وSSO وإعدادات الموصلات. ‏`assertLabSafety` يرفض صدفة تحمل بيئة تطبيق pm2 (`pm_id`).
+Run the lab from a clean environment, never from a shell under the live service: pm2 merges the starting client's environment into the app. `assertLabSafety` refuses a shell carrying a pm2 app environment.
+
+```bash
+env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/tmp/<lab>/home LANG=C.UTF-8 USER=$USER TMPDIR=/var/tmp \
+  NASSAJ_UPDATE_LAB_ROOT=/var/tmp/<lab> node scripts/update-lab/run-scenario.mjs S21
+```
+
 ### 1. مستودع الإصدار التجريبي / Fixture repository
 
 ```bash
@@ -56,7 +65,7 @@ node scripts/update-lab/create-fixture-repo.mjs --append --version 9.0.0.3 --git
 ### 2. العقدة التجريبية / The laboratory node
 
 ```bash
-node scripts/update-lab/provision-node.mjs create --port 3104   # clone + npm ci + npm run build (الخطوة البطيئة)
+node scripts/update-lab/provision-node.mjs create --port 3104   # clone + npm ci + بانيا الإصدار (الخطوة البطيئة)
 node scripts/update-lab/provision-node.mjs snapshot --name base # نقطة الصفر
 node scripts/update-lab/provision-node.mjs start|status|stop
 node scripts/update-lab/provision-node.mjs restore --name base  # إعادة إلى نقطة الصفر
@@ -115,8 +124,10 @@ S11 imports the installer from the node's own tree (the release under test); onl
 
 1. **المصدر لا يقبل `file://`**: `normalizeGitHubRepositoryIdentity` يقصر الريموت على شكل GitHub، و`git remote get-url` يطبّق `insteadOf` فلا ينفع الالتفاف به. الحل المعتمد هنا shim للـssh.
 2. **الاكتشاف يشترط وسماً موقّعاً (annotated)**: `git-tag-release-discovery.js:64-80` لا يقبل إلا الوسم الذي يثبته سطر `refs/tags/<tag>^{}`؛ الوسم الخفيف (lightweight) يعطي `release_not_found` قبل أن يصل المحدّث إلى أي فحص.
-3. **أول بناء على عقدة جديدة يفشل** ما لم يوجد `dist/assets` و`dist-server` مسبقاً: `client-build-atomic.mjs:148-152` يجرد أصول الدليل الحيّ قبل الترقية، فالدليل الفارغ لا يكفي (`ENOENT … dist/assets`).
+3. **(تاريخي)** **أول بناء على عقدة جديدة يفشل** ما لم يوجد `dist/assets` و`dist-server` مسبقاً: `client-build-atomic.mjs:148-152` يجرد أصول الدليل الحيّ قبل الترقية، فالدليل الفارغ لا يكفي (`ENOENT … dist/assets`).
 4. **`node_modules` مرتبط بروابط صلبة يكسر البناء**: `scripts/patch-codex-sdk-image-only.mjs:40` يرفض أي ملف `nlink !== 1` بـ`CODEX_IMAGE_ONLY_PATCH_UNSAFE_FILE`، فنسخة `cp -al` تُسقط `build:server`. المنصّة تستعمل نسخة حقيقية.
+
+5. **`npm run build` مرفوض على كل عقدة منذ `59d140fcf`** (`node_update_button_required`): العقدة تُبنى منذ B-2008 ببانيَي الإصدار `buildServerReleaseCandidate` / `buildClientReleaseCandidate` كما تثبّت بوابة مسار الترقية عقدتها، و`.env` يُكتب بعد البناء لأن باني الواجهة يرفض جذراً يحمله. وpm2 7 يكتب `out-0.log` ما لم يُضبط `merge_logs`، وS21 يقرأ `out.log`.
 
 **English:** four undocumented environment preconditions, each fatal on a fresh node — the release source must be GitHub-shaped (hence the ssh shim), discovery accepts only annotated tags, the first build needs `dist/assets` and `dist-server` to exist, and a hard-linked `node_modules` fails the codex-SDK build guard.
 
@@ -154,6 +165,17 @@ With one live session the job must read as "scheduled" to the dialog's own `isSc
 TMPDIR=/var/tmp TSX_TSCONFIG_PATH=server/tsconfig.json node --import tsx \
   scripts/update-lab/activation-timing-lab.mjs --deferred [--session-ms 5000]
 ```
+
+**متغيّر النقل / Carry variant (ADR-257 S0):** ‏`--carry` إصدار لا تتغيّر اعتمادياته: المسار نفسه مع عدّاد لمرّات قراءة `node_modules` كاملاً، وإعادة التشغيل والإقلاع مُنمذَجان من خطّ زمن الكندي في ADR-257، ويُضاف نشر الواجهة (لا يُشغَّل هنا) برقمه الحيّ. كل تشغيل يؤكّد صفر قراءة كاملة لـ`node_modules` و`actual_update` المعدَّل ≤ ‏15 ث (الجلب المحلي يُستبدل بوسيط الجلب الحيّ من تجربة S0، ‏2,627 ms). ثلاث تشغيلات افتراضياً؛ أحمر على كود اليوم.
+`--carry` is a release whose dependencies are unchanged: each run asserts no full `node_modules` pass and an adjusted `actual_update` ≤ 15 s (three runs by default; red on today's code).
+منذ S8 يأخذ التشغيل خطة النقل الإنتاجية: المرشّح يختم مفتاح اعتماديات ويعلن `dependency-carry/v1`، ولـ`node_modules` الحيّة سجلّ جيل حيّ يُبنى قبل التوقيت. / Since S8 the run takes the production carry plan: the candidate seals a dependency key and declares `dependency-carry/v1`, and the live `node_modules` gets a live-generation record before timing starts.
+
+```bash
+TMPDIR=/var/tmp node scripts/update-lab/activation-timing-lab.mjs --carry [--runs 3] [--remote-ms 2627]
+```
+
+**S21 (ADR-257):** ‏`run-scenario.mjs S21` قبول المالك الشامل على عقدة المختبر: قاعدة 80 MB، قفزة أولى A ← B، ثم B ← C بزرّ التحديث نفسه من مرشّح مُجهَّز سلفاً؛ يُحكم عليها من إيصال `activated` (`actual_update` معدَّلاً بزمن تهيئة قاعدة البيانات الحيّ وزمن الجلب الحيّ) على ثلاث تشغيلات متتالية. يحتاج عقدة مختبر مُجهَّزة (`provision-node.mjs create` ثم `snapshot --name base`) ومُجهِّزاً سلفاً يعمل على العقدة، وإعادة تشغيل حقيقية لعملية المختبر عبر `safe-restart.sh` في عفريت pm2 الخاص.
+S21 needs a provisioned lab node with a working prestager and runs real lab-process restarts; its verdict logic is `actual-update-acceptance.mjs` (unit-tested).
 
 - **عمود المصدر / source column:** كل صفّ يذكر ما قاسه. ‏`resolve` جلب git محلي لا شبكي (lab-local)، و`adopt_seal` تقريب بتحقّق أشجار المرشّح (lab-approx)، و`process_swap` و`boot_init` **مُنمذَجان** من خطّ زمن المهمة 9017cb48 في ADR-252 (1.6 ث سكربت + 4 ث تبديل العملية)، لأن المختبر لا يعيد تشغيل أي عملية. سكربت بوابة الأمان قبل الإغلاق لا يُشغَّل. Every row names what it measured; the restart rows are modelled, never measured here.
 - **الكاش البارد / cold cache:** ‏`--cold` يُسقط صفحات كل ملفات المختبر وكائنات git المشتركة بـ`posix_fadvise(POSIX_FADV_DONTNEED)`. لا ربط لها في Node، فيُنفَّذ عبر `python3 -I` (`os.posix_fadvise`) بلا صلاحية root: ‏DONTNEED يُسقط الصفحات النظيفة غير المربوطة لأي ملف يستطيع المستدعي فتحه. نسبة الإقامة قبل الإسقاط وبعده من `fincore` على عيّنة من ملفات `node_modules`. Node has no fadvise binding, so the drop runs in `python3 -I`; no root is needed for DONTNEED.

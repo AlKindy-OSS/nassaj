@@ -164,129 +164,147 @@ export const migrateAdmittedInternalSessionChat = (
     }
 };
 
-// Initialize database with schema
-export const initializeDatabase = async () => {
+/** ADR-257 S0: times one boot sub-step; the default runs it untimed. */
+type InitStep = <T>(name: string, fn: () => T) => T;
+const runUntimed: InitStep = (_name, fn) => fn();
+
+/** The ordinary path's schema and migrations, run inside the connector policy fence. */
+const bootstrapOrdinarySchema = (db: ReturnType<typeof getConnection>, step: InitStep): void => {
+    // This observation precedes INIT_SCHEMA_SQL. An upgrade always has
+    // its legacy users table; only a genuinely fresh database can gain
+    // ADR-162 eligibility when its installation id is first created.
+    const freshInstallation = db.prepare(`SELECT 1 FROM sqlite_master
+        WHERE type='table' AND name='users'`).get() === undefined;
+    step('apply_schema', () => db.exec(INIT_SCHEMA_SQL));
+    console.log('Database schema applied');
+    step('run_migrations', () => runMigrations(db));
+    step('secondary_migrations', () => runSecondaryMigrations(db, freshInstallation));
+};
+
+/** The ordinary path's idempotent migrations after runMigrations, in their reviewed order. */
+const runSecondaryMigrations = (db: ReturnType<typeof getConnection>, freshInstallation: boolean): void => {
+    migrateDeviceAccountSessions(db);
+    migrateDocumentShares(db);
+    migrateSessionShares(db);
+    // Idempotent; also inside runMigrations. Kept explicit so both boot
+    // paths name the T-1962 tables (ADR-194).
+    migrateSsoOidc(db);
+    // ADR-212 (T-2035): sign-out epoch and login throttle (idempotent).
+    migrateAuthTokenEpoch(db);
+    // ADR-213 (T-2037): durable one-shot runId ledger (idempotent).
+    migrateShellOneShotRuns(db);
+    // ADR-H20 (S6): linked sign-in and sign-out tables (idempotent).
+    migrateSsoLinkedSessions(db);
+    // ADR-219 S1 (T-2072): cross-session relay rows (idempotent).
+    migratePeerMessages(db);
+    // ADR-219 P2a-min (T-2074): cross-member holds (idempotent).
+    migratePeerHolds(db);
+    // ADR-241 (B-1880): absence grace queue + purge lookup indexes (idempotent).
+    migrateSessionContentPurge(db);
+    migrateConnectorAuthSchema(db);
+    const existingInstallation = db.prepare(`SELECT installation_id AS installationId
+        FROM connector_installations WHERE singleton=1`).get() as { installationId: string } | undefined;
+    migrateConnectorPolicyV2Substrate(db);
+    const createdInstallation = existingInstallation ? undefined : db.prepare(`SELECT installation_id AS installationId
+        FROM connector_installations WHERE singleton=1`).get() as { installationId: string } | undefined;
+    migrateConnectorProvisioning(db, { newInstallationId: freshInstallation
+        ? createdInstallation?.installationId : undefined });
+};
+
+/**
+ * Before readiness, ratchet every alias node that predates this release
+ * to overlay. Invalid nodes are deny-fenced too: deleting corruption
+ * later must never resurrect legacy shared-cwd eligibility.
+ */
+const ratchetLegacyWorkspaceAliases = (): void => {
+    for (const row of sessionWorkspaceModesDb.listLegacySnapshot()) {
+        let aliasState: ReturnType<typeof probeSessionWorkspaceAlias>;
+        try {
+            aliasState = probeSessionWorkspaceAlias({
+                projectPath: row.projectPath,
+                sessionId: row.sessionId,
+            });
+        } catch (probeError) {
+            // A logical project path that no longer resolves cannot be
+            // probed at all: deleted projects, wiped /tmp workspaces and
+            // synthetic provider sentinels such as '/__antigravity__' are
+            // permanently unresolvable, so failing readiness on them
+            // bricks every subsequent boot (B-794). ADR-133 forbids
+            // booting with an *unclassified* boundary, not with a fenced
+            // one — deny-fence the node instead. Fencing is the strictest
+            // outcome available and can never resurrect legacy shared-cwd
+            // eligibility, which is the invariant the ADR protects.
+            // Any other probe failure stays fail-closed as ADR-133 requires.
+            if (projectPathResolves(row.projectPath)) throw probeError;
+            sessionWorkspaceModesDb.markOverlay(
+                row.sessionId, row.projectPath, row.provider,
+            );
+            continue;
+        }
+        // Any node at the deterministic alias path proves this session
+        // crossed (or attempted to cross) the overlay boundary. Fence it
+        // permanently even when corrupt.
+        if (aliasState !== 'absent') {
+            sessionWorkspaceModesDb.markOverlay(
+                row.sessionId, row.projectPath, row.provider,
+            );
+        }
+    }
+};
+
+/**
+ * Start the project-reconcile scheduler after migrations complete so the
+ * boot pass sees a fully migrated schema (B-38), and the ADR-241 D9 absence
+ * grace sweep under the same writer rule.
+ */
+const startBootSchedulers = (): void => {
+    if (process.env.NASSAJ_UPDATE_MODE === 'local-main') return;
+    startReconcileScheduler();
+    startSessionPurgeSweepScheduler();
+};
+
+/**
+ * Initialize the database with its schema. `options.step` (ADR-257 S0) times
+ * each boot sub-step; it never changes what runs or in which order.
+ */
+export const initializeDatabase = async ({ step = runUntimed }: { step?: InitStep } = {}) => {
     try {
         const db = getConnection();
         const authorityRootPath = `${getDatabasePath()}.connector-runtime-authority.json`;
         if (requireStartupAdmission()) {
-            initializeAdmittedDatabase(db, authorityRootPath);
+            step('admitted_database', () => initializeAdmittedDatabase(db, authorityRootPath));
             return;
         }
-        runConnectorPolicyV2GuardedBootstrap(db, authorityRootPath, () => {
-            // This observation precedes INIT_SCHEMA_SQL. An upgrade always has
-            // its legacy users table; only a genuinely fresh database can gain
-            // ADR-162 eligibility when its installation id is first created.
-            const freshInstallation = db.prepare(`SELECT 1 FROM sqlite_master
-                WHERE type='table' AND name='users'`).get() === undefined;
-            db.exec(INIT_SCHEMA_SQL);
-            console.log('Database schema applied');
-            runMigrations(db);
-            migrateDeviceAccountSessions(db);
-            migrateDocumentShares(db);
-            migrateSessionShares(db);
-            // Idempotent; also inside runMigrations. Kept explicit so both boot
-            // paths name the T-1962 tables (ADR-194).
-            migrateSsoOidc(db);
-            // ADR-212 (T-2035): sign-out epoch and login throttle (idempotent).
-            migrateAuthTokenEpoch(db);
-            // ADR-213 (T-2037): durable one-shot runId ledger (idempotent).
-            migrateShellOneShotRuns(db);
-            // ADR-H20 (S6): linked sign-in and sign-out tables (idempotent).
-            migrateSsoLinkedSessions(db);
-            // ADR-219 S1 (T-2072): cross-session relay rows (idempotent).
-            migratePeerMessages(db);
-            // ADR-219 P2a-min (T-2074): cross-member holds (idempotent).
-            migratePeerHolds(db);
-            // ADR-241 (B-1880): absence grace queue + purge lookup indexes (idempotent).
-            migrateSessionContentPurge(db);
-            migrateConnectorAuthSchema(db);
-            const existingInstallation = db.prepare(`SELECT installation_id AS installationId
-                FROM connector_installations WHERE singleton=1`).get() as { installationId: string } | undefined;
-            migrateConnectorPolicyV2Substrate(db);
-            const createdInstallation = existingInstallation ? undefined : db.prepare(`SELECT installation_id AS installationId
-                FROM connector_installations WHERE singleton=1`).get() as { installationId: string } | undefined;
-            migrateConnectorProvisioning(db, { newInstallationId: freshInstallation
-                ? createdInstallation?.installationId : undefined });
-        });
+        step('guarded_bootstrap', () => runConnectorPolicyV2GuardedBootstrap(db, authorityRootPath,
+            () => bootstrapOrdinarySchema(db, step)));
         // Idempotent; the only place it runs when the fence wrapped runMigrations
         // in a transaction (B-1147).
-        migrateSourceUpdateDeferral(db);
+        step('source_update_deferral', () => migrateSourceUpdateDeferral(db));
         // ADR-152 A1 §3.2: same reason — BEGIN IMMEDIATE cannot run inside the
         // fence, so the retirement migration completes here. Never throws.
-        retireProviderSharing(db);
-
-        // Before readiness, ratchet every alias node that predates this release
-        // to overlay. Invalid nodes are deny-fenced too: deleting corruption
-        // later must never resurrect legacy shared-cwd eligibility.
-        for (const row of sessionWorkspaceModesDb.listLegacySnapshot()) {
-            let aliasState: ReturnType<typeof probeSessionWorkspaceAlias>;
-            try {
-                aliasState = probeSessionWorkspaceAlias({
-                    projectPath: row.projectPath,
-                    sessionId: row.sessionId,
-                });
-            } catch (probeError) {
-                // A logical project path that no longer resolves cannot be
-                // probed at all: deleted projects, wiped /tmp workspaces and
-                // synthetic provider sentinels such as '/__antigravity__' are
-                // permanently unresolvable, so failing readiness on them
-                // bricks every subsequent boot (B-794). ADR-133 forbids
-                // booting with an *unclassified* boundary, not with a fenced
-                // one — deny-fence the node instead. Fencing is the strictest
-                // outcome available and can never resurrect legacy shared-cwd
-                // eligibility, which is the invariant the ADR protects.
-                // Any other probe failure stays fail-closed as ADR-133 requires.
-                if (projectPathResolves(row.projectPath)) throw probeError;
-                sessionWorkspaceModesDb.markOverlay(
-                    row.sessionId, row.projectPath, row.provider,
-                );
-                continue;
-            }
-            // Any node at the deterministic alias path proves this session
-            // crossed (or attempted to cross) the overlay boundary. Fence it
-            // permanently even when corrupt.
-            if (aliasState !== 'absent') {
-                sessionWorkspaceModesDb.markOverlay(
-                    row.sessionId, row.projectPath, row.provider,
-                );
-            }
-        }
-
+        step('retire_provider_sharing', () => retireProviderSharing(db));
+        step('workspace_alias_ratchet', ratchetLegacyWorkspaceAliases);
         // Readiness/lifecycle only. The independent installation authority may
         // be created here; provider credentials and activation remain untouched.
-        initializeConnectorPolicyV2SubstrateOnly(
-            db,
-            authorityRootPath,
-        );
-
+        step('connector_substrate', () => initializeConnectorPolicyV2SubstrateOnly(db, authorityRootPath));
         // Universal Conversation Phase 0 is strictly opt-in. With the flag off
         // this returns before acquiring a lock or creating any Foundation table.
-        initializeUniversalConversationShadowRuntime(db, {
+        step('universal_conversation', () => initializeUniversalConversationShadowRuntime(db, {
             lockPath: `${getDatabasePath()}.universal-conversations.lock`,
-        });
-
+        }));
         // One-shot audit_log retention prune (T-182): drop rows older than the
         // 90-day window. Best-effort — a failure here must not block boot.
-        pruneAuditLog(db);
-
+        step('prune_audit_log', () => pruneAuditLog(db));
         // One-shot orphan prune (B-149): drop message_authors / starred_sessions
         // rows whose session is long gone so those FK-less tables cannot grow
         // unbounded. Best-effort — a failure here must not block boot.
-        pruneOrphanSessionRefs(db);
-
+        step('prune_orphan_session_refs', () => pruneOrphanSessionRefs(db));
         // Duplicate-owner audit (T-1266). Observes, never blocks — see its doc.
-        auditParticipantOwnership(db);
-
+        step('audit_participant_ownership', () => auditParticipantOwnership(db));
         // ADR-241 D8: the deletion manifest is checked at boot. An unclassified session
         // column turns hard delete off (503, /health hardDeleteReady=false), never boot.
-        evaluateHardDeleteReadiness(db);
-
-        // Start the project-reconcile scheduler after migrations complete so
-        // the boot pass sees a fully migrated schema. (B-38.)
-        if (process.env.NASSAJ_UPDATE_MODE !== 'local-main') startReconcileScheduler();
-        // ADR-241 D9: the absence grace sweep, under the same writer rule as reconcile.
-        if (process.env.NASSAJ_UPDATE_MODE !== 'local-main') startSessionPurgeSweepScheduler();
+        step('hard_delete_readiness', () => evaluateHardDeleteReadiness(db));
+        step('start_schedulers', startBootSchedulers);
     } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         console.log('Database initialization failed', { error: message });

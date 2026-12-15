@@ -167,12 +167,16 @@ test('revoked owner cannot exchange generations and pre-effect refusal restores 
     assert.equal(JSON.parse(fs.readFileSync(path.join(v.root, 'dist/BUILD_PROVENANCE.json'))).buildId, 'a'.repeat(64));
 });
 
-test('health-only child grant does not reacquire parent EX locks and waits for a verified OPEN', async t => {
-    const { spawn } = await import('node:child_process');
+/**
+ * A pair transaction in OID_BOOTSTRAP_VERIFYING, as the candidate child finds it.
+ * `seal` is the loaded manifest's runtimeDependenciesSha256 (default: the live tree's).
+ */
+async function bootstrapVerifying(t, { seal } = {}) {
     const v = fixture(t);
     fs.mkdirSync(path.join(v.root, 'dist-server/server'));
     fs.writeFileSync(path.join(v.root, 'dist-server/server/application.js'), 'export {};');
-    const manifest = JSON.stringify({ capabilities: { oidPairAdmissionV1: true }, oid: v.identity.oid, runtimeDependenciesSha256: hashOidPairDependencyTree(path.join(v.root, 'node_modules')) });
+    const manifest = JSON.stringify({ capabilities: { oidPairAdmissionV1: true }, oid: v.identity.oid,
+        runtimeDependenciesSha256: seal ?? hashOidPairDependencyTree(path.join(v.root, 'node_modules')) });
     fs.writeFileSync(path.join(v.root, 'dist-server/OID_CONTROL_MANIFEST.json'), manifest, { mode: 0o444 });
     v.journal.pair.target.serverTreeSha256 = hashOidPairTree(path.join(v.root, 'dist-server'));
     v.journal.pair.target.controlManifestSha256 = sha(manifest);
@@ -185,6 +189,28 @@ test('health-only child grant does not reacquire parent EX locks and waits for a
     fs.writeFileSync(v.journalFile, JSON.stringify(v.journal));
     const handle = await beginOidPairAdmission(v.root, v.identity);
     handle.transition({ phase: 'OID_BOOTSTRAP_VERIFYING', databaseState: 'UNKNOWN' });
+    return { v, handle, databasePath };
+}
+
+test('ADR-257 S10: a carried node_modules (the seal names another tree) refuses the bootstrap admission', async t => {
+    const { spawn } = await import('node:child_process');
+    const { v, handle, databasePath } = await bootstrapVerifying(t, { seal: 'f'.repeat(64) });
+    const moduleUrl = new URL('./oid-control-capsule.mjs', import.meta.url).href;
+    const script = `import {inspectOidBootstrapAdmission} from ${JSON.stringify(moduleUrl)};
+        inspectOidBootstrapAdmission(process.env.TEST_ROOT,process.env.TEST_ROOT+'/dist-server/server/application.js',process.env.NASSAJ_PREVIEW_TRANSACTION_NONCE,{databasePath:process.env.TEST_DATABASE});`;
+    try {
+        const child = spawn(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, TEST_ROOT: v.root,
+            NASSAJ_PREVIEW_TRANSACTION_NONCE: v.identity.transactionNonce, TEST_DATABASE: databasePath }, stdio: ['ignore', 'pipe', 'pipe'] });
+        let error = ''; child.stderr.on('data', data => { error += data; });
+        assert.notEqual(await new Promise(resolve => child.once('exit', resolve)), 0);
+        assert.match(error, /oid_pair_dependency_baseline_unverified/);
+        assert.equal(fs.existsSync(path.join(handle.paths.controlRoot, `oid-child-${v.identity.transactionNonce}.json`)), false);
+    } finally { handle.release(); }
+});
+
+test('health-only child grant does not reacquire parent EX locks and waits for a verified OPEN', async t => {
+    const { spawn } = await import('node:child_process');
+    const { v, handle, databasePath } = await bootstrapVerifying(t);
     const moduleUrl = new URL('./oid-control-capsule.mjs', import.meta.url).href;
     const script = `import {inspectOidBootstrapAdmission} from ${JSON.stringify(moduleUrl)};
         const c=inspectOidBootstrapAdmission(process.env.TEST_ROOT,process.env.TEST_ROOT+'/dist-server/server/application.js',process.env.NASSAJ_PREVIEW_TRANSACTION_NONCE,{databasePath:process.env.TEST_DATABASE});
@@ -218,6 +244,15 @@ test('installed dependency drift is refused before admission or exchange', async
     const v = await preparedTransaction(t);
     fs.writeFileSync(path.join(v.root, 'node_modules', 'changed-module.js'), 'changed');
     await assert.rejects(runOidPairTransaction(v.record, Buffer.from('exit 1\n')), /dependency_baseline_unverified/);
+    assert.equal(v.gate.readPublicStatus().gateClosed, false);
+});
+
+test('ADR-257 S10: a node whose last release update carried node_modules takes no OID pair activation', async t => {
+    const { runOidPairTransaction } = await import('./oid-control-capsule.mjs');
+    const v = await preparedTransaction(t);
+    // The loaded seal names the tree the release was built against; the carried tree is an earlier one.
+    fs.writeFileSync(path.join(v.root, 'node_modules', 'carried-from-earlier-release.js'), 'earlier');
+    await assert.rejects(runOidPairTransaction(v.record, Buffer.from('exit 1\n')), /oid_pair_dependency_baseline_unverified/);
     assert.equal(v.gate.readPublicStatus().gateClosed, false);
 });
 

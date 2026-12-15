@@ -8,6 +8,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 
+import { CARRY_GENERATION_NAMES, parseCarriedPlan, proveCarriedByHash } from './dependency-carry.mjs';
 import { assertSourceUpdateAction, isSourceUpdateActionShape } from './source-update-action-schema.mjs';
 import { gitlinkPaths, parseTreeEntries, sameEntry } from './source-update-gitlinks.mjs';
 import { hashTree, hashTreesInParallel } from './source-update-tree-identity.mjs';
@@ -79,6 +80,12 @@ export function readBootstrapActivationAction(candidateRoot, transactionId) {
 }
 
 const GENERATION_NAMES = Object.freeze(['nodeModules', 'server', 'client']);
+
+/** A non-empty, duplicate-free selection out of `allowed`. */
+function assertGenerationNames(names, allowed) {
+    if (!Array.isArray(names) || !names.length || new Set(names).size !== names.length
+        || names.some((name) => !allowed.includes(name))) throw new Error('Activation generation selection invalid.');
+}
 const TREE_LAYOUT = Object.freeze({
     candidate: Object.freeze({ client: ['client', 'Client candidate'], server: ['server', 'Server candidate'],
         nodeModules: ['node_modules', 'Dependency candidate'] }),
@@ -128,22 +135,33 @@ function usableDigest(record, directory) {
  * The caller decides the phase: digests of LIVE trees are taken inside the
  * closed gate and never carried across `beginUpdate` (H1). `hashFallback` is
  * true when the hash child failed and the trees were hashed on this thread.
+ * ADR-257 D2: a `side:name` key in `withStat` also gets the stat fingerprint of
+ * that same pass; `startedAtMs` is when the pass began (the racy rule's origin).
+ * ADR-257 §1 (S8): `names` limits the pass to those generations (a carried
+ * `node_modules` is not read).
  * @param {{projectRoot: string, candidateRoot: string, sides?: Array<'candidate'|'live'>,
- *   hashOptions?: object}} options hashOptions go to hashTreesInParallel (timeout, logger, test seams)
- * @returns {Promise<{candidate?: object, live?: object, hashFallback: boolean}>} side -> name -> bound digest
+ *   hashOptions?: object, withStat?: string[], names?: string[]}} options hashOptions go to
+ *   hashTreesInParallel (timeout, logger, test seams)
+ * @returns {Promise<{candidate?: object, live?: object, hashFallback: boolean, startedAtMs: number}>}
+ *   side -> name -> bound digest
  */
-export async function hashActivationTrees({ projectRoot, candidateRoot, sides = ['candidate', 'live'], hashOptions = {} }) {
+export async function hashActivationTrees({
+    projectRoot, candidateRoot, sides = ['candidate', 'live'], hashOptions = {}, withStat = [], names = GENERATION_NAMES,
+}) {
+    assertGenerationNames(names, GENERATION_NAMES);
     const roots = { candidate: candidateRoot, live: projectRoot };
     const jobs = {};
     const bound = {};
     for (const side of sides) {
-        for (const [name, directory] of Object.entries(treePaths(side, roots[side]))) {
-            jobs[`${side}:${name}`] = directory;
-            bound[`${side}:${name}`] = { directory, ...statDirectory(directory) };
+        const paths = treePaths(side, roots[side]);
+        for (const name of names) {
+            jobs[`${side}:${name}`] = paths[name];
+            bound[`${side}:${name}`] = { directory: paths[name], ...statDirectory(paths[name]) };
         }
     }
     let hashFallback = false;
-    const digests = await hashTreesInParallel(jobs, { ...hashOptions, onFallback: (reason) => {
+    const startedAtMs = Date.now();
+    const digests = await hashTreesInParallel(jobs, { ...hashOptions, withStat, onFallback: (reason) => {
         hashFallback = true;
         hashOptions.onFallback?.(reason);
     } });
@@ -153,7 +171,7 @@ export async function hashActivationTrees({ projectRoot, candidateRoot, sides = 
         if (!sameDirectory(statDirectory(bound[key].directory), bound[key])) throw new Error(`Activation ${name} tree moved while hashed.`);
         result[side][name] = Object.freeze({ ...digest, ...bound[key] });
     }
-    return { ...result, hashFallback };
+    return { ...result, hashFallback, startedAtMs };
 }
 
 /** Read and check the candidate manifest against the action identity (no tree is hashed). */
@@ -195,10 +213,10 @@ function readCandidateManifest(options) {
  * supplied digest names is checked first, so the post-boot pass over the live
  * trees settles each name without reading the old generation.
  */
-function locatePromotedTrees(manifest, paths, treeDigests = {}) {
+function locatePromotedTrees(manifest, paths, treeDigests = {}, names = GENERATION_NAMES) {
     const promotedLocation = {};
     const candidateDigests = {};
-    for (const name of Object.keys(paths.candidate)) {
+    for (const name of names) {
         const sides = treeDigests.live?.[name] && !treeDigests.candidate?.[name] ? ['live', 'candidate'] : ['candidate', 'live'];
         for (const side of sides) {
             const directory = paths[side][name];
@@ -212,17 +230,49 @@ function locatePromotedTrees(manifest, paths, treeDigests = {}) {
     return { promotedLocation, candidateDigests: Object.freeze(candidateDigests) };
 }
 
+const REFUSAL_CODE = /^[a-z0-9_]{1,48}$/;
+
+function requireCarriedPlan(value) {
+    const plan = parseCarriedPlan(value);
+    if (!plan) throw new Error('Activation carried plan is invalid.');
+    return Object.freeze({ ...plan });
+}
+
+/**
+ * ADR-257 §1 (S8): the carry decision of this transaction, `{carried, carryRefusal}`.
+ * A receipt, once written, holds it and always wins (a resumed transaction
+ * never decides again); only a transaction with no receipt takes `offered`.
+ */
+function carryDecision(candidateRoot, transactionId, offered = {}) {
+    const file = path.join(candidateRoot, 'activation-receipt.json');
+    let source = offered;
+    let carried = offered.carried == null ? null : requireCarriedPlan(offered.carried);
+    if (existsSync(file)) {
+        source = readJsonFile(file, 0o600);
+        if (source.schemaVersion !== 1 || source.txId !== transactionId) throw new Error('Activation receipt identity mismatch.');
+        carried = Object.hasOwn(source, 'carried') ? requireCarriedPlan(source.carried?.nodeModules) : null;
+    }
+    const carryRefusal = !carried && REFUSAL_CODE.test(source.carryRefusal || '') ? source.carryRefusal : null;
+    return { carried, carryRefusal };
+}
+
 /**
  * Verify all content identities before the caller closes the final journal gate.
  * `options.treeDigests` (from `hashActivationTrees`, same phase) replaces the
  * hash of a tree whose directory object is unchanged since it was read. The
  * validation keeps only CANDIDATE digests (ADR-252 H1); live ones never leave.
+ * ADR-257 §1 (S8): `options.carried` (a plan from `planDependencyCarry`) or the
+ * receipt's own plan leaves `node_modules` out of the participating `names`;
+ * `options.carryRefusal` is the bounded reason a plan did not carry.
  */
 export function validateCandidate(options) {
     const { projectRoot, candidateRoot, manifestPath, manifest } = readCandidateManifest(options);
+    const { carried, carryRefusal } = carryDecision(candidateRoot, manifest.txId, options);
+    const names = carried ? CARRY_GENERATION_NAMES : GENERATION_NAMES;
     const candidates = treePaths('candidate', candidateRoot);
     const live = treePaths('live', projectRoot);
-    const { promotedLocation, candidateDigests } = locatePromotedTrees(manifest, { candidate: candidates, live }, options.treeDigests);
+    const { promotedLocation, candidateDigests } = locatePromotedTrees(manifest, { candidate: candidates, live },
+        options.treeDigests, names);
     const clientProvenance = provenance(promotedLocation.client);
     const serverProvenance = provenance(promotedLocation.server);
     if (clientProvenance.commit !== options.releaseCommit || clientProvenance.version !== options.version
@@ -231,7 +281,8 @@ export function validateCandidate(options) {
         || serverProvenance.buildId !== manifest.serverBuildId) {
         throw new Error('Activation build provenance mismatch.');
     }
-    return Object.freeze({ projectRoot, candidateRoot, manifestPath, manifest, candidates, live, candidateDigests });
+    return Object.freeze({ projectRoot, candidateRoot, manifestPath, manifest, candidates, live, candidateDigests,
+        carried, names, carryRefusal });
 }
 
 /**
@@ -347,20 +398,25 @@ function generationPosition(validation, receipt, name, ledger) {
 }
 
 function assertGenerationPositions(validation, receipt, ledger, compensable = () => false) {
-    for (const name of GENERATION_NAMES) {
+    for (const name of validation.names) {
         if (generationPosition(validation, receipt, name, ledger) === 'manual' && !compensable(name)) {
             throw new Error(`Activation ${name} generation identity mismatch.`);
         }
     }
 }
 
+/** A first receipt; the carry plan (or its refusal) is in it before any rename (ADR-257 §1). */
+function newReceipt(validation) {
+    return { schemaVersion: 1, txId: validation.manifest.txId, state: 'activating', steps: {},
+        ...(validation.carried ? { carried: { nodeModules: validation.carried } } : {}),
+        ...(validation.carryRefusal ? { carryRefusal: validation.carryRefusal } : {}) };
+}
+
 function prepareGenerationReceipt(validation, ledger) {
-    const receipt = readReceipt(validation) || {
-        schemaVersion: 1, txId: validation.manifest.txId, state: 'activating', steps: {},
-    };
+    const receipt = readReceipt(validation) || newReceipt(validation);
     if (receipt.previous) return receipt;
     const previous = {};
-    for (const name of GENERATION_NAMES) {
+    for (const name of validation.names) {
         // Legacy receipts prove only their recorded steps. Never infer a lost old
         // generation from an already-promoted path without a durable old identity.
         const live = ledger.read('live', name);
@@ -426,11 +482,12 @@ function mutateGeneration(validation, receipt, name, direction, injected, ledger
  * carries the digests by the in-memory inode proof; `injected.renames`
  * collects those proofs for this process's own rollback. The caller still runs
  * one full `verifyRuntimeIdentities` before the handoff.
+ * ADR-257 §1 (S8): only the validation's participating names may be selected
+ * (a carried `node_modules` is never moved); the default is all of them.
  */
 export function exchangeGenerations(validation, injected = {}) {
-    const names = injected.names || ['nodeModules', 'server', 'client'];
-    if (!names.length || new Set(names).size !== names.length
-        || names.some(name => !GENERATION_NAMES.includes(name))) throw new Error('Activation generation selection invalid.');
+    const names = injected.names || validation.names;
+    assertGenerationNames(names, validation.names);
     const fresh = readReceipt(validation) === null;
     const ledger = createTreeLedger(validation, { cache: true, inodeProof: true, identify: injected.directoryIdentity,
         seeds: fresh ? { candidate: validation.candidateDigests, live: injected.liveDigests } : null });
@@ -447,6 +504,9 @@ export function exchangeGenerations(validation, injected = {}) {
  * Every identity here is a full hash. `injected.renames` (the same process's
  * forward rename records) additionally lets a generation whose content changed
  * after it was moved in be moved back (see replacedTargetCompensable).
+ * ADR-257 §1 (S8): a carried `node_modules` is never moved; once client and
+ * server are back, its full hash must still equal the carried digest, or the
+ * rollback fails closed (`dependency_carry_changed`, the caller's MANUAL path).
  */
 export function rollbackGenerations(validation, injected = {}) {
     if (!readReceipt(validation)) throw new Error('Activation rollback receipt is absent.');
@@ -454,9 +514,10 @@ export function rollbackGenerations(validation, injected = {}) {
     const receipt = prepareGenerationReceipt(validation, ledger);
     const compensable = (name) => replacedTargetCompensable(validation, receipt, name, injected.renames, injected.directoryIdentity);
     assertGenerationPositions(validation, receipt, ledger, compensable);
-    for (const name of ['client', 'server', 'nodeModules']) {
+    for (const name of ['client', 'server', 'nodeModules'].filter((entry) => validation.names.includes(entry))) {
         mutateGeneration(validation, receipt, name, 'rollback', { ...injected, compensable }, ledger);
     }
+    if (validation.carried) proveCarriedByHash({ carried: validation.carried, liveNodeModules: validation.live.nodeModules });
     receipt.state = 'rolled_back';
     persistReceipt(validation, receipt);
     return receipt;
@@ -479,9 +540,43 @@ export function recordActivationStageTimings(validation, marks) {
     return true;
 }
 
-/** The stage marks the activation receipt carries, or {} when there are none. */
+const HANDOFF_MARKS_SCHEMA = 'nassaj-activation-handoff-marks/v1';
+
+function handoffMarksFile(validation) { return path.join(validation.candidateRoot, 'activation-drain-marks.json'); }
+
+/** The sidecar's marks for this transaction; {} when it is absent, unreadable, unsafe or foreign. */
+function readHandoffMarks(validation) {
+    try {
+        const value = readJsonFile(handoffMarksFile(validation), 0o600);
+        if (value?.schema !== HANDOFF_MARKS_SCHEMA || value.txId !== validation.manifest.txId) return {};
+        return sanitizeStageMarks(value.stageTimings);
+    } catch {
+        return {};
+    }
+}
+
+/**
+ * ADR-257 L1: marks the outgoing process takes after the handoff (restart
+ * trigger, drain) go to the sidecar `activation-drain-marks.json`, never to the
+ * activation receipt, which the replacement process and recovery own once the
+ * handoff is written. A mark already recorded is never rewritten. Without a
+ * receipt nothing is written and false is returned.
+ * @param {object} validation from validateCandidate
+ * @param {Record<string, number|true>} marks
+ * @returns {boolean} whether the sidecar was written
+ */
+export function recordHandoffStageMarks(validation, marks) {
+    if (!readReceipt(validation)) return false;
+    durableJson(handoffMarksFile(validation), {
+        schema: HANDOFF_MARKS_SCHEMA, txId: validation.manifest.txId,
+        stageTimings: mergeStageMarks(readHandoffMarks(validation), marks),
+    });
+    return true;
+}
+
+/** The stage marks of the activation receipt and its post-handoff sidecar, or {} when there are none. */
 export function readActivationStageTimings(validation) {
-    return sanitizeStageMarks(readReceipt(validation)?.stageTimings);
+    return mergeStageMarks(readReceipt(validation)?.stageTimings, readHandoffMarks(validation));
 }
 
 /** Write the only descriptor bootstrap may consume; it contains no token bytes. */
@@ -501,12 +596,31 @@ export function prepareBootstrapDescriptor({ controlRoot, transactionId, epoch, 
 }
 
 /**
+ * ADR-257 §1 (S8): the identity of a carried `node_modules`, from the caller's
+ * proof (the stat proof before the handoff and after a same-boot restart) or,
+ * by default, a full hash (recovery, another boot). It must name exactly the
+ * carried tree.
+ */
+function carriedRuntimeIdentity(validation, proveCarried) {
+    const { carried } = validation;
+    const prove = proveCarried || ((directory, plan) => proveCarriedByHash({ carried: plan, liveNodeModules: directory }));
+    const identity = prove(validation.live.nodeModules, carried, validation.manifest);
+    if (identity?.sha256 !== carried.sha256 || identity.files !== carried.files) {
+        throw Object.assign(new Error('dependency_carry_changed'), { code: 'dependency_carry_changed' });
+    }
+    return { sha256: carried.sha256, files: carried.files };
+}
+
+/**
  * Confirm that all three promoted runtime paths still match the candidate manifest.
  * `digests` (from `hashActivationTrees` after the last rename) are used only for
- * a directory object that has not moved since it was hashed.
+ * a directory object that has not moved since it was hashed. A carried
+ * `node_modules` is checked by `proveCarried(directory, carried, manifest)`
+ * instead (default: full hash against the carried digest).
  */
-export function verifyRuntimeIdentities(validation, { digests } = {}) {
+export function verifyRuntimeIdentities(validation, { digests, proveCarried } = {}) {
     return Object.fromEntries(Object.keys(validation.live).map((name) => {
+        if (name === 'nodeModules' && validation.carried) return [name, carriedRuntimeIdentity(validation, proveCarried)];
         // ADR-252 S1: a full hash of this same directory object, taken by the
         // caller right before this call (in workers), stands in for the read.
         const actual = usableDigest(digests?.[name], validation.live[name]) || hashTree(validation.live[name]);
@@ -521,7 +635,7 @@ export function verifyRuntimeIdentities(validation, { digests } = {}) {
 /** Whether a boot must still promote the client (an old activator's server_exchanged receipt, M3). */
 function clientExchangePending(validation) {
     const receipt = readReceipt(validation);
-    return !(receipt?.state === 'exchanged' && GENERATION_NAMES.every((name) => receipt.steps?.[name]?.state === 'exchanged'));
+    return !(receipt?.state === 'exchanged' && validation.names.every((name) => receipt.steps?.[name]?.state === 'exchanged'));
 }
 
 /**
@@ -535,21 +649,37 @@ function clientExchangePending(validation) {
  * @param {object} options validateCandidate options (projectRoot, candidateRoot, identity, manifest)
  * @param {{beforeClientExchange?: (validation: object) => void,
  *   step?: (name: string, fn: () => any) => any}} hooks beforeClientExchange runs after the live
- *   pass and must not write into the live trees (asset preparation copies into its own archive);
+ *   pass, only when this boot exchanges the client (ADR-257 S3′), and must not write into the
+ *   live trees (asset preparation copies into its own archive);
  *   `step` names each phase (B-1954 timing and the restart probe's progress marker)
- * @returns {Promise<{validation: object, identities: object, hashFallback: boolean}>} hashFallback is a
- *   measurement fact for the stage marks, never part of `identities`
+ * ADR-257 D3 (S5): the same pass also takes the stat fingerprint of the live
+ * `node_modules`; `nodeModulesPass` (digest, directory object, fingerprint,
+ * pass start) feeds the live-generation record and never `identities`.
+ * ADR-257 §1 (S8): a receipt that carried `node_modules` is read first; the
+ * pass then covers client and server only, `hooks.proveCarried` proves the
+ * carried tree (default: full hash), and `nodeModulesPass` is null.
+ * @returns {Promise<{validation: object, identities: object, hashFallback: boolean,
+ *   nodeModulesPass: object|null, carried: object|null}>} hashFallback is a measurement fact for the
+ *   stage marks, never part of `identities`
  */
 export async function verifyBootstrappedRuntime(options, hooks = {}) {
     const step = hooks.step || ((_name, fn) => fn());
+    const planned = carryDecision(options.candidateRoot, options.transactionId).carried;
     const hashed = await step('hash_live_trees', () => hashActivationTrees({
         projectRoot: options.projectRoot, candidateRoot: options.candidateRoot, sides: ['live'],
+        names: planned ? CARRY_GENERATION_NAMES : GENERATION_NAMES, withStat: planned ? [] : ['live:nodeModules'],
     }));
     const validation = step('validate_candidate', () => validateCandidate({ ...options, treeDigests: { live: hashed.live } }));
-    if (hooks.beforeClientExchange) step('prepare_client_assets', () => hooks.beforeClientExchange(validation));
-    if (clientExchangePending(validation)) step('exchange_client', () => exchangeGenerations(validation, { names: ['client'] }));
-    const identities = step('verify_runtime_identities', () => verifyRuntimeIdentities(validation, { digests: hashed.live }));
-    return { validation, identities, hashFallback: hashed.hashFallback };
+    // ADR-257 §4 (S3′): assets are prepared only when this boot exchanges the client.
+    if (clientExchangePending(validation)) {
+        if (hooks.beforeClientExchange) step('prepare_client_assets', () => hooks.beforeClientExchange(validation));
+        step('exchange_client', () => exchangeGenerations(validation, { names: ['client'] }));
+    }
+    const identities = step('verify_runtime_identities', () => verifyRuntimeIdentities(validation,
+        { digests: hashed.live, proveCarried: hooks.proveCarried }));
+    const nodeModulesPass = hashed.live.nodeModules ? { ...hashed.live.nodeModules, startedAtMs: hashed.startedAtMs } : null;
+    return { validation, identities, hashFallback: hashed.hashFallback, carried: validation.carried,
+        nodeModulesPass: validation.carried ? null : nodeModulesPass };
 }
 
 /** Compare all generation hashes without trusting object ordering or extra fields. */
@@ -632,7 +762,9 @@ function inspectGitRollbackRecovery({ journal, runtime, action, validation }) {
     if (receipt?.state !== 'rolled_back' || !acceptedRuntimeCommits.has(runtime?.commit)
         || git(validation.projectRoot, ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() !== action.originalHead) return null;
     const identities = Object.fromEntries(Object.entries(validation.live).map(([name, directory]) => [name, hashTree(directory)]));
-    const previous = Object.fromEntries(['client', 'server', 'nodeModules'].map((name) => [name, receipt.steps?.[name]?.previous]));
+    // ADR-257 §1 (S8): a carried node_modules never moved; its full hash must be the carried digest.
+    const previous = Object.fromEntries(['client', 'server', 'nodeModules'].map((name) => [name,
+        name === 'nodeModules' && validation.carried ? validation.carried : receipt.steps?.[name]?.previous]));
     if (!sameRuntimeTrees(previous, identities)) return null;
     const server = provenance(validation.live.server);
     const client = provenance(validation.live.client);

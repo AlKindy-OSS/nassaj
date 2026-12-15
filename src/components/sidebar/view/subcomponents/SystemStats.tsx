@@ -80,10 +80,13 @@ type SystemStats = {
 };
 
 
-/** «· 8 أنوية» بصيغ الجمع من i18n، أو نصّ فارغ حين لا يرسل الخادم العدد. */
-function coresSuffix(t: TFunction, cores: number | null | undefined): string {
+/** الرأس يتبع لغة الواجهة؛ هذه افتراضاته الإنجليزية. جسم اللوحة إنجليزي ثابت. */
+const LEVEL_LABEL: Record<LoadLevel, string> = { low: 'Safe', medium: 'Medium', high: 'High' };
+
+/** «· 8 cores»، أو نصّ فارغ حين لا يرسل الخادم العدد. */
+function coresSuffix(cores: number | null | undefined): string {
   if (typeof cores !== 'number' || cores < 1) return '';
-  return `· ${t('systemStats.cores', { count: cores, defaultValue: `${cores} cores` })}`;
+  return `· ${cores} ${cores === 1 ? 'core' : 'cores'}`;
 }
 
 function formatGb(bytes: number): string {
@@ -193,7 +196,7 @@ export function SystemStatsFooter({ t }: { t: TFunction }) {
   if (!enabled) return null;
 
   const cpuText = stats ? `${stats.cpu.percent.toFixed(2)}%` : '—';
-  const cpuCores = coresSuffix(t, stats?.cpu.cores);
+  const cpuCores = coresSuffix(stats?.cpu.cores);
   const ramText = stats
     ? `${formatGb(stats.memory.usedBytes)}/${formatGb(stats.memory.totalBytes)}GB (${stats.memory.percent.toFixed(1)}%)`
     : '—';
@@ -224,9 +227,7 @@ export function SystemStatsFooter({ t }: { t: TFunction }) {
     tmpfsPercent: tmpPercent,
     storagePercent: storage?.percent ?? null,
   });
-  const levelText = t(`systemStats.load.${level}`, {
-    defaultValue: { low: 'آمن', medium: 'متوسط', high: 'عالٍ' }[level],
-  });
+  const levelText = t(`systemStats.load.${level}`, { defaultValue: LEVEL_LABEL[level] });
 
   /**
    * خطوط المؤشّر المصغَّر. المقياس 0..1 لكلٍّ بمقامه الصادق: النِّسَب المئوية
@@ -269,14 +270,14 @@ export function SystemStatsFooter({ t }: { t: TFunction }) {
         swapUsedMb: swap?.usedMb ?? null,
         swapTotalMb: swap?.totalMb ?? null,
       }),
-      title: `${t('systemStats.swapUsage', { defaultValue: 'استهلاك swap' })}: ${swapText}`,
+      title: `${t('systemStats.swapUsage', { defaultValue: 'Swap usage' })}: ${swapText}`,
     },
     {
       key: 'tmpfs',
       value: tmpPercent !== null ? tmpPercent / 20 : null,
       level: resolveLoadLevel({ cpuPercent: null, memPercent: null, tmpfsPercent: tmpPercent }),
       title: `${t('systemStats.tmpfsUsage', {
-        defaultValue: 'مسار يعيش في الذاكرة — النسبة من ذاكرة الجهاز',
+        defaultValue: 'RAM-backed path — percent of system memory',
       })}: ${tmpText}`,
     },
   ];
@@ -285,7 +286,7 @@ export function SystemStatsFooter({ t }: { t: TFunction }) {
     colorUsagePercent(text, sparkSeries.find(series => series.key === key)!.level);
 
   const swapHoldersLabel = t('systemStats.swapHolders.toggle', {
-    defaultValue: 'مَن يحمل الـswap؟',
+    defaultValue: 'Who holds swap?',
   });
   const toggleSwapPanel = () => setSwapOpen(open => !open);
 
@@ -307,7 +308,7 @@ export function SystemStatsFooter({ t }: { t: TFunction }) {
       type="button"
       onClick={toggle}
       aria-expanded={!collapsed}
-      aria-label={t('systemStats.toggle', { defaultValue: 'استهلاك العتاد' })}
+      aria-label={t('systemStats.toggle', { defaultValue: 'Hardware usage' })}
       className="flex h-[var(--control-height-touch)] w-full items-center gap-1.5 rounded-lg px-2 text-start text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     >
       <span aria-hidden="true" className="flex h-5 w-5 shrink-0 items-center justify-center">
@@ -317,9 +318,9 @@ export function SystemStatsFooter({ t }: { t: TFunction }) {
           مسارب المؤشّر داخله في بعض المتصفّحات. */}
       <span
         className="min-w-0 flex-1 truncate text-xs font-medium"
-        title={t('systemStats.toggle', { defaultValue: 'استهلاك العتاد' })}
+        title={t('systemStats.toggle', { defaultValue: 'Hardware usage' })}
       >
-        {t('systemStats.loadLabel', { defaultValue: 'العتاد' })}: {stats ? levelText : '—'}
+        {t('systemStats.loadLabel', { defaultValue: 'Hardware' })}: {stats ? levelText : '—'}
       </span>
       <SystemStatsSparkline series={sparkSeries} />
       {collapsed ? (
@@ -346,8 +347,7 @@ export function SystemStatsFooter({ t }: { t: TFunction }) {
           >
             <Cpu className="h-3.5 w-3.5 flex-shrink-0" />
             <span dir="ltr" className="text-[11px] tabular-nums">CPU {resourceText(cpuText, 'cpu')}</span>
-            {/* خارج غلاف LTR عمداً: «8 أنوية» تجري باتجاه الصفحة لا مقلوبةً داخل عزل LTR. */}
-            {cpuCores && <span className="text-[11px] tabular-nums">{cpuCores}</span>}
+            {cpuCores && <span dir="ltr" className="text-[11px] tabular-nums">{cpuCores}</span>}
           </div>
           <div
             className="flex items-center gap-2 text-muted-foreground"
@@ -397,7 +397,7 @@ export function SystemStatsFooter({ t }: { t: TFunction }) {
             ) : (
               <div
                 className="flex items-center gap-2 text-muted-foreground"
-                title={t('systemStats.swapUsage', { defaultValue: 'استهلاك swap' })}
+                title={t('systemStats.swapUsage', { defaultValue: 'Swap usage' })}
               >
                 <MemoryStick className="h-3.5 w-3.5 flex-shrink-0" />
                 <span
@@ -413,7 +413,7 @@ export function SystemStatsFooter({ t }: { t: TFunction }) {
               className="flex items-center gap-2 text-muted-foreground"
               title={t('systemStats.tmpfsUsage', {
                 defaultValue:
-                  'مسار يعيش في الذاكرة — النسبة من ذاكرة الجهاز، وما يُكتب فيه لا يتحرّر إلا بحذفه',
+                  'RAM-backed path — percent of system memory; written data stays until deleted',
               })}
             >
               <HardDrive className="h-3.5 w-3.5 flex-shrink-0" />
@@ -445,7 +445,7 @@ export function SystemStatsCollapsed({ t }: { t: TFunction }) {
 
   if (!enabled || !stats) return null;
 
-  const cpuCores = coresSuffix(t, stats.cpu.cores);
+  const cpuCores = coresSuffix(stats.cpu.cores);
 
   return (
     <>

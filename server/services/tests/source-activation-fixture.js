@@ -72,9 +72,11 @@ const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex'
  * meaning absent; the defaults modify, delete and add one file each. Passing
  * `previousRuntimeOid` (B-1583) writes the action exactly as the updater does:
  * its own builder, compact JSON plus a newline, with the optional ninth key.
+ * `dependencyKey` (ADR-257 S8) seals that key into the manifest and makes the
+ * candidate server declare `dependency-carry/v1`, as a carry-capable release does.
  */
 export function createActivationFixture({
-    original = DEFAULT_ORIGINAL, target = DEFAULT_TARGET, previousRuntimeOid = undefined,
+    original = DEFAULT_ORIGINAL, target = DEFAULT_TARGET, previousRuntimeOid = undefined, dependencyKey = undefined,
 } = {}) {
     const base = fs.mkdtempSync(path.join(diskTempRoot(), 'nassaj-activation-inject-'));
     const root = path.join(base, 'repo');
@@ -105,8 +107,9 @@ export function createActivationFixture({
     const candidateRoot = path.join(gate.paths.controlRoot, 'candidates', transactionId);
     fs.mkdirSync(candidateRoot, { recursive: true, mode: 0o700 });
     const provenance = (buildId) => ({ commit: targetCommit, version: VERSION, buildId });
+    const capabilities = dependencyKey ? { updateCapabilities: ['dependency-carry/v1'] } : {};
     writeGeneration(path.join(candidateRoot, 'client'), 'target-client', provenance(clientBuildId));
-    writeGeneration(path.join(candidateRoot, 'server'), 'target-server', provenance(serverBuildId));
+    writeGeneration(path.join(candidateRoot, 'server'), 'target-server', { ...provenance(serverBuildId), ...capabilities });
     writeGeneration(path.join(candidateRoot, 'node_modules'), 'target-node-modules');
     const manifestPath = path.join(candidateRoot, 'candidate-manifest.json');
     const manifestBytes = writePrivateJson(manifestPath, {
@@ -123,6 +126,7 @@ export function createActivationFixture({
             server: hashTree(path.join(candidateRoot, 'server')),
             nodeModules: hashTree(path.join(candidateRoot, 'node_modules')),
         },
+        ...(dependencyKey ? { dependencyKey } : {}),
     });
     const manifestSha256 = sha256(manifestBytes);
     const actionFile = path.join(candidateRoot, 'activation-action.json');

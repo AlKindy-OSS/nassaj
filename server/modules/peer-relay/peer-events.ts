@@ -12,7 +12,7 @@
  *       fromName, fromMode, toSessionId, toUserId, toName, summary, body, bodyBytes,
  *       costUsdCharged, deliveryPath, createdAt, updatedAt, deliveredAt } }
  * Times are epoch ms. `state` ∈ queued | delivering | delivered | refused |
- * deferred_quota | failed; `cause` explains refused/deferred/parked/failed rows and
+ * deferred_quota (legacy rows only, B-2002) | failed; `cause` explains refused/deferred/parked/failed rows and
  * `budget_stop` / `wall_clock_cap` on a delivered row whose turn hit a guard. `fromName` and
  * `toName` are the sessions' sanitized titles (one line, controls stripped,
  * wrapper tags escaped, ≤ 80 chars). The same view is served by

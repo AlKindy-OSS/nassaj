@@ -15,7 +15,7 @@ import {
     exchangeGenerations, planSourceManifest, planSourceRollback, prepareBootstrapDescriptor, rollbackGenerations,
     validateCandidate, verifyRuntimeIdentities, inspectGitRuntimeRecovery,
   rollbackSourceManifest, readBootstrapActivationAction,
-  readActivationStageTimings, recordActivationStageTimings,
+  readActivationStageTimings, recordActivationStageTimings, recordHandoffStageMarks,
   hashActivationTrees, verifyBootstrappedRuntime,
   readActivationIdentity, assertActivationIdentity,
 } from './source-update-activation.mjs';
@@ -377,6 +377,32 @@ test('ADR-252 S0: stage marks ride the activation receipt additively and survive
         assert.equal(exchangeGenerations(rebooted, { exchange: swap, names: ['client'] }).state, 'exchanged');
         assert.deepEqual(readActivationStageTimings(rebooted), { gateClosedAtMs: 10, validatedAtMs: 12, restartTriggeredAtMs: 20 });
         assert.doesNotThrow(() => verifyRuntimeIdentities(rebooted));
+    } finally { rmSync(value.projectRoot, { recursive: true, force: true }); }
+});
+
+test('ADR-257 L1: post-handoff marks go to a sidecar; the receipt bytes never change and timings merge it', () => {
+    const value = fixture();
+    try {
+        assert.equal(recordHandoffStageMarks(value.validation, { drainStartedAtMs: 30 }), false, 'no receipt, no sidecar');
+        exchangeGenerations(value.validation, { exchange: swap, names: ['nodeModules', 'server'] });
+        recordActivationStageTimings(value.validation, { handoffAtMs: 20 });
+        const receiptPath = path.join(value.candidateRoot, 'activation-receipt.json');
+        const sidecarPath = path.join(value.candidateRoot, 'activation-drain-marks.json');
+        const before = readFileSync(receiptPath);
+        assert.equal(recordHandoffStageMarks(value.validation, { drainStartedAtMs: 30, bogus: 1 }), true);
+        assert.equal(recordHandoffStageMarks(value.validation, { drainStartedAtMs: 99, drainedSessions: true }), true);
+        assert.equal(recordHandoffStageMarks(value.validation, { drainEndedAtMs: 40, handoffAtMs: 1 }), true);
+        assert.deepEqual(readFileSync(receiptPath), before, 'the receipt is never rewritten after the handoff');
+        assert.equal(statSync(sidecarPath).mode & 0o777, 0o600);
+        assert.deepEqual(readActivationStageTimings(value.validation),
+            { handoffAtMs: 20, drainStartedAtMs: 30, drainedSessions: true, drainEndedAtMs: 40 });
+        writeFileSync(sidecarPath, '{not json', { mode: 0o600 });
+        assert.deepEqual(readActivationStageTimings(value.validation), { handoffAtMs: 20 }, 'a corrupt sidecar is ignored');
+        writeFileSync(sidecarPath, JSON.stringify({ schema: 'nassaj-activation-handoff-marks/v1', txId: 'other',
+            stageTimings: { drainStartedAtMs: 30 } }), { mode: 0o600 });
+        assert.deepEqual(readActivationStageTimings(value.validation), { handoffAtMs: 20 }, 'a foreign sidecar is ignored');
+        rmSync(sidecarPath);
+        assert.deepEqual(readActivationStageTimings(value.validation), { handoffAtMs: 20 }, 'a missing sidecar is no marks');
     } finally { rmSync(value.projectRoot, { recursive: true, force: true }); }
 });
 

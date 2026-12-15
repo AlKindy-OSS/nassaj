@@ -146,3 +146,56 @@ describe('Claude live turn keeps the last native reading (B-1803)', () => {
     expect(newestContextUsage(codexNative, codexUnknown)).toBe(codexUnknown);
   });
 });
+
+describe('Claude live turn keeps a transcript estimate (B-1997)', () => {
+  // Hydration (open / reload) yields a transcript estimate under the picker alias, no observedAt;
+  // the turn's live assistant events carry the native id and an observedAt.
+  const hydrated = { contextSnapshot: nativeSnapshot({ provider: 'claude', modelId: 'opus[1m]', usageKind: 'last_request_input',
+    usedTokens: 70_000, windowTokens: 1_000_000, source: 'claude.message.usage', observedAt: null,
+    nativeCompactTokens: null, proposedCompactTokens: null }) };
+  const live = (usedTokens: number, observedAt = '2026-09-13T12:00:01Z') => ({ used: null, total: null,
+    contextSnapshot: nativeSnapshot({ provider: 'claude', modelId: 'claude-opus-5-5', usageKind: 'last_request_input', usedTokens,
+      windowTokens: null, source: 'claude.message.usage', observedAt, nativeCompactTokens: null, proposedCompactTokens: null }) });
+  const view = (usage: Record<string, unknown> | null) => contextUsagePresentation(usage, 'claude', 's1', 'opus[1m]');
+
+  it('a live last-request event does not turn the ring into "?"', () => {
+    expect(view(hydrated)).toMatchObject({ used: 70_000, window: 1_000_000 });
+    expect(view(newestContextUsage(hydrated, live(60_000)))).toMatchObject({ used: 70_000, window: 1_000_000, stale: true });
+  });
+  it('never under-states: a larger live input wins, across several events', () => {
+    const merged = newestContextUsage(newestContextUsage(hydrated, live(90_000)), live(95_000, '2026-09-13T12:00:02Z'));
+    expect(view(merged)).toMatchObject({ used: 95_000, window: 1_000_000, stale: true });
+  });
+  it('the native result, an invalidation and a model switch still replace it', () => {
+    const fresh = { contextSnapshot: nativeSnapshot({ provider: 'claude', modelId: 'opus[1m]', windowTokens: 1_000_000, usedTokens: 98_000,
+      observedAt: '2026-09-13T12:06:00Z' }) };
+    expect(view(newestContextUsage(newestContextUsage(hydrated, live(90_000)), fresh))).toMatchObject({ used: 98_000, stale: false });
+    const boundary = { contextSnapshot: nativeSnapshot({ provider: 'claude', modelId: null, usageKind: 'unknown', usedTokens: null,
+      windowTokens: null, observedAt: '2026-09-13T12:05:00Z', invalidatedBy: 'compact_boundary' }) };
+    expect(newestContextUsage(hydrated, boundary)).toBe(boundary);
+    const switched = { contextSnapshot: nativeSnapshot({ provider: 'claude', modelId: 'sonnet', usageKind: 'unknown', usedTokens: null,
+      windowTokens: null, observedAt: '2026-09-13T12:05:00Z' }) };
+    expect(newestContextUsage(hydrated, switched)).toBe(switched);
+  });
+  it('does not preserve a Codex transcript estimate', () => {
+    const codexHydrated = { contextSnapshot: nativeSnapshot({ usageKind: 'last_request_input', observedAt: null }) };
+    const codexLive = { contextSnapshot: nativeSnapshot({ usageKind: 'last_request_input', observedAt: '2026-09-13T12:00:01Z' }) };
+    expect(newestContextUsage(codexHydrated, codexLive)).toBe(codexLive);
+  });
+});
+
+describe('Claude first live turn with no prior reading (B-1998)', () => {
+  const live = (windowTokens: number | null) => ({ used: null, total: null, contextSnapshot: nativeSnapshot({ provider: 'claude',
+    modelId: 'opus[1m]', usageKind: 'last_request_input', usedTokens: 70_000, windowTokens, source: 'claude.message.usage',
+    observedAt: '2026-09-13T12:00:01Z', nativeCompactTokens: null, proposedCompactTokens: null }) });
+  const view = (usage: Record<string, unknown> | null, provider = 'claude') => contextUsagePresentation(usage, provider, 's1', 'opus[1m]');
+
+  it('shows the live last-request input as an estimate against the known window', () => {
+    expect(view(newestContextUsage(null, live(1_000_000)))).toMatchObject({ used: 70_000, window: 1_000_000, stale: true });
+  });
+  it('keeps "?" when the window is unknown, and for any other provider', () => {
+    expect(view(live(null))).toMatchObject({ used: null, window: null });
+    const codex = { contextSnapshot: { ...live(1_000_000).contextSnapshot, provider: 'codex' } };
+    expect(view(codex, 'codex')).toMatchObject({ used: null });
+  });
+});

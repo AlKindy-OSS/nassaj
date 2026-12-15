@@ -140,6 +140,15 @@ export const peerMessagesDb = {
       WHERE id = ? AND state IN ('queued', 'deferred_quota')`).run(nextAttemptAt, nowMs, id).changes === 1;
   },
 
+  /**
+   * Rows an older build left `deferred_quota` (B-2002: quota no longer gates delivery)
+   * go back to `queued`, due now, attempts unchanged; the count requeued.
+   */
+  requeueQuotaDeferred(nowMs: number): number {
+    return getConnection().prepare(`UPDATE peer_messages SET state = 'queued', cause = NULL, next_attempt_at = NULL,
+      updated_at = ? WHERE state = 'deferred_quota'`).run(nowMs).changes;
+  },
+
   /** Rows left `delivering` (a crash or restart mid-delivery): the boot repair input. */
   listDelivering(): PeerMessageRow[] {
     return getConnection().prepare(`SELECT ${COLUMNS} FROM peer_messages WHERE state = 'delivering'

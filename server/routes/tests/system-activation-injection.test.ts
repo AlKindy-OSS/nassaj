@@ -48,7 +48,7 @@ const { initializeDatabase } = await import('@/modules/database/init-db.js');
 const {
     sourceUpdateJobsDb, hashSourceUpdateIdempotencyKey, sourceUpdateRequestFingerprint,
 } = await import('@/modules/database/repositories/source-update-jobs.db.js');
-const { executeSourceUpdateActivation, reconcileStrandedActivationJobs } = await import('../system.js');
+const { executeSourceUpdateActivation, reconcileStrandedActivationJobs, recordHandoffDrainMark } = await import('../system.js');
 await initializeDatabase();
 
 const fixtures: Fixture[] = [];
@@ -98,7 +98,8 @@ function job(fx: Fixture, state = 'restart_queued', transactionId = fx.transacti
 
 const jobState = (id: string) => sourceUpdateJobsDb.getById(id)?.state;
 
-function activate(fx: Fixture, created: ReturnType<typeof job>, options?: { requestedAtMs?: number, idleAtMs?: number }) {
+function activate(fx: Fixture, created: ReturnType<typeof job>,
+    options?: { requestedAtMs?: number, idleAtMs?: number, activatorMarks?: Record<string, unknown> }) {
     const row = {
         sourceUpdateJobId: created.id, sourceUpdateTransactionId: created.transactionId,
         activationIdentitySha256: created.activationIdentitySha256, releaseCommit: fx.targetCommit,
@@ -267,6 +268,45 @@ test('ADR-252 S5: the debounced idle mark (T0) rides on the activation receipt, 
     context.update.release();
 });
 
+test('ADR-257 S0: the activator marks ride on the activation receipt, outside the digests; later ones are dropped', async () => {
+    const fx = fixture();
+    const created = job(fx);
+    const requestedAtMs = Date.now();
+    const context = await activate(fx, created, { requestedAtMs, idleAtMs: requestedAtMs - 5, activatorMarks: {
+        activatorFirstTickAtMs: requestedAtMs - 900, idleWaitStartedAtMs: requestedAtMs - 800,
+        idleWaitEndedAtMs: requestedAtMs + 1, gateClosedAtMs: requestedAtMs - 1, bogusAtMs: 1,
+    } });
+    const receipt = JSON.parse(fs.readFileSync(path.join(fx.candidateRoot, 'activation-receipt.json'), 'utf8'));
+    assert.equal(receipt.stageTimings.activatorFirstTickAtMs, requestedAtMs - 900);
+    assert.equal(receipt.stageTimings.idleWaitStartedAtMs, requestedAtMs - 800);
+    assert.equal(Object.hasOwn(receipt.stageTimings, 'idleWaitEndedAtMs'), false, 'a mark after the request is dropped');
+    assert.ok(receipt.stageTimings.gateClosedAtMs >= requestedAtMs, 'only activator marks are taken from the activator');
+    assert.equal(Object.hasOwn(receipt.stageTimings, 'bogusAtMs'), false);
+    assert.equal(JSON.stringify(receipt.runtimeIdentities ?? null).includes('activator'), false);
+    context.update.release();
+});
+
+test('ADR-257 L1: the old process records its drain in a sidecar; the handed-off receipt is never rewritten', async () => {
+    const fx = fixture();
+    const created = job(fx);
+    const context = await activate(fx, created, { requestedAtMs: Date.now() });
+    const receiptFile = path.join(fx.candidateRoot, 'activation-receipt.json');
+    const before = fs.readFileSync(receiptFile);
+    assert.equal(recordHandoffDrainMark('drainStartedAtMs'), true);
+    assert.equal(recordHandoffDrainMark('drainedSessions'), true);
+    assert.equal(recordHandoffDrainMark('drainEndedAtMs'), true);
+    assert.equal(recordHandoffDrainMark('gateOpenedAtMs'), false, 'only drain facts are accepted');
+    assert.deepEqual(fs.readFileSync(receiptFile), before, 'the receipt bytes are unchanged after the handoff');
+    const sidecar = JSON.parse(fs.readFileSync(path.join(fx.candidateRoot, 'activation-drain-marks.json'), 'utf8'));
+    assert.equal(sidecar.stageTimings.drainedSessions, true);
+    const marks = real.readActivationStageTimings(context.validation);
+    assert.ok(marks.drainStartedAtMs >= marks.handoffAtMs);
+    assert.ok(marks.drainEndedAtMs >= marks.drainStartedAtMs);
+    assert.equal(marks.drainedSessions, true);
+    assert.equal(Object.hasOwn(marks, 'gateOpenedAtMs'), false);
+    context.update.release();
+});
+
 test('ADR-252 S0: the closed-gate stages leave wall-clock marks on the activation receipt', async () => {
     const fx = fixture();
     const created = job(fx);
@@ -282,8 +322,10 @@ test('ADR-252 S0: the closed-gate stages leave wall-clock marks on the activatio
         assert.ok(marks[order[index]] >= marks[order[index - 1]], `${order[index]} after ${order[index - 1]}`);
     }
     // The route marks the safe-restart spawn through the context it gets back.
+    const receiptBytes = fs.readFileSync(receiptFile);
     context.markStage('restartTriggeredAtMs');
-    const after = JSON.parse(fs.readFileSync(receiptFile, 'utf8')).stageTimings;
+    assert.deepEqual(fs.readFileSync(receiptFile), receiptBytes, 'ADR-257 L1: a post-handoff mark goes to the sidecar');
+    const after = real.readActivationStageTimings(context.validation);
     assert.ok(after.restartTriggeredAtMs >= marks.handoffAtMs);
     assert.equal(after.gateClosedAtMs, marks.gateClosedAtMs, 'a recorded mark is never rewritten');
     assert.equal(JSON.parse(fs.readFileSync(receiptFile, 'utf8')).schemaVersion, 1);

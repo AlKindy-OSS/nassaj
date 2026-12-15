@@ -80,3 +80,25 @@ test('the receipt is mirrored to the durable receipt directory when one is confi
         assert.equal(mirrored.phase, 'activated');
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('ADR-257 S0: the activated receipt carries actual_update; activator, drain and hold facts stay out of identities', () => {
+    const queued = { ...workerMetrics, facts_json: JSON.stringify({ downtimeMs: null, stageTimings: {
+        acceptedAtMs: BASE, sealedAtMs: BASE + 9_000, awaitingSessionsMs: 2_000 } }) };
+    const jobs = fakeJobs([queued, completion]);
+    recordActivatedStageTimings({
+        jobs, identity,
+        activationMarks: { activatorFirstTickAtMs: BASE + 9_100, idleWaitStartedAtMs: BASE + 9_100,
+            idleWaitEndedAtMs: BASE + 15_100, activationRequestedAtMs: BASE + 15_200,
+            drainStartedAtMs: BASE + 20_000, drainEndedAtMs: BASE + 24_000, drainedSessions: true },
+        postBootMarks: { processUpAtMs: BASE + 25_000, activatedAtMs: BASE + 40_000 },
+        gateStatus: null,
+    });
+    const [written] = jobs.appended;
+    assert.equal(written.facts.stageDurationsMs.click_to_activated, 40_000);
+    assert.equal(written.facts.stageDurationsMs.idle_wait, 6_000);
+    assert.equal(written.facts.stageDurationsMs.actual_update, 40_000 - 2_000 - 6_000 - 4_000);
+    assert.equal(written.facts.stageTimings.awaitingSessionsMs, 2_000);
+    assert.equal(written.facts.stageTimings.drainedSessions, true);
+    assert.equal('runtimeIdentities' in written.facts, false);
+    assert.equal(JSON.stringify(JSON.parse(completion.facts_json).runtimeIdentities).includes('AtMs'), false);
+});

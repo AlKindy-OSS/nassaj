@@ -29,4 +29,12 @@ export const errorRow = (id: string) => row({ id, kind: 'error', content: 'boom'
 export const interactivePrompt = (id: string) =>
   row({ id, kind: 'interactive_prompt', content: 'Do you want to proceed?\n❯ 1. Yes\n  2. No' });
 
+/**
+ * The live `turn_checkpoint` frame the server sends after every overlay turn
+ * (T-2095), as captured on a viewer's socket: a skipped capture still arrives.
+ */
+export const turnCheckpoint = (id: string) =>
+  row({ id, kind: 'turn_checkpoint', turnSeq: null, status: 'skipped', reason: 'not_owner',
+    counts: { added: 0, modified: 0, deleted: 0 }, withheldCount: 0 } as Partial<NormalizedMessage> & { id: string; kind: 'turn_checkpoint' });
+
 export const toChat = (rows: NormalizedMessage[]): ChatMessage[] => normalizedToChatMessages(rows);

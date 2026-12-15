@@ -62,3 +62,17 @@ test('a throwing logger or progress hook never changes the step outcome', () => 
     });
     assert.equal(timer.step('listen', () => 'served'), 'served');
 });
+
+test('ADR-257 S0: a note is one bounded line; unbounded values never reach the log', () => {
+    const { timer, records } = harness();
+    timer.note('verdict', { state: 'waiting_sessions', code: 'live_sessions', liveSessions: 2, terminal: true,
+        reason: '/srv/private/secret path', nested: { a: 1 }, huge: 2 ** 60 });
+    assert.equal(records.length, 1);
+    const { at, ...rest } = records[0];
+    assert.match(at, /^\d{4}-\d{2}-\d{2}T/);
+    assert.deepEqual(rest, { component: 'update-timing', scope: 'update-activation', step: 'verdict', event: 'note',
+        state: 'waiting_sessions', code: 'live_sessions', liveSessions: 2, terminal: true });
+    assert.throws(() => timer.note('Bad Name', {}), /update_step_name_invalid/);
+    const quiet = createStepTimer('boot', { log: () => { throw new Error('disk full'); } });
+    assert.doesNotThrow(() => quiet.note('verdict', { state: 'restarting' }));
+});

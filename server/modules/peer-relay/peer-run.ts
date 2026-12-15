@@ -14,7 +14,8 @@
 import type { PeerMessageRow } from '@/modules/database/index.js';
 import { SESSION_CONTROL_TOOL } from '@/modules/session-control/index.js';
 
-import { PEER_SCHEDULING_TOOLS, PEER_TURN_MAX_BUDGET_USD, modeCategory, type PeerModeCategory } from './peer-policy.js';
+import { PEER_SCHEDULING_TOOLS, modeCategory, type PeerModeCategory } from './peer-policy.js';
+import { getPeerTurnBudgetUsd } from './peer-turn-budget.js';
 import { relayModeNow, type RelayMode } from './peer-spawn-policy.js';
 
 export { computeRelayMode, relaySdkSettings, type RelayMode } from './peer-spawn-policy.js';
@@ -153,14 +154,14 @@ export type PeerDeliveryTurn = {
   onResult: (result: PeerTurnResult) => void;
 };
 
-/** Builds a delivery descriptor with the S1 budget, the scheduling ban and no session control (ADR-254). */
+/** Builds a delivery descriptor: owner's budget (T-2214), scheduling ban, no session control (ADR-254). */
 export function createPeerDeliveryTurn(input: {
   peerMessageId: string; chainId: string; hop: number; ref: string; fromMode: string; wrapped: string;
   onResult: (result: PeerTurnResult) => void;
 }): PeerDeliveryTurn {
   return {
     ...input,
-    maxBudgetUsd: PEER_TURN_MAX_BUDGET_USD,
+    maxBudgetUsd: getPeerTurnBudgetUsd(),
     disallowedTools: [...PEER_SCHEDULING_TOOLS, SESSION_CONTROL_TOOL],
     consumed: false,
   };

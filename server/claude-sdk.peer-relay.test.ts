@@ -89,6 +89,7 @@ const sdk = (await import('./claude-sdk.js')) as unknown as {
 };
 const relay = await import('./modules/peer-relay/index.js');
 const { createPeerDeliveryTurn } = await import('./modules/peer-relay/peer-run.js');
+const { PEER_TURN_DEFAULT_BUDGET_USD } = await import('./modules/peer-relay/peer-policy.js');
 const { admitPeerSteer } = await import('./modules/peer-relay/peer-steer.js');
 const { SESSION_CONTROL_TOOL, createSessionControlOriginGuard } = await import('./modules/session-control/index.js');
 const park = await import('./modules/peer-relay/peer-park.js');
@@ -189,7 +190,8 @@ test('tests 6/11/12: a delivery turn is an isSynthetic message with the USD cap 
   assert.equal(first.isSynthetic, true);
   assert.equal(first.origin, undefined, 'the CLI frames it as non-user input; no human stamp');
   assert.equal((first.message as { content: string }).content, wrapped, 'the server wrapper is not escaped');
-  assert.equal(options.maxBudgetUsd, 1.5);
+  // T-2214: the owner's cap; this sandbox DB stores none, so it is the default (B-2003).
+  assert.equal(options.maxBudgetUsd, PEER_TURN_DEFAULT_BUDGET_USD);
   for (const tool of ['CronCreate', 'ScheduleWakeup', 'RemoteTrigger', 'Workflow']) assert.ok(options.disallowedTools.includes(tool));
   assert.equal(turn.consumed, true);
   assert.deepEqual(results, [{ subtype: 'success', totalCostUsd: 0.42, isError: false }]);

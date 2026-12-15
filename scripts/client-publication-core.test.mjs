@@ -348,6 +348,29 @@ test('baseline rejects absent capability, inconsistent full receipt and stale lo
     assert.throws(() => recordFullClientPublicationBaseline(root, receipt, { verifyClosure: verifyAssetClosure }), /replay_identity_changed/);
 });
 
+test('ADR-257 S10: a carried node_modules refuses the unqualified triple previous capture; the qualified path accepts it', async t => {
+    const root = fixture(t), baseOid = oid(1), clientOid = oid(2);
+    generation(path.join(root, 'dist'), clientOid, hex(2)); fs.mkdirSync(path.join(root, 'dist-server'));
+    fs.writeFileSync(path.join(root, 'dist-server/BUILD_PROVENANCE.json'), JSON.stringify({ commit: baseOid, baseCommit: baseOid, dirty: false, buildId: hex(1) }));
+    fs.writeFileSync(path.join(root, 'dist-server/OID_CONTROL_MANIFEST.json'), JSON.stringify({ oid: baseOid, serverBuildId: hex(1) }));
+    fs.mkdirSync(path.join(root, 'node_modules'), { mode: 0o700 });
+    fs.writeFileSync(path.join(root, 'node_modules/dependency'), 'carried from an earlier release', { mode: 0o444 });
+    // The loaded seal names the candidate's own tree, which a carry never installed.
+    const liveManifest = { runtimeDependenciesSha256: hex(7) };
+    assert.notEqual(hashOidPairDependencyTree(path.join(root, 'node_modules')), liveManifest.runtimeDependenciesSha256);
+    await assert.rejects(captureOidTriplePreviousGeneration(root, liveManifest), /oid_triple_previous_dependencies_unverified/);
+    const startTime = fs.readFileSync('/proc/self/stat', 'utf8').split(') ')[1].split(/\s+/)[19];
+    const http = createServer((_req, res) => res.end(JSON.stringify({ serverLoadedBuildId: hex(1), clientBuildIdServed: hex(2),
+        serverLoadedOid: baseOid, pid: process.pid, serverProcessStartTicks: startTime })));
+    await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
+    const oldHealth = process.env.NASSAJ_PREVIEW_HEALTH_URL;
+    process.env.NASSAJ_PREVIEW_HEALTH_URL = `http://127.0.0.1:${http.address().port}/health`;
+    t.after(async () => { if (oldHealth === undefined) delete process.env.NASSAJ_PREVIEW_HEALTH_URL; else process.env.NASSAJ_PREVIEW_HEALTH_URL = oldHealth; await new Promise(resolve => http.close(resolve)); });
+    const previous = await captureOidTriplePreviousGeneration(root, liveManifest, { allowQualifiedMismatch: true });
+    assert.equal(previous.runtime.oid, baseOid);
+    assert.match(previous.nodeModulesTreeSha256, /^[0-9a-f]{64}$/);
+});
+
 test('full capsule captures served A2 above server B0 and refuses failed B1 preparation before database effects', async t => {
     const root = fixture(t), baseOid = oid(1), clientOid = oid(2), targetOid = oid(3);
     const live = path.join(root, 'dist'), serverRoot = path.join(root, 'dist-server');

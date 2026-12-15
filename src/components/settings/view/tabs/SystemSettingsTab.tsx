@@ -6,6 +6,7 @@ import SettingsSection from '../SettingsSection';
 
 import HarnessAutoUpdateSection from './agents-settings/sections/HarnessAutoUpdateSection';
 import PrestageSettingsSection from './PrestageSettingsSection';
+import PeerRelayBudgetSection from './PeerRelayBudgetSection';
 import TmpfsCapSection from './TmpfsCapSection';
 import StoragePolicySection from './StoragePolicySection';
 import PermissionFencesSection from './PermissionFencesSection';
@@ -46,6 +47,7 @@ export default function SystemSettingsTab({ fenceFilter }: SystemSettingsTabProp
       <div className="space-y-8">
         <HarnessAutoUpdateSection viewerRole={user?.role} />
         <PrestageSettingsSection viewerRole={user?.role} />
+        <PeerRelayBudgetSection viewerRole={user?.role} />
         <TmpfsCapSection />
         <StoragePolicySection />
         <ModelRedactionSection />

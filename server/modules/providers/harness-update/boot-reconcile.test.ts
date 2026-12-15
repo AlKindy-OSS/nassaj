@@ -248,7 +248,8 @@ test('server boot runs reconcile after the DB and before background admission, s
   // B-1954: boot steps run inside startupTimer.step, which returns the step's
   // promise; the outer `await` is what makes each step finish before the next.
   const reconcile = at("= await startupTimer.step('reconcile_harness_snapshots', () => reconcileHarnessSnapshots());");
-  assert.ok(reconcile > at("await startupTimer.step('initialize_database', async () => { await initializeDatabase(); });"));
+  // ADR-257 S0: the boot call passes the sub-step timer.
+  assert.ok(reconcile > at("await initializeDatabase({ step: (name, fn) => startupTimer.step(`db_${name}`, fn) });"));
   assert.ok(reconcile < at("await startupTimer.step('prepare_background', async () => { await backgroundLifecycle.prepare(); });"));
   assert.ok(reconcile < at('startHarnessAutoUpdateScheduler();'));
   assert.ok(reconcile < at("await startupTimer.step('listen', () => listenWithGuard({"));

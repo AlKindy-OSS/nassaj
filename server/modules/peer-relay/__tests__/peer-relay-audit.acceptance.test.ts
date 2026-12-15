@@ -17,6 +17,7 @@ import { createPeerDispatcher, type PeerTurnOutcome } from '../peer-dispatcher.j
 import { parkPeerRowsAfterHumanStop, releaseParkedPeerRowsForTurn, resetPeerParkForTests } from '../peer-park.js';
 import { enqueuePeerMessage, observePeerRunMessage, resetPeerRelayForTests } from '../peer-relay.service.js';
 import { buildPeerDispatcherDependencies } from '../peer-relay.runtime.js';
+import { setPeerTurnBudgetUsd } from '../peer-turn-budget.js';
 import { createPeerDeliveryTurn, createPeerRunState, markPeerRunEnded, type PeerDeliveryTurn } from '../peer-run.js';
 import type { PeerSteerTarget } from '../peer-steer.js';
 import { NON_USER_SOURCE_PREFIX } from '../peer-wire.js';
@@ -26,7 +27,9 @@ import { createPeerWorld, type PeerWorld } from './peer-world.test.fixture.js';
 const fixture = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '../__fixtures__/peer-relay.real.json'), 'utf8'));
 
 let world: PeerWorld;
-before(async () => { world = await createPeerWorld(); });
+// T-2214: the steer guard reads the owner's stored cap, not a constant (default 5);
+// these cases pin it at 1.50 so the totals below trip it.
+before(async () => { world = await createPeerWorld(); assert.equal(setPeerTurnBudgetUsd(1.5).ok, true); });
 after(async () => { await world.close(); });
 
 const INTERACTIVE = { authenticationKind: 'session' };
@@ -46,11 +49,10 @@ const resumeTurn = (row: { to_session_id: string }, turn: PeerDeliveryTurn): Pee
   return { started: true, code: null, permanent: false };
 };
 
-function dispatcher(env: NodeJS.ProcessEnv = world.env, hooks: { onUsage?: () => void } = {}) {
+function dispatcher(env: NodeJS.ProcessEnv = world.env, hooks: { onLedger?: () => void } = {}) {
   const deps = buildPeerDispatcherDependencies({
     env, isSessionRunLive: (sessionId) => live.has(sessionId), harnessReachable: async () => true,
-    readUsage: async () => { hooks.onUsage?.(); return { session: null, weeklyAllModels: null }; },
-    ledgerCostUsd: async () => null,
+    ledgerCostUsd: async () => { hooks.onLedger?.(); return null; },
     runTurn: async (row, turn) => resumeTurn(row, turn),
     findSteerTarget: (sessionId) => (live.has(sessionId) && sessionId === world.b ? target : null),
   });
@@ -244,7 +246,7 @@ test('L1: only an interactive human turn releases parked rows (not a scheduled m
 
 test('L3: a drain that lands during the resume path\'s async checks claims nothing', async () => {
   const id = queue();
-  const draining: ReturnType<typeof createPeerDispatcher> = dispatcher(world.env, { onUsage: () => draining.pause() });
+  const draining: ReturnType<typeof createPeerDispatcher> = dispatcher(world.env, { onLedger: () => draining.pause() });
   await draining.tick();
   assert.equal(row(id).state, 'queued');
   assert.equal(row(id).attempts, 0);

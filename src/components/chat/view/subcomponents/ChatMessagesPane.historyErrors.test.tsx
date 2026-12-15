@@ -1,5 +1,5 @@
 import { createRef } from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../../../participants', () => ({ useSessionParticipants: () => ({ participants: [] }) }));
@@ -76,30 +76,12 @@ describe('"Hide errors" preference', () => {
     expect(screen.getByRole('alert')).toBeTruthy();
   });
 
-  it('shows a chip counting the hidden errors, and reveals them on click for this chat only', () => {
-    render(<ChatMessagesPane {...props} hideErrors chatMessages={list} visibleMessages={list} />);
-    const chip = screen.getByRole('button', { name: /hiddenErrors.reveal/ });
-    expect(chip.textContent).toContain('hiddenErrors.count');
+  it('renders no reveal chip under the preference; hideable errors stay hidden (B-1969 follow-up)', () => {
+    const { container } = render(<ChatMessagesPane {...props} hideErrors chatMessages={list} visibleMessages={list} />);
+    expect(container.querySelector('[data-hidden-errors-chip]')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
     expect(screen.queryByText('quiet failure')).toBeNull();
-    fireEvent.click(chip);
-    expect(screen.getByText('quiet failure')).toBeTruthy();
-    expect(screen.getByText('second failure')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /hiddenErrors.reveal/ })).toBeNull();
-  });
-
-  it('shows no chip while the preference is off or nothing is hidden', () => {
-    render(<ChatMessagesPane {...props} hideErrors={false} chatMessages={list} visibleMessages={list} />);
-    expect(screen.queryByRole('button', { name: /hiddenErrors.reveal/ })).toBeNull();
-    cleanup();
-    render(<ChatMessagesPane {...props} hideErrors chatMessages={[user]} visibleMessages={[user]} />);
-    expect(screen.queryByRole('button', { name: /hiddenErrors.reveal/ })).toBeNull();
-  });
-
-  it('hides the chip again when another chat opens (reveal is per chat)', () => {
-    const { rerender } = render(<ChatMessagesPane {...props} hideErrors chatMessages={list} visibleMessages={list} />);
-    fireEvent.click(screen.getByRole('button', { name: /hiddenErrors.reveal/ }));
-    rerender(<ChatMessagesPane {...props} hideErrors currentSessionId="s2" selectedSession={{ id: 's2' }}
-      chatMessages={list} visibleMessages={list} />);
-    expect(screen.getByRole('button', { name: /hiddenErrors.reveal/ })).toBeTruthy();
+    expect(screen.queryByText('second failure')).toBeNull();
+    expect(screen.getByText('go')).toBeTruthy();
   });
 });

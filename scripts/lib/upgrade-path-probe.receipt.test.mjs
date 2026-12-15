@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -146,4 +146,49 @@ test('M3: asking for the full-hash proof on an already exchanged receipt fails c
     const result = probe(t, value, 'boot', { proveFullHash: true });
     assert.equal(result.ok, false);
     assert.equal(result.code, 'upgrade_gate_full_hash_not_applicable');
+});
+
+/** The live node_modules directory object, which a carry never moves. */
+function nodeModulesObject(node) {
+    const metadata = lstatSync(path.join(node, 'node_modules'), { bigint: true });
+    return `${metadata.dev}:${metadata.ino}`;
+}
+
+test('ADR-257 S10 new -> new carried: only server and client are exchanged; the boot proves the carried tree and rolls back', (t) => {
+    const value = sealedNode(t);
+    const before = liveTrees(value.node);
+    const object = nodeModulesObject(value.node);
+    const activated = probe(t, value, 'activate', { names: ['server', 'client'], carry: true });
+    assert.equal(activated.ok, true, JSON.stringify(activated));
+    assert.equal(activated.receipt.state, 'exchanged');
+    assert.ok(activated.receipt.keys.includes('carried'), 'the plan is in the receipt');
+    assert.deepEqual(activated.receipt.steps, { nodeModules: null, server: 'exchanged', client: 'exchanged' });
+    assert.deepEqual(liveTrees(value.node), { ...value.manifest.trees, nodeModules: before.nodeModules },
+        'server and client are the target; node_modules is the previous tree');
+    assert.equal(nodeModulesObject(value.node), object, 'node_modules never moved');
+    const booted = probe(t, value, 'boot', { proveFullHash: false });
+    assert.equal(booted.ok, true, JSON.stringify(booted));
+    assert.equal(booted.carried, true);
+    assert.equal(booted.receiptAfterBoot.state, 'exchanged');
+    assert.equal(booted.receiptAfterRollback.state, 'rolled_back');
+    assert.deepEqual(liveTrees(value.node), before);
+    assert.equal(nodeModulesObject(value.node), object);
+});
+
+test('ADR-257 S10: a carried tree changed after the activation fails the boot closed', (t) => {
+    const value = sealedNode(t);
+    const activated = probe(t, value, 'activate', { names: ['server', 'client'], carry: true });
+    assert.equal(activated.ok, true, JSON.stringify(activated));
+    writeFileSync(path.join(value.node, 'node_modules', 'payload.txt'), 'edited');
+    const booted = probe(t, value, 'boot', { proveFullHash: false });
+    assert.equal(booted.ok, false);
+    assert.equal(booted.code, 'dependency_carry_changed');
+});
+
+test('ADR-257 S10: an old receipt read by the new boot reports no carry', (t) => {
+    const value = sealedNode(t);
+    oldActivatorExchange(value, ['nodeModules', 'server', 'client']);
+    const booted = probe(t, value, 'boot', { proveFullHash: false });
+    assert.equal(booted.ok, true, JSON.stringify(booted));
+    assert.equal(booted.carried, false);
 });

@@ -219,6 +219,9 @@ function receiptPresent(file) {
  * With NO receipt at all (plan ب.2, qa-critic H2) the first exchange never
  * started, so the live trees ARE the previous generation — provided none of
  * them already equals its manifest target. Then only the source state decides.
+ *
+ * ADR-257 §1 (S8): a receipt that carried `node_modules` never moved it; its
+ * full hash must equal `carried.nodeModules` (no receipt keeps today's rule).
  */
 function proveGenerationsAtPrevious(root, candidateRoot, journal) {
     const manifest = readGuardedActivationJson(path.join(candidateRoot, 'candidate-manifest.json'), 'manifest');
@@ -244,10 +247,11 @@ function proveGenerationsAtPrevious(root, candidateRoot, journal) {
     }
     for (const [name, directory] of Object.entries(GENERATION_PATHS)) {
         const live = hashTree(path.join(root, directory));
-        const step = receipt.value.steps?.[name];
+        const previous = receipt.value.steps?.[name]?.previous
+            ?? (name === 'nodeModules' && receipt.value.carried ? receipt.value.carried.nodeModules ?? {} : null);
         const target = manifest.value.trees?.[name];
-        if (step?.previous) {
-            if (live.sha256 !== step.previous.sha256 || live.files !== step.previous.files) {
+        if (previous) {
+            if (live.sha256 !== previous.sha256 || live.files !== previous.files) {
                 throw new Error(`update_reopen_generation_mismatch_${name}`);
             }
         } else if (target && live.sha256 === target.sha256 && live.files === target.files) {

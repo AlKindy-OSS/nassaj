@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Drive one acceptance scenario (S1..S11) of ADR-156 §ح.2 against the
+ * Drive one acceptance scenario (S1..S11) of ADR-156 §ح.2 (and the later
+ * S12..S21; S21 is the ADR-257 owner acceptance, ≤15 s actual update) against the
  * laboratory node, end to end, through the real HTTP surface. S11 is the
  * installer scenario: it provisions the node through scripts/install-node.mjs
  * and boots it from the ecosystem that installer generated (qa-critic C3).
@@ -35,9 +36,10 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import {
-    FIXTURE_META, FIXTURE_REPO, NODE_APP, NODE_DATA, NODE_META, NODE_ROOT, RESULTS_ROOT, SSH_SHIM,
+    FIXTURE_META, FIXTURE_REPO, NODE_APP, NODE_DATA, NODE_LOGS, NODE_META, NODE_ROOT, RESULTS_ROOT, SSH_SHIM,
     assertLabSafety, fail, git, log, mustGit, parseArgs, readJson, run, writeJson,
 } from './lab-common.mjs';
+import { judgeCarryHop, judgeRuns, readStepDurations, REQUIRED_CONSECUTIVE_RUNS } from './actual-update-acceptance.mjs';
 import { ECOSYSTEM, PM2_HOME, PROC_NAME, labEnvironment } from './provision-node.mjs';
 
 const PROVISION = path.join(path.dirname(new URL(import.meta.url).pathname), 'provision-node.mjs');
@@ -867,6 +869,16 @@ const SCENARIOS = {
         contract: 'proves whether npm 12 blocks lifecycle scripts by default (informs owner decision 2 and W14)',
         deferred: 'Requires npm ≥ 12. System has npm 11.x (run `npm --version` to confirm). Re-run once npm 12 is available.',
     },
+
+    /* -------------------------------------------- S21: actual update ≤ 15 s (ADR-257 S0) */
+    S21: {
+        maps: 'ADR-257 S0 (T-2215, B-1992) — owner acceptance: actual update ≤ 15 s, dependencies unchanged',
+        setup: 'node at fixture A, database padded to 80 MB; hop 1 A → B exchanges node_modules; '
+            + 'hop 2 B → C (version lines only) from a ready prestage through the button POST; no session open',
+        contract: 'hop 2 carries node_modules and its adjusted actual_update is ≤ 15 s on '
+            + `${REQUIRED_CONSECUTIVE_RUNS} consecutive runs; red on today's code`,
+        customRun: runActualUpdateScenario,
+    },
 };
 
 /* ------------------------------------------------ S11: install through the installer */
@@ -1068,6 +1080,143 @@ function readRestartRow(meta, id) {
     return row || null;
 }
 
+/* ------------------------------------------------ S21: actual update ≤ 15 s (ADR-257 S0) */
+
+const S21_DATABASE_MB = 80;
+const S21_PRESTAGE_TIMEOUT_MS = 45 * 60 * 1000;
+
+/** Append the next version-lines-only release to the fixture; returns its version. */
+function appendVersionOnlyRelease() {
+    const latest = readJson(FIXTURE_META)?.latest?.version;
+    if (!latest) fail('S21: no fixture; run scripts/update-lab/create-fixture-repo.mjs');
+    const parts = latest.split('.').map(Number);
+    parts[3] += 1;
+    const version = parts.join('.');
+    const created = run(process.execPath, [path.join(path.dirname(PROVISION), 'create-fixture-repo.mjs'),
+        '--append', '--version', version], { stdio: 'inherit' });
+    if (created.code !== 0) fail(`S21: could not append fixture release ${version}`);
+    return version;
+}
+
+/** Grow the lab database to about `megabytes` MB with a lab-only table (the snapshot copies it). */
+function padDatabase(meta, megabytes) {
+    const database = labDatabase(meta);
+    database.exec('CREATE TABLE IF NOT EXISTS update_lab_padding (payload BLOB NOT NULL)');
+    const insert = database.prepare('INSERT INTO update_lab_padding (payload) VALUES (randomblob(65536))');
+    const size = () => fs.statSync(path.join(meta.dataRoot, 'auth.db')).size;
+    while (size() < megabytes * 1024 * 1024) database.transaction(() => { for (let i = 0; i < 64; i += 1) insert.run(); })();
+    database.close();
+}
+
+/** Wait until the owner's prestage status reads `ready` for `version`; returns the last status seen. */
+async function waitForPrestage(meta, token, version) {
+    const deadline = Date.now() + S21_PRESTAGE_TIMEOUT_MS;
+    let prestage = null;
+    while (Date.now() < deadline) {
+        const latest = await api(meta, '/api/system/release/latest', { token }).catch(() => null);
+        prestage = latest?.json?.prestage ?? prestage;
+        if (prestage?.state === 'ready' && prestage.version === version) return prestage;
+        if (['low_memory', 'low_disk', 'resource_busy'].includes(prestage?.notPrestagedReason)) return prestage;
+        await sleep(5000);
+    }
+    return prestage;
+}
+
+/** The dialog's own poll delay (updateJobClient.nextPollDelay): retryAfterMs within 0.5–30 s, else backoff. */
+const dialogPollDelay = (attempt, retryAfterMs) => (Number.isFinite(retryAfterMs)
+    ? Math.max(500, Math.min(retryAfterMs, 30_000)) : Math.min(1_000 * (2 ** attempt), 10_000));
+
+/** Send the button's POST and poll like the dialog until the job is terminal; a restart's refused polls are retried. */
+async function runButtonHop(meta, token, version, timeoutMs) {
+    const clickedAt = Date.now();
+    const created = await api(meta, '/api/system/update/jobs', {
+        method: 'POST', token, headers: { 'Idempotency-Key': crypto.randomUUID() },
+        body: { expectedVersion: version, activateWhenIdle: true, deferUntilIdle: true, consent: { version } },
+    });
+    if (created.status !== 202) return { state: 'not_created', error: created.json?.code ?? created.status };
+    const { jobId } = created.json;
+    for (let attempt = 0; Date.now() - clickedAt < timeoutMs; attempt += 1) {
+        const polled = await api(meta, `/api/system/update/jobs/${jobId}`, { token }).catch(() => null);
+        const job = polled?.status === 200 ? polled.json : null;
+        if (job && TERMINAL_STATES.has(job.state)) {
+            return { jobId, state: job.state, error: job.error ?? null, dialogSawTerminalAfterMs: Date.now() - clickedAt };
+        }
+        await sleep(dialogPollDelay(job ? 0 : attempt, job?.retryAfterMs));
+    }
+    return { jobId, state: 'timed_out' };
+}
+
+/**
+ * The facts of the job's latest receipt of `phase`/`kind` that carries `fact`
+ * (any fact when omitted). An activated job has two `activated`/`done`
+ * receipts: the stage timings, then the live-generation record (ADR-257 D3).
+ */
+function receiptFacts(meta, jobId, phase, kind, fact = null) {
+    const database = labDatabase(meta, { readonly: true });
+    const rows = database.prepare(`SELECT facts_json FROM source_update_receipts
+        WHERE job_id = ? AND phase = ? AND kind = ? ORDER BY sequence DESC`).all(jobId, phase, kind);
+    database.close();
+    const facts = rows.map((row) => JSON.parse(row.facts_json));
+    return facts.find((entry) => fact === null || Object.hasOwn(entry ?? {}, fact)) ?? null;
+}
+
+/** Whether a live-generation record (ADR-257 D3) appeared for the job within `ms`; reported, not asserted. */
+async function waitForLiveGenerationRecord(meta, jobId, ms) {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) {
+        if (receiptFacts(meta, jobId, 'activated', 'done', 'liveGenerations')) return true;
+        await sleep(2000);
+    }
+    return false;
+}
+
+/** One S21 run from the zero point: hop 1 (reported) then hop 2 (judged). */
+async function runActualUpdateHops(meta, timeoutMs) {
+    provision(['start']);
+    if (!await waitForHealth(meta, { timeoutMs: 180_000 })) return { verdict: 'inconclusive', why: 'the node never became healthy' };
+    padDatabase(meta, S21_DATABASE_MB);
+    const token = await ownerToken(meta);
+    const hops = [];
+    for (const name of ['hop1', 'hop2']) {
+        const version = appendVersionOnlyRelease();
+        const prestage = await waitForPrestage(meta, token, version);
+        const hop = { name, version, prestage, ...await runButtonHop(meta, await ownerToken(meta), version, timeoutMs) };
+        hops.push(hop);
+        log(`S21 ${name} → ${version}: ${hop.state} (prestage ${prestage?.state ?? 'none'})`);
+        if (hop.state !== 'activated') return { verdict: 'inconclusive', why: `${name} ended ${hop.state}`, hops };
+        if (name === 'hop1') hop.liveGenerationRecord = await waitForLiveGenerationRecord(meta, hop.jobId, 60_000);
+    }
+    const last = hops[1];
+    const judged = judgeCarryHop({
+        activatedFacts: receiptFacts(meta, last.jobId, 'activated', 'done', 'stageTimings'),
+        completionFacts: receiptFacts(meta, last.jobId, 'runtime_verifying', 'done'),
+        steps: readStepDurations(fs.readFileSync(path.join(NODE_LOGS, 'out.log'), 'utf8')), prestage: last.prestage,
+    });
+    return { ...judged, hops };
+}
+
+/** S21: three runs, each from the zero point; prints the stage table of every judged hop. */
+async function runActualUpdateScenario(id, scenario, { meta, startedAt, options, timeoutMs }) {
+    const runs = [];
+    for (let index = 0; index < REQUIRED_CONSECUTIVE_RUNS; index += 1) {
+        if (index > 0) provision(['restore', '--name', String(options.snapshot || 'base')]);
+        const result = await runActualUpdateHops(meta, timeoutMs);
+        provision(['stop']);
+        runs.push(result);
+        log(`S21 run ${index + 1}: ${result.verdict.toUpperCase()} — ${result.why}`);
+        if (result.table) console.log(result.table);
+        if (result.verdict === 'fail') break;
+    }
+    const verdict = judgeRuns(runs);
+    const result = { scenario: id, maps: scenario.maps, setup: scenario.setup, contract: scenario.contract,
+        startedAt, finishedAt: new Date(), runs, ...verdict };
+    const file = path.join(RESULTS_ROOT, `${id}-${startedAt.toISOString().replace(/[:.]/g, '-')}.json`);
+    writeJson(file, result);
+    log(`${id} ${verdict.verdict.toUpperCase()} — ${verdict.why}`);
+    log(`${id} evidence: ${file}`);
+    return result;
+}
+
 async function runScenario(id, options) {
     const scenario = SCENARIOS[id];
     if (!scenario) fail(`unknown scenario ${id}; known: ${Object.keys(SCENARIOS).join(', ')}`);
@@ -1089,6 +1238,7 @@ async function runScenario(id, options) {
     if (!meta) fail('no node metadata after restore');
     assertLabSafety({ port: meta.port });
     if (scenario.installThroughInstaller) return runInstallerScenario(id, scenario, { meta, startedAt, options });
+    if (scenario.customRun) return scenario.customRun(id, scenario, { meta, startedAt, options, timeoutMs });
 
     const context = { meta, fixture, expectedVersion: fixture.latest.version, id };
     if (scenario.prepare) await scenario.prepare(context);
