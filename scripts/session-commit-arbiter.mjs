@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { previewDomainsForPaths } from './preview-oid-dispatch.mjs';
 import { previewEventMutationLock, previewEventRefs } from './local-preview-ledger.mjs';
 import { materializePreviewSnapshot, resolvePreviewOid } from './preview-oid-pipeline.mjs';
+import { PREVIEW_SEQUENCE_LOCK_TIMEOUT, PREVIEW_SEQUENCE_LOCK_WAIT_SECONDS } from './lib/preview-sequence.mjs';
 
 const sleepBuffer = new Int32Array(new SharedArrayBuffer(4));
 const DEFAULT_TTL_MS = 5 * 60_000;
@@ -533,34 +534,29 @@ function cutoverJournalFile(stateDir, requestId) {
   return path.join(stateDir, 'cutovers', `${requestId}.json`);
 }
 
-function previewEventHighwater(repo) {
-  const output = gitText(repo, [
-    'for-each-ref', '--format=%(refname)', 'refs/nassaj/previews/v1/events/',
-  ]);
-  let highwater = 0;
-  for (const ref of output ? output.split('\n') : []) {
-    const match = ref.match(/^refs\/nassaj\/previews\/v1\/events\/(\d{16})\/(?:event|client|server)$/);
-    if (!match) throw new Error(`malformed preview event ref: ${ref}`);
-    const sequence = Number(match[1]);
-    if (!Number.isSafeInteger(sequence) || sequence < 1) throw new Error(`invalid preview event sequence: ${ref}`);
-    highwater = Math.max(highwater, sequence);
-  }
-  return highwater;
-}
+const PREVIEW_SEQUENCE_CLI = fileURLToPath(new URL('./lib/preview-sequence.mjs', import.meta.url));
+const PREVIEW_SEQUENCE_LOCK_TIMEOUT_EXIT = 75;
 
-function reserveCommitSequence(repo, stateDir) {
-  const file = path.join(stateDir, 'sequence.json');
-  let last = 0;
-  if (fs.existsSync(file)) {
-    const state = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (state.schema !== 1 || !Number.isSafeInteger(state.last) || state.last < 0) {
-      throw new Error('invalid commit sequence state');
-    }
-    last = state.last;
+/**
+ * Reserve through the one shared allocator (B-1315) under the preview event lock, with a bounded
+ * wait. The child persists sequence.json in the same state dir this arbiter uses.
+ */
+function reserveCommitSequence(repo) {
+  const result = spawnSync('flock', [
+    '-x', '-w', String(PREVIEW_SEQUENCE_LOCK_WAIT_SECONDS), '-E', String(PREVIEW_SEQUENCE_LOCK_TIMEOUT_EXIT),
+    previewEventMutationLock(repo), process.execPath, PREVIEW_SEQUENCE_CLI, repo,
+  ], { encoding: 'utf8' });
+  if (result.status === PREVIEW_SEQUENCE_LOCK_TIMEOUT_EXIT) {
+    throw Object.assign(new Error(`${PREVIEW_SEQUENCE_LOCK_TIMEOUT}: preview event lock busy for ${PREVIEW_SEQUENCE_LOCK_WAIT_SECONDS}s`),
+      { code: PREVIEW_SEQUENCE_LOCK_TIMEOUT });
   }
-  const sequence = Math.max(last, previewEventHighwater(repo)) + 1;
-  if (!Number.isSafeInteger(sequence)) throw new Error('commit sequence exhausted');
-  durableJson(file, { schema: 1, last: sequence });
+  const sequence = Number(String(result.stdout || '').trim());
+  if (result.status !== 0 || !Number.isSafeInteger(sequence) || sequence < 1) {
+    const [first, ...detail] = String(result.stderr || '').trim().split('\n');
+    const code = /^preview_sequence_[a-z_]+$/.test(first) ? first : 'preview_sequence_failed';
+    throw Object.assign(new Error(`preview sequence reservation failed: ${detail.join(' ') || first || `exit ${result.status}`}`),
+      { code });
+  }
   return sequence;
 }
 
@@ -678,7 +674,7 @@ export async function reservePreviewReplay({ repo, replayId, oid: revision, doma
       recoverPreviewReplay(repo, file, journal);
       return { replayId, oid, sequence: journal.sequence, domains: normalizedDomains, sourceRoot };
     }
-    const sequence = reserveCommitSequence(repo, stateDir);
+    const sequence = reserveCommitSequence(repo);
     const eventRefs = previewEventRefs(sequence, normalizedDomains).refs;
     const journal = {
       schema: 1,
@@ -869,8 +865,9 @@ export function commitRequest({ repo, requestId, message, maxRetries = 5, before
       verifyScope(repo, latest, tree, manifest.ownedPaths);
       const defaultIndexBefore = snapshotDefaultIndex(repo, stateDir);
       const commit = gitText(repo, ['commit-tree', tree, '-p', latest, '-m', message], { env: commitIdentityEnv });
+      // Reserve before taking the default index lock: a fail-closed reservation must not leak it.
+      const sequence = reserveCommitSequence(repo);
       const cutover = beginDefaultIndexCutover(repo, stateDir, requestId, latest, commit, defaultIndexBefore);
-      const sequence = reserveCommitSequence(repo, stateDir);
       const domains = previewDomainsForPaths(manifest.ownedPaths);
       const eventRefs = domains.length ? previewEventRefs(sequence, domains).refs : [];
       persistCutoverJournal(stateDir, requestId, manifest, latest, commit, cutover, attempt, sequence, domains, eventRefs);

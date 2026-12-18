@@ -251,7 +251,7 @@ test('server boot runs reconcile after the DB and before background admission, s
   // ADR-257 S0: the boot call passes the sub-step timer.
   assert.ok(reconcile > at("await initializeDatabase({ step: (name, fn) => startupTimer.step(`db_${name}`, fn) });"));
   assert.ok(reconcile < at("await startupTimer.step('prepare_background', async () => { await backgroundLifecycle.prepare(); });"));
-  assert.ok(reconcile < at('startHarnessAutoUpdateScheduler();'));
+  assert.ok(reconcile < at('startHarnessSnapshotPruneScheduler();'));
   assert.ok(reconcile < at("await startupTimer.step('listen', () => listenWithGuard({"));
 });
 

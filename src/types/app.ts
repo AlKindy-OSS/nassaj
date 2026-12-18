@@ -105,6 +105,8 @@ export interface ProjectSession {
   // Per-user favourite flag for the current user (server-stamped on session
   // list responses). Starred sessions sort to the top within their project.
   starred?: boolean;
+  // B-2032: any member starred this session, so retention keeps it (never says who).
+  keptByStar?: boolean;
   // Closure state (cost settlement): a closed conversation is finished — its
   // cost is final and no new turns are expected. Optional because legacy
   // payloads (and any provider list built before the feature) omit all three;

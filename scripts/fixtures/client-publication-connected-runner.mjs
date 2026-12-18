@@ -6,6 +6,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { installUpdateRuntimeBundle, verifyUpdateRuntimeBundle } from '../lib/update-runtime-bundle.mjs';
 import { recordFullClientPublicationBaseline } from '../lib/client-publication-baseline.mjs';
@@ -20,8 +21,16 @@ import { captureOidTriplePreviousGeneration, prepareOidTriplePublicationSnapshot
     hashOidPairDependencyTree, prepareOidTripleDependencyExchange, oidTripleDependencySlot, inspectOidTripleGenerationPlan } from '../oid-control-capsule.mjs';
 import { hashDependencyTreeV2 } from '../lib/dependency-tree-identity-v2.mjs';
 
-const [root, project, hostNetwork] = process.argv.slice(2);
+const [root, project, hostNetwork, nodeExecutable, nodeSha256] = process.argv.slice(2);
 assert.notEqual(fs.readlinkSync('/proc/self/ns/net'), hostNetwork);
+// ADR-265 A1.2: the test verified the release Node outside the namespace; inside, check only what a
+// namespace cannot fake (path, no symlink, realpath, no group/other write) and bind the bytes by hash.
+{
+    const stat = fs.lstatSync(nodeExecutable);
+    assert.ok(path.isAbsolute(nodeExecutable) && stat.isFile() && !stat.isSymbolicLink()
+        && fs.realpathSync(nodeExecutable) === nodeExecutable && (stat.mode & 0o022) === 0, 'release node unsafe');
+    assert.equal(createHash('sha256').update(fs.readFileSync(nodeExecutable)).digest('hex'), nodeSha256, 'release node changed');
+}
 const H = n => String(n).repeat(64);
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
 const git = (...args) => execFileSync('/usr/bin/git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd: root, encoding: 'utf8' }).trim();
@@ -102,7 +111,7 @@ async function publish(binding, revision, sequence, failHttp = false, faultBefor
             reservation = transitionClientPublicationUnlocked(root, reservation, { phase: 'publishing', effect: 'started' });
             if (failHttp) failedHttpBuild = journal.targetClientIdentity.buildId;
         } };
-    const result = await publishDevClient({ root, sourceRoot: revision.directory, event, policy: { revision: 1 },
+    const result = await publishDevClient({ root, sourceRoot: revision.directory, event, policy: { revision: 1 }, nodeExecutable,
         reservationId: reservation.reservationId, parentServingReceiptDigest: parent, baseline: binding }, context);
     await transitionClientPublication(root, reservation, { phase: result.receipt.outcome, effect: 'settled', receiptDigest: result.receiptDigest });
     return result;

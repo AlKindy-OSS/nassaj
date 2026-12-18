@@ -16,6 +16,10 @@ describe('AgentUsageSection translations', () => {
   it('defines the usage and additional-credit copy in Arabic and English', () => {
     const ar = settingsLocale('ar');
     assert.deepEqual(ar.agentUsage, {
+      own: 'استخدام حسابي',
+      shared: 'استخدام حساب {{name}} المشترك',
+      updating: 'جارٍ تحديث الاستخدام…',
+      unverified: 'تعذّر التأكد من الحساب الذي تخصّه حدود الاستخدام.',
       title: 'حدود الاستخدام',
       claudeDescription: 'نوافذ الاستخدام ورصيد الاستخدام الإضافي لحساب Claude',
       providerDescription: 'نوافذ الاستخدام التي يعلنها المزوّد',
@@ -28,6 +32,10 @@ describe('AgentUsageSection translations', () => {
 
     const en = settingsLocale('en');
     assert.deepEqual(en.agentUsage, {
+      own: 'My account usage',
+      shared: 'Usage for {{name}}’s shared account',
+      updating: 'Updating usage…',
+      unverified: 'Could not confirm which account these limits belong to.',
       title: 'Usage limits',
       claudeDescription: 'Usage windows and extra usage credits for this Claude account',
       providerDescription: 'Usage windows reported by the provider',

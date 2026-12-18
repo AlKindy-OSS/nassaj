@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { LOCAL_BUILD_KIND, validateLocalPreparedArtifact, validateLocalManifestHeader, localBuildIdentitySha256 } from '../scripts/lib/local-reviewed-build-identity.mjs';
+import { openOrAttestRootFile } from '../scripts/lib/root-executable-attestation.mjs';
 
 import { ROOT_ADMISSION_REQUIRED, PROFILE_ID } from './bootstrap-release-profile.js';
 
@@ -64,7 +65,7 @@ function readTargetManifestBytes(file) {
         return Buffer.concat(chunks, total);
     } finally { fs.closeSync(fd); }
 }
-function readRootFile(file, executable = false) {
+function inspectRootFile(file, executable) {
     if (!path.isAbsolute(file) || fs.realpathSync(file) !== file) throw Error('root_startup_path_unsafe');
     for (let parent = path.dirname(file); parent !== path.dirname(parent); parent = path.dirname(parent)) {
         const metadata = fs.lstatSync(parent);
@@ -74,12 +75,33 @@ function readRootFile(file, executable = false) {
     if (!before.isFile() || before.isSymbolicLink() || before.uid !== 0 || (before.mode & 0o022)
         || before.size < 1 || before.size > (executable ? 256 * 1024 * 1024 : 256 * 1024)
         || (executable && !(before.mode & 0o111))) throw Error('root_startup_file_unsafe');
-    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    return before;
+}
+/** Read a root-owned file; an attested execute-only sudo (`attestSudo`) returns null instead of bytes. */
+function readRootFile(file, executable = false, attestSudo = false) {
+    const before = inspectRootFile(file, executable);
+    const { fd } = openOrAttestRootFile(file, before, attestSudo ? SUDO_ATTESTATION_ERRORS : null, 'root_startup_file_unreadable');
+    if (fd === null) return null;
     try {
         const opened = fs.fstatSync(fd);
         if (before.dev !== opened.dev || before.ino !== opened.ino || before.mode !== opened.mode) throw Error('root_startup_file_changed');
         return fs.readFileSync(fd);
     } finally { fs.closeSync(fd); }
+}
+/**
+ * Owner decision 2026-12-18: the owner approved (a) the shared fedora memory budget and (b) a metadata
+ * check for an unreadable sudo only (ADR-143 amendment). The shared helper in
+ * scripts/lib/root-executable-attestation.mjs implements it for the bootstrap and the release readers
+ * (ADR-265 D4); inspectRootFile has already run every pre-open check.
+ */
+const SUDO_ATTESTATION_ERRORS = Object.freeze({ unsafe: 'root_startup_file_unsafe',
+    notSetuid: 'root_startup_sudo_not_setuid', changed: 'root_startup_sudo_changed' });
+/** Verify a descriptor executable pin. Only sudo may fall back to metadata, and only when unreadable. */
+function verifyExecutablePin(key, executable) {
+    requireKeys(executable, 'path,sha256');
+    if (!HEX.test(executable.sha256)) throw Error('root_startup_executable_mismatch');
+    const bytes = readRootFile(executable.path, true, key === 'sudo');
+    if (bytes !== null && sha(bytes) !== executable.sha256) throw Error('root_startup_executable_mismatch');
 }
 function processBinding() {
     const stat = fs.readFileSync('/proc/self/stat', 'utf8');
@@ -121,10 +143,7 @@ function pinnedDescriptor(target) {
         || release.generationId !== `${manifest.version}-${manifest.commit.slice(0, 12)}-forward-${release.assetSha256}`
         || release.generationId.length > 96) throw Error('root_startup_descriptor_mismatch');
     }
-    for (const key of ['sudo', 'dispatcher', 'node']) {
-        const executable = descriptor[key]; requireKeys(executable, 'path,sha256');
-        if (!HEX.test(executable.sha256) || sha(readRootFile(executable.path, true)) !== executable.sha256) throw Error('root_startup_executable_mismatch');
-    }
+    for (const key of ['sudo', 'dispatcher', 'node']) verifyExecutablePin(key, descriptor[key]);
     if (fs.realpathSync(process.execPath) !== descriptor.node.path) throw Error('root_startup_interpreter_mismatch');
     return { ...descriptor, ...(local ? {release:{generationId:`local-forward-${descriptor.artifact.archiveSha256}`}} : {}), releaseIdentitySha256, descriptorSha256: sha(descriptorBytes) };
 }

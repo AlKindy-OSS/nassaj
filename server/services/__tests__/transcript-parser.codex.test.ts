@@ -639,3 +639,32 @@ test('Codex rollout resolver finds real previous and next adjacent-day children'
     await rm(sessionsRoot, { recursive: true, force: true });
   }
 });
+
+test('Codex participants group tasks by verified role without changing the task identity', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'codex-roster-role-'));
+  const root = path.join(directory, `rollout-root-${ROOT_THREAD_ID}.jsonl`);
+  const other = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+  const child = (id: string, task: string, meta: object, model: string) =>
+    writeFile(path.join(directory, `rollout-child-${id}.jsonl`),
+      rowsText(childRows(id, { agent_path: '/root/' + task, ...meta }, model)));
+  const nested = { source: { subagent: { thread_spawn: { agent_role: 'qa-critic' } } } };
+  const roster = async () => (await parseCodexRolloutTranscript(root))
+    .filter(row => row.agent_kind === 'subagent')
+    .map(row => [row.agent_name, row.invocation_count, row.agent_model]);
+  try {
+    await copyFile(path.join(FIXTURES, 'codex-linked-root.jsonl'), root);
+    await child(CHILD_THREAD_ID, 'ui_designer', { agent_role: 'qa-critic' }, 'm1');
+    await child(other, 'frontend_dev', nested, 'm1');
+    assert.deepEqual(await roster(), [['qa-critic', 2, 'm1']]);
+    const tree = await resolveCodexLinkedRollouts(root);
+    assert.deepEqual(tree.root.spawns.map(spawn => spawn.taskName), ['ui_designer', 'frontend_dev']);
+    await child(other, 'frontend_dev', nested, 'other-model');
+    assert.deepEqual(await roster(), [['qa-critic', 2, null]]);
+    await child(other, 'frontend_dev', { ...nested, agent_role: 'tester' }, 'm2');
+    assert.deepEqual(await roster(), [['qa-critic', 1, 'm1'], ['frontend_dev', 1, 'm2']]);
+    await child(CHILD_THREAD_ID, 'ui_designer', { agent_role: 'frontend_dev' }, 'm1');
+    assert.deepEqual(await roster(), [['frontend_dev', 1, 'm1'], ['task:frontend_dev', 1, 'm2']]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

@@ -120,6 +120,16 @@ test('ratchets a replay above event refs when sequence.json is stale', async () 
   } finally { cleanup(repo); }
 });
 
+test('an allocator failure without a preview_sequence code surfaces as preview_sequence_failed', async () => {
+  const repo = fixture();
+  try {
+    const oid = git(repo, 'rev-parse', 'HEAD');
+    fs.mkdirSync(path.join(arbiterStateDir(repo), 'sequence.json'), { recursive: true });
+    await assert.rejects(reservePreviewReplay({ repo, replayId: 'eisdir-floor', oid, domains: ['client'] }),
+      { code: 'preview_sequence_failed' });
+  } finally { cleanup(repo); }
+});
+
 test('serializes concurrent replay reservations without duplicate sequences', async () => {
   const repo = fixture();
   try {

@@ -34,12 +34,13 @@
  *     ولا يُصنَع منه صفرٌ ولا نسبة. السطح يصمت.
  *  2. نافذة بلا `usedPercent` رقمي منتهٍ أو بلا `resetsAt` صالح **تُحذَف** لا
  *     تُكمَّل بصفر.
- *  3. الحمولة المُعادة **لا تحمل أي حقل هوية**: ردّ كودكس يحمل `email` و`user_id`
+ *  3. الحمولة المُعادة **لا تحمل أي حقل هوية من المزوّد**: ردّ كودكس يحمل `email` و`user_id`
  *     ولا يعبران هذه الطبقة. رصيد الاستخدام الإضافي يمرّ فقط كـ`balance` رقمي
  *     منتهٍ و`unlimited` منطقي، وفقط حين يؤكّد Codex وجود مجمّع رصيد فعلي
  *     (‏`has_credits`)؛ لا يعبر كائن `credits` الخام، ولا يُصنَع صفرٌ لخطة بلا رصيد.
- *  4. المفتاح/التوكن يُقرأ خادمياً من جذر اعتمادات **المستخدم الطالب**
+ *  4. المفتاح/التوكن يُقرأ خادمياً من اعتماد الطالب أو المانح الفعلي
  *     (‏`resolveProviderEnv`/مخزن الأسرار) ولا يصل العميل أبداً (‏ADR-014).
+ *     يحدّد credentialSource الحساب الشخصي أو معرّف المانح المحلي فقط.
  */
 
 import { readFile } from 'node:fs/promises';
@@ -49,12 +50,13 @@ import type {
   InProcessReadDescriptor,
   InProcessReadResult,
 } from '@/modules/execution-permissions/index.js';
+import * as database from '@/modules/database/index.js';
 import { resolveModelVendor, harnessVendor, type VendorKey } from '@/modules/providers/services/cost/model-vendor.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
 import { resolvedKnob } from '@/services/isolation/resolved-knob.js';
 import { resolveSlotKey } from '@/services/isolation/provider-slot-key.js';
 import { isMemberActor } from '@/services/isolation/credential-actor.js';
-import { credentialPrincipalId } from '@/services/isolation/credential-principal.js';
+import { resolveCredentialPrincipal } from '@/services/isolation/credential-principal.js';
 import { userConfigDir } from '@/services/isolation/provision-user-dirs.js';
 import type {
   ProviderExtraUsageCredits,
@@ -92,11 +94,6 @@ export type ProviderQuotaDeps = {
 
 const cache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, Promise<ProviderQuotaWindows | null>>();
-
-// المفتاح بالمورّد (‏glm/openai) لا بالجسم: قارئ الحصّة واحدٌ للمورّد، فجلسة
-// claude+glm وجلسة glm خالصة تتشاركان نفس اللقطة بحقّ.
-const cacheKey = (userId: string | number | null, vendor: string): string =>
-  `${vendor}|${userId ?? ''}`;
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
@@ -262,7 +259,7 @@ async function fetchJsonDirect(
 
 function codexHome(userId: string | number | null): string {
   // ADR-152 A1 §3.4: no member ⇒ refused by the resolver, never the operator ~/.codex.
-  return resolvedKnob(resolveProviderEnv(userId, 'codex'), 'CODEX_HOME');
+  return resolvedKnob(resolveProviderEnv(userId, 'codex', process.env, 'chat', { honorGrants: false }), 'CODEX_HOME');
 }
 
 async function readCodexAuth(
@@ -377,7 +374,7 @@ async function readGlmQuota(
   // B-1744 (ADR-152 A1): the requesting member's own key or a grantor's, never
   // GLM_API_KEY from the server environment. No key ⇒ "not linked", no call.
   const key = deps.credential
-    ?? (isMemberActor(userId) ? resolveSlotKey(credentialPrincipalId(userId, 'glm'), 'glm')?.key ?? null : null);
+    ?? (isMemberActor(userId) ? resolveSlotKey(userId, 'glm')?.key ?? null : null);
   if (!key) return null;
 
   const body = asRecord(
@@ -454,7 +451,7 @@ async function readKimiSubscriptionAuth(
 ): Promise<string | null> {
   // B-1744: a caller with no member reads nobody's login — never the operator's ~/.kimi-code.
   if (userId === null || !isMemberActor(userId)) return null;
-  const credPath = path.join(userConfigDir(credentialPrincipalId(userId, 'kimi'), '.kimi'), 'credentials', 'kimi-code.json');
+  const credPath = path.join(userConfigDir(userId, '.kimi'), 'credentials', 'kimi-code.json');
   try {
     const raw = await readFile(credPath, 'utf8');
     const data = asRecord(JSON.parse(raw));
@@ -546,15 +543,13 @@ async function readKimiQuota(
  * خادمي (`/active-model`). فيُحلّ المورّد من النموذج بـ`resolveModelVendor`
  * — **نفس دالّة نظام الكلفة، لا نسخة ثانية تتعفّن.**
  */
-const VENDOR_READERS: Partial<
-  Record<
-    VendorKey,
-    (userId: string | number | null, deps: ProviderQuotaDeps) => Promise<ProviderQuotaWindows | null>
-  >
-> = {
-  openai: readCodexQuota,
-  glm: readGlmQuota,
-  moonshot: readKimiQuota,
+type VendorQuotaReader = (userId: string | number | null, deps: ProviderQuotaDeps) => Promise<ProviderQuotaWindows | null>;
+
+// Readers receive the resolved owner directly. Never follow that owner's own grants.
+const VENDOR_READERS: Partial<Record<VendorKey, { unit: string; read: VendorQuotaReader }>> = {
+  openai: { unit: 'codex', read: readCodexQuota },
+  glm: { unit: 'glm', read: readGlmQuota },
+  moonshot: { unit: 'kimi', read: readKimiQuota },
 };
 
 /**
@@ -575,6 +570,44 @@ export function resolveQuotaVendor(provider: string, model?: string | null): Quo
   return harnessVendor(provider);
 }
 
+async function cachedQuota(
+  key: string,
+  deps: ProviderQuotaDeps,
+  userId: string | number | null,
+  reader: VendorQuotaReader,
+): Promise<ProviderQuotaWindows | null> {
+  const cached = cache.get(key);
+  const nowMs = (deps.now?.() ?? new Date()).getTime();
+  if (cached && nowMs - cached.at < CACHE_TTL_MS) {
+    return cached.value;
+  }
+
+  const pending = inFlight.get(key);
+  if (pending) return pending;
+
+  if (!deps.read && !deps.fetchImpl) {
+    throw new Error('QUOTA_AUTHENTICATED_EFFECT_RUNNER_REQUIRED');
+  }
+
+  const liveRead = () => reader(userId, deps);
+  const promise = liveRead()
+    .then((value) => {
+      const stamped = value
+        ? { ...value, observedAt: new Date(nowMs).toISOString() }
+        : null;
+      // الفشل يُكاش أيضاً (بنفس النافذة): مزوّد بلا مصدر أو توكن بائت لا يجوز
+      // أن يُعيد المحاولة مع كل تركيب مكوّن — وهو سطحٌ يُركَّب كثيراً.
+      cache.set(key, { at: nowMs, value: stamped });
+      return stamped;
+    })
+    .finally(() => {
+      inFlight.delete(key);
+    });
+
+  inFlight.set(key, promise);
+  return promise;
+}
+
 export const providerQuotaService = {
   /**
    * نوافذ الحصّة لهذا المزوّد، أو `null` إن لم يكن له مصدر أو تعذّرت القراءة.
@@ -592,39 +625,36 @@ export const providerQuotaService = {
     const reader = vendor ? VENDOR_READERS[vendor] : undefined;
     if (!reader) return null;
 
-    // المفتاح بالمورّد لا بالجسم: جلسة claude+glm وجلسة glm خالصة تقرآن نفس
-    // الحصّة فعلاً، فكاشان منفصلان كانا سيضاعفان النداء على z.ai بلا سبب.
-    const key = cacheKey(userId, vendor as string);
-    const cached = cache.get(key);
-    const nowMs = (deps.now?.() ?? new Date()).getTime();
-    if (cached && nowMs - cached.at < CACHE_TTL_MS) {
-      return cached.value;
-    }
+    // A member can switch accounts during both the TTL and a live read. Scope
+    // the cache AND single-flight to the requester, vendor and effective owner.
+    const activeOwner = () => isMemberActor(userId)
+      ? resolveCredentialPrincipal(userId, reader.unit).grantedBy
+      : null;
+    const ownerUserId = activeOwner();
+    const key = JSON.stringify([vendor, userId, ownerUserId]);
+    const credentialSource: ProviderQuotaWindows['credentialSource'] = ownerUserId === null
+      ? { kind: 'own' }
+      : { kind: 'grant', ownerUserId };
+    const quota = await cachedQuota(key, deps, ownerUserId ?? userId, async (id, options) => {
+      const value = await reader.read(id, options);
+      return value && { ...value, credentialSource };
+    });
+    // Do not release a former grant's data if it was revoked or switched mid-read.
+    return ownerUserId === activeOwner() ? quota : null;
+  },
 
-    const pending = inFlight.get(key);
-    if (pending) return pending;
-
-    if (!deps.read && !deps.fetchImpl) {
-      throw new Error('QUOTA_AUTHENTICATED_EFFECT_RUNNER_REQUIRED');
-    }
-
-    const liveRead = () => reader(userId, deps);
-    const promise = liveRead()
-      .then((value) => {
-        const stamped = value
-          ? { ...value, observedAt: new Date(nowMs).toISOString() }
-          : null;
-        // الفشل يُكاش أيضاً (بنفس النافذة): مزوّد بلا مصدر أو توكن بائت لا يجوز
-        // أن يُعيد المحاولة مع كل تركيب مكوّن — وهو سطحٌ يُركَّب كثيراً.
-        cache.set(key, { at: nowMs, value: stamped });
-        return stamped;
-      })
-      .finally(() => {
-        inFlight.delete(key);
-      });
-
-    inFlight.set(key, promise);
-    return promise;
+  /** Read only direct owners' Codex credentials, never an owner's own selected grant. */
+  async getCodexGrantOptions(requester: number, read: NonNullable<ProviderQuotaDeps['read']>) {
+    const grantors = () => database.credentialGrantsDb.activeOwnerIds(requester, 'codex');
+    const options = await Promise.all(grantors().map(async ownerUserId => {
+      const key = `codex-grant|${requester}|${ownerUserId}`;
+      const quota = await cachedQuota(key, { read }, ownerUserId, readCodexQuota);
+      const windows = (quota?.windows ?? []).flatMap(({ windowSeconds, usedPercent }) =>
+        isFiniteNumber(windowSeconds) && windowSeconds > 0 ? [{ windowSeconds, usedPercent }] : []);
+      return { ownerUserId, windows };
+    }));
+    const live = new Set(grantors());
+    return options.filter(option => live.has(option.ownerUserId));
   },
 
   /** للاختبارات. */

@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 
 import { useCredentialsSettings } from '../../../hooks/useCredentialsSettings';
 import { useExternalApiAccess } from '../../../hooks/useExternalApiAccess';
+import SettingsReadFailure from '../../SettingsReadFailure';
 import { connectorStepUpErrorKey, retryAfterText } from '../connectorStepUpClient';
 import StepUpDialog from '../StepUpDialog';
 
@@ -16,6 +17,9 @@ export default function CredentialsSettingsTab() {
   const {
     apiKeys,
     loading,
+    retry,
+    loadFailed,
+    copyFailed,
     showNewKeyForm,
     setShowNewKeyForm,
     newKeyName,
@@ -53,6 +57,10 @@ export default function CredentialsSettingsTab() {
     );
   }
 
+  if (externalApi.loadFailed) {
+    return <SettingsReadFailure message={t('readFailure.access')} retry={externalApi.retry} />;
+  }
+
   return (
     <div className="space-y-8">
       <ExternalApiSection
@@ -77,18 +85,21 @@ export default function CredentialsSettingsTab() {
             />
           )}
 
-          <ApiKeysSection
-            apiKeys={apiKeys}
-            showNewKeyForm={showNewKeyForm}
-            newKeyName={newKeyName}
-            onShowNewKeyFormChange={setShowNewKeyForm}
-            onNewKeyNameChange={setNewKeyName}
-            onCreateApiKey={createApiKey}
-            onCancelCreateApiKey={cancelNewApiKeyForm}
-            onToggleApiKey={toggleApiKey}
-            onDeleteApiKey={deleteApiKey}
-            errorText={actionErrorText}
-          />
+          {copyFailed && <p role="alert" className="text-[13px] text-danger">{t('readFailure.copy')}</p>}
+          {loadFailed ? <SettingsReadFailure message={t('readFailure.keys')} retry={retry} /> : (
+            <ApiKeysSection
+              apiKeys={apiKeys}
+              showNewKeyForm={showNewKeyForm}
+              newKeyName={newKeyName}
+              onShowNewKeyFormChange={setShowNewKeyForm}
+              onNewKeyNameChange={setNewKeyName}
+              onCreateApiKey={createApiKey}
+              onCancelCreateApiKey={cancelNewApiKeyForm}
+              onToggleApiKey={toggleApiKey}
+              onDeleteApiKey={deleteApiKey}
+              errorText={actionErrorText}
+            />
+          )}
         </>
       )}
 

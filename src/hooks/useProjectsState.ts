@@ -28,6 +28,7 @@ import {
   type SessionBucketKey,
   type SessionBuckets,
 } from '../../shared/sessionBuckets';
+import { resolveNewWorkHarness } from '../stores/harnessAvailabilityStore';
 
 import {
   addDeepLinkedRow,
@@ -1018,23 +1019,8 @@ export function useProjectsState({
       return;
     }
 
-    let providerFromStorage: string | null = null;
-    try {
-      providerFromStorage = localStorage.getItem('selected-provider');
-    } catch {
-      providerFromStorage = null;
-    }
-
-    const normalizedProvider: LLMProvider =
-      providerFromStorage === 'cursor'
-        ? 'cursor'
-        : providerFromStorage === 'codex'
-          ? 'codex'
-          : providerFromStorage === 'antigravity'
-            ? 'antigravity'
-            : providerFromStorage === 'opencode'
-              ? 'opencode'
-            : 'claude';
+    // ADR-258 D7: the message went to the harness the one resolver picked.
+    const normalizedProvider = resolveNewWorkHarness() as LLMProvider;
 
     setSelectedSession({
       id: sessionId,
@@ -1095,8 +1081,7 @@ export function useProjectsState({
 
       setActiveTab('chat');
 
-      const provider = localStorage.getItem('selected-provider') || 'claude';
-      if (provider === 'cursor') {
+      if (resolveNewWorkHarness() === 'cursor') {
         sessionStorage.setItem('cursorSessionId', session.id);
       }
 

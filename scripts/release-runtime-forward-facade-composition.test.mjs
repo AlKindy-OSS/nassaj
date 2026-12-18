@@ -26,6 +26,22 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const pin = file => ({ path: fs.realpathSync(file), sha256: hash(fs.readFileSync(file)) });
 const put = (file, value) => fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
 const sealForwardFixtureFile = (file, mode = 0o644) => fs.chmodSync(file, mode);
+const SUPERVISOR_EXEC = 'exec /usr/bin/node "$_forward_facade" --supervisor-child';
+/**
+ * The supervisor checks realpath(process.execPath) against the pinned forward Node, which this
+ * fixture pins as the Node running the test (ADR-265 D3: the release Node). The production
+ * safe-restart.sh execs /usr/bin/node, Node 22 on fedora, so the generation copy (only) execs the
+ * test's Node. On Debian both name /usr/bin/node and the copy keeps its bytes.
+ */
+function pinFixtureSupervisorNode(file) {
+    const text = fs.readFileSync(file, 'utf8'), mode = fs.statSync(file).mode & 0o7777;
+    assert.equal(text.split(SUPERVISOR_EXEC).length, 2, 'safe-restart.sh supervisor exec anchor');
+    const node = fs.realpathSync(process.execPath);
+    if (node === '/usr/bin/node') return;
+    fs.chmodSync(file, 0o600);
+    fs.writeFileSync(file, text.replace(SUPERVISOR_EXEC, `exec "${node}" "$_forward_facade" --supervisor-child`));
+    sealForwardFixtureFile(file, mode);
+}
 async function waitFile(file, timeout = 5000) {
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) { if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file)); await new Promise(resolve => setTimeout(resolve, 10)); }
@@ -214,6 +230,7 @@ await new Promise(resolve=>server.listen(3312,'127.0.0.1',resolve));await confir
             targetDescriptor, metadata: { entryPath: target, packageJson: pin(path.join(generation, 'package.json')), node: pin(process.execPath) } } };
     const mutatorPlan = { systemctl: pin(systemctl), sources: [{ sourceId: 'writer', scope: 'system', unit: unit.Id, cgroupPath: '/fixture-unused', configurationSha256: sha(unit) }],
         inventory: [{ kind: 'file', path: systemctl, sha256: pin(systemctl).sha256 }] };
+    pinFixtureSupervisorNode(path.join(generation, 'scripts/safe-restart.sh'));
     config.forwardActivation = { supervisorPlan: plan, mutatorPlan, safeRestart: pin(path.join(generation, 'scripts/safe-restart.sh')), bash: pin('/bin/bash'), dispatcher: pin(dispatcher) };
     const probe = path.join(outer, 'probe'); fs.writeFileSync(probe, `#!/bin/sh\nprintf '%s' '{"liveSessions":0,"workflows":0,"admittedTurns":0}'\n`, { mode: 0o755 });
     if (options.crashPhase === 'supervisor_stop_deferred') {

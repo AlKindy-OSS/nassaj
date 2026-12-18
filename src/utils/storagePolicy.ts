@@ -4,13 +4,26 @@
  * attachment cap read from the member-readable `/api/system/attachment-limit`,
  * so the settings screen and every open composer see the same value (T-2116).
  * The server enforces the cap on upload; this copy only refuses early.
+ *
+ * ADR-259: it also reads and drives the server-owned retention sweep (status,
+ * the owner's one-time confirmation, the stop switch). The browser never lists
+ * or deletes expired conversations itself.
  */
 
-import { authenticatedFetch } from './api';
+import { IMAGE_COUNT, IMAGE_MAX_TOTAL_BYTES, IMAGE_MB, imageTotalBytes } from '../../shared/image-limits.contract';
+
+import { api, authenticatedFetch } from './api';
+import {
+  parseRetentionSweepStatus, parseSweepConfirmAccepted, parseSweepDisarmed, readContractRefusal,
+  type RetentionSweepStatus,
+} from './retentionContract';
 
 export type StoragePolicy = {
-  retentionDays: number;
+  /** Null when the stored period is corrupt (`retentionDaysInvalid`); the owner re-enters it. */
+  retentionDays: number | null;
   retentionDaysIsDefault: boolean;
+  retentionDaysInvalid?: boolean;
+  imageMaxTotalBytes?: number;
   imageMaxMb: number;
   imageMaxMbIsDefault: boolean;
   imageMaxCount: number;
@@ -30,7 +43,21 @@ const ATTACHMENT_LIMIT_URL = '/api/system/attachment-limit';
 /** Focus/visibility refreshes closer together than this reuse the last read. */
 export const ATTACHMENT_LIMIT_REFRESH_MS = 10_000;
 
+export const DEFAULT_IMAGE_LIMITS = {
+  maxMb: IMAGE_MB.fallback, maxCount: IMAGE_COUNT.fallback, maxTotalBytes: IMAGE_MAX_TOTAL_BYTES,
+};
+let images = DEFAULT_IMAGE_LIMITS;
+let generation = 0;
 let attachmentMaxMb = DEFAULT_ATTACHMENT_MAX_MB;
+
+/** Stable snapshot shared by the picker, paste, editing, and send paths. */
+export function getImageLimits() {
+  return images;
+}
+
+function validLimit(value: number | undefined, upper: number, current: number): number {
+  return value && Number.isInteger(value) && value > 0 && value <= upper ? value : current;
+}
 let loadRequest: Promise<void> | null = null;
 let lastLoadAt = 0;
 const listeners = new Set<() => void>();
@@ -57,9 +84,15 @@ export async function saveStoragePolicy(patch: Partial<Record<keyof StoragePolic
 
 /** Shares a freshly read or saved policy with subscribers; ignores invalid values. */
 export function publishStoragePolicy(policy: Partial<StoragePolicy>): void {
-  const next = policy.attachmentMaxMb;
-  if (typeof next !== 'number' || !Number.isInteger(next) || next < 1 || next > ATTACHMENT_MAX_MB_LIMIT) return;
-  if (next === attachmentMaxMb) return;
+  generation++;
+  const next = validLimit(policy.attachmentMaxMb, ATTACHMENT_MAX_MB_LIMIT, attachmentMaxMb);
+  const maxMb = validLimit(policy.imageMaxMb, IMAGE_MB.max, images.maxMb);
+  const maxCount = validLimit(policy.imageMaxCount, IMAGE_COUNT.max, images.maxCount);
+  const ceiling = imageTotalBytes(maxMb, maxCount);
+  const maxTotalBytes = validLimit(policy.imageMaxTotalBytes, ceiling, ceiling);
+  if (maxMb !== images.maxMb || maxCount !== images.maxCount || maxTotalBytes !== images.maxTotalBytes) {
+    images = { maxMb, maxCount, maxTotalBytes };
+  } else if (next === attachmentMaxMb) return;
   attachmentMaxMb = next;
   listeners.forEach((listener) => listener());
 }
@@ -73,7 +106,10 @@ async function fetchAttachmentLimit(): Promise<Partial<StoragePolicy>> {
 
 function startLoad(): void {
   lastLoadAt = Date.now();
-  loadRequest = fetchAttachmentLimit().then(publishStoragePolicy, () => undefined);
+  const started = ++generation;
+  loadRequest = fetchAttachmentLimit().then(policy => {
+    if (started === generation) publishStoragePolicy(policy);
+  }, () => undefined);
 }
 
 /** Loads the cap once per page; a failure keeps the default without retry storms. */
@@ -103,10 +139,57 @@ export function subscribeStoragePolicy(listener: () => void): () => void {
   };
 }
 
+export type {
+  CountsByProvider, RetentionHoldReason, RetentionLastRun, RetentionSweepMode, RetentionSweepStatus,
+} from './retentionContract';
+
+/** A refused sweep request; `code` is the server's stable code when it sent one. */
+export class RetentionSweepRefused extends Error {
+  constructor(readonly code: string | null, readonly status: number) {
+    super(String(status));
+  }
+}
+
+async function readBody(response: Response): Promise<unknown> {
+  return Promise.resolve().then(() => response.json()).catch(() => null);
+}
+
+async function refusal(response: Response): Promise<RetentionSweepRefused> {
+  const { code } = readContractRefusal(response.status, await readBody(response));
+  return new RetentionSweepRefused(code, response.status);
+}
+
+/** Reads the sweep status; throws `RetentionSweepRefused` on a refusal or a body off the D7 shape. */
+export async function fetchRetentionSweep(): Promise<RetentionSweepStatus> {
+  const res = await api.retentionSweep();
+  if (!res.ok) throw await refusal(res);
+  const status = parseRetentionSweepStatus(await readBody(res));
+  if (!status) throw new RetentionSweepRefused(null, res.status);
+  return status;
+}
+
+/** The owner's one-time go for exactly the count, period and cutoff that were shown (D4). */
+export async function confirmRetentionSweep(input: {
+  count: number; olderThanDays: number; cutoff: string; confirm: string;
+}): Promise<void> {
+  const res = await api.confirmRetentionSweep(input);
+  if (!res.ok) throw await refusal(res);
+  if (!parseSweepConfirmAccepted(await readBody(res))) throw new RetentionSweepRefused(null, res.status);
+}
+
+/** Returns the node to dry run: the stop switch. */
+export async function disarmRetentionSweep(): Promise<void> {
+  const res = await api.disarmRetentionSweep();
+  if (!res.ok) throw await refusal(res);
+  if (!parseSweepDisarmed(await readBody(res))) throw new RetentionSweepRefused(null, res.status);
+}
+
 /** Test-only: restores the default and forgets the cached request. */
 export function resetStoragePolicyForTests(): void {
   attachmentMaxMb = DEFAULT_ATTACHMENT_MAX_MB;
   loadRequest = null;
+  images = DEFAULT_IMAGE_LIMITS;
+  generation++;
   lastLoadAt = 0;
   listeners.clear();
 }

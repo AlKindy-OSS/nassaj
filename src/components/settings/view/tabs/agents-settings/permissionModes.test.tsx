@@ -20,6 +20,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import arSettings from '../../../../../i18n/locales/ar/settings.json';
 import enChat from '../../../../../i18n/locales/en/chat.json';
 import enSettings from '../../../../../i18n/locales/en/settings.json';
 
@@ -48,18 +49,25 @@ import PermissionsContent from './sections/content/PermissionsContent';
 afterEach(cleanup);
 
 describe('no option is known by its position', () => {
-  it("Codex's three modes each carry their own visible label, in escalating order", () => {
+  it("Codex's three modes each carry their own visible label, in the original order", () => {
     render(
       <PermissionsContent agent="codex" permissionMode="default" onPermissionModeChange={() => {}} />,
     );
 
     const options = screen.getAllByRole('radio');
-    // الترتيب هو التصعيد الأمني: الموثوقة ← مساحة العمل ← تجاوز.
-    expect(options.map((option) => option.textContent)).toEqual(['Trusted', 'Workspace', 'Bypass']);
+    expect(options.map((option) => option.textContent)).toEqual(['Default', 'Accept edits', 'Bypass']);
     expect(options.every((option) => (option.textContent ?? '').trim().length > 0)).toBe(true);
     expect(options[0].getAttribute('aria-checked')).toBe('true');
     // وصف الوضع المحدَّد مكتوبٌ في الصفحة، لا في `title` يحتاج فأرة.
     expect(screen.getByText(lookup('permissions.codex.modes.default.description')!)).toBeTruthy();
+  });
+
+  it.each([enSettings, arSettings])('describes approval defaults without asserting a live network state', (locale) => {
+    const { technicalInfo } = locale.permissions.codex;
+    expect(technicalInfo.default).toContain('approvalPolicy=on-request');
+    expect(technicalInfo.acceptEdits).toContain('approvalPolicy=never');
+    expect(technicalInfo.bypassPermissions).toContain('approvalPolicy=never');
+    expect(JSON.stringify(technicalInfo)).not.toMatch(/network (access )?OFF|الشبكة مطفأة|untrusted/i);
   });
 
   it('the Claude panel keeps its two switches and its pattern list', () => {

@@ -65,6 +65,9 @@ export const DELETION_DEPENDENCIES: readonly DeletionDependency[] = Object.freez
   { table: 'provider_run_failures', column: 'session_id', disposition: 'transactional_delete' },
   { table: 'reconcile_archived_projects', column: 'project_id', disposition: 'transactional_delete' },
   { table: 'response_turn_metrics', column: 'session_id', disposition: 'transactional_delete' },
+  // B-213: one row per live provider CLI (ids and kernel identity only). Hard delete is refused
+  // while such a run is alive (orphan-runs busy source), so a purge only ever drops ended rows.
+  { table: 'run_liveness', column: 'session_id', disposition: 'transactional_delete' },
   { table: 'response_turn_metrics_v2', column: 'session_id', disposition: 'transactional_delete' },
   { table: 'scheduled_messages', column: 'session_id', disposition: 'transactional_delete' },
   { table: 'session_agents_cache', column: 'session_id', disposition: 'cascade' },

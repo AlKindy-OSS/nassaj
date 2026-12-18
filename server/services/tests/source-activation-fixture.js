@@ -15,6 +15,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 
+import Database from 'better-sqlite3';
+
 import { buildSourceUpdateAction } from '../../../scripts/lib/source-update-action-schema.mjs';
 import { hashTree } from '../../../scripts/lib/source-update-tree-identity.mjs';
 import { createUpdateMaintenanceGate } from '../update-maintenance-gate.js';
@@ -149,7 +151,10 @@ export function createActivationFixture({
     const databaseDirectory = path.join(base, 'data');
     fs.mkdirSync(databaseDirectory, { mode: 0o700 });
     const databasePath = path.join(databaseDirectory, 'db.sqlite');
-    execFileSync('/usr/bin/sqlite3', [databasePath, 'CREATE TABLE rows(id INTEGER); INSERT INTO rows VALUES (1);']);
+    // In-process driver, not a sqlite3 CLI at a fixed path: hosts ship it elsewhere or not at all.
+    const database = new Database(databasePath);
+    database.exec('CREATE TABLE rows(id INTEGER); INSERT INTO rows VALUES (1);');
+    database.close();
     fs.chmodSync(databasePath, 0o600);
 
     return {

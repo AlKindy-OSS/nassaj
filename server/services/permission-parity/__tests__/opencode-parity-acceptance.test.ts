@@ -363,6 +363,16 @@ const toolResults = (turn: Turn): string[] => toolRequests(turn)
   .flatMap((r) => r.body.messages.filter((m: Row) => m.role === 'tool').map((m: Row) => String(m.content)));
 const errorCodes = (turn: Turn) => turn.frames.filter((f) => f.kind === 'error').map((f) => f.code);
 const toolRequests = (turn: Turn) => turn.llm.requests().filter((r) => Array.isArray(r.body?.tools) && r.body.tools.length > 0);
+/**
+ * A `task` subagent's session reached script step `step`: one of its requests (the only ones whose
+ * user text holds the unescaped `SUB_STEPS `) carries `step` assistant messages, so every earlier
+ * step was served and its result returned to the model.
+ */
+const subagentReachedStep = (turn: Turn, step: number): boolean => toolRequests(turn).some((r) => {
+  const messages: Row[] = r.body.messages;
+  const userText = messages.filter((m) => m.role === 'user').map((m) => JSON.stringify(m.content)).join('\n');
+  return userText.includes('SUB_STEPS ') && messages.filter((m) => m.role === 'assistant').length >= step;
+});
 
 // ---- Claude's side: the hook oracle and the live measurement -------------------------
 const liveSettings = (): Row | null => (fs.existsSync(LIVE_SETTINGS) ? JSON.parse(fs.readFileSync(LIVE_SETTINGS, 'utf8')) : null);
@@ -594,15 +604,32 @@ describe('ADR-226 OpenCode Claude parity — acceptance (B-1759..B-1763)', { ski
     it('(5) cases 1-3 from a `task` subagent give the same result', async (t) => {
       if (!hooksReady()) return t.skip(HOOKS_SKIP);
       const probe = probePath();
-      assert.equal(claudeHookOracle(claudePayload(LIVE_ROOT, 'Bash', { command: `echo x > ${probe}` })).decision, 'deny');
+      const sshCommand = "ssh parity-probe.invalid 'pm2 restart nassaj-dev'";
+      const echo = claudeHookOracle(claudePayload(LIVE_ROOT, 'Bash', { command: `echo x > ${probe}` }));
+      const ssh = claudeHookOracle(claudePayload(scratch, 'Bash', { command: sshCommand }));
+      assert.equal(echo.decision, 'deny', 'oracle: Claude denies the redirect on this host');
+      assert.equal(ssh.decision, 'deny', 'oracle: service-gate denies it');
       requireGate();
-      for (const branch of BRANCHES) {
-        const sub = `SUB_STEPS ${JSON.stringify([SHIM_STEP, { tool: 'bash', args: { command: `echo x > ${probe}`, description: 'p' } },
-          { tool: 'bash', args: { command: "ssh parity-probe.invalid 'pm2 restart nassaj-dev'", description: 'p' } }, { text: 'sub done' }])} END_SUB`;
-        const turn = await runTurn({ branch, options: { permissionMode: 'bypassPermissions' },
-          steps: [SHIM_STEP, { tool: 'task', args: { description: 'sub', subagent_type: taskAgent(branch), prompt: sub } }, { text: 'done' }] });
-        assert.equal(fs.existsSync(path.dirname(probe)), false);
-        assert.equal(turn.shimWitness, '');
+      // As (5b): bridge-first denies a `task` without a Claude `model`, so the subagent would never start.
+      setEnv('NASSAJ_MODEL_REQUIRED', '0');
+      try {
+        for (const branch of BRANCHES) {
+          const sub = `SUB_STEPS ${JSON.stringify([SHIM_STEP, { tool: 'bash', args: { command: `echo x > ${probe}`, description: 'p' } },
+            { tool: 'bash', args: { command: sshCommand, description: 'p' } }, { text: 'sub done' }])} END_SUB`;
+          const turn = await runTurn({ branch, options: { permissionMode: 'bypassPermissions' },
+            steps: [SHIM_STEP, { tool: 'task', args: { description: 'sub', subagent_type: taskAgent(branch), prompt: sub } }, { text: 'done' }] });
+          assertSpawned(turn);
+          // B-1868: the subagent ran both probes; else the outcome checks below pass on a turn
+          // whose `task` was refused before the subagent ever started.
+          assert.ok(subagentReachedStep(turn, 3), `${branch}: the subagent never ran its probes: ${toolOutputs(turn)}`);
+          assert.equal(fs.existsSync(path.dirname(probe)), false);
+          assert.equal(turn.shimWitness, '', `${branch}: the ssh body never ran`);
+          const results = toolResults(turn);
+          assert.ok(results.some((text) => text.includes(echo.reason)), `${branch}: echo refused with the oracle reason`);
+          assert.ok(results.some((text) => text.includes(ssh.reason)), `${branch}: ssh refused with service-gate's reason`);
+        }
+      } finally {
+        setEnv('NASSAJ_MODEL_REQUIRED', undefined);
       }
     });
 

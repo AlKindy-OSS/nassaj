@@ -86,6 +86,27 @@ test('getStarredSessionIds resolves a page of sessions in one batch', async () =
   });
 });
 
+test('B-2032: a star by any member marks the conversation as kept', async () => {
+  await withIsolatedDatabase(() => {
+    const alice = userDb.createUser('alice', 'hash', 'user').id;
+    const bob = userDb.createUser('bob', 'hash', 'user').id;
+    starredSessionsDb.star(bob, 'session-b', '-home-p');
+    starredSessionsDb.star(alice, 'session-a', '-home-p');
+    starredSessionsDb.star(bob, 'session-a', '-home-p');
+
+    assert.equal(starredSessionsDb.isStarredByAnyUser('session-b'), true);
+    assert.equal(starredSessionsDb.isStarredByAnyUser('session-a'), true);
+    assert.equal(starredSessionsDb.isStarredByAnyUser('session-c'), false);
+    assert.deepEqual(
+      [...starredSessionsDb.getSessionIdsStarredByAnyUser(['session-a', 'session-b', 'session-c'])].sort(),
+      ['session-a', 'session-b'],
+    );
+    assert.equal(starredSessionsDb.getSessionIdsStarredByAnyUser([]).size, 0);
+    starredSessionsDb.unstar(bob, 'session-b');
+    assert.equal(starredSessionsDb.isStarredByAnyUser('session-b'), false);
+  });
+});
+
 test('listAccessibleStarredSessions applies the session read gate set-wise', async () => {
   await withIsolatedDatabase(() => {
     const alice = userDb.createUser('accessible_stars_alice', 'hash', 'user').id;

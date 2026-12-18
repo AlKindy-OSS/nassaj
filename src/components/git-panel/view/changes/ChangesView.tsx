@@ -2,7 +2,7 @@ import { GitBranch, GitCommit, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ConfirmationRequest, FileStatusCode, GitDiffMap, GitStatusResponse } from '../../types/types';
-import { getAllChangedFiles, hasChangedFiles } from '../../utils/gitPanelUtils';
+import { describeFileAction, getAllChangedFiles, hasChangedFiles } from '../../utils/gitPanelUtils';
 import CommitComposer from './CommitComposer';
 import FileChangeList from './FileChangeList';
 import FileStatusLegend from './FileStatusLegend';
@@ -101,26 +101,18 @@ export default function ChangesView({
 
   const requestFileAction = useCallback(
     (filePath: string, status: FileStatusCode) => {
-      if (status === 'U') {
-        onRequestConfirmation({
-          type: 'delete',
-          message: `Delete untracked file "${filePath}"? This action cannot be undone.`,
-          onConfirm: async () => {
-            await onDeleteFile(filePath);
-          },
-        });
-        return;
-      }
-
+      const { type, folder, promptKey } = describeFileAction(filePath, status);
+      const apply = type === 'delete' ? onDeleteFile : onDiscardFile;
       onRequestConfirmation({
-        type: 'discard',
-        message: `Discard all changes to "${filePath}"? This action cannot be undone.`,
+        type,
+        folder,
+        message: t(`git.operations.${promptKey}`, { file: filePath }),
         onConfirm: async () => {
-          await onDiscardFile(filePath);
+          await apply(filePath);
         },
       });
     },
-    [onDeleteFile, onDiscardFile, onRequestConfirmation],
+    [onDeleteFile, onDiscardFile, onRequestConfirmation, t],
   );
 
   const commitSelectedFiles = useCallback(

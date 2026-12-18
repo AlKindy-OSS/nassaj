@@ -40,6 +40,8 @@ export type TurnAbortOutcome = {
   staleTarget: boolean;
   /** No run was found to stop (final: the client clears its spinner). */
   notRunning: boolean;
+  /** B-213: a refusal code the client maps to a message (orphan stop only). */
+  code?: string | null;
 };
 
 type AbortResult = { status: AbortStatus; sessionId: string; provider: string | null };

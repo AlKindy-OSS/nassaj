@@ -165,7 +165,7 @@ export function useAllScheduledMessages() {
   const mutate = useCallback(async (
     id: string,
     method: 'PATCH' | 'DELETE',
-    body?: { content: string; scheduledFor: string },
+    body?: { content: string; scheduledFor?: string; options?: ScheduledMessage['options'] },
   ) => {
     setBusyIds((current) => new Set(current).add(id));
     setError(null);
@@ -189,8 +189,8 @@ export function useAllScheduledMessages() {
     }
   }, [refresh]);
 
-  const update = useCallback((id: string, content: string, scheduledFor: string) =>
-    mutate(id, 'PATCH', { content, scheduledFor }), [mutate]);
+  const update = useCallback((id: string, content: string, scheduledFor: string | undefined, options?: ScheduledMessage['options']) =>
+    mutate(id, 'PATCH', { content, scheduledFor, options }), [mutate]);
   const cancel = useCallback((id: string) => mutate(id, 'DELETE'), [mutate]);
 
   return {

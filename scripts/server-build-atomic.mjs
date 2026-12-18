@@ -127,6 +127,10 @@ export const SERVER_BUILD_INPUTS = [...new Set([
     'scripts/lib/local-source-bootstrap-ticket.mjs',
     'scripts/lib/pm2-existing-transport.mjs',
     'scripts/lib/pm2-service-owner.mjs',
+    // ADR-265: the capsule re-exports the host profile for the packaged lab probe; the transport
+    // and the profile share the profile-free root-owned Python discovery (A1.1).
+    'scripts/lib/release-host-profile.mjs',
+    'scripts/lib/root-python-runtime.mjs',
     'scripts/lib/release-runtime-forward-child-protocol.mjs',
     'scripts/vendor/pm2-codec/amp-message/index.js',
     'scripts/oid-control-journal.mjs',

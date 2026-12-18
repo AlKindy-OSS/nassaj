@@ -232,3 +232,74 @@ describe('AuthProvider login lock (T-2035)', () => {
     expect(localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)).toBe('token-synthetic');
   });
 });
+
+const pushIdentity = vi.hoisted(() => ({ suspendPushIdentity: vi.fn(), finishPushTransition: vi.fn() }));
+vi.mock('../../../utils/pushIdentity', () => pushIdentity);
+const pushTicket = { generation: 3, binding: 'b'.repeat(64) };
+
+it('invalidates browser push before signout even when logout cannot reach the server', async () => {
+  pushIdentity.suspendPushIdentity.mockResolvedValueOnce(pushTicket);
+  localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, 'token-synthetic');
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const fetchMock = installFetch();
+  await renderProvider();
+  fetchMock.mockRejectedValue(new TypeError('offline'));
+  await act(async () => { auth!.logout(); });
+  expect(pushIdentity.finishPushTransition).toHaveBeenCalledWith(pushTicket, false);
+  expect(JSON.parse(String(logoutCall(fetchMock)?.[1]?.body))).toEqual({ pushBinding: pushTicket.binding });
+  expect(auth!.user).toBeNull();
+});
+
+it('blocked push storage does not prevent bearer signout', async () => {
+  pushIdentity.suspendPushIdentity.mockResolvedValueOnce({ generation: -1, binding: null });
+  pushIdentity.finishPushTransition.mockResolvedValueOnce(false);
+  localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, 'token-synthetic');
+  const fetchMock = installFetch();
+  await renderProvider();
+  await act(async () => { auth!.logout(); });
+  expect(logoutCall(fetchMock)).toBeTruthy();
+  expect(logoutCall(fetchMock)?.[1]?.body).toBeUndefined();
+  expect(localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)).toBeNull();
+});
+
+describe('push privacy after a definitive session rejection', () => {
+  beforeEach(() => {
+    window.history.replaceState({}, '', '/login');
+    pushIdentity.suspendPushIdentity.mockClear().mockResolvedValue(pushTicket);
+    pushIdentity.finishPushTransition.mockClear().mockResolvedValue(true);
+  });
+
+  it('revokes the rejected session even if the next auth check is offline', async () => {
+    localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, 'rejected');
+    const fetchMock = installFetch();
+    await renderProvider();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    fetchMock.mockRejectedValue(new TypeError('offline'));
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('auth:unauthorized', { detail: { token: 'rejected' } }));
+    });
+    expect(auth!.user).toBeNull();
+    expect(auth!.error).toBeTruthy();
+    expect(pushIdentity.finishPushTransition).toHaveBeenCalledWith(pushTicket, false);
+  });
+
+  it('does not revoke a newer adopted bearer when a late 401 rejects an older one', async () => {
+    localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, 'rejected');
+    installFetch();
+    await renderProvider();
+    localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, 'current');
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('auth:unauthorized', { detail: { token: 'rejected' } }));
+    });
+    expect(auth!.token).toBe('current');
+    expect(pushIdentity.suspendPushIdentity).not.toHaveBeenCalled();
+  });
+
+  it('revokes details on the first cookie identity check returning 401', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/api/auth/user')
+      ? json({}, 401) : json({ needsSetup: false })));
+    await renderProvider();
+    expect(auth!.user).toBeNull();
+    expect(pushIdentity.finishPushTransition).toHaveBeenCalledWith(pushTicket, false);
+  });
+});

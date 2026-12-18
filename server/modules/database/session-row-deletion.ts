@@ -2,7 +2,8 @@
  * ADR-241 D1 — the single delete point for `sessions` rows.
  *
  * Every statement that deletes `sessions` rows lives here (CI guard:
- * session-row-deletion.guard.test.ts). User deletes purge the conversation's content
+ * session-row-deletion.guard.test.ts). User deletes and ADR-259 policy deletes
+ * (`retention_policy`) purge the conversation's content
  * in the SAME transaction (D2), write a tombstone, delete the rows and record a
  * text-free audit entry (D7). Absence-based deletes (a transcript vanished, P3/P4)
  * delete the row at once and queue the content for the grace sweep (D9).
@@ -23,7 +24,7 @@ import {
 import { runSchemaGuardedTick } from './schema-catchup-registry.js';
 
 export type DeletionReason = 'user_session' | 'user_project' | 'project_recover'
-  | 'transcript_absent_prune' | 'transcript_unlinked' | 'fork_rollback';
+  | 'transcript_absent_prune' | 'transcript_unlinked' | 'fork_rollback' | 'retention_policy';
 
 export type DeletionContext = {
   reason: DeletionReason;
@@ -32,6 +33,8 @@ export type DeletionContext = {
   /** Outcome of the external removals, recorded in the audit (never a path or a title). */
   transcript?: string;
   opencode?: string;
+  /** ADR-259 D3: the retention days a policy delete applied (audit metadata). */
+  retentionDays?: number;
   request?: { ipAddress?: string | null; userAgent?: string | null };
 };
 
@@ -47,6 +50,8 @@ type SessionRowRef = { session_id: string; provider: string | null; project_path
 
 const USER_REASONS: ReadonlySet<DeletionReason> = new Set(['user_session', 'user_project', 'project_recover']);
 const ABSENCE_REASONS: ReadonlySet<DeletionReason> = new Set(['transcript_absent_prune', 'transcript_unlinked']);
+/** Reasons that tombstone the id, so no index pass can bring the conversation back. */
+const TOMBSTONE_REASONS: ReadonlySet<DeletionReason> = new Set([...USER_REASONS, 'retention_policy']);
 const IDS_SQL = 'SELECT value FROM json_each(?)';
 
 // ---------------------------------------------------------------- readiness (D8)
@@ -143,6 +148,7 @@ function removeRows(db: Database.Database, ids: readonly string[]): void {
 /** The audit action of a reason (D7). */
 export function auditActionFor(reason: DeletionReason): AuditAction {
   if (USER_REASONS.has(reason)) return 'session_permanently_deleted';
+  if (reason === 'retention_policy') return 'session_retention_expired';
   if (ABSENCE_REASONS.has(reason)) return 'session_content_purged_after_absence';
   return 'session_rolled_back';
 }
@@ -160,15 +166,41 @@ export function auditSessionPurge(db: Database.Database, rows: readonly SessionR
         reason: context.reason, sessionId: row.session_id, provider: row.provider, projectId: context.projectId,
         batchSize: rows.length, counts: purge.counts, peerRowsBlanked: purge.peer.blanked,
         peerRowsDeleted: purge.peer.deleted, transcript: context.transcript ?? null, opencode: context.opencode ?? null,
+        ...(context.retentionDays === undefined ? {} : { retentionDays: context.retentionDays }),
       },
+    });
+  }
+}
+
+/** Ids of `rows` that any member stars, read inside the caller's transaction. */
+function starredInTx(db: Database.Database, rows: readonly SessionRowRef[]): SessionRowRef[] {
+  const ids = rows.map((row) => row.session_id);
+  const starred = new Set((db.prepare(`SELECT DISTINCT session_id FROM starred_sessions WHERE session_id IN (${IDS_SQL})`)
+    .all(JSON.stringify(ids)) as Array<{ session_id: string }>).map((row) => row.session_id));
+  return rows.filter((row) => starred.has(row.session_id));
+}
+
+/**
+ * ADR-259 F8/R9 and D9: a star found at row-delete time is recorded, never silent. A policy
+ * delete whose transcript is already gone still deletes the row (`starred_during_delete`);
+ * an absence delete of a starred row is the detector of a failed engine pin.
+ */
+function auditStarredRows(db: Database.Database, rows: readonly SessionRowRef[], context: DeletionContext): void {
+  const action: AuditAction | null = context.reason === 'retention_policy' ? 'starred_during_delete'
+    : context.reason === 'transcript_unlinked' ? 'starred_session_transcript_lost' : null;
+  if (!action) return;
+  for (const row of starredInTx(db, rows)) {
+    recordStrictAuditOnConnection(db, action, {
+      metadata: { reason: context.reason, sessionId: row.session_id, provider: row.provider },
     });
   }
 }
 
 function deleteWithPurge(db: Database.Database, rows: SessionRowRef[], context: DeletionContext): DeletionResult {
   const ids = rows.map((row) => row.session_id);
+  auditStarredRows(db, rows, context);
   const purge = purgeSessionContent(db, ids);
-  if (USER_REASONS.has(context.reason)) {
+  if (TOMBSTONE_REASONS.has(context.reason)) {
     sessionTombstonesDb.recordTombstones(rows.map((row) => ({
       sessionId: row.session_id, provider: row.provider ?? 'unknown', projectPath: row.project_path,
       sourcePath: row.jsonl_path, deletedBy: context.actorUserId,
@@ -195,6 +227,7 @@ export function deleteSessionRows(selector: SessionSelector, context: DeletionCo
     if (rows.length === 0) return { sessionIds: [], queued: false, purge: null };
     if (ABSENCE_REASONS.has(context.reason)) {
       const ids = rows.map((row) => row.session_id);
+      auditStarredRows(db, rows, context);
       removeRows(db, ids);
       enqueueAbsentSessions(db, ids, context.reason, Date.now());
       return { sessionIds: ids, queued: true, purge: null };

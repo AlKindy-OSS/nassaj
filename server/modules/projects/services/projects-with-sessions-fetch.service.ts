@@ -62,6 +62,9 @@ type SessionSummary = {
   // Resolved from starred_sessions scoped to currentUserId; defaults to false
   // for anonymous reads or sessions the user has not starred.
   starred: boolean;
+  // B-2032: true when ANY member starred this session, so retention keeps it.
+  // Global like `closed` (resolved without currentUserId); says "kept", never who.
+  keptByStar: boolean;
   // "This conversation is finished" marker. Unlike `starred` this state is
   // GLOBAL, not per user: it says something about the conversation itself, so it
   // is resolved WITHOUT currentUserId and is therefore identical in the
@@ -283,7 +286,7 @@ function mapSessionRowToSummary(
   row: SessionRepositoryRow,
   owner: SessionOwner | null,
   participants: SessionParticipantSummary[],
-  starred: boolean,
+  stars: { starred: boolean; keptByStar: boolean },
   closedMarker: ClosedSessionRow | null,
   outcome: { outcome: SessionOutcome; outcomeAt: string } | null,
   outcomeSeen: boolean,
@@ -296,7 +299,8 @@ function mapSessionRowToSummary(
     lastActivity: row.updated_at ?? row.created_at ?? new Date().toISOString(),
     owner,
     participants,
-    starred,
+    starred: stars.starred,
+    keptByStar: stars.keptByStar,
     closed: closedMarker !== null,
     closedAt: closedMarker?.closedAt ?? null,
     closedBy: closedMarker?.closedBy ?? null,
@@ -440,6 +444,7 @@ function bucketSessionRowsByProvider(
   const owners = resolveOwnersForRows(rows);
   const participants = resolveParticipantsForRows(rows);
   const stars = resolveStarsForRows(rows, currentUserId);
+  const keptByStar = starredSessionsDb.getSessionIdsStarredByAnyUser(rows.map((row) => row.session_id));
   const closedMarkers = resolveClosedMarkersForRows(rows);
   const { outcomes } = resolveOutcomesForRows(rows);
 
@@ -458,7 +463,7 @@ function bucketSessionRowsByProvider(
         row,
         owners.get(row.session_id) ?? null,
         participants.get(row.session_id) ?? [],
-        stars.has(row.session_id),
+        { starred: stars.has(row.session_id), keptByStar: keptByStar.has(row.session_id) },
         closedMarkers.get(row.session_id) ?? null,
         outcomes.get(row.session_id) ?? null,
         (() => {

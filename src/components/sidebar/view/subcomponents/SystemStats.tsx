@@ -83,10 +83,10 @@ type SystemStats = {
 /** الرأس يتبع لغة الواجهة؛ هذه افتراضاته الإنجليزية. جسم اللوحة إنجليزي ثابت. */
 const LEVEL_LABEL: Record<LoadLevel, string> = { low: 'Safe', medium: 'Medium', high: 'High' };
 
-/** «· 8 cores»، أو نصّ فارغ حين لا يرسل الخادم العدد. */
-function coresSuffix(cores: number | null | undefined): string {
+/** «8 cores»، أو نصّ فارغ حين لا يرسل الخادم العدد. */
+function formatCores(cores: number | null | undefined): string {
   if (typeof cores !== 'number' || cores < 1) return '';
-  return `· ${cores} ${cores === 1 ? 'core' : 'cores'}`;
+  return `${cores} ${cores === 1 ? 'core' : 'cores'}`;
 }
 
 function formatGb(bytes: number): string {
@@ -196,7 +196,7 @@ export function SystemStatsFooter({ t }: { t: TFunction }) {
   if (!enabled) return null;
 
   const cpuText = stats ? `${stats.cpu.percent.toFixed(2)}%` : '—';
-  const cpuCores = coresSuffix(stats?.cpu.cores);
+  const cpuCores = formatCores(stats?.cpu.cores);
   const ramText = stats
     ? `${formatGb(stats.memory.usedBytes)}/${formatGb(stats.memory.totalBytes)}GB (${stats.memory.percent.toFixed(1)}%)`
     : '—';
@@ -243,7 +243,7 @@ export function SystemStatsFooter({ t }: { t: TFunction }) {
       // واحد والبقيةُ `null`، فتُرجع حكم ذلك المقياس وحده. عتبةٌ ثانية هنا كانت
       // ستنفصل عن النقطة العامّة أوّل مرّة تُعدَّل واحدةٌ منهما.
       level: resolveLoadLevel({ cpuPercent: stats?.cpu.percent ?? null, memPercent: null }),
-      title: `${t('systemStats.cpuUsage')}: ${cpuText}${cpuCores && ` ${cpuCores}`}`,
+      title: `${t('systemStats.cpuUsage')}: ${cpuText}${cpuCores && ` · ${cpuCores}`}`,
     },
     {
       key: 'mem',
@@ -346,8 +346,9 @@ export function SystemStatsFooter({ t }: { t: TFunction }) {
             title={t('systemStats.cpuUsage')}
           >
             <Cpu className="h-3.5 w-3.5 flex-shrink-0" />
-            <span dir="ltr" className="text-[11px] tabular-nums">CPU {resourceText(cpuText, 'cpu')}</span>
-            {cpuCores && <span dir="ltr" className="text-[11px] tabular-nums">{cpuCores}</span>}
+            <span dir="ltr" className="text-[11px] tabular-nums">
+              CPU{cpuCores && ` ${cpuCores}`} {resourceText(cpuText, 'cpu')}
+            </span>
           </div>
           <div
             className="flex items-center gap-2 text-muted-foreground"
@@ -445,13 +446,13 @@ export function SystemStatsCollapsed({ t }: { t: TFunction }) {
 
   if (!enabled || !stats) return null;
 
-  const cpuCores = coresSuffix(stats.cpu.cores);
+  const cpuCores = formatCores(stats.cpu.cores);
 
   return (
     <>
       <div
         className="flex flex-col items-center gap-0.5 py-1 text-muted-foreground"
-        title={`${t('systemStats.cpuUsage')}: ${stats.cpu.percent.toFixed(2)}%${cpuCores && ` ${cpuCores}`}`}
+        title={`${t('systemStats.cpuUsage')}: ${stats.cpu.percent.toFixed(2)}%${cpuCores && ` · ${cpuCores}`}`}
         aria-label={t('systemStats.cpuUsage')}
       >
         <Cpu className="h-3.5 w-3.5" />

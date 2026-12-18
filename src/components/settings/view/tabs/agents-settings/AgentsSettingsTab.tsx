@@ -17,9 +17,14 @@ import { normalizeHarnessProvider } from '../../../../../hooks/harnessVersionMap
 import { useHarnessUpdateAvailability } from '../../../../../hooks/useHarnessUpdateAvailability';
 import { useUiPreferences } from '../../../../../hooks/useUiPreferences';
 import {
+  isHarnessSwitchedOff,
+  resolveNewWorkHarness,
+  useHarnessAvailabilitySnapshot,
+} from '../../../../../stores/harnessAvailabilityStore';
+import {
+  availableSettingsAgents,
   isUsableDefaultSettingsAgent,
   resolveInitialSettingsAgent,
-  visibleSettingsAgents,
 } from './visibleAgents';
 
 export default function AgentsSettingsTab({
@@ -36,7 +41,6 @@ export default function AgentsSettingsTab({
   initialLocalModels,
   onDestinationChange,
   onLocalModelsSelect,
-  onOpenSystemTab,
 }: AgentsSettingsTabProps) {
   const { t } = useTranslation('settings');
   // B-256: honour deep-link destination from ProviderSelectionEmptyState CTA.
@@ -104,14 +108,15 @@ export default function AgentsSettingsTab({
       return;
     }
     setLocalModelsSelected(false);
-    const agent = initialAgent ?? selectedAgent;
+    // ADR-258 A14: a link to a harness the owner turned off lands on the list.
+    const agent = resolveInitialSettingsAgent(initialAgent ?? selectedAgent, storedDefaultAgent);
     const categories = visibleCategoriesFor(agent);
     const requested = initialCategory ?? selectedCategory;
     const category = categories.includes(requested) ? requested : categories[0] ?? 'account';
     setSelectedAgent(agent);
     setSelectedCategory(category);
-    if (requested !== category) onDestinationChange?.(agent, category, { replace: true });
-  }, [initialAgent, initialCategory, initialLocalModels, onDestinationChange, selectedAgent, selectedCategory]);
+    if (requested !== category || (initialAgent && agent !== initialAgent)) onDestinationChange?.(agent, category, { replace: true });
+  }, [initialAgent, initialCategory, initialLocalModels, onDestinationChange, selectedAgent, selectedCategory, storedDefaultAgent]);
 
   const selectAgent = (agent: AgentProvider) => {
     setLocalModelsSelected(false);
@@ -135,7 +140,22 @@ export default function AgentsSettingsTab({
 
   // القائمة ومبرّرات ترتيبها انتقلت إلى `visibleAgents.ts` (T-1205): الحارس
   // الآلي الذي يمنع «شركة يتيمة» بعد حذف تبويب المورّدين يسأل نفس المصدر.
-  const visibleAgents = useMemo<AgentProvider[]>(() => visibleSettingsAgents(), []);
+  // ADR-258 M1: الشريط سطحُ اختيار وكيل، فيقرأ مفتاح المالك ويُسقط ما أطفأه.
+  const availability = useHarnessAvailabilitySnapshot();
+  const visibleAgents = useMemo<AgentProvider[]>(
+    () => availableSettingsAgents(availability.enabled),
+    [availability.enabled],
+  );
+
+  // ADR-258 A14: the owner turned the open agent off while this tab is open.
+  useEffect(() => {
+    if (localModelsSelected || !isHarnessSwitchedOff(selectedAgent, availability.enabled)) return;
+    const agent = resolveNewWorkHarness(null) as AgentProvider;
+    const category = visibleCategoriesFor(agent)[0] ?? 'account';
+    setSelectedAgent(agent);
+    setSelectedCategory(category);
+    onDestinationChange?.(agent, category, { replace: true });
+  }, [availability.enabled, localModelsSelected, onDestinationChange, selectedAgent]);
   // Re-read when leaving the update tab so a finished update clears its dot.
   const updateAvailableIds = useHarnessUpdateAvailability(selectedCategory === 'update');
 
@@ -267,7 +287,6 @@ export default function AgentsSettingsTab({
             codexPermissionMode={codexPermissionMode}
             onCodexPermissionModeChange={onCodexPermissionModeChange}
             projects={projects}
-            onOpenSystemTab={onOpenSystemTab}
           />
         </div>
       )}

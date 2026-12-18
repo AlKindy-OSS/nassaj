@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
+import { finishPushTransition, suspendPushIdentity } from '../../../utils/pushIdentity';
 import { IS_PLATFORM } from '../../../constants/config';
 import { shareLoginPath } from '../../document-sharing/share-navigation';
 import { api, setCookieSessionKind } from '../../../utils/api';
@@ -84,6 +85,12 @@ const ACCOUNT_NOTICE_MS = 8_000;
 
 /** A primary sign-in answer: a bearer `token`, or none when it carried a wallet. */
 type PrimarySessionGrant = Readonly<{ token?: string }>;
+
+async function invalidatePush() {
+  const ticket = await suspendPushIdentity();
+  await finishPushTransition(ticket, false);
+  return ticket?.binding ?? null;
+}
 
 const readStoredToken = (): string | null => localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
 
@@ -273,12 +280,15 @@ export function AuthProvider({ children }: AuthProviderProps) {
   // Returns true when it actually evicted, false when it adopted a newer token.
   const evictIfTokenStale = useCallback((rejectedToken: string | null): boolean => {
     const stored = readStoredToken();
-    if (stored && rejectedToken && stored !== rejectedToken) {
+    if (stored && stored !== rejectedToken) {
       // Adopt the newer token WITHOUT rewriting localStorage (it already holds
       // it). The [token]-keyed WebSocket effect redials on this state change.
       setToken((current) => (current === stored ? current : stored));
       return false;
     }
+    // Invalidate only after compare-and-clear has ruled out a newer session.
+    // The synchronous push fence must precede any immediate login/SSO redirect.
+    void invalidatePush();
     setUser(null);
     setToken(null);
     clearStoredToken();
@@ -395,7 +405,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         // have written a newer one while this check was in flight (B-131).
         const status = userResponse.status;
         if (status === 401 || status === 403) {
-          if (token) evictIfTokenStale(token);
+          evictIfTokenStale(token);
         } else {
           console.error('[Auth] Transient error checking auth status, keeping session:', status);
           setError(AUTH_ERROR_MESSAGES.authStatusCheckFailed);
@@ -406,7 +416,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       const userPayload = await parseJsonSafely<AuthUserPayload>(userResponse);
       if (!isCurrentAuthCheck(operation)) return;
       if (!userPayload?.user) {
-        if (token) clearSession();
+        if (token && evictIfTokenStale(token)) clearSession();
         return;
       }
 
@@ -491,7 +501,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
     const handleSsoReauth = (event: Event) => {
       const rejectedToken = (event as CustomEvent<{ token?: string | null }>).detail?.token ?? null;
-      if (rejectedToken && !evictIfTokenStale(rejectedToken)) return;
+      if (!evictIfTokenStale(rejectedToken)) return;
       // Only the loop guard falls back to /login; a redirect started by an
       // earlier event of the same 401 burst must not be cancelled by a second
       // navigation (qa T-1939 slice 3).
@@ -626,6 +636,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     const isCurrent = () => isCurrentIdentityReconciliation(reconciliationVersion);
     const paintedUser = user;
     const finishSignedOut = () => {
+      void invalidatePush();
       clearSession(); setIsMultiUser(false);
       setNeedsSetup(false); setError(null); setIsLoading(false);
       stabilizeIdentityBarrier(reconciliationVersion);
@@ -637,15 +648,25 @@ export function AuthProvider({ children }: AuthProviderProps) {
     const reconcileWithoutWallet = async () => {
       setDeviceAccountSessionsEnabled(false);
       clearIdentityCompletionReceipt();
-      const bearer = reason === 'signed_out' ? null : readStoredToken();
-      const response = bearer ? await api.auth.userForIdentityReconciliation() : null;
+      let bearer = reason === 'signed_out' ? null : readStoredToken();
+      let response = bearer ? await api.auth.userForIdentityReconciliation() : null;
       if (!isCurrent()) return;
+      // A rejected request may already have adopted a rotated token in the
+      // unauthorized handler. Prove that token before purging shared state.
+      const adopted = readStoredToken();
+      if (adopted && adopted !== bearer && (response?.status === 401 || response?.status === 403)) {
+        bearer = adopted;
+        response = await api.auth.userForIdentityReconciliation();
+        if (!isCurrent()) return;
+      }
       if (response && !response.ok && response.status !== 401 && response.status !== 403) {
         throw new Error('identity_hydration_failed');
       }
       const payload = response?.ok ? await parseJsonSafely<AuthUserPayload>(response) : null;
       if (!isCurrent()) return;
       if (!payload?.user) {
+        const latest = readStoredToken();
+        if (bearer && latest && latest !== bearer) throw new Error('identity_changed_during_reconciliation');
         try {
           await purgeAccountIdentityState();
         } catch (caughtError) {
@@ -752,9 +773,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
           if (mayReuseCompletedCleanup) await purgeAccountIdentityState();
           if (!isCurrent()) return;
           clearIdentityCompletionReceipt();
-          clearSession(); setIsMultiUser(false);
-          setError(null); setIsLoading(false);
-          stabilizeIdentityBarrier(reconciliationVersion);
+          finishSignedOut();
           return;
         }
         const payload = await parseJsonSafely<AuthUserPayload>(response);
@@ -797,14 +816,15 @@ export function AuthProvider({ children }: AuthProviderProps) {
     // ADR-H20 N1: an explicit sign-out never auto-signs straight back in.
     markExplicitSignOut();
     const bearer = readStoredToken();
+    const pushBinding = await invalidatePush();
     if (bearer) {
       // A bearer tab has no wallet; end its server session best-effort.
-      void Promise.resolve().then(() => api.auth.logout(bearer)).catch(() => {});
+      void Promise.resolve().then(() => api.auth.logout(bearer, pushBinding)).catch(() => {});
     }
     try {
       const wallet = await readAccountWallet(undefined, true);
       await mutateAccountWallet('/api/auth/logout-all', 'POST', 'logout_all',
-        { expectedGeneration: wallet.generation }, { identityBypass: true });
+        { expectedGeneration: wallet.generation, ...(pushBinding ? { pushBinding } : {}) }, { identityBypass: true });
     } catch (caught) {
       // An already-absent session, or a 204 without a body, both end here; the
       // reconciliation below reads the authoritative outcome either way.
@@ -1100,11 +1120,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
     // A3): the freshest stored token first, then the React copy.
     const tokenToInvalidate = readStoredToken() ?? token;
     if (tokenToInvalidate) {
-      // T-2035: the request is started with the captured token BEFORE the
-      // session is cleared, and carries it explicitly, so the server can end
+      // Capture the token before clearing the session. The request still
+      // carries it explicitly after push invalidation, so the server can end
       // this device's session. Only a sign-out the server confirms as
       // `scope: 'all'` leaves the "signed out on all devices" notice.
-      const request = api.auth.logout(tokenToInvalidate);
+      const request = invalidatePush().then(binding => api.auth.logout(tokenToInvalidate, binding));
       // ADR-H20 N1: an explicit sign-out never auto-signs straight back in.
       markExplicitSignOut();
       clearSession();
@@ -1125,6 +1145,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     }
 
     if (!user || !deviceAccountSessionsEnabled) {
+      void invalidatePush();
       clearSession();
       return;
     }
@@ -1134,6 +1155,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       try {
         wallet = await readAccountWallet();
       } catch {
+        await invalidatePush();
         reconcileRevokedIdentity();
         return;
       }

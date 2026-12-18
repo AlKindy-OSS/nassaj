@@ -235,6 +235,14 @@ async function checkSandbox(run, identity, fixture) {
 export const CODEX_FORK_RPC_METHODS = Object.freeze(['initialize', 'thread/fork', 'turn/start', 'turn/interrupt']);
 export const CODEX_FORK_RPC_NOTIFICATIONS = Object.freeze(['initialized']);
 
+/**
+ * B-2038 stage 3: App Server RPC methods the main-turn transport sends
+ * (codex-app-server-rpc.ts CODEX_APP_SERVER_RUN_METHODS minus the optional
+ * configRequirements/read, which only explains a refused status read).
+ */
+export const CODEX_TURN_RPC_METHODS = Object.freeze(['initialize', 'hooks/list', 'remoteControl/status/read',
+  'thread/start', 'thread/resume', 'turn/start', 'turn/interrupt', 'turn/steer']);
+
 /** Collect every `method` enum value in a generated protocol schema file. */
 async function schemaMethods(file) {
   const methods = new Set();
@@ -245,20 +253,33 @@ async function schemaMethods(file) {
   return methods;
 }
 
-/** Fork schema sanity: the release's own protocol schema still declares every method Nassaj sends. */
-async function checkForkSchema(run, identity, fixture) {
+/** The methods of `wanted` (requests) and the fork notifications the schema lacks, as a reason, else null. */
+function missingReason(requests, notifications, wanted) {
+  const missing = [...wanted.filter(method => !requests.has(method)),
+    ...CODEX_FORK_RPC_NOTIFICATIONS.filter(method => !notifications.has(method))];
+  return missing.length ? `schema lacks ${missing.join(', ')}` : null;
+}
+
+/**
+ * Schema sanity: the release's own protocol schema still declares every method Nassaj
+ * sends, for the native fork and (B-2038) the App Server main-turn transport.
+ * @returns {Promise<{fork: string|null, turn: string|null}>} the reason of each failure, else null
+ */
+async function checkAppServerSchema(run, identity, fixture) {
   const out = path.join(fixture.root, 'schema-out');
   const result = requireExit(await run(identity.executablePath,
     ['app-server', 'generate-json-schema', '--experimental', '--out', out], fixture.options), 'schema');
-  if (result.code !== 0) return `schema generation failed (${errorLine(result.stderr)})`;
+  if (result.code !== 0) {
+    const reason = `schema generation failed (${errorLine(result.stderr)})`;
+    return { fork: reason, turn: reason };
+  }
   try {
     const requests = await schemaMethods(path.join(out, 'ClientRequest.json'));
     const notifications = await schemaMethods(path.join(out, 'ClientNotification.json'));
-    const missing = [...CODEX_FORK_RPC_METHODS.filter(method => !requests.has(method)),
-      ...CODEX_FORK_RPC_NOTIFICATIONS.filter(method => !notifications.has(method))];
-    return missing.length ? `schema lacks ${missing.join(', ')}` : null;
+    return { fork: missingReason(requests, notifications, CODEX_FORK_RPC_METHODS),
+      turn: missingReason(requests, notifications, CODEX_TURN_RPC_METHODS) };
   } catch {
-    return 'schema output unreadable';
+    return { fork: 'schema output unreadable', turn: 'schema output unreadable' };
   }
 }
 
@@ -287,7 +308,7 @@ export async function evaluateCodexRuntime(identity, {
 } = {}) {
   const checks = { flags: 'pending', config: 'pending',
     enforcement: workspaceWrite ? 'pending' : 'not-applicable', approvalPolicy: 'residual',
-    forkSchema: 'pending' };
+    forkSchema: 'pending', appServerTurn: 'pending' };
   const verdict = reason => ({ compatible: !reason, version: identity.version, reason: reason ?? null, checks });
   const fixture = await createProbeFixture(identity, probeRoot);
   try {
@@ -303,9 +324,11 @@ export async function evaluateCodexRuntime(identity, {
       checks.enforcement = sandboxReason ? 'failed' : 'residual: primitive enforced, exec mapping unproven';
       if (sandboxReason) return verdict(sandboxReason);
     }
-    // Informational: only the native fork gate reads it; sessions do not depend on it.
-    const schemaReason = await checkForkSchema(run, identity, fixture);
-    checks.forkSchema = schemaReason ? `failed: ${schemaReason}` : 'verified';
+    // Informational: the native fork gate and the App Server transport choice (B-2038) read
+    // these; a failure sends a turn to the SDK, it never refuses a session.
+    const schema = await checkAppServerSchema(run, identity, fixture);
+    checks.forkSchema = schema.fork ? `failed: ${schema.fork}` : 'verified';
+    checks.appServerTurn = schema.turn ? `failed: ${schema.turn}` : 'verified';
     return verdict(null);
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true });

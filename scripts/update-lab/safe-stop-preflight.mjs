@@ -10,7 +10,7 @@ export function probeSafeStopPreflight(baseline) {
     const entry=path.join(lab,'harness/safe-stop-preflight.mjs');
     fs.writeFileSync(entry,`import fs from 'node:fs';import path from 'node:path';import assert from 'node:assert/strict';import {spawnSync} from 'node:child_process';import {createHash} from 'node:crypto';
 const lab=process.cwd(),app=lab+'/app',meta=JSON.parse(fs.readFileSync(lab+'/scenario.json'));assert.equal(process.pid,1);assert.equal(process.env.PM2_HOME,process.env.HOME+'/.pm2');
-const pm2=args=>{const r=spawnSync('/usr/bin/pm2',args,{encoding:'utf8',timeout:30000});assert.equal(r.status,0,'private PM2 failed');return r.stdout;};
+const pm2=args=>{const r=spawnSync(process.execPath,[lab+'/pm2-package/bin/pm2',...args],{encoding:'utf8',timeout:30000});assert.equal(r.status,0,'private PM2 failed');return r.stdout;};
 const report={schema:'safe-stop-readonly-preflight/v1',typedStopTested:false,clonePerformed:false,namespaceProfile:'existing-readonly-bridge',mappedUid:process.getuid()};
 try {pm2(['start',lab+'/ecosystem.config.cjs']);let health;const until=Date.now()+60000;while(Date.now()<until){try{const r=await fetch('http://127.0.0.1:'+meta.port+'/health',{signal:AbortSignal.timeout(1000)});if(r.ok){const b=await r.json();if(b.normalAdmissionReady){health=b;break;}}}catch{}await new Promise(r=>setTimeout(r,250));}assert.ok(health,'baseline readiness');
 report.baseline={pid:health.pid,oid:health.serverLoadedOid,serverBuildId:health.serverLoadedBuildId,clientBuildId:health.clientBuildIdServed};

@@ -1,0 +1,599 @@
+{
+  "description": "B-2038 G4b: harness-id comparisons per file; regenerate with scripts/harness-literal-inventory.mjs --update",
+  "files": {
+    "server/agy-cli.js": {
+      "antigravity": 1
+    },
+    "server/assets/claude-hooks/model-secret-redact/native-engine.js": {
+      "agy": 1,
+      "codex": 3
+    },
+    "server/claude-sdk.js": {
+      "claude": 1
+    },
+    "server/modules/connectors/connector-placement-material.ts": {
+      "claude": 1,
+      "codex": 1
+    },
+    "server/modules/connectors/connector-placement-writer.ts": {
+      "claude": 1,
+      "codex": 1
+    },
+    "server/modules/connectors/connector-policy-v2-adapters.ts": {
+      "claude": 1,
+      "codex": 1
+    },
+    "server/modules/connectors/connector-user-grant.service.ts": {
+      "claude": 2,
+      "codex": 2
+    },
+    "server/modules/database/repositories/connector-placements.db.ts": {
+      "claude": 1,
+      "codex": 1
+    },
+    "server/modules/database/repositories/engine-restamp-authority.ts": {
+      "claude": 1
+    },
+    "server/modules/database/repositories/message-coordination.db.ts": {
+      "claude": 1
+    },
+    "server/modules/database/repositories/session-discovery.db.ts": {
+      "antigravity": 2
+    },
+    "server/modules/execution-permissions/capability-registry.ts": {
+      "antigravity": 1,
+      "claude": 1,
+      "codex": 1
+    },
+    "server/modules/execution-permissions/runtime-gateway.ts": {
+      "antigravity": 1,
+      "claude": 1,
+      "codex": 2
+    },
+    "server/modules/execution-permissions/validation.ts": {
+      "claude": 1
+    },
+    "server/modules/peer-relay/peer-relay.service.ts": {
+      "claude": 1
+    },
+    "server/modules/peer-relay/peer-turn-runner.ts": {
+      "claude": 1
+    },
+    "server/modules/projects/services/project-delete.service.ts": {
+      "opencode": 2
+    },
+    "server/modules/providers/harness-update/harness-update.routes.ts": {
+      "dsh": 1
+    },
+    "server/modules/providers/harness-update/install.service.ts": {
+      "antigravity": 1,
+      "claude": 2,
+      "codex": 1,
+      "dsh": 1
+    },
+    "server/modules/providers/harness-update/snapshot-layouts.ts": {
+      "codex": 1
+    },
+    "server/modules/providers/harness-update/version-status.service.ts": {
+      "dsh": 1
+    },
+    "server/modules/providers/provider.registry.ts": {
+      "claude": 1,
+      "codex": 1
+    },
+    "server/modules/providers/provider.routes.ts": {
+      "antigravity": 1,
+      "claude": 3,
+      "codex": 2,
+      "cursor": 1,
+      "deepseek": 1,
+      "glm": 1,
+      "opencode": 1,
+      "sakana": 1
+    },
+    "server/modules/providers/services/agent-review-http-authority.ts": {
+      "claude": 2
+    },
+    "server/modules/providers/services/agent-status.service.ts": {
+      "claude": 1
+    },
+    "server/modules/providers/services/claude-usage-sources.ts": {
+      "claude": 1
+    },
+    "server/modules/providers/services/cost/billing-anchor.service.ts": {
+      "claude": 2,
+      "codex": 2
+    },
+    "server/modules/providers/services/cost/cost-calculator.ts": {
+      "codex": 1
+    },
+    "server/modules/providers/services/cost/session-cost.service.ts": {
+      "claude": 1,
+      "codex": 6
+    },
+    "server/modules/providers/services/cost/usage-extractors.ts": {
+      "claude": 1
+    },
+    "server/modules/providers/services/cost/usage-ingestion.scheduler.ts": {
+      "claude": 3,
+      "codex": 4
+    },
+    "server/modules/providers/services/cost/usage-ingestion.service.ts": {
+      "claude": 4,
+      "codex": 4
+    },
+    "server/modules/providers/services/governance-preferences.service.ts": {
+      "antigravity": 1
+    },
+    "server/modules/providers/services/harness-credential-inventory.ts": {
+      "claude": 1
+    },
+    "server/modules/providers/services/harness-link-mode.service.ts": {
+      "claude": 2
+    },
+    "server/modules/providers/services/provider-auth.service.ts": {
+      "antigravity": 1
+    },
+    "server/modules/providers/services/provider-credentials.service.ts": {
+      "claude": 1
+    },
+    "server/modules/providers/services/provider-governance.service.ts": {
+      "antigravity": 3,
+      "claude": 3,
+      "codex": 3,
+      "opencode": 3
+    },
+    "server/modules/providers/services/provider-models.service.ts": {
+      "opencode": 1
+    },
+    "server/modules/providers/services/session-agents/session-agents.service.ts": {
+      "claude": 1
+    },
+    "server/modules/providers/services/session-conversations-search.service.ts": {
+      "claude": 1
+    },
+    "server/modules/providers/services/session-fork.service.ts": {
+      "claude": 2,
+      "codex": 3
+    },
+    "server/modules/providers/services/session-history-light.service.ts": {
+      "cursor": 3,
+      "opencode": 3
+    },
+    "server/modules/providers/services/session-token-usage.service.ts": {
+      "claude": 1,
+      "codex": 1,
+      "cursor": 1,
+      "opencode": 1
+    },
+    "server/modules/providers/services/sessions-watcher.service.ts": {
+      "claude": 2,
+      "codex": 1,
+      "opencode": 2
+    },
+    "server/modules/providers/services/sessions.service.ts": {
+      "claude": 4,
+      "codex": 3,
+      "opencode": 1
+    },
+    "server/modules/providers/services/skill-observation-parser.ts": {
+      "claude": 2
+    },
+    "server/modules/providers/services/skill-observation-scan.ts": {
+      "claude": 2,
+      "codex": 2
+    },
+    "server/modules/providers/services/skill-observations.service.ts": {
+      "claude": 4,
+      "codex": 3
+    },
+    "server/modules/providers/services/vendor-key-migration.inventory.ts": {
+      "claude": 1,
+      "codex": 1
+    },
+    "server/modules/providers/services/vendor-key-migration.service.ts": {
+      "opencode": 1
+    },
+    "server/modules/providers/services/vendor-key-restore.ts": {
+      "claude": 1,
+      "codex": 1
+    },
+    "server/modules/providers/services/workflow-status.service.ts": {
+      "claude": 1
+    },
+    "server/modules/providers/shared/session-artifact-removal.ts": {
+      "antigravity": 1,
+      "claude": 1,
+      "codex": 1
+    },
+    "server/modules/providers/shared/session-transcript-reader.ts": {
+      "claude": 1
+    },
+    "server/modules/providers/shared/session-transcript-removal.ts": {
+      "claude": 1,
+      "codex": 1
+    },
+    "server/modules/reference-materials/reference-materials.routes.ts": {
+      "antigravity": 1,
+      "claude": 1,
+      "codex": 1,
+      "cursor": 1,
+      "deepseek": 1,
+      "glm": 1,
+      "opencode": 1
+    },
+    "server/modules/reference-materials/reference-materials.service.ts": {
+      "antigravity": 2,
+      "codex": 1
+    },
+    "server/modules/turn-supervisor/adapters/claude-sdk-adapter.ts": {
+      "claude": 3
+    },
+    "server/modules/turn-supervisor/adapters/codex-cli-adapter.ts": {
+      "codex": 2
+    },
+    "server/modules/turn-supervisor/cli-capability.ts": {
+      "codex": 1,
+      "opencode": 1
+    },
+    "server/modules/turn-supervisor/cli-turn-supervisor.service.ts": {
+      "opencode": 4
+    },
+    "server/modules/turn-supervisor/conformance.ts": {
+      "opencode": 1
+    },
+    "server/modules/turn-supervisor/hosted-turn-supervisor.service.ts": {
+      "claude": 13,
+      "deepseek": 1,
+      "glm": 1
+    },
+    "server/modules/websocket/services/chat-websocket.service.ts": {
+      "agy": 1,
+      "antigravity": 4,
+      "claude": 15,
+      "codex": 12,
+      "cursor": 4,
+      "deepseek": 2,
+      "dsh": 6,
+      "glm": 5,
+      "opencode": 5
+    },
+    "server/modules/websocket/services/shell-websocket.service.ts": {
+      "agy": 4,
+      "antigravity": 3,
+      "claude": 3,
+      "codex": 7,
+      "cursor": 3,
+      "opencode": 3
+    },
+    "server/modules/workflow-supervisor/supervisor-cycle.ts": {
+      "claude": 3
+    },
+    "server/routes/agent.js": {
+      "claude": 5,
+      "codex": 5,
+      "cursor": 1,
+      "glm": 4,
+      "opencode": 2
+    },
+    "server/routes/assistant-images.js": {
+      "claude": 1
+    },
+    "server/routes/commands.js": {
+      "claude": 6,
+      "codex": 5,
+      "opencode": 1
+    },
+    "server/routes/git.js": {
+      "claude": 4,
+      "cursor": 1,
+      "dsh": 1
+    },
+    "server/services/codex-app-server.js": {
+      "codex": 1
+    },
+    "server/services/execution-limits.ts": {
+      "antigravity": 1,
+      "claude": 1,
+      "codex": 1
+    },
+    "server/services/isolation/credential-gate.js": {
+      "claude": 2,
+      "dsh": 1
+    },
+    "server/services/isolation/credential-principal.js": {
+      "agy": 1
+    },
+    "server/services/isolation/private-skills-store.ts": {
+      "claude": 2,
+      "codex": 1
+    },
+    "server/services/isolation/provider-cage-wiring.js": {
+      "agy": 1,
+      "claude": 1,
+      "opencode": 1
+    },
+    "server/services/isolation/resolve-provider-env.js": {
+      "agy": 2,
+      "claude": 3,
+      "codex": 2,
+      "cursor": 2,
+      "deepseek": 1,
+      "dsh": 2,
+      "glm": 1,
+      "opencode": 3
+    },
+    "server/services/isolation/vendor-cli-permissions.js": {
+      "glm": 1,
+      "opencode": 1
+    },
+    "server/services/model-redaction/native-redact-status.js": {
+      "antigravity": 1,
+      "codex": 1
+    },
+    "server/services/model-redaction/session-warning.ts": {
+      "claude": 2,
+      "codex": 1
+    },
+    "server/services/session-share-snapshot.ts": {
+      "claude": 1
+    },
+    "server/services/transcript-parser.js": {
+      "antigravity": 1,
+      "claude": 1,
+      "codex": 2
+    },
+    "server/shared/harness-binaries.ts": {
+      "claude": 1
+    },
+    "shared/bodyEngineMatrix.ts": {
+      "claude": 1,
+      "glm": 1,
+      "opencode": 1
+    },
+    "shared/coordinationDirectives.ts": {
+      "claude": 1,
+      "codex": 1,
+      "dsh": 1
+    },
+    "shared/execution-limits.contract.ts": {
+      "antigravity": 1,
+      "claude": 1,
+      "codex": 1,
+      "dsh": 1,
+      "opencode": 1
+    },
+    "shared/harness-update-batch.ts": {
+      "antigravity": 1,
+      "dsh": 1
+    },
+    "shared/model-redaction-coverage.ts": {
+      "claude": 4
+    },
+    "shared/sessionBuckets.ts": {
+      "claude": 1
+    },
+    "shared/vendors.ts": {
+      "claude": 1
+    },
+    "src/components/chat/hooks/contextUsagePresentation.ts": {
+      "claude": 3,
+      "codex": 4
+    },
+    "src/components/chat/hooks/useChatComposerState.ts": {
+      "antigravity": 4,
+      "claude": 1,
+      "codex": 9,
+      "cursor": 2,
+      "deepseek": 3,
+      "dsh": 4,
+      "glm": 3,
+      "opencode": 3
+    },
+    "src/components/chat/hooks/useChatProviderState.ts": {
+      "claude": 3,
+      "codex": 1,
+      "deepseek": 1,
+      "dsh": 1,
+      "glm": 1
+    },
+    "src/components/chat/hooks/useChatRealtimeHandlers.ts": {
+      "claude": 3,
+      "codex": 2
+    },
+    "src/components/chat/hooks/useChatSessionState.ts": {
+      "claude": 1,
+      "codex": 1,
+      "cursor": 1,
+      "opencode": 1
+    },
+    "src/components/chat/hooks/useExecutionLimits.ts": {
+      "antigravity": 1
+    },
+    "src/components/chat/hooks/useSessionActiveModel.ts": {
+      "dsh": 4
+    },
+    "src/components/chat/hooks/useSlashCommands.ts": {
+      "codex": 4,
+      "opencode": 1
+    },
+    "src/components/chat/utils/btwCommand.ts": {
+      "claude": 1,
+      "codex": 3
+    },
+    "src/components/chat/utils/chatPermissions.ts": {
+      "claude": 1
+    },
+    "src/components/chat/utils/codexPermissionMode.ts": {
+      "codex": 1
+    },
+    "src/components/chat/utils/commandLocalization.ts": {
+      "codex": 4
+    },
+    "src/components/chat/utils/dshRefusal.ts": {
+      "dsh": 1
+    },
+    "src/components/chat/utils/idleThreshold.ts": {
+      "claude": 1,
+      "codex": 1
+    },
+    "src/components/chat/utils/messageOutbox.ts": {
+      "codex": 2
+    },
+    "src/components/chat/view/ChatInterface.tsx": {
+      "antigravity": 1,
+      "codex": 1,
+      "deepseek": 1,
+      "dsh": 4,
+      "glm": 1,
+      "opencode": 1
+    },
+    "src/components/chat/view/subcomponents/ChatComposer.tsx": {
+      "dsh": 1
+    },
+    "src/components/chat/view/subcomponents/CommandResultModal.tsx": {
+      "codex": 2
+    },
+    "src/components/chat/view/subcomponents/ConversationCostChip.tsx": {
+      "codex": 1
+    },
+    "src/components/chat/view/subcomponents/InlineModelSwitcher.tsx": {
+      "claude": 1,
+      "dsh": 1,
+      "opencode": 1
+    },
+    "src/components/chat/view/subcomponents/MessageComponent.tsx": {
+      "antigravity": 1
+    },
+    "src/components/chat/view/subcomponents/PermissionRequestsBanner.tsx": {
+      "claude": 2
+    },
+    "src/components/chat/view/subcomponents/ProviderSelectionEmptyState.tsx": {
+      "antigravity": 2,
+      "claude": 7,
+      "codex": 1,
+      "deepseek": 1,
+      "dsh": 2,
+      "glm": 1,
+      "opencode": 1
+    },
+    "src/components/chat/view/subcomponents/TokenUsageSummary.tsx": {
+      "claude": 3
+    },
+    "src/components/chat/view/subcomponents/engineGuard.ts": {
+      "claude": 1
+    },
+    "src/components/chat/view/subcomponents/localModelText.ts": {
+      "claude": 1
+    },
+    "src/components/chat/view/subcomponents/modelPickerRows.ts": {
+      "claude": 1,
+      "dsh": 1,
+      "opencode": 3
+    },
+    "src/components/llm-logo-provider/SessionProviderLogo.tsx": {
+      "codex": 1,
+      "deepseek": 1,
+      "dsh": 1,
+      "opencode": 1,
+      "sakana": 1
+    },
+    "src/components/mcp/utils/mcpFormatting.ts": {
+      "codex": 4
+    },
+    "src/components/mcp/view/McpServers.tsx": {
+      "claude": 1
+    },
+    "src/components/mcp/view/modals/McpServerFormModal.tsx": {
+      "codex": 1
+    },
+    "src/components/provider-auth/view/ProviderLoginModal.tsx": {
+      "antigravity": 1,
+      "claude": 1,
+      "codex": 1,
+      "opencode": 1
+    },
+    "src/components/quick-settings-panel/hooks/useProviderQuota.ts": {
+      "claude": 1
+    },
+    "src/components/quick-settings-panel/providerQuotaHelpers.ts": {
+      "claude": 1
+    },
+    "src/components/settings/hooks/useCredentialGrants.ts": {
+      "agy": 1,
+      "antigravity": 1
+    },
+    "src/components/settings/hooks/useGrantQuotas.ts": {
+      "claude": 3,
+      "codex": 1
+    },
+    "src/components/settings/view/tabs/ConnectorsSettingsTab.tsx": {
+      "claude": 1
+    },
+    "src/components/settings/view/tabs/ConnectorsSettingsTabM1.tsx": {
+      "claude": 2,
+      "codex": 2
+    },
+    "src/components/settings/view/tabs/HarnessUpdatesSection.tsx": {
+      "dsh": 3
+    },
+    "src/components/settings/view/tabs/agents-settings/sections/AgentCategoryContentSection.tsx": {
+      "antigravity": 2,
+      "claude": 4,
+      "codex": 1
+    },
+    "src/components/settings/view/tabs/agents-settings/sections/HarnessVersionSection.tsx": {
+      "dsh": 2,
+      "glm": 1
+    },
+    "src/components/settings/view/tabs/agents-settings/sections/content/AccountContent.tsx": {
+      "antigravity": 1,
+      "claude": 1,
+      "codex": 1,
+      "sakana": 1
+    },
+    "src/components/settings/view/tabs/agents-settings/sections/content/AgentUsageSection.tsx": {
+      "claude": 1,
+      "codex": 1
+    },
+    "src/components/settings/view/tabs/agents-settings/sections/content/CredentialGrantsSection.tsx": {
+      "claude": 1
+    },
+    "src/components/settings/view/tabs/agents-settings/sections/content/EnginesContent.tsx": {
+      "claude": 1,
+      "opencode": 1
+    },
+    "src/components/settings/view/tabs/agents-settings/sections/content/LinkModeSection.tsx": {
+      "claude": 2
+    },
+    "src/components/settings/view/tabs/agents-settings/sections/content/PermissionsContent.tsx": {
+      "antigravity": 1,
+      "claude": 1
+    },
+    "src/components/settings/view/tabs/vendors-settings/BackupRestoreSection.tsx": {
+      "claude": 1
+    },
+    "src/components/settings/view/tabs/vendors-settings/VendorFeedsRow.tsx": {
+      "claude": 1,
+      "codex": 1
+    },
+    "src/components/shell/utils/auth.ts": {
+      "cursor": 1
+    },
+    "src/components/sidebar/utils/utils.ts": {
+      "codex": 1,
+      "cursor": 1,
+      "opencode": 1
+    },
+    "src/hooks/harnessVersionMapping.ts": {
+      "agy": 1,
+      "glm": 1
+    },
+    "src/hooks/useProjectsState.ts": {
+      "cursor": 1
+    },
+    "src/stores/useSessionStore.ts": {
+      "codex": 1
+    }
+  }
+}

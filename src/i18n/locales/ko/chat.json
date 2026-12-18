@@ -289,7 +289,8 @@
     "scrollToBottom": "맨 아래로 스크롤",
     "scrollToBottomAndSync": "아래로 이동 및 새로고침",
     "dropFilesHere": "파일을 여기에 놓으세요",
-    "nonClaudeAttachmentHint": "첨부 파일은 Claude에서만 사용됩니다",
+    "imagesOnlyAttachmentHint": "이미지만 첨부할 수 있습니다. 다른 파일은 이 에이전트에 전송되지 않습니다",
+    "attachmentsUnsupportedHint": "이 에이전트는 첨부 파일을 받지 않습니다",
     "voice": {
       "start": "음성 입력",
       "stop": "음성 입력 중지",
@@ -345,6 +346,10 @@
     }
   },
   "scheduled": {
+    "permissionMode": {
+      "label": "Permission mode",
+      "unattendedWarning": "This message will run unattended in this mode and will not stop to ask for your approval."
+    },
     "open": "이 메시지 예약",
     "title": "메시지 예약",
     "editTitle": "예약 메시지 편집",
@@ -382,7 +387,8 @@
       "tooSoon": "최소 1분 이후 시간을 선택하세요.",
       "tooLate": "최대 30일 후까지 예약할 수 있습니다.",
       "save": "예약 메시지를 저장하지 못했습니다.",
-      "load": "예약 메시지를 불러오지 못했습니다."
+      "load": "예약 메시지를 불러오지 못했습니다.",
+      "unsupportedPermissionMode": "This agent doesn’t offer the chosen permission mode. Choose another mode from the message bar, then try again."
     }
   },
   "fileAttachment": {
@@ -754,5 +760,9 @@
   },
   "agyMessage": {
     "to": "{{name}}에게 보낸 메시지"
+  },
+  "harnessDisabled": {
+    "notice": "소유자가 이 서버에서 {{provider}}을(를) 껐습니다. 이 대화는 읽을 수 있지만 새 메시지는 보낼 수 없습니다.",
+    "next": "계속하려면 다른 에이전트로 새 대화를 시작하세요."
   }
 }

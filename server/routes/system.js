@@ -136,7 +136,6 @@ import {
     auditRawExecStrict as sharedAuditRawExecStrict,
 } from '../services/raw-exec-audit.js';
 import { getBootSecurityWarnings } from '../services/isolation/boot-security-status.js';
-import { setOperatorPolicyKey } from '../services/isolation/claude-managed-settings.js';
 import { createUpdateMaintenanceGate, readUpdateMaintenanceRecoveryEvidence } from '../services/update-maintenance-gate.js';
 import { planActivationCarry, preHandoffCarryProof } from '../services/dependency-carry-context.js';
 import { CARRY_GENERATION_NAMES } from '../../scripts/lib/dependency-carry.mjs';
@@ -174,7 +173,12 @@ import { resolveDatabaseFilePath } from '../modules/database/database-path.js';
 import {
     ATTACHMENT_MAX_MB_BOUNDS, ATTACHMENT_MAX_MB_KEY, parseStoredAttachmentMb, readAttachmentLimit,
 } from '../services/attachment-limits.js';
+import { IMAGE_MB, IMAGE_COUNT, IMAGE_MB_KEY, IMAGE_COUNT_KEY, readImageLimits } from '../services/image-limits.js';
 import { appendGateStderr, gateReasonFromStderr } from '../shared/action-gate-reason.js';
+import { parseRetentionDays, RETENTION_DAYS_BOUNDS, RETENTION_DAYS_KEY } from '../modules/providers/shared/retention-policy.js';
+import {
+    confirmRetentionSweep, disarmRetentionSweep, getRetentionSweepStatus, onRetentionDaysSaved,
+} from '../modules/providers/services/retention-sweep.service.js';
 import {
     isBootstrapHandoffPending, readOpenMaintenanceGate, readQueuedActionEvidence, settleSourceUpdateJobRows,
 } from '../services/update-job-abandon.js';
@@ -183,10 +187,14 @@ const router = express.Router();
 
 const localUpdateLimiter = createRateLimiter({ windowMs: 60_000, max: 20, message: 'Too many update requests' });
 
-/** Return bounded public failures without leaking Git output, paths or command arguments. */
-function localUpdateFailure(res, error) {
-    const code = /^local_update_[a-z_]{1,80}$/.test(error?.code || '') ? error.code : 'local_update_unavailable';
-    const status = code.includes('invalid') || code.includes('required') ? 400 : code === 'local_update_unavailable' ? 503 : 409;
+/**
+ * Return bounded public failures without leaking Git output, paths or command arguments.
+ * B-1315: preview_sequence_* codes pass through so the owner sees the repair hint.
+ */
+export function localUpdateFailure(res, error) {
+    const code = /^(?:local_update|preview_sequence)_[a-z_]{1,80}$/.test(error?.code || '') ? error.code : 'local_update_unavailable';
+    const retryable = code === 'local_update_unavailable' || code === 'preview_sequence_lock_timeout';
+    const status = code.includes('invalid') || code.includes('required') ? 400 : retryable ? 503 : 409;
     // The refusal used to be silent server-side. Log the bounded code only —
     // never error.message, which may carry Git output, paths or arguments.
     // A 400 is a caller mistake, not a server fault, so it stays at WARN.
@@ -1954,15 +1962,17 @@ router.put('/tmpfs-policy', requireRole('owner'), (req, res) => {
     });
 });
 
-// ── سياسة التخزين: عمر المحادثة وحدود صورها (ADR-100 / T-1242) ─────────────
+// ── سياسة التخزين: عمر المحادثة وحدود صورها (ADR-100 / T-1242 / ADR-259) ───
 //
 // أربع قيم يملكها المالك في مكان واحد، لأنها في ذهنه سؤال واحد: «كم أحتفظ،
 // وبأي حجم؟».
 //
-//   retention_days   — عمر المحادثة قبل حذفها. يُطبَّق عبر `cleanupPeriodDays`
-//                      في طبقة الحاكمية، أي بآلية Claude Code نفسها التي تحذف
-//                      نصوصها وتترك watcher نسّاج يزيل صفوفها. لا نبني كانساً
-//                      موازياً لما يكنسه المحرّك بنفسه.
+//   retention_days   — عمر المحادثة قبل حذفها، في app_config وحده. ADR-259 نسخ
+//                      قاعدة ADR-100 «لا كانس موازياً»: الكانس الوحيد الآن كانس
+//                      نسّاج نفسه (retention-sweep.service)، بالقاعدة نفسها لكل
+//                      الهارنسس، لا يحذف محادثة مثبَّتة، ولا يبدأ قبل تأكيد المالك.
+//                      كانس Claude Code الذاتي مُثبَّت على 3650 يوماً (D1) فلا
+//                      يكتب هذا المسار `cleanupPeriodDays` بعد اليوم.
 //   image_max_mb     — سقف حجم الصورة الواحدة.
 //   image_max_count  — سقف عدد الصور في الرسالة.
 //   attachment_max_mb — سقف حجم الملف المرفق الواحد في المحادثة (يُقرأ لكل طلب).
@@ -1972,17 +1982,17 @@ router.put('/tmpfs-policy', requireRole('owner'), (req, res) => {
 // سارية — صفر نصّ جلسة أقدم من 30 يوماً على القرص. القيمة صارت مقروءة ومكتوبة
 // من هنا كي لا يبقى الاحتفاظ اعتقاداً بلا مصدر.
 const STORAGE_POLICY_KEYS = {
-    retentionDays: 'session_retention_days',
-    imageMaxMb: 'chat_image_max_mb',
-    imageMaxCount: 'chat_image_max_count',
+    retentionDays: RETENTION_DAYS_KEY,
+    imageMaxMb: IMAGE_MB_KEY,
+    imageMaxCount: IMAGE_COUNT_KEY,
     attachmentMaxMb: ATTACHMENT_MAX_MB_KEY,
 };
 
 /** الحدود: الأدنى يمنع الحماقة، والأعلى يمنع الوعد الذي لا يُوفى. */
 const STORAGE_POLICY_BOUNDS = {
-    retentionDays: { min: 7, max: 365, fallback: 30 },
-    imageMaxMb: { min: 1, max: 25, fallback: 5 },
-    imageMaxCount: { min: 1, max: 50, fallback: 15 },
+    retentionDays: RETENTION_DAYS_BOUNDS,
+    imageMaxMb: IMAGE_MB,
+    imageMaxCount: IMAGE_COUNT,
     attachmentMaxMb: ATTACHMENT_MAX_MB_BOUNDS,
 };
 
@@ -1991,6 +2001,7 @@ const STORAGE_POLICY_BOUNDS = {
  * uses that same parser so it can never disagree with the enforcement path.
  */
 const STORAGE_POLICY_PARSERS = {
+    retentionDays: stored => stored === null ? null : parseRetentionDays(stored),
     attachmentMaxMb: parseStoredAttachmentMb,
 };
 
@@ -2002,10 +2013,25 @@ function parseStoredPolicyValue(field, stored) {
     return Number.isInteger(value) && value >= bounds.min && value <= bounds.max ? value : null;
 }
 
+/**
+ * Reads the effective policy. A corrupt stored retention period (B-2032) reads as
+ * `retentionDays: null` with `retentionDaysInvalid: true` instead of failing, so the
+ * owner can still open the screen, re-enter the period, and change the other limits.
+ * Retention runs keep refusing while it is invalid (session-hard-delete.service).
+ */
 function readStoragePolicy() {
-    const out = {};
+    const out = { retentionDaysInvalid: false };
     for (const [field, key] of Object.entries(STORAGE_POLICY_KEYS)) {
-        const parsed = parseStoredPolicyValue(field, appConfigDb.get(key));
+        // A database read failure still throws; only a corrupt stored period is tolerated.
+        const stored = appConfigDb.getStrict(key);
+        let parsed;
+        try {
+            parsed = parseStoredPolicyValue(field, stored);
+        } catch (error) {
+            if (field !== 'retentionDays') throw error;
+            Object.assign(out, { retentionDays: null, retentionDaysIsDefault: false, retentionDaysInvalid: true });
+            continue;
+        }
         out[field] = parsed ?? STORAGE_POLICY_BOUNDS[field].fallback;
         out[`${field}IsDefault`] = parsed === null;
     }
@@ -2027,7 +2053,7 @@ router.get('/storage-policy', statsLimiter, requireRole('owner'), (req, res) => 
 // (T-2116): العضو يرفع المرفقات فيحتاج أن يرى الحدّ قبل الرفع، وتغييره يبقى
 // للمالك عبر PUT /storage-policy. الخادم يفرضه في مسار الرفع نفسه.
 router.get('/attachment-limit', statsLimiter, (req, res) => {
-    res.json({ attachmentMaxMb: readAttachmentLimit().maxMb });
+    res.set('Cache-Control', 'no-store').json({ attachmentMaxMb: readAttachmentLimit().maxMb, ...readImageLimits() });
 });
 
 // PUT /api/system/storage-policy — المالك وحده (B-1341).
@@ -2050,31 +2076,86 @@ router.put('/storage-policy', requireRole('owner'), (req, res) => {
     }
 
     try {
-        for (const [field, value] of Object.entries(updates)) {
-            appConfigDb.set(STORAGE_POLICY_KEYS[field], String(value));
-        }
-        // عمر المحادثة يُنفَّذ بمحرّك Claude نفسه لا بكانسٍ موازٍ: تُكتب القيمة
-        // في إعدادات المشغّل فتنتقل إلى الطبقة المُدارة، ويحذف المحرّك نصوصه
-        // بنفسه، ويزيل watcher نسّاج صفوفها عند اختفاء الملف.
-        if (updates.retentionDays !== undefined) {
-            const applied = setOperatorPolicyKey('cleanupPeriodDays', updates.retentionDays);
-            if (!applied) {
-                return res.status(500).json({ error: 'Failed to apply retention to the engine policy' });
+        // Keep the prior policy visible on any failure: one transaction, verified by readback.
+        const saved = getConnection().transaction(() => {
+            for (const [field, value] of Object.entries(updates)) {
+                appConfigDb.set(STORAGE_POLICY_KEYS[field], String(value));
             }
-        }
-        // تغيير عمر المحادثة فعلٌ يُتلف بيانات لاحقاً — يُسجَّل دائماً.
-        auditLogDb.record('storage_policy_set', {
-            userId: req.user?.id ?? null,
-            metadata: updates,
-            ipAddress: clientIp(req),
-            userAgent: req.headers['user-agent'] ?? null,
-        });
+            const policy = readStoragePolicy();
+            if (Object.entries(updates).some(([field, value]) => policy[field] !== value)) {
+                throw new Error('Storage policy verification failed');
+            }
+            auditLogDb.record('storage_policy_set', {
+                userId: req.user?.id ?? null,
+                metadata: updates,
+                ipAddress: clientIp(req),
+                userAgent: req.headers['user-agent'] ?? null,
+            });
+            // ADR-259 D4: a shorter period returns the sweep to dry run until confirmed again.
+            if (updates.retentionDays !== undefined) onRetentionDaysSaved(updates.retentionDays, req.user?.id ?? null);
+            return policy;
+        })();
+        return res.json({ ...saved, bounds: STORAGE_POLICY_BOUNDS });
     } catch (error) {
         console.error('[system] storage-policy write failed:', error.message);
         return res.status(500).json({ error: 'Failed to store storage policy' });
     }
+});
 
-    res.json({ ...readStoragePolicy(), bounds: STORAGE_POLICY_BOUNDS });
+// ── Retention sweep (ADR-259 D7) ────────────────────────────────────────────
+// Owner only. Counts, never ids, titles or paths. The confirm arms the sweep with the
+// owner's typed phrase bound to N, D and the cutoff he saw; disarm is the stop switch.
+//
+//   curl -H "Authorization: Bearer <owner-jwt>" http://localhost:3004/api/system/retention-sweep
+//   curl -X POST -H "Authorization: Bearer <owner-jwt>" -H 'Content-Type: application/json' \
+//        -d '{"count":12,"olderThanDays":365,"cutoff":"2025-12-17T10:00:00.000Z",
+//             "confirm":"delete 12 conversations older than 365 days"}' \
+//        http://localhost:3004/api/system/retention-sweep/confirm
+//   curl -X POST -H "Authorization: Bearer <owner-jwt>" http://localhost:3004/api/system/retention-sweep/disarm
+const retentionSweepLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 10,
+    message: 'Too many requests, please slow down',
+});
+
+/** Sends a retention-sweep AppError as `{ error, code, ...details }`; anything else is a generic 500. */
+function sendRetentionSweepError(res, error, label) {
+    if (Number.isInteger(error?.statusCode) && typeof error?.code === 'string') {
+        const details = error.details && typeof error.details === 'object' ? error.details : {};
+        return res.status(error.statusCode).json({ ...details, error: error.message, code: error.code });
+    }
+    console.error(`[system] retention-sweep ${label} failed:`, error?.message);
+    return res.status(503).json({ error: 'Retention sweep is temporarily unavailable', code: 'RETENTION_SWEEP_UNAVAILABLE' });
+}
+
+const requestMeta = (req) => ({ ipAddress: clientIp(req), userAgent: req.headers['user-agent'] ?? null });
+
+// GET /api/system/retention-sweep — mode, preview by harness, cap, last run, engine pin.
+router.get('/retention-sweep', statsLimiter, requireRole('owner'), (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store').json(getRetentionSweepStatus());
+    } catch (error) {
+        sendRetentionSweepError(res, error, 'status');
+    }
+});
+
+// POST /api/system/retention-sweep/confirm — body { count, olderThanDays, cutoff, confirm } → 202.
+router.post('/retention-sweep/confirm', retentionSweepLimiter, requireRole('owner'), (req, res) => {
+    try {
+        const { mode, runStarted } = confirmRetentionSweep(req.user?.id ?? null, req.body, requestMeta(req));
+        res.status(202).json({ mode, runStarted });
+    } catch (error) {
+        sendRetentionSweepError(res, error, 'confirm');
+    }
+});
+
+// POST /api/system/retention-sweep/disarm — back to dry run at once.
+router.post('/retention-sweep/disarm', retentionSweepLimiter, requireRole('owner'), (req, res) => {
+    try {
+        res.json(disarmRetentionSweep(req.user?.id ?? null, requestMeta(req)));
+    } catch (error) {
+        sendRetentionSweepError(res, error, 'disarm');
+    }
 });
 
 // ── Permission fences (T-1770 / B-953) ──────────────────────────────────────

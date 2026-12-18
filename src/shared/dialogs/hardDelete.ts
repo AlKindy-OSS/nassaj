@@ -3,7 +3,7 @@ import type { TFunction } from 'i18next';
 import type { DeleteCounts } from './dialogService';
 
 /**
- * B-1880 / ADR-241 D10 — client reading of the hard-delete contract: the
+ * B-1880 / ADR-241 — client reading of the hard-delete contract: the
  * server preview (phrase + counts), the phrase in the user's UI language, and
  * one plain-words message per refusal code. Pure helpers; strings live in the
  * `common` namespace so the sidebar and Settings share them.
@@ -29,9 +29,6 @@ export const HARD_DELETE_ERROR_CODES = [
   'DELETE_CONFIRM_MISMATCH',
   'SESSION_BUSY',
   'OPENCODE_DELETE_RETRY',
-  'RETENTION_RUN_INVALID',
-  'RETENTION_RUN_EXHAUSTED',
-  'RETENTION_NOT_OLD_ENOUGH',
 ] as const;
 
 const OWN_CODES = new Set<string>(HARD_DELETE_ERROR_CODES);
@@ -43,9 +40,6 @@ const FALLBACKS: Record<(typeof HARD_DELETE_ERROR_CODES)[number], string> = {
   DELETE_CONFIRM_MISMATCH: 'The text you typed did not match. Nothing was deleted.',
   SESSION_BUSY: 'This conversation is still running. Stop it first, then delete it.',
   OPENCODE_DELETE_RETRY: 'The OpenCode conversation could not be removed right now. Nothing was deleted. Try again?',
-  RETENTION_RUN_INVALID: 'This deletion run expired. Nothing more was deleted; run it again.',
-  RETENTION_RUN_EXHAUSTED: 'This deletion run already deleted the number of conversations you confirmed.',
-  RETENTION_NOT_OLD_ENOUGH: 'Some conversations were kept because they are newer than the retention period.',
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;

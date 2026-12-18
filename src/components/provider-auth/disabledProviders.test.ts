@@ -15,7 +15,7 @@
  * - the ENGINE axis (ADR-073, shared/engineProviders.ts) is a SEPARATE list —
  *   [kimi, glm] — because a provider being unavailable as a body says nothing
  *   about its endpoint being a legal engine for the Claude body (B-218);
- * - sanitizeStoredProvider never revives a persisted disabled selection;
+ * - the harness resolver (ADR-258 D7) never revives a persisted disabled selection;
  * - filterDisabledProviders preserves order and does not mutate its input.
  */
 import { describe, it, expect } from 'vitest';
@@ -26,7 +26,7 @@ import {
   isProviderGloballyDisabled,
 } from '../../../shared/disabledProviders';
 import { engineProviderHost, isEngineProviderEligible } from '../../../shared/engineProviders';
-import { DEFAULT_PROVIDER, sanitizeStoredProvider } from '../../constants/providerModelFallbacks';
+import { resolveNewWorkHarness } from '../../stores/harnessAvailabilityStore';
 import { visibleSettingsAgents } from '../settings/view/tabs/agents-settings/visibleAgents';
 
 import { CLI_PROVIDERS } from './types';
@@ -130,16 +130,16 @@ describe('vendor providers — the BODY axis vs the ENGINE axis (ADR-073)', () =
   });
 });
 
-describe('sanitizeStoredProvider — persisted selection of a disabled provider', () => {
+describe('resolveNewWorkHarness — persisted selection of a disabled provider', () => {
   it('falls back to the default provider for every disabled id', () => {
     for (const provider of DISABLED_PROVIDERS) {
-      expect(sanitizeStoredProvider(provider)).toBe(DEFAULT_PROVIDER);
+      expect(resolveNewWorkHarness(provider)).toBe(resolveNewWorkHarness(null));
     }
   });
 
   it('keeps a persisted enabled provider as-is', () => {
-    expect(sanitizeStoredProvider('opencode')).toBe('opencode');
-    expect(sanitizeStoredProvider('codex')).toBe('codex');
+    expect(resolveNewWorkHarness('opencode')).toBe('opencode');
+    expect(resolveNewWorkHarness('codex')).toBe('codex');
   });
 });
 
@@ -148,7 +148,7 @@ describe('hermes — disabled, not deleted (owner decision 2026-09-28)', () => {
     expect(isProviderGloballyDisabled('hermes')).toBe(true);
     expect(visibleSettingsAgents()).not.toContain('hermes');
     expect(CLI_PROVIDERS).not.toContain('hermes');
-    expect(sanitizeStoredProvider('hermes')).toBe(DEFAULT_PROVIDER);
+    expect(resolveNewWorkHarness('hermes')).toBe(resolveNewWorkHarness(null));
   });
 });
 
@@ -157,6 +157,6 @@ describe('qwen — disabled, not deleted (owner decision 2026-09-28)', () => {
     expect(isProviderGloballyDisabled('qwen')).toBe(true);
     expect(visibleSettingsAgents()).not.toContain('qwen');
     expect(CLI_PROVIDERS).not.toContain('qwen');
-    expect(sanitizeStoredProvider('qwen')).toBe(DEFAULT_PROVIDER);
+    expect(resolveNewWorkHarness('qwen')).toBe(resolveNewWorkHarness(null));
   });
 });

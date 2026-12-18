@@ -86,6 +86,7 @@ function scheduledQueue() {
       settle: (id: string, _token: string, outcome: Record<string, unknown>) => { settled.push({ id, outcome }); return true; },
     },
     getActiveUser: (id: number) => ({ id, role: 'user', authorization_generation: 1 }),
+    getSessionProvider: () => 'claude',
     sessionExists: () => true,
     canWriteSession: () => true,
     dispatch,

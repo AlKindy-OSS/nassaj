@@ -11,6 +11,7 @@ import {
   refreshDiscoveredSession,
 } from '@/modules/database/repositories/session-discovery.db.js';
 import { visibleHistoryPredicateSql } from '@/modules/database/repositories/hidden-history.sql.js';
+import { nativeSessionPredicateSql } from '@/modules/database/repositories/native-session.sql.js';
 import { deleteSessionRows, type DeletionContext } from '@/modules/database/session-row-deletion.js';
 import { normalizeProjectPath } from '@/shared/utils.js';
 
@@ -53,23 +54,8 @@ const SESSION_ROW_COLUMNS_FROM_SESSIONS_SQL =
 /** ISO-8601 UTC normalizer shared with the discovery writers. */
 const normalizeTimestamp = normalizeDiscoveryTimestamp;
 
-/**
- * "Native" session predicate (B-29): a session is shown in the conversations
- * list only when it was actually started through this server — i.e. the server
- * run path recorded a participant row (`recordSpawn`) or a message-author row
- * (`recordUserMessage`) for it. Both are written exclusively on the spawn path
- * and never by an external `claude -p` invocation, so any transcript dropped
- * into the project folder by an out-of-band CLI/agent run (an "orphan" session)
- * is excluded from the list instead of being silently adopted.
- *
- * Applied as a correlated EXISTS so it never duplicates session rows and stays a
- * pure visibility filter — it does not touch ownership, deletion, or archival
- * paths, which must still see every row.
- */
-const NATIVE_SESSION_PREDICATE_SQL = `(
-  EXISTS (SELECT 1 FROM session_participants sp WHERE sp.session_id = sessions.session_id)
-  OR EXISTS (SELECT 1 FROM message_authors ma WHERE ma.session_id = sessions.session_id)
-)`;
+/** B-29 list visibility; the text lives in native-session.sql.ts (shared with the retention sweep). */
+const NATIVE_SESSION_PREDICATE_SQL = nativeSessionPredicateSql('sessions.session_id');
 
 /**
  * ADR-229: display reads hide the conversations of removed harnesses (kimi,

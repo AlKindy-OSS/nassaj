@@ -33,6 +33,7 @@ import {
     NODE_APP, NODE_DATA, NODE_LOGS, NODE_META, NODE_ROOT, NODE_SNAPSHOTS, PRISTINE_MODULES, SSH_SHIM,
     assertLabSafety, fail, findFreePort, git, log, mustGit, mustRun, parseArgs, readJson, run, writeJson, writeSshShim,
 } from './lab-common.mjs';
+import { labRuntime, pm2Invocation } from './lab-runtime.mjs';
 
 const PM2_HOME = path.join(NODE_ROOT, 'pm2');
 const WF_BASE = path.join(NODE_ROOT, 'workflows');
@@ -44,9 +45,9 @@ const WF_BASE = path.join(NODE_ROOT, 'workflows');
 const NODE_HOME = path.join(NODE_ROOT, 'home');
 const ECOSYSTEM = path.join(NODE_ROOT, 'ecosystem.lab.config.cjs');
 const PROC_NAME = 'nassaj-lab';
-const NODE_BIN = '/usr/bin/node';
 const NPM_BIN = '/usr/bin/npm';
-const PM2_BIN = '/usr/bin/pm2';
+/** ADR-265 D5: the root-owned release Node from the host profile, resolved on first use. */
+const releaseNode = () => labRuntime().node.path;
 /** Deadline for any pm2 client call; see the comment in `pm2()` below. */
 const PM2_CALL_TIMEOUT_MS = 20_000;
 
@@ -90,11 +91,13 @@ function requireMeta() {
 }
 
 function pm2(args, meta) {
+    // ADR-265 D5: the release Node runs the profile's PM2 package, never its shebang.
     // A hard deadline: `pm2 jlist` against a PM2_HOME whose daemon was killed —
     // or removed by `restore` under a daemon that outlived it — blocks forever
     // waiting for an RPC socket nobody answers, and hangs the whole scenario
     // batch at "resetting the laboratory node to zero".
-    return run(PM2_BIN, args, {
+    const pm2Call = pm2Invocation(labRuntime(), args);
+    return run(pm2Call.program, pm2Call.args, {
         env: { ...labEnvironment(meta), PM2_HOME }, cwd: NODE_APP,
         timeout: PM2_CALL_TIMEOUT_MS, killSignal: 'SIGKILL',
     });
@@ -137,7 +140,7 @@ function writeEcosystem(meta) {
         + `    name: ${JSON.stringify(PROC_NAME)},\n`
         + `    script: 'dist-server/server/index.js',\n`
         + `    cwd: ${JSON.stringify(NODE_APP)},\n`
-        + `    interpreter: ${JSON.stringify(NODE_BIN)},\n`
+        + `    interpreter: ${JSON.stringify(releaseNode())},\n`
         + `    instances: 1,\n    exec_mode: 'fork',\n    autorestart: true,\n    max_restarts: 5,\n`
         // merge_logs: pm2 7 otherwise writes out-0.log, and S21 reads out.log.
         + `    merge_logs: true,\n`
@@ -173,7 +176,7 @@ function installGenerations(fixture) {
     fs.rmSync(installRoot, { recursive: true, force: true });
     for (const directory of [installRoot, home]) fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     log('building the laboratory node with its release builders (server + client)');
-    const build = run(NODE_BIN, ['--input-type=module', '-e', INSTALL_BUILD_PROGRAM,
+    const build = run(releaseNode(), ['--input-type=module', '-e', INSTALL_BUILD_PROGRAM,
         installRoot, fixture.baseCommit, fixture.baseVersion], {
         cwd: NODE_APP, stdio: 'inherit',
         env: { PATH: process.env.PATH, HOME: home, TMPDIR: LAB_TMPDIR, LANG: 'C.UTF-8', HUSKY: '0', NODE_ENV: 'production' },

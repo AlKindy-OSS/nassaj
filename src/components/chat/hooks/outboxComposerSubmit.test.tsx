@@ -149,7 +149,8 @@ type Harness = {
 function harness(
   options: {
     wsOpen?: boolean;
-    provider?: 'claude' | 'codex' | 'opencode';
+    oversized?: boolean;
+    provider?: 'claude' | 'codex' | 'opencode' | 'antigravity' | 'dsh';
     sessionId?: string | null;
     delivered?: boolean;
     verify?: () => Promise<boolean | 'accepted' | 'unknown'>;
@@ -184,7 +185,7 @@ function harness(
     canAbortSession: false,
     tokenBudget: null,
     sendMessage: (message: unknown) => {
-      if (!wsOpen) return { ok: false, reason: 'disconnected' };
+      if (!wsOpen) return { ok: false, reason: options.oversized ? 'message_too_large' : 'disconnected' };
       state.sent.push(message);
       return { ok: true };
     },
@@ -1498,4 +1499,66 @@ describe('وضع التفويض الافتراضي من الإعدادات', () 
     act(() => { prefs.result.current.setPreference('defaultCoordinationLevel', 'direct'); });
     await waitFor(() => expect(result.current.coordinationLevel).toBe('direct'));
   });
+});
+
+it('retains the editable draft and withdraws the optimistic row when the encoded frame is too large', async () => {
+  const { result, state } = harness({ sessionId: SESSION_ID, wsOpen: false, oversized: true });
+  const picture = new File(['x'], 'one.png', { type: 'image/png' });
+  act(() => { result.current.handleImageFiles([picture]); result.current.setInput('نص'); });
+  await act(async () => { await result.current.handleSubmit(fakeEvent); });
+  expect(result.current.input).toBe('نص');
+  expect(result.current.attachedImages).toEqual([picture]);
+  expect(state.withdrawn).toEqual([SESSION_ID]);
+  expect(result.current.attachmentSendStatus).toMatchObject({ reason: 'composer.attachments.messageTooLarge' });
+  expect(getOutboxSnapshot()).toHaveLength(0);
+});
+
+describe('turn capability contract', () => {
+  it.each([
+    ['dsh', 'medium', 'direct', null],
+    ['dsh', 'max', 'direct', 'reasoningEffort'],
+    ['codex', 'xhigh', 'delegate', 'reasoningEffort'],
+    ['claude', 'ultracode', 'delegate', 'effort'],
+    ['antigravity', 'medium', 'delegate', null],
+    ['opencode', 'medium', 'delegate', null],
+  ] as const)('seals %s/%s consistently in the outbox and payload', async (provider, mode, level, field) => {
+    const { result, state } = harness({ provider, sessionId: SESSION_ID });
+    act(() => { result.current.setThinkingMode(mode); result.current.setInput('hello'); });
+    await act(async () => { await result.current.handleSubmit(fakeEvent); });
+    expect(state.sent).toHaveLength(1);
+    const { options } = state.sent[0];
+    expect(options.coordinationLevel).toBe(level);
+    expect(state.added[0].coordinationLevel).toBe(level);
+    const { intent } = getOutboxSnapshot()[0];
+    expect(intent.coordinationLevel).toBe(level);
+    expect(intent.effort).toBe(field ? mode : undefined);
+    expect(options.reasoningEffort).toBe(field === 'reasoningEffort' ? mode : undefined);
+    expect(options.effort).toBe(field === 'effort' ? mode : undefined);
+  });
+
+  it('defaults DSH to direct on first turn without mutating another provider', async () => {
+    const { result, state, props, rerender } = harness({ provider: 'dsh' });
+    expect(result.current.coordinationLevel).toBe('direct');
+    expect(result.current.thinkingMode).toBe('none');
+    act(() => { result.current.setInput('hello'); });
+    await act(async () => { await result.current.handleSubmit(fakeEvent); });
+    expect(state.sent[0].options.coordinationLevel).toBe('direct');
+    props.provider = props.displayProvider = 'claude';
+    rerender();
+    expect(result.current.coordinationLevel).toBe('delegate');
+  });
+
+  it.each([{ coordinationLevel: 'delegate' as const }, { effort: 'medium' }])(
+    'refuses a legacy DSH retry without reinterpreting the intent %j', async (intent) => {
+      recordOutboxEntry({
+        id: 'unsupported-dsh', projectId: PROJECT.projectId, sessionId: SESSION_ID,
+        text: 'stale', status: 'failed', fileNames: [], intent: { provider: 'dsh', ...intent },
+      });
+      const live = harness({ provider: 'dsh', sessionId: SESSION_ID });
+      await act(async () => { await live.result.current.retryOutboxEntry('unsupported-dsh'); });
+      expect(live.state.sent).toHaveLength(0);
+      expect(live.result.current.sendError).toBeTruthy();
+      expect(getOutboxSnapshot()[0].id).toBe('unsupported-dsh');
+    },
+  );
 });

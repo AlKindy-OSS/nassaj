@@ -33,8 +33,9 @@ mock.module('@/modules/database/index.js', {
     ...reviewEnvelopeDatabaseLinkStubs(),
     ...chatImageStoreDatabaseLinkStubs(),
     projectsDb: { getProjectPath: () => ({ project_id: 'test-project' }) },
-    sessionsDb: { getSessionById: () => null },
-    sessionWorkspaceModesDb: { markOverlay: () => undefined },
+    sessionsDb: { getSessionById: (id: string) => id.startsWith('limits-')
+      ? { project_path: process.cwd(), provider: id.slice(7) } : null },
+    sessionWorkspaceModesDb: { markOverlay: () => undefined, readLegacyEligibility: () => null },
     sessionOutcomesDb: {},
     userDb: { getUserById: () => null, getFirstUser: () => null },
   },
@@ -336,4 +337,37 @@ test('جولتان على مقبس واحد: كل حكم بهويته هو', asy
   const bySession = new Map(sent.map((p) => [p.sessionId, p.clientMsgId]));
   assert.equal(bySession.get('s-A'), 'cmid_A');
   assert.equal(bySession.get('s-B'), 'cmid_B');
+});
+
+test('each chat launcher receives the same turn identity as the private frame, on creation and resume', async () => {
+  const { WebSocketWriter } = await import('./websocket-writer.service.js');
+  // eslint-disable-next-line boundaries/no-unknown -- exercise the same private sender as the provider launchers.
+  const { sendExecutionLimits } = await import('@/services/execution-limits.js');
+  const launches = [
+    { provider: 'codex', sandboxMode: 'danger-full-access', approvalPolicy: 'never' },
+    { provider: 'claude', mode: 'default' },
+    { provider: 'opencode', mode: 'acceptEdits' },
+    { provider: 'dsh', mode: 'plan' },
+    { provider: 'antigravity', transport: 'acp', skip: true },
+  ] as const;
+  for (const launch of launches) {
+    const provider = launch.provider;
+    const sessionId = `limits-${provider}`;
+    for (const resume of [false, true]) {
+      const frames: Payload[] = [];
+      const clientMsgId = `cmid_${provider}_${resume}`;
+      const writer = new WebSocketWriter({ userId: 1, readyState: 1, send: (msg: string) => frames.push(JSON.parse(msg)) }, 1);
+      const spawn = async (_: string, options: { clientMsgId: string }, run: typeof writer) => {
+        if (!resume) run.send({ kind: 'session_created', newSessionId: sessionId, sessionId, provider });
+        sendExecutionLimits(run, { sessionId, clientMsgId: options.clientMsgId }, launch);
+      };
+      await dispatchProviderCommand(`${provider}-command`, {
+        command: 'hi', options: { clientMsgId, ...(resume && { sessionId, resume }) },
+      }, writer, { getSessionProvider: () => provider, queryCodex: spawn, queryClaudeSDK: spawn,
+        spawnDsh: spawn, spawnOpenCode: spawn, spawnAntigravity: spawn });
+      assert.deepEqual(frames.map(f => [f.kind ?? f.type, f.provider, f.clientMsgId, f.sessionId]),
+        [...(resume ? [] : [['session_created', provider, clientMsgId, sessionId]]),
+          ['execution-limits', provider, clientMsgId, sessionId]], JSON.stringify(frames));
+    }
+  }
 });

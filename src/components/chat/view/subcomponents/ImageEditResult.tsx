@@ -4,8 +4,9 @@ import { useTranslation } from 'react-i18next';
 import { Download, Paperclip, X } from 'lucide-react';
 
 import {
-  MAX_ATTACHED_IMAGES, MAX_IMAGE_BYTES, attachOutcomeFor, useComposerAttach,
+  attachOutcomeFor, useComposerAttach,
 } from '../../context/ComposerAttachContext';
+import { getImageLimits } from '../../../../utils/storagePolicy';
 import { prepareImageForAttach } from '../../utils/attachImageEncode';
 
 import { EDIT_PRIMARY_CLASS, EDIT_SECONDARY_CLASS, EditorLayer } from './ImageEditLayer';
@@ -31,7 +32,7 @@ type AttachRefusal = 'too-large' | 'limit';
 /** The attachable copy of `file`; a failed re-encode falls back to the original. */
 async function attachableFile(file: File): Promise<File> {
   try {
-    return await prepareImageForAttach(file);
+    return await prepareImageForAttach(file, { maxBytes: getImageLimits().maxMb * BYTES_PER_MB });
   } catch (error) {
     console.error('[ImageEditResult] could not shrink the image for attaching:', error);
     return file;
@@ -78,8 +79,8 @@ const ImageEditResult = ({ result, layerRef, onAttached, onCancel, onReplace }: 
   const { t } = useTranslation('chat');
   const { canAttach, refusal, busy, attach } = useAttach(result.file, onAttached, onReplace);
   const refusalText = refusal === 'limit'
-    ? t('imageEdit.attachLimit', { max: MAX_ATTACHED_IMAGES })
-    : t('imageEdit.tooLarge', { maxMb: MAX_IMAGE_BYTES / BYTES_PER_MB });
+    ? t('imageEdit.attachLimit', { max: getImageLimits().maxCount })
+    : t('imageEdit.tooLarge', { maxMb: getImageLimits().maxMb });
 
   return (
     <EditorLayer label={t('imageEdit.resultTitle')} layerRef={layerRef}>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { Button } from '../../../shared/view/ui';
 import type { ActiveBodyProvider } from '../../../types/app';
 
 import ProviderLoginModal from '../../provider-auth/view/ProviderLoginModal';
@@ -66,6 +67,7 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents', deepL
     activeTab,
     setActiveTab,
     saveStatus,
+    retryNotificationSave,
     projectSortOrder,
     setProjectSortOrder,
     codeEditorSettings,
@@ -217,25 +219,9 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents', deepL
     isLoading: isPushLoading,
     subscribe: pushSubscribe,
     unsubscribe: pushUnsubscribe,
-  } = useWebPush();
-
-  const handleEnablePush = async () => {
-    await pushSubscribe();
-    // Server sets webPush: true in preferences on subscribe; sync local state
-    setNotificationPreferences({
-      ...notificationPreferences,
-      channels: { ...notificationPreferences.channels, webPush: true },
-    });
-  };
-
-  const handleDisablePush = async () => {
-    await pushUnsubscribe();
-    // Server sets webPush: false in preferences on unsubscribe; sync local state
-    setNotificationPreferences({
-      ...notificationPreferences,
-      channels: { ...notificationPreferences.channels, webPush: false },
-    });
-  };
+    error: pushError,
+    refresh: refreshPush,
+  } = useWebPush(isOpen && activeTab === 'notifications', user?.id);
 
   const handleMainTabChange = (tab: SettingsMainTab) => {
     setActiveTab(tab);
@@ -296,6 +282,14 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents', deepL
         <div className="flex flex-shrink-0 items-center justify-between border-b border-border px-4 py-3 md:px-5">
           <h2 id={titleId} className="text-base font-semibold text-foreground">{t('title')}</h2>
           <div className="flex items-center gap-2">
+            {(saveStatus === 'error' || saveStatus === 'loadError') && (
+              <span role="alert" className="text-[13px] text-danger">{t(`saveStatus.${saveStatus}`)}</span>
+            )}
+            {retryNotificationSave && (
+              <Button type="button" size="sm" variant="outline" onClick={retryNotificationSave}>
+                {t('buttons.retry', { ns: 'common' })}
+              </Button>
+            )}
             {saveStatus === 'success' && (
               <span role="status" className="animate-in fade-in text-[13px] text-muted-foreground">{t('saveStatus.success')}</span>
             )}
@@ -350,7 +344,6 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents', deepL
                   initialLocalModels={localModelsActiveInAgents}
                   onDestinationChange={handleAgentDestinationChange}
                   onLocalModelsSelect={handleLocalModelsSelect}
-                  onOpenSystemTab={user?.role === 'owner' ? () => handleMainTabChange('system') : undefined}
                 />
               )}
 
@@ -365,8 +358,10 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents', deepL
                 pushPermission={pushPermission}
                 isPushSubscribed={isPushSubscribed}
                 isPushLoading={isPushLoading}
-                onEnablePush={handleEnablePush}
-                onDisablePush={handleDisablePush}
+                pushError={pushError}
+                onRetryPush={refreshPush}
+                onEnablePush={pushSubscribe}
+                onDisablePush={pushUnsubscribe}
               />
             )}
 
@@ -391,7 +386,7 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents', deepL
 
               {/* T-1866: تمّت لوحة الأوامر أعلاه لموضوعها الحقيقي وحده
                   (الأدوار والتنفيذ الخام والأوامر) — سقف tmpfs وسياسة التخزين
-                  وحجوب الصلاحيات والتحديث التلقائي انتقلت هنا («النظام»)،
+                  وحجوب الصلاحيات انتقلت هنا («النظام»)،
                   بنفس قيد الدور. */}
               {activeTab === 'system' && user?.role === 'owner' && (
                 <SystemSettingsTab
@@ -405,14 +400,17 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents', deepL
         </div>
       </div>
 
-      <ProviderLoginModal
-        key={loginProvider || 'claude'}
-        isOpen={showLoginModal}
-        onClose={() => setShowLoginModal(false)}
-        provider={(loginProvider || 'claude') as ActiveBodyProvider}
-        onComplete={handleLoginComplete}
-        isAuthenticated={isAuthenticated}
-      />
+      {/* ADR-258 D7: no fixed provider — the modal exists only for a named login. */}
+      {loginProvider && (
+        <ProviderLoginModal
+          key={loginProvider}
+          isOpen={showLoginModal}
+          onClose={() => setShowLoginModal(false)}
+          provider={loginProvider as ActiveBodyProvider}
+          onComplete={handleLoginComplete}
+          isAuthenticated={isAuthenticated}
+        />
+      )}
 
     </div>
     </SettingsNavigationProvider>

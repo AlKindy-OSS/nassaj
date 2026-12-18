@@ -21,6 +21,7 @@ import { SANDBOX_HOME } from '@/shared/__tests__/sandbox-home.js';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
@@ -215,11 +216,21 @@ test('AT11h: an empty, unmigrated opencode.db counts as absent (the item-3 avail
   }
 });
 
-/** A fake CLI that really removes the session from opencode.db and then runs `sql` on our DB. */
+/**
+ * A fake CLI that really removes the session from opencode.db and then runs `sql` on our DB.
+ * A Node script on better-sqlite3, not a sqlite3 CLI at a fixed path that a host may lack.
+ * A failed delete exits non-zero. The injected `sql` is best effort, as before: OPENCODE_PATH
+ * outlives its test, so a later delete replays it against a row or table that already exists.
+ */
 function sideEffectBinary(name: string, sessionId: string, sql: string): string {
   const file = path.join(work, `fake-opencode-${name}`);
-  fs.writeFileSync(file, `#!/bin/sh\n/usr/bin/sqlite3 '${openCodeDb()}' "DELETE FROM session WHERE id LIKE '${sessionId}%'"\n`
-    + `/usr/bin/sqlite3 '${dbPath}' "${sql}"\nexit 0\n`, { mode: 0o755 });
+  const driver = createRequire(import.meta.url).resolve('better-sqlite3');
+  const run = (database: string, statement: string, ...params: string[]) => `const db = new Database(`
+    + `${JSON.stringify(database)}, { fileMustExist: true }); try { db.prepare(${JSON.stringify(statement)})`
+    + `.run(...${JSON.stringify(params)}); } finally { db.close(); }`;
+  fs.writeFileSync(file, `#!${process.execPath}\nconst Database = require(${JSON.stringify(driver)});\n`
+    + `{ ${run(openCodeDb(), 'DELETE FROM session WHERE id LIKE ?', `${sessionId}%`)} }\n`
+    + `try { ${run(dbPath, sql)} } catch { /* replayed by a later test */ }\n`, { mode: 0o755 });
   return file;
 }
 

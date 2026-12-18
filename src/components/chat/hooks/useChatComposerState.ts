@@ -12,12 +12,14 @@ import type {
 import { useDropzone, type FileError, type FileRejection } from 'react-dropzone';
 import { useTranslation } from 'react-i18next';
 
-import { validateCodexImageInput } from '../../../../shared/codex-image-input';
+import { resolveTurnOptions } from '../../../../shared/coordinationDirectives';
+import { CODEX_IMAGE_INPUT_MAX_COUNT, validateCodexImageInput } from '../../../../shared/codex-image-input';
 import type { SteerFileUpload } from '../../../../shared/session-steer.contract';
 import { authenticatedFetch } from '../../../utils/api';
 import { describeAttachmentUploadFailure } from '../../../utils/attachmentUpload';
 import {
   describeChatUploadFailure,
+  IMAGE_FRAME_CHECK_HEADERS,
   uploadChatImages,
   type AttachmentSendStatus,
   type AttachmentSendStep,
@@ -82,6 +84,7 @@ import type { Project, ProjectSession, LLMProvider, ProviderModelsCacheInfo } fr
 import { escapeRegExp } from '../utils/chatFormatting';
 import { resolveSendProvider } from '../utils/resolveSendProvider';
 import {
+  composerTurnSelection,
   getProviderCapabilities,
   isAgentModeAvailable,
   type CoordinationLevel,
@@ -94,13 +97,13 @@ import {
 import { isArabicCodexSideAlias, normalizeArabicSlashCommand } from '../utils/commandLocalization';
 import { clearPendingCodexPermissionStamp, writePendingCodexPermissionStamp } from '../utils/codexPermissionMode';
 import { isReservedSteerCommand, parseSteerText } from '../utils/steerCommand';
-import { MAX_ATTACHED_IMAGES, MAX_IMAGE_BYTES } from '../context/ComposerAttachContext';
+import { getImageLimits, subscribeStoragePolicy } from '../../../utils/storagePolicy';
 
 import { resolveStickyEffortMode } from './stickyEffortMode';
 import { readSessionEngineProvider, writePendingEngineStamp } from './useChatProviderState';
 import type { EngineProvider } from './engineProviderSession';
 import { writePendingModelStamp } from './pendingModelStamp';
-import { dshTurnModel } from './dshTurnModel';
+import { dshComposerModel, dshTurnModel } from './dshTurnModel';
 import { peopleGroupEnabled } from './peopleGroupEnabled';
 import { postSessionNote } from '../../chat-notes/notesApi';
 import { noteErrorMessage } from '../../chat-notes/noteErrorMessage';
@@ -127,14 +130,6 @@ const effortStorageKey = (sessionId: string) => `thinking_mode_${sessionId}`;
 const coordinationLevelStorageKey = (sessionId: string) => `coordination_level_${sessionId}`;
 const COORDINATION_LEVELS = new Set<CoordinationLevel>(['direct', 'delegate', 'delegate_review']);
 const DEFAULT_COORDINATION_LEVEL: CoordinationLevel = 'delegate';
-/** T-2086: effort values a dsh turn may carry — derived from its capability modes. */
-const DSH_EFFORT_VALUES: ReadonlySet<string> = new Set(
-  effortModes
-    .filter((mode) => getProviderCapabilities('dsh').effort.modes?.includes(mode.id))
-    .map((mode) => mode.effortValue)
-    .filter(Boolean),
-);
-
 function narrowCoordinationLevel(
   value: unknown,
   fallback: CoordinationLevel = DEFAULT_COORDINATION_LEVEL,
@@ -145,12 +140,16 @@ function narrowCoordinationLevel(
     : 'direct';
 }
 
-// Maximum number of images that can be attached to a single chat message.
-// Must stay in sync with the server-side multer limit (`upload.array('images', 15)`).
-const MAX_IMAGES = MAX_ATTACHED_IMAGES;
+/** Absent old values use the harness default. Malformed strings retain the conservative direct fallback. */
+function retryCoordinationLevel(value: unknown) {
+  return value == null ? undefined : narrowCoordinationLevel(value);
+}
 
 // Maximum number of non-image file attachments per message.
 const MAX_FILES = 10;
+
+// These command branches put images in options.images for WebSocketContext to check.
+const IMAGE_FRAME_PROVIDERS = new Set(['claude', 'codex', 'opencode']);
 
 /**
  * Uploads non-image attachments to the project inbox (POST /upload-attachments)
@@ -260,9 +259,11 @@ interface UseChatComposerStateArgs {
   glmModel: string;
   /** T-2086/ADR-224: DeepSeek Harness model; optional so older callers stay valid. */
   dshModel?: string;
+  dshSession?: { sessionId: string; model: string } | null;
   isLoading: boolean;
   canAbortSession: boolean;
   tokenBudget: Record<string, unknown> | null;
+  onCodexCompacted?: (sessionId: string, usage: Record<string, unknown> | null, completedAt?: string) => void;
   sendMessage: (message: unknown) => { ok: boolean; reason?: string } | void;
   /**
    * T-849: مُطلِق استعلام «/btw» الجانبي. حين يبدأ الإدخال بـ«/btw » ومزوّد
@@ -401,7 +402,11 @@ export type ModelCommandData = {
   cache?: ProviderModelsCacheInfo;
 };
 
+type CodexUsage = { input: number | null; output: number | null; total: number | null };
+
 export type CostCommandData = {
+  sessionUsage?: CodexUsage | null;
+  lastRequestUsage?: CodexUsage | null;
   tokenUsage?: {
     used?: number;
     total?: number;
@@ -431,6 +436,8 @@ export type StatusCommandData = {
 };
 
 export type CompactCommandData = {
+  tokenUsage?: Record<string, unknown> | null;
+  compactionCompletedAt?: string;
   provider?: string;
   status?: 'started' | 'completed' | string;
   message?: string;
@@ -507,9 +514,11 @@ export function useChatComposerState({
   deepseekModel,
   glmModel,
   dshModel = '',
+  dshSession,
   isLoading,
   canAbortSession,
   tokenBudget,
+  onCodexCompacted,
   sendMessage,
   onBtwQuery,
   onSteerSend,
@@ -557,9 +566,12 @@ export function useChatComposerState({
   const [fileErrors, setFileErrors] = useState<Map<string, string>>(new Map());
   // Per-file attachment cap from the owner's storage policy (50 MB until it loads).
   const attachmentMaxMb = useAttachmentMaxMb();
+  const imageLimits = useSyncExternalStore(subscribeStoragePolicy, getImageLimits, getImageLimits);
+  const maxImageBytes = imageLimits.maxMb * BYTES_PER_MB;
+  const maxImages = imageLimits.maxCount;
   const maxFileBytes = attachmentMaxMb * BYTES_PER_MB;
   const [isTextareaExpanded, setIsTextareaExpanded] = useState(false);
-  const [thinkingMode, setThinkingMode] = useState(DEFAULT_EFFORT_MODE);
+  const [pickedThinkingMode, setThinkingMode] = useState(DEFAULT_EFFORT_MODE);
   // KM-3/GL-8 (ADR-062): the composer's chat⇄agent toggle. Default 'chat' keeps
   // today's exact routing (no `options.mode` sent). Only meaningful for providers
   // whose descriptor supports a governed agent mode AND, if flag-gated, whose fleet
@@ -571,7 +583,10 @@ export function useChatComposerState({
   // المحادثة الجديدة وعلى أي محادثة بلا اختيار مثبَّت، والمثبَّت يبقى الغالب.
   const { preferences: uiPreferences } = useUiPreferences();
   const defaultCoordinationLevel = uiPreferences.defaultCoordinationLevel;
-  const [coordinationLevel, setCoordinationLevel] = useState<CoordinationLevel>(defaultCoordinationLevel);
+  const [pickedLevel, setCoordinationLevel] = useState<CoordinationLevel>(defaultCoordinationLevel);
+  const { coordinationLevel, thinkingMode } = composerTurnSelection(
+    selectedSession?.__provider ?? provider, pickedLevel, pickedThinkingMode,
+  );
   const [commandModalPayload, setCommandModalPayload] = useState<CommandModalPayload | null>(null);
   // Execute-style commands are scoped to their session. Keeping a per-session
   // registry prevents a long native /compact in one conversation from blocking
@@ -583,6 +598,8 @@ export function useChatComposerState({
   const activeCommandSessionId = currentSessionId ?? selectedSession?.id ?? null;
   const sideSessionId = currentSessionId || selectedSession?.id || null;
   const activeCommandKey = commandExecutionKey(activeCommandSessionId);
+  const commandView = useRef({ sessionId: activeCommandSessionId, provider: displayProvider });
+  commandView.current = { sessionId: activeCommandSessionId, provider: displayProvider };
   const executingCommand = executingCommands.get(activeCommandKey) ?? null;
   // Non-null while a send failed due to WS disconnect; cleared on next attempt or after timeout.
   const [sendError, setSendError] = useState<string | null>(null);
@@ -647,7 +664,7 @@ export function useChatComposerState({
   }, [enterSendsLive, input]);
 
   const handleBuiltInCommand = useCallback(
-    (result: CommandExecutionResult) => {
+    (result: CommandExecutionResult, executionSessionId: string | null) => {
       const { action, data } = result;
       switch (action) {
         case 'help':
@@ -682,6 +699,12 @@ export function useChatComposerState({
 
         case 'compact': {
           const compactData = (data || {}) as CompactCommandData;
+          if (displayProvider === 'codex') {
+            if (commandView.current.provider !== 'codex' || commandView.current.sessionId !== executionSessionId) return;
+            if (executionSessionId && compactData.provider === 'codex' && compactData.status === 'completed') {
+              onCodexCompacted?.(executionSessionId, compactData.tokenUsage ?? null, compactData.compactionCompletedAt);
+            }
+          }
           addMessage({
             type: 'assistant',
             content: compactData.message || t('commands.compactStarted', {
@@ -730,7 +753,7 @@ export function useChatComposerState({
           }
       }
     },
-    [onFileOpen, onShowSettings, addMessage, t],
+    [onFileOpen, onShowSettings, addMessage, t, displayProvider, onCodexCompacted],
   );
 
   const closeCommandModal = useCallback(() => {
@@ -859,7 +882,7 @@ export function useChatComposerState({
 
         const result = (await response.json()) as CommandExecutionResult;
         if (result.type === 'builtin') {
-          handleBuiltInCommand(result);
+          handleBuiltInCommand(result, executionSessionId);
         } else if (result.type === 'custom') {
           await handleCustomCommand(result);
         } else {
@@ -1001,10 +1024,10 @@ export function useChatComposerState({
           return false;
         }
 
-        if (!file.size || file.size > MAX_IMAGE_BYTES) {
+        if (!file.size || file.size > maxImageBytes) {
           const fileName = file.name || 'Unknown file';
           const reason = file.size
-            ? t('composer.attachments.imageTooLarge', { maxMb: Math.round(MAX_IMAGE_BYTES / (1024 * 1024)) })
+            ? t('composer.attachments.imageTooLarge', { maxMb: Math.round(maxImageBytes / (1024 * 1024)) })
             : t('composer.attachments.imageEmpty');
           setImageErrors((previous) => new Map(previous).set(fileName, reason));
           return false;
@@ -1020,15 +1043,15 @@ export function useChatComposerState({
     if (validFiles.length > 0) {
       setAttachedImages((previous) => {
         const combined = [...previous, ...validFiles];
-        const next = combined.slice(0, MAX_IMAGES);
+        const next = combined.slice(0, Math.max(previous.length, maxImages));
 
-        if (combined.length > MAX_IMAGES && next.length > 0) {
+        if (combined.length > maxImages && next.length > 0) {
           // Surface a visible error on the last kept attachment, since the
           // overflow files are dropped and never rendered as attachments.
           const anchorName = next[next.length - 1].name || 'Unknown file';
           setImageErrors((previousErrors) => {
             const updated = new Map(previousErrors);
-            updated.set(anchorName, t('composer.attachments.tooManyImages', { max: MAX_IMAGES }));
+            updated.set(anchorName, t('composer.attachments.tooManyImages', { max: maxImages }));
             return updated;
           });
         }
@@ -1036,7 +1059,7 @@ export function useChatComposerState({
         return next;
       });
     }
-  }, [t]);
+  }, [t, maxImageBytes, maxImages]);
 
   const handleNonImageFiles = useCallback((files: File[]) => {
     const validFiles = files.filter((file) => {
@@ -1138,11 +1161,12 @@ export function useChatComposerState({
   // many) never reach `onDrop`; they used to vanish without a word.
   const handleDropRejected = useCallback((rejections: FileRejection[]) => {
     rejections.forEach(({ file, errors }) => {
-      const reason = describeDropRejection(errors[0], t, attachmentMaxMb, MAX_IMAGES + MAX_FILES);
+      const limit = file.type?.startsWith('image/') ? imageLimits.maxMb : attachmentMaxMb;
+      const reason = describeDropRejection(errors[0], t, limit, maxImages + MAX_FILES);
       const setErrors = file.type?.startsWith('image/') ? setImageErrors : setFileErrors;
       setErrors((previous) => new Map(previous).set(file.name || 'Unknown file', reason));
     });
-  }, [t, attachmentMaxMb]);
+  }, [t, attachmentMaxMb, imageLimits.maxMb, maxImages]);
 
   const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
     accept: {
@@ -1162,8 +1186,8 @@ export function useChatComposerState({
       'application/json': ['.json'],
       'application/zip': ['.zip'],
     },
-    maxSize: maxFileBytes,
-    maxFiles: MAX_IMAGES + MAX_FILES,
+    maxSize: Math.max(maxFileBytes, maxImageBytes),
+    maxFiles: maxImages + MAX_FILES,
     onDrop: handleDroppedFiles,
     onDropRejected: handleDropRejected,
     noClick: true,
@@ -1200,24 +1224,26 @@ export function useChatComposerState({
    * مُشترك بين مسار الإرسال (الذي كان كل فرع فيه يقرأ متغيّره هو) وبين تسجيل
    * نيّة صاحب الرسالة في صندوق الصادر — فما يُحفظ للإعادة هو بالضبط ما أُرسل.
    */
-  const composerModelFor = useCallback((target: string): string => (
+  const composerModelFor = useCallback((target: string, sid?: string | null): string => (
     target === 'codex' ? codexModel
       : target === 'antigravity' ? antigravityModel
           : target === 'opencode' ? opencodeModel
               : target === 'deepseek' ? deepseekModel
                 : target === 'glm' ? glmModel
-                : target === 'dsh' ? dshModel
+                : target === 'dsh' ? dshComposerModel(sid, dshModel, dshSession)
                 : claudeModel
   ), [
     antigravityModel, claudeModel, codexModel, deepseekModel,
-    glmModel, opencodeModel, dshModel,
+    glmModel, opencodeModel, dshModel, dshSession,
   ]);
 
   // Single source of truth for building and sending a provider chat command.
   // `targetSessionId` is null/undefined for a brand-new conversation. Shared by
   // the composer submit and the explicit "start new session" retry action so
   // both paths stay in lockstep across providers.
-  // Returns false when the WS was not connected (message not sent).
+  // Returns false when the WS was not connected (message not sent), and
+  // 'unsupported' when the provider refuses the turn's effort or coordination
+  // level before anything reaches the socket (B-2026): no retry can fix that.
   const dispatchProviderCommand = useCallback(
     (
       messageContent: string,
@@ -1226,7 +1252,7 @@ export function useChatComposerState({
       effortValue?: string,
       uploadedFiles: ChatFile[] = [],
       meta: DispatchMeta = {},
-    ): boolean => {
+    ): boolean | 'oversized' | 'unsupported' => {
       // T-1295 — نيّة صاحب الرسالة كما كانت لحظة إرسالها الأول، تُعاد عند إعادة
       // الإرسال من صندوق الصادر. غائبة تماماً في المسار العادي (`{}`)، فكل قيمة
       // تسقط إلى اختيار المُؤلِّف الحالي حرفياً كما كانت.
@@ -1247,16 +1273,18 @@ export function useChatComposerState({
       const composerProvider = (intent?.provider as LLMProvider | undefined) ?? provider;
       const effectiveProvider = resolveSendProvider(resume, selectedSession?.__provider, composerProvider);
       // النموذج: نيّة صاحب الرسالة إن وُجدت، وإلا اختيار المُؤلِّف لهذا المزوّد.
-      const composerModel = intent?.model ?? composerModelFor(effectiveProvider);
+      const composerModel = intent?.model ?? composerModelFor(effectiveProvider, targetSessionId);
       // T-2108: a dsh turn never crosses between a local server and the cloud.
       const effectiveModel = effectiveProvider === 'dsh'
         ? dshTurnModel(resume, composerModel)
         : composerModel;
       const effectivePermissionMode = intent?.permissionMode ?? permissionMode;
       const effectiveComposerMode = intent?.composerMode ?? composerMode;
-      const effectiveCoordinationLevel = intent
-        ? narrowCoordinationLevel(intent.coordinationLevel)
-        : narrowCoordinationLevel(coordinationLevel);
+      const turn = resolveTurnOptions(effectiveProvider, {
+        coordinationLevel: intent ? retryCoordinationLevel(intent.coordinationLevel) : coordinationLevel,
+        effort: effortValue || undefined,
+      });
+      if (!turn.ok) return 'unsupported';
       // T-915 (privacy fix): seal engineProvider (ADR-037) to the session being
       // resumed, the same way effectiveProvider is sealed above, and read it
       // fresh from the per-session stamp rather than trusting the composer's
@@ -1336,7 +1364,7 @@ export function useChatComposerState({
           options.receiptPayload = { version: 1, kind: 'text', imageCount: receiptImageCount, fileCount: receiptFileCount };
         }
         if (wantsCoordinationLevel) {
-          options.coordinationLevel = effectiveCoordinationLevel;
+          Object.assign(options, turn.options);
         }
         // ADR-249: only sessions the sender kept; the server re-checks every id.
         const excerptInclude = meta.excerptInclude ?? intent?.excerptInclude;
@@ -1346,7 +1374,7 @@ export function useChatComposerState({
         return sendMessage({ ...payload, options });
       };
 
-      let result: { ok: boolean } | void;
+      let result: { ok: boolean; reason?: string } | void;
       // ADR-229: kimi/qwen/hermes have no branch at all — their conversations are
       // hidden, and a stale resume falls through to `claude-command`, which the
       // server refuses by the session's persisted provider (`provider_removed`).
@@ -1373,21 +1401,12 @@ export function useChatComposerState({
           },
         });
       } else if (effectiveProvider === 'codex') {
-        // T-905: mirrors the Claude branch's `effort` handling below — attach
-        // `reasoningEffort` only when a non-empty value is chosen (the UI only
-        // ever offers codex the none/low/medium/high/xhigh subset, see
-        // providerCapabilities.ts codex.effort.modes). The server (openai-codex.js
-        // queryCodexUnlocked) re-validates against the SDK's own enum regardless —
-        // this is not the sole safety net.
         const codexOptions: Record<string, unknown> = {
           cwd: resolvedProjectPath, projectPath: resolvedProjectPath, sessionId: targetSessionId,
           resume, model: codexModel, sessionSummary,
           permissionMode: permissionMode === 'plan' ? 'default' : permissionMode,
           images: uploadedImages,
         };
-        if (effortValue) {
-          codexOptions.reasoningEffort = effortValue;
-        }
         // B-472: bind the sent mode to THIS send so session_created (matched by
         // clientMsgId) seeds the minted session with it instead of Settings.
         if (!resume) {
@@ -1471,11 +1490,6 @@ export function useChatComposerState({
           cwd: resolvedProjectPath, projectPath: resolvedProjectPath, sessionId: targetSessionId,
           resume, toolsSettings, permissionMode, model: effectiveModel, sessionSummary,
         };
-        // The shared default mode ('medium') has no dsh value; the selector then
-        // shows its first entry ('standard'), so only a dsh-offered value is sent.
-        if (effortValue && DSH_EFFORT_VALUES.has(effortValue)) {
-          dshOptions.reasoningEffort = effortValue;
-        }
         result = dispatch({
           type: 'dsh-command',
           command: messageContent,
@@ -1503,9 +1517,6 @@ export function useChatComposerState({
           resume, toolsSettings, permissionMode, model: claudeModel, sessionSummary,
           images: uploadedImages,
         };
-        if (effortValue) {
-          claudeOptions.effort = effortValue;
-        }
         // File attachments are Claude-only (server contract).
         if (uploadedFiles.length > 0) {
           claudeOptions.files = uploadedFiles.map((f) => ({ path: f.relPath ?? f.path, name: f.name }));
@@ -1532,6 +1543,7 @@ export function useChatComposerState({
         });
       }
       // If sendMessage returns void (legacy/compat callers), treat as ok.
+      if (result && result.reason === 'message_too_large') return 'oversized';
       return result == null ? true : result.ok;
     },
     [
@@ -1579,7 +1591,7 @@ export function useChatComposerState({
       }
 
       const sent = dispatchProviderCommand(command.name, sessionId);
-      if (!sent) {
+      if (!sent || sent === 'unsupported') {
         executingCommandsRef.current.delete(executionKey);
         setExecutingCommands((current) => {
           const next = new Map(current);
@@ -1589,7 +1601,9 @@ export function useChatComposerState({
         setIsLoading(false);
         setCanAbortSession(false);
         setClaudeStatus(null);
-        setSendError(t('ws.sendFailed', { defaultValue: 'Message not sent — connection lost' }));
+        setSendError(sent === 'unsupported'
+          ? t('coordinationLevel.retryUnsupported')
+          : t('ws.sendFailed', { defaultValue: 'Message not sent — connection lost' }));
       }
     },
     [
@@ -1770,6 +1784,26 @@ export function useChatComposerState({
       event.preventDefault();
       const hasAttachments = attachedImages.length > 0 || attachedFiles.length > 0;
       const submitDraftKey = currentDraftKey();
+      // Recheck restored drafts and attachments selected before a policy change.
+      const { maxMb, maxCount, maxTotalBytes } = getImageLimits();
+      const targetProvider = selectedSession?.__provider ?? provider;
+      if (targetProvider === 'codex' && attachedImages.length > CODEX_IMAGE_INPUT_MAX_COUNT) {
+        const reason = t('codexImageInput.tooLarge');
+        setSendError(reason);
+        reportAttachmentFailure('blocked', reason);
+        return;
+      }
+      const imageFailure = attachedImages.length > maxCount
+        ? t('composer.attachments.tooManyImages', { max: maxCount })
+        : attachedImages.some(file => file.size > maxMb * BYTES_PER_MB)
+          ? t('composer.attachments.imageTooLarge', { maxMb })
+          : attachedImages.reduce((sum, file) => sum + file.size, 0) > maxTotalBytes
+            ? t('composer.attachments.imageTotalTooLarge', { maxMb: maxTotalBytes / BYTES_PER_MB })
+            : null;
+      if (imageFailure) {
+        reportAttachmentFailure('blocked', imageFailure);
+        return;
+      }
 
       // Execute-style slash commands own a synchronous lock for their session
       // until their fetch settles. Other conversations remain available.
@@ -1871,7 +1905,7 @@ export function useChatComposerState({
           if (hasAttachments) {
             if (!selectedProject) throw new Error('No project selected');
             const [images, files] = await Promise.all([
-              uploadChatImages(selectedProject.projectId, sentImages),
+              uploadChatImages(selectedProject.projectId, sentImages, undefined, { checksImageFrame: true }),
               uploadChatFiles(selectedProject.projectId, sentFiles, t),
             ]);
             steerImages = images;
@@ -2038,7 +2072,9 @@ export function useChatComposerState({
 
       // Upload images and non-image files in parallel.
       const imageUploadPromise = (async () => {
-        uploadedImages = await uploadChatImages(selectedProject.projectId, attachedImages);
+        uploadedImages = await uploadChatImages(selectedProject.projectId, attachedImages, undefined, {
+          checksImageFrame: IMAGE_FRAME_PROVIDERS.has(targetProvider),
+        });
       })();
 
       const fileUploadPromise = (async () => {
@@ -2128,7 +2164,7 @@ export function useChatComposerState({
         status: 'pending',
         intent: {
           provider: sendIntentProvider,
-          model: composerModelFor(sendIntentProvider),
+          model: composerModelFor(sendIntentProvider, effectiveSessionId),
           effort: effortValue || undefined,
           permissionMode: typeof permissionMode === 'string' ? permissionMode : undefined,
           composerMode,
@@ -2193,6 +2229,28 @@ export function useChatComposerState({
       submitSealRef.current = false;
       setIsSubmitSealed(false);
 
+      if (sent === 'oversized') {
+        setIsLoading(false);
+        setCanAbortSession(false);
+        setClaudeStatus(null);
+        if (pendingViewSessionRef.current?.clientMsgId === clientMsgId) pendingViewSessionRef.current = null;
+        withdrawOptimisticUserMessage?.(withdrawKey, clientMsgId);
+        reportAttachmentFailure('send', t('composer.attachments.messageTooLarge'));
+        await removeOutboxEntryExplicit(clientMsgId);
+        return;
+      }
+      if (sent === 'unsupported') {
+        // B-2026: refused before the socket, so not a transport failure; the
+        // draft stays in the composer and no retry card is offered.
+        setIsLoading(false);
+        setCanAbortSession(false);
+        setClaudeStatus(null);
+        if (pendingViewSessionRef.current?.clientMsgId === clientMsgId) pendingViewSessionRef.current = null;
+        withdrawOptimisticUserMessage?.(withdrawKey, clientMsgId);
+        setSendError(t('coordinationLevel.retryUnsupported'));
+        await removeOutboxEntryExplicit(clientMsgId);
+        return;
+      }
       if (!sent) {
         // WS was not open — roll back optimistic UI state and surface error.
         setIsLoading(false);
@@ -2329,13 +2387,20 @@ export function useChatComposerState({
       setIsUserScrolledUp(false);
       setTimeout(() => scrollToBottom(), 100);
 
-      if (!dispatchProviderCommand(command, undefined, [], undefined, [], { clientMsgId })) {
+      const sent = dispatchProviderCommand(command, undefined, [], undefined, [], { clientMsgId });
+      if (!sent || sent === 'unsupported') {
         pendingViewSessionRef.current = null;
+      }
+      if (sent === 'unsupported') {
+        setIsLoading(false);
+        setCanAbortSession(false);
+        setClaudeStatus(null);
+        setSendError(t('coordinationLevel.retryUnsupported'));
       }
     },
     [
       addMessage, authUserId, currentSessionId, dispatchProviderCommand, isLoading, pendingViewSessionRef,
-      scrollToBottom, selectedProject, setCanAbortSession, setClaudeStatus, setIsLoading, setIsUserScrolledUp,
+      scrollToBottom, selectedProject, setCanAbortSession, setClaudeStatus, setIsLoading, setIsUserScrolledUp, t,
     ],
   );
 
@@ -2420,8 +2485,16 @@ export function useChatComposerState({
 
         const retryProvider = resolveSendProvider(Boolean(targetSessionId), selectedSession?.__provider,
           (entry.intent.provider as LLMProvider | undefined) ?? provider);
-        // These are the existing dispatch branches that carry images on the wire.
-        if (payload.images.length > 0 && !['claude', 'codex', 'opencode'].includes(retryProvider)) {
+        // Never silently downgrade the immutable intent of a queued turn.
+        const retryTurn = resolveTurnOptions(retryProvider, {
+          coordinationLevel: retryCoordinationLevel(entry.intent.coordinationLevel),
+          effort: entry.intent.effort,
+        });
+        if (!retryTurn.ok) {
+          setSendError(t('coordinationLevel.retryUnsupported'));
+          return;
+        }
+        if (payload.images.length > 0 && !IMAGE_FRAME_PROVIDERS.has(retryProvider)) {
           const saved = blockOutboxRetry(entryId, 'attachment_provider_unsupported');
           setSendError(t(saved ? 'outbox.reason.attachment_provider_unsupported' : 'outbox.storageFull'));
           return;
@@ -2498,7 +2571,7 @@ export function useChatComposerState({
             retryImageFiles.forEach(file => formData.append('images', file));
             const response = await authenticatedFetch(
               `/api/projects/${selectedProject.projectId}/upload-images`,
-              { method: 'POST', headers: {}, body: formData },
+              { method: 'POST', headers: IMAGE_FRAME_CHECK_HEADERS, body: formData },
             );
             if (!await stillCurrent()) return;
             if (!response.ok) throw new Error('Failed to upload images');
@@ -2531,7 +2604,24 @@ export function useChatComposerState({
           { clientMsgId: retryClientMsgId, intent: entry.intent, historyEligibility: entry.historyEligibility },
         );
 
-        if (!sent) {
+        if (sent === 'unsupported') {
+          // B-2026: not a transport failure; put the attempt back as it was.
+          if (pendingViewSessionRef.current?.clientMsgId === retryClientMsgId) pendingViewSessionRef.current = null;
+          if (retryMode === 'same_id') {
+            markOutboxFailed(entryId, {
+              code: entry.reasonCode, detail: entry.reasonDetail,
+              sameClientMsgIdRetryable: entry.sameClientMsgIdRetryable, fence: entry.fence,
+              retryable: entry.permanentlyBlocked ? false : null,
+              credential: entry.credential, contextGuard: entry.contextGuard,
+            });
+          } else {
+            await discardReplacement();
+          }
+          setSendError(t('coordinationLevel.retryUnsupported'));
+          return;
+        }
+        if (!sent || sent === 'oversized') {
+          if (sent === 'oversized') setSendError(t('composer.attachments.messageTooLarge'));
           if (pendingViewSessionRef.current?.clientMsgId === retryClientMsgId) pendingViewSessionRef.current = null;
           markOutboxFailed(retryClientMsgId, { code: 'transport' });
           return;
@@ -2542,7 +2632,7 @@ export function useChatComposerState({
           id: retryClientMsgId,
           type: 'user',
           content: entry.text,
-          coordinationLevel: narrowCoordinationLevel(entry.intent.coordinationLevel),
+          coordinationLevel: retryTurn.options.coordinationLevel,
           images: uploadedImages as any,
           timestamp: new Date(),
           userId: authUserId,

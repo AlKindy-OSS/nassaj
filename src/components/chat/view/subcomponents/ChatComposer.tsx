@@ -41,6 +41,8 @@ import type { PendingPermissionRequest, PermissionMode, Provider } from '../../t
 import type { PendingQuestionState } from '../../utils/pendingQuestionState';
 import type { LLMProvider, ProviderModelsDefinition } from '../../../../types/app';
 import {
+  attachmentHintKey,
+  composerTurnSelection,
   getProviderCapabilities,
   type CoordinationEnforcement,
   type CoordinationLevel,
@@ -49,6 +51,7 @@ import { cn } from '../../../../lib/utils';
 import { isSideChannelCommandForProvider } from '../../utils/btwCommand';
 import { isReservedSteerCommand } from '../../utils/steerCommand';
 import { normalizeArabicSlashCommand } from '../../utils/commandLocalization';
+import { permissionModeDotClass, permissionModeLabelKey } from '../../utils/permissionModeDisplay';
 import { effortModes } from '../../constants/thinkingModes';
 import { useComposerShellMode } from '../../hooks/useComposerShellMode';
 import FileAttachment from './FileAttachment';
@@ -68,7 +71,6 @@ import {
   PromptInputTools,
   PromptInputButton,
   PromptInputSubmit,
-  Tooltip,
 } from '../../../../shared/view/ui';
 
 import { resolveAnchoredPlacement, type AnchoredPlacement } from './anchoredPopover';
@@ -86,7 +88,7 @@ import {
   type OutboxEntry,
 } from '../../utils/messageOutbox';
 import AgentStatusCard from './AgentStatusCard';
-import { getCodexPostureKey } from './CodexPostureInfo';
+import { ExecutionLimitsInfo } from './CodexPostureInfo';
 import ImageAttachment from './ImageAttachment';
 import InlineModelSwitcher from './InlineModelSwitcher';
 import PermissionRequestsBanner from './PermissionRequestsBanner';
@@ -1123,15 +1125,16 @@ export default function ChatComposer({
   isConfirmedStarter = true,
   showSteerHint = false,
   onAbortSession,
+  provider,
   displayProvider,
   permissionMode,
   onModeSwitch,
-  thinkingMode,
+  thinkingMode: requestedThinkingMode,
   setThinkingMode,
   composerMode,
   setComposerMode,
   agentModeAvailable,
-  coordinationLevel,
+  coordinationLevel: requestedLevel,
   setCoordinationLevel,
   coordinationLevelAvailable,
   tokenBudget,
@@ -1244,15 +1247,23 @@ export default function ChatComposer({
     setScheduleOpen(true);
   }, []);
 
-  const saveScheduledMessage = useCallback(async (content: string, scheduledFor: string) => {
+  const { coordinationLevel, thinkingMode, fixedCoordination } = composerTurnSelection(
+    displayProvider, requestedLevel, requestedThinkingMode,
+  );
+  const saveScheduledMessage = useCallback(async (
+    content: string, scheduledFor: string | undefined, correctedOptions?: ScheduledMessage['options'],
+  ) => {
     if (scheduledEdit) {
-      await scheduled.update(scheduledEdit.id, content, scheduledFor);
+      await scheduled.update(scheduledEdit.id, content, scheduledFor, correctedOptions);
       return;
     }
+    if (!scheduledFor) throw new Error('scheduled_for_required');
     const options: Record<string, unknown> = {};
     if (sessionCurrentModel) options.model = sessionCurrentModel;
-    if (['low', 'medium', 'high', 'max'].includes(thinkingMode)) options.effort = thinkingMode;
-    if (['default', 'acceptEdits', 'plan'].includes(permissionMode)) options.permissionMode = permissionMode;
+    if (thinkingMode !== 'none') options.effort = thinkingMode;
+    // B-2043: the composer bar's own mode, whatever it is; the server checks it
+    // against the harness and names a refusal, so nothing is dropped silently.
+    if (typeof permissionMode === 'string' && permissionMode) options.permissionMode = permissionMode;
     options.mode = composerMode;
     if (['direct', 'delegate', 'delegate_review'].includes(coordinationLevel)) {
       options.coordinationLevel = coordinationLevel;
@@ -1781,22 +1792,8 @@ export default function ChatComposer({
       && (pendingQuestionStates?.get(r.requestId) ?? 'active') === 'active'
   );
 
-  const permissionModeLabel =
-    permissionMode === 'acceptEdits'
-      ? t('codex.modes.acceptEdits')
-      : permissionMode === 'auto'
-        ? t('codex.modes.auto')
-        : permissionMode === 'bypassPermissions'
-          ? t('codex.modes.bypassPermissions')
-          : permissionMode === 'plan'
-            ? t('codex.modes.plan')
-            : t('codex.modes.default');
-  const postureDescription = capabilities.posture.supported
-    ? t(getCodexPostureKey(permissionMode))
-    : null;
-  const modeAriaLabel = postureDescription
-    ? `${t('input.clickToChangeMode')}: ${permissionModeLabel}. ${t('codex.posture.title')}: ${postureDescription}`
-    : `${t('input.clickToChangeMode')}: ${permissionModeLabel}`;
+  const permissionModeLabel = t(permissionModeLabelKey(permissionMode));
+  const modeAriaLabel = `${t('input.clickToChangeMode')}: ${permissionModeLabel}`;
 
   return (
     <div className="flex-shrink-0 px-2 py-3 sm:px-4">
@@ -1845,6 +1842,7 @@ export default function ChatComposer({
       {pendingPermissionRequests.length > 0 && (
         <div className="mx-auto mb-3 max-w-4xl">
           <PermissionRequestsBanner
+            sessionProvider={displayProvider === provider ? displayProvider : undefined}
             pendingPermissionRequests={pendingPermissionRequests}
             pendingQuestionStates={pendingQuestionStates}
             handlePermissionDecision={handlePermissionDecision}
@@ -2189,17 +2187,9 @@ export default function ChatComposer({
                 فيقرأ الصفّ خطاً واحداً بدل 28/32/36/40 متفاوتة. */}
             <PromptInputButton
               className={COMPOSER_ICON_BUTTON_CLASS}
-              tooltip={{
-                content: !capabilities.command.supportsImages
-                  ? t('input.nonClaudeAttachmentHint')
-                  : t('input.attachFilesAndImages'),
-              }}
+              tooltip={{ content: t(attachmentHintKey(capabilities)) }}
               onClick={openImagePicker}
-              aria-label={
-                !capabilities.command.supportsImages
-                  ? t('input.nonClaudeAttachmentHint')
-                  : t('input.attachFilesAndImages')
-              }
+              aria-label={t(attachmentHintKey(capabilities))}
             >
               <ImageIcon />
             </PromptInputButton>
@@ -2334,7 +2324,8 @@ export default function ChatComposer({
             <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border" />
 
             {/* مبدّل النموذج يأتي بعد زر الأوامر: صورة، صوت، أوامر، نموذج. */}
-            {capabilities.modelSwitch?.supported && onChangeSessionModel && (
+            {/* DSH uses ACP turn options, not active-model. The host supplies its callback only on verified cloud chats. */}
+            {onChangeSessionModel && (capabilities.modelSwitch?.supported || (displayProvider === 'dsh' && sessionId)) && (
               <InlineModelSwitcher
                 provider={displayProvider}
                 currentModel={sessionCurrentModel}
@@ -2353,7 +2344,11 @@ export default function ChatComposer({
               <CredentialSwitcher controller={credentialSwitch} className="shrink-0" />
             )}
 
-            {coordinationLevelAvailable && (
+            {coordinationLevelAvailable && (fixedCoordination ? (
+              <span className="flex h-8 shrink-0 items-center whitespace-nowrap text-xs font-medium text-muted-foreground sm:px-2.5">
+                {t(`coordinationLevel.levels.${coordinationLevel}.short`)}
+              </span>
+            ) : (
               <CoordinationLevelSelector
                 value={coordinationLevel}
                 onChange={setCoordinationLevel}
@@ -2361,44 +2356,9 @@ export default function ChatComposer({
                 disabled={isLoading || isSubmitSealed}
                 className="shrink-0"
               />
-            )}
+            ))}
 
-            {capabilities.posture.supported ? (
-              <Tooltip
-                multiline
-                content={
-                  <span className="flex flex-col gap-0.5 text-start">
-                    <span>{t('input.clickToChangeMode')}</span>
-                    <span className="text-[10px] opacity-80">{postureDescription}</span>
-                  </span>
-                }
-              >
-                <button
-                  type="button"
-                  onClick={onModeSwitch}
-                  className="flex h-8 shrink-0 items-center rounded-lg px-2 text-xs font-medium text-muted-foreground transition-all duration-200 hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:px-2.5"
-                  aria-label={modeAriaLabel}
-                >
-                  <div className="flex items-center gap-1.5">
-                    <div
-                      className={`h-2.5 w-2.5 rounded-full sm:h-1.5 sm:w-1.5 ${
-                        permissionMode === 'default'
-                          ? 'bg-muted-foreground'
-                          : permissionMode === 'acceptEdits'
-                            ? 'bg-green-500'
-                            : permissionMode === 'auto'
-                              ? 'bg-blue-500'
-                              : permissionMode === 'bypassPermissions'
-                                ? 'bg-orange-500'
-                                : 'bg-primary'
-                      }`}
-                    />
-                    <span className="hidden whitespace-nowrap sm:inline">{permissionModeLabel}</span>
-                  </div>
-                </button>
-              </Tooltip>
-            ) : (
-              <button
+            <button
               type="button"
               onClick={onModeSwitch}
               className="flex h-8 shrink-0 items-center rounded-lg px-2 text-xs font-medium text-muted-foreground transition-all duration-200 hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:px-2.5"
@@ -2407,23 +2367,20 @@ export default function ChatComposer({
             >
               <div className="flex items-center gap-1.5">
                 <div
-                  className={`h-2.5 w-2.5 rounded-full sm:h-1.5 sm:w-1.5 ${
-                    permissionMode === 'default'
-                      ? 'bg-muted-foreground'
-                      : permissionMode === 'acceptEdits'
-                        ? 'bg-green-500'
-                        : permissionMode === 'auto'
-                          ? 'bg-blue-500'
-                          : permissionMode === 'bypassPermissions'
-                            ? 'bg-orange-500'
-                            : 'bg-primary'
-                  }`}
+                  className={`h-2.5 w-2.5 rounded-full sm:h-1.5 sm:w-1.5 ${permissionModeDotClass(permissionMode)}`}
                 />
                 <span className="hidden whitespace-nowrap sm:inline">
                   {permissionModeLabel}
                 </span>
               </div>
             </button>
+            {capabilities.posture.supported && (
+              <ExecutionLimitsInfo
+                provider={displayProvider}
+                sessionId={sessionId ?? null}
+                permissionMode={permissionMode}
+                memberId={auth?.user?.id == null ? null : String(auth.user.id)}
+              />
             )}
 
             {capabilities.effort.supported && (
@@ -2533,6 +2490,7 @@ export default function ChatComposer({
         open={scheduleOpen}
         message={scheduledEdit}
         initialContent={input}
+        permissionMode={permissionMode}
         busy={scheduled.busyId !== null}
         onOpenChange={setScheduleOpen}
         onSave={saveScheduledMessage}

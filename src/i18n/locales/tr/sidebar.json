@@ -270,5 +270,12 @@
     "closedBadge": "Kapalı",
     "closedTitle": "Bu konuşma kapatıldı",
     "closedAria": "Kapalı konuşma"
+  },
+  "retentionUnstar": {
+    "title": "Yıldız kaldırılsın mı?",
+    "message": "Bu konuşma {{days}} günden eski. Sabitleme kaldırılırsa otomatik temizlik onu kalıcı olarak silecek.",
+    "messageNoDays": "Bu konuşma saklama süresinden eski. Sabitleme kaldırılırsa otomatik temizlik onu kalıcı olarak silecek.",
+    "confirm": "Yıldızı kaldır",
+    "cancel": "Yıldızlı kalsın"
   }
 }

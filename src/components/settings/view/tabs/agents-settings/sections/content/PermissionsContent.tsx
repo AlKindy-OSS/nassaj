@@ -35,8 +35,7 @@ import type { CodexPermissionMode } from '../../../../../types/types';
  * **لماذا `SegmentedControl` لأوضاع Codex بعد `TierMatrix`:** المصفوفة
  * وضعت أسماء الأوضاع في رؤوس أعمدة وتركت الخلايا صامتة، فخرجت على الشاشة اثني
  * عشر مربّعاً فارغاً — تشخيصٌ مقيسٌ على لقطة لا مستنتَج (v2 §0-2). المنتقي
- * المجزّأ يحمل نصّه داخله، فلا خيارَ يُعرَف بموضعه. **التصعيد الأمني لا يضيع**:
- * ترتيب الخيارات هو ترتيبه (Codex: الموثوقة ← مساحة العمل ← تجاوز)، والخيار الذي يرفع الحاجز وحده يُصبغ `bg-destructive`،
+ * المجزّأ يحمل نصّه داخله، فلا خيارَ يُعرَف بموضعه. ويُصبغ خيار التجاوز بـ`bg-destructive`،
  * ووصفُ الوضع المحدَّد مكتوبٌ تحته دائماً لا مدفوناً في `title`.
  */
 
@@ -380,8 +379,7 @@ type CodexPermissionsProps = {
 function CodexPermissions({ permissionMode, onPermissionModeChange }: Omit<CodexPermissionsProps, 'agent'>) {
   const { t } = useTranslation('settings');
 
-  // الترتيب تصاعديٌّ بالاستقلالية: الموثوقة ← مساحة العمل ← تجاوز. ترتيب الخيارات
-  // في المنتقي هو ما يحمل هذا التصعيد الآن، والاسم مكتوبٌ داخل كل خيار.
+  // تعرض الأسماء وضع الموافقات المطلوب، ويؤكّد الخادم حدود التشغيل في المحادثة.
   const options: readonly SegmentedOption<CodexPermissionMode>[] = [
     {
       value: 'default',

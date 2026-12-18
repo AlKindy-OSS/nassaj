@@ -229,6 +229,9 @@ describe('/steer interception (steerAvailable=false)', () => {
     await act(async () => view.result.current.handleSubmit(fakeSubmitEvent));
 
     expect(onSteerSend).toHaveBeenCalledWith('read this', [UPLOADED_IMAGE], [{ name: 'report.pdf' }]);
+    const headersFor = (route: string) => new Headers(apiCalls.find(call => call.url.endsWith(route))?.init?.headers);
+    expect(headersFor('/upload-images').get('X-Nassaj-Image-Frame-Check')).toBe('1');
+    expect(headersFor('/upload-attachments').has('X-Nassaj-Image-Frame-Check')).toBe(false);
     expect(view.result.current.attachedFiles).toEqual([file]);
     expect(view.result.current.attachedImages).toEqual([image]);
     expect(view.result.current.input).toBe('/steer read this');

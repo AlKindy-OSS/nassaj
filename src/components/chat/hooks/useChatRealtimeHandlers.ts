@@ -135,6 +135,8 @@ type LatestChatMessage = {
   result?: any;
   exitCode?: number;
   isProcessing?: boolean;
+  /** B-213: the idle frame that ends a reply which outlived a server restart. */
+  runEnded?: boolean;
   actualSessionId?: string;
   event?: string;
   status?: any;
@@ -497,6 +499,9 @@ export function useChatRealtimeHandlers({
       setIsLoading(false);
       setCanAbortSession(false);
       setClaudeStatus(null);
+      // B-213: ردٌّ عاش بعد إعادة تشغيل الخادم انتهى الآن. لم يُبثّ منه شيء إلى هذا
+      // التبويب، فيُدمج ذيل السجلّ مرةً واحدة ليظهر النصّ كاملاً بلا تحديث الصفحة.
+      if (frame.runEnded === true) requestStreamGapRecovery(statusSessionId);
     }
   }, [
     currentSessionId,
@@ -504,6 +509,7 @@ export function useChatRealtimeHandlers({
     onSessionInactive,
     onSessionNotProcessing,
     onSessionProcessing,
+    requestStreamGapRecovery,
     selectedSession,
     setCanAbortSession,
     setClaudeStatus,
@@ -1123,6 +1129,7 @@ export function useChatRealtimeHandlers({
           if (prev.some((r: PendingPermissionRequest) => r.requestId === msg.requestId)) return prev;
           return [...prev, {
             requestId: msg.requestId,
+            ...(typeof msg.provider === 'string' ? { provider: msg.provider } : {}),
             toolName: msg.toolName || 'UnknownTool',
             input: msg.input,
             context: msg.context,

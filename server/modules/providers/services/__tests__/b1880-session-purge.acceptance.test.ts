@@ -271,50 +271,26 @@ test('AT7: a hard delete does not happen unless I type the name', async () => {
   const bulk = [seedSession('b1', 'AT7-b1'), seedSession('b2', 'AT7-b2')].map((s) => s.id);
   const badBulk = await call(alice, 'POST', '/api/providers/sessions/bulk', { action: 'delete_permanently', ids: bulk, confirm: 'delete 3 conversations' });
   assert.equal(badBulk.status, 409);
-  const arBulk = await call(alice, 'POST', '/api/providers/sessions/bulk', { action: 'delete_permanently', ids: bulk, confirm: 'احذف 2 محادثة' });
+  const arBulk = await call(alice, 'POST', '/api/providers/sessions/bulk', { action: 'delete_permanently', ids: bulk, confirm: 'احذف محادثتين' });
   assert.equal(arBulk.status, 200, 'the bulk phrase is accepted in Arabic too (L-b)');
   assert.ok(arBulk.json.data.results.every((r: any) => r.success));
 });
 
-test('AT8: the retention button still deletes old chats after one confirmation (250 in 3 chunks)', async () => {
-  const old = new Date(Date.now() - 40 * 86_400_000).toISOString();
-  const ids = Array.from({ length: 250 }, (_, i) => {
-    const id = randomUUID();
-    sessionsDb.createSession(id, 'claude', projectPath, `old ${i}`, old, old, null);
-    participantsDb.recordSpawn(id, alice.id);
-    return id;
+test('ADR-259 D9: the retention-run token is gone; a `retention:` confirmation is just a wrong bulk phrase', async () => {
+  const old = new Date(Date.now() - 60 * 86_400_000).toISOString();
+  const { id, transcript } = seedSession('Old chat', 'adr259-no-token', { updatedAt: old });
+  app.setUser(alice);
+  const issued = await fetch(`${app.baseUrl()}/api/providers/sessions/retention-run`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ count: 1, olderThanDays: 30, confirm: 'delete 1 conversations older than 30 days' }),
   });
-  const wrong = await call(alice, 'POST', '/api/providers/sessions/retention-run', { count: 250, olderThanDays: 30, confirm: 'delete 25 conversations' });
-  assert.equal(wrong.status, 409);
-  const issued = await call(alice, 'POST', '/api/providers/sessions/retention-run',
-    { count: 250, olderThanDays: 30, confirm: 'delete 250 conversations older than 30 days' });
-  assert.equal(issued.status, 200, JSON.stringify(issued.json));
-  const confirm = `retention:${issued.json.data.runToken}`;
-  for (const chunk of [ids.slice(0, 100), ids.slice(100, 200), ids.slice(200)]) {
-    const response = await call(alice, 'POST', '/api/providers/sessions/bulk', { action: 'delete_permanently', ids: chunk, confirm });
-    assert.equal(response.status, 200);
-    assert.ok(response.json.data.results.every((r: any) => r.success), JSON.stringify(response.json.data.results[0]));
-  }
-  assert.ok(ids.every((id) => sessionsDb.getSessionById(id) === null));
-  const extra = randomUUID();
-  sessionsDb.createSession(extra, 'claude', projectPath, 'one more', old, old, null);
-  participantsDb.recordSpawn(extra, alice.id);
-  const beyond = await call(alice, 'POST', '/api/providers/sessions/bulk', { action: 'delete_permanently', ids: [extra], confirm });
-  assert.equal(beyond.json.data.results[0].success, false, 'the token is spent after N items (R2-M3)');
-  assert.notEqual(sessionsDb.getSessionById(extra), null);
-
-  const young = randomUUID();
-  sessionsDb.createSession(young, 'claude', projectPath, 'young', undefined, undefined, null);
-  participantsDb.recordSpawn(young, alice.id);
-  const fresh = await call(alice, 'POST', '/api/providers/sessions/retention-run',
-    { count: 1, olderThanDays: 30, confirm: 'delete 1 conversations older than 30 days' });
-  const tooYoung = await call(alice, 'POST', '/api/providers/sessions/bulk',
-    { action: 'delete_permanently', ids: [young], confirm: `retention:${fresh.json.data.runToken}` });
-  assert.equal(tooYoung.json.data.results[0].success, false, 'last activity must be older than D days (R2-M3)');
-  assert.notEqual(sessionsDb.getSessionById(young), null);
-  const stolen = await call(bob, 'POST', '/api/providers/sessions/bulk',
-    { action: 'delete_permanently', ids: [extra], confirm: `retention:${fresh.json.data.runToken}` });
-  assert.equal(stolen.json.data.results[0].success, false, 'the token is bound to its user');
+  assert.equal(issued.status, 404, 'the token API disappeared (an API caller gets 404)');
+  const bulk = await call(alice, 'POST', '/api/providers/sessions/bulk', {
+    action: 'delete_permanently', ids: [id], confirm: 'retention:forged-token',
+  });
+  assert.equal(bulk.status, 409);
+  assert.equal(bulk.json.error.code, 'DELETE_CONFIRM_MISMATCH');
+  assertIntact(id, transcript);
 });
 
 test('AT9 + AT13: a failed check touches nothing; an unclassified table switches hard delete off, boot continues', async () => {
@@ -370,27 +346,4 @@ test('AT12: a hard delete always removes the transcript (deletedFromDisk=false i
   assert.equal(response.status, 400);
   assert.equal(response.json.error.code, 'HARD_DELETE_REQUIRES_TRANSCRIPT');
   assertIntact(id, transcript);
-});
-
-test('AT8b: a retention item spends the run only when it is deleted; runs per user are capped (qa cheap)', async () => {
-  const old = new Date(Date.now() - 40 * 86_400_000).toISOString();
-  const id = randomUUID();
-  sessionsDb.createSession(id, 'claude', projectPath, 'old busy', old, old, null);
-  participantsDb.recordSpawn(id, alice.id);
-  const issue = () => call(alice, 'POST', '/api/providers/sessions/retention-run',
-    { count: 1, olderThanDays: 30, confirm: 'delete 1 conversations older than 30 days' });
-  const run = (await issue()).json.data.runToken as string;
-  const unregister = registerActiveSessionSource('retention-test', () => [id]);
-  const busy = await call(alice, 'POST', '/api/providers/sessions/bulk', { action: 'delete_permanently', ids: [id], confirm: `retention:${run}` });
-  unregister();
-  assert.equal(busy.json.data.results[0].error.code, 'SESSION_BUSY');
-  const retried = await call(alice, 'POST', '/api/providers/sessions/bulk', { action: 'delete_permanently', ids: [id], confirm: `retention:${run}` });
-  assert.equal(retried.json.data.results[0].success, true, 'the failed item did not spend the budget');
-  const tokens: string[] = [];
-  for (let i = 0; i < 4; i += 1) tokens.push((await issue()).json.data.runToken);
-  const other = randomUUID();
-  sessionsDb.createSession(other, 'claude', projectPath, 'old other', old, old, null);
-  participantsDb.recordSpawn(other, alice.id);
-  const evicted = await call(alice, 'POST', '/api/providers/sessions/bulk', { action: 'delete_permanently', ids: [other], confirm: `retention:${tokens[0]}` });
-  assert.equal(evicted.json.data.results[0].error.code, 'RETENTION_RUN_INVALID', 'only the newest runs of a user stay valid');
 });

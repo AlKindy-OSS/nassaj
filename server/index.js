@@ -23,15 +23,17 @@ import {
 import { AppError, WORKSPACES_ROOT, validateWorkspacePath } from '@/shared/utils.js';
 import { buildProjectFileTreeResponse, getFileTree } from './utils/file-tree.js';
 import { buildPartialProjectFileTreeResponse } from './utils/file-tree-partial.js';
-import { assertSessionAccessible, claudeUsageService, closeSessionsWatcher, primeGrantBearerCliVersion, configureClaudeResumeBridge, configureClaudeSharedTurnAuthority, configureSessionAgents, forkSessionAtMessage, forkSessionFromSideQuery, initializeSessionsWatcher, isSessionAccessibleByUser, notifyProjectMetadataChanged, notifySessionMetadataChanged, isSessionOwnProjectOwner, isSessionTurnStopPrivileged, readSessionWorkflowAgents, registerActiveSessionSource, sendSessionAgentsSnapshot, setEngineSwitchLivenessProbe, setSessionLivenessProbes, startCostLedgerScheduler, startParkedTranscriptSweep, stopCostLedgerScheduler } from '@/modules/providers/index.js';
+import { assertSessionAccessible, claudeUsageService, closeSessionsWatcher, primeGrantBearerCliVersion, configureClaudeResumeBridge, configureClaudeSharedTurnAuthority, configureSessionAgents, forkSessionAtMessage, forkSessionFromSideQuery, initializeSessionsWatcher, isSessionAccessibleByUser, notifyProjectMetadataChanged, notifySessionMetadataChanged, isSessionOwnProjectOwner, isSessionTurnStopPrivileged, readSessionWorkflowAgents, registerActiveSessionSource, sendSessionAgentsSnapshot, setEngineSwitchLivenessProbe, setSessionLivenessProbes, startCostLedgerScheduler, startParkedTranscriptSweep, stopCostLedgerScheduler, pinEngineRetentionAtBoot, startRetentionSweepScheduler } from '@/modules/providers/index.js';
 import { broadcastToSessionMirrors, countLiveMirrors, createWebSocketServer } from '@/modules/websocket/index.js';
+// B-213: the durable run ledger (a reply that outlived a restart).
+import { isSessionRunningInMemory, orphanRunControl, startOrphanRunWatcher } from '@/modules/providers/index.js';
 import {
     abortSessionTurn, dispatchProviderCommand, isModelActivityFrame,
     isSessionWritableByUser, isSharedSessionWriter, isSharedSessionWritingEnabled, stopSessionTurnForUser,
 } from '@/modules/websocket/services/chat-websocket.service.js';
 import { terminateAllShellSessionsForUpdate } from '@/modules/websocket/services/shell-websocket.service.js';
 import { WebSocketWriter } from '@/modules/websocket/services/websocket-writer.service.js';
-import { connectedClients, trackedSocketsOfUser } from '@/modules/websocket/services/websocket-state.service.js';
+import { WS_OPEN_STATE, connectedClients, trackedSocketsOfUser } from '@/modules/websocket/services/websocket-state.service.js';
 import {
     createScheduledMessagesRouter, createScheduledMessagesService, createScheduledTurnDispatcher,
 } from '@/modules/scheduled-messages/index.js';
@@ -45,7 +47,9 @@ import {
     createUniversalConversationShadowCoreResolver,
     universalConversationShadowHook,
 } from '@/modules/conversations/index.js';
-import { createShutdownDrain, resolveDrainTimeoutMs } from '@/services/shutdown-drain.service.js';
+import {
+    createShutdownDrain, hasBlockersBeyond, resolveDrainTimeoutMs, runDrainStartSteps,
+} from '@/services/shutdown-drain.service.js';
 import { listenWithGuard, resolveBindWindowMs } from '@/services/listen-with-guard.service.js';
 import { createServerBackgroundLifecycle } from '@/services/server-background-lifecycle.service.js';
 import { createCredentialFileWatcher } from '@/services/credential-file-watcher.service.js';
@@ -58,6 +62,7 @@ import {
 import { createHostContainment } from '@/modules/execution-permissions/index.js';
 
 import { ATTACHMENT_MAX_FILES } from '../shared/attachment-limits.js';
+import { HARNESS_AVAILABILITY_CHANGED_KIND } from '../shared/harness-availability.contract.js';
 import { getConnectableHost } from '../shared/networkHosts.js';
 import {
     readActivationStageTimings, readBootstrapActivationAction, verifyBootstrappedRuntime,
@@ -108,6 +113,7 @@ import {
     findForbiddenProjectRootReason,
     isSecretPath,
 } from '@/shared/secret-path-guard.js';
+import { handleImageUpload } from './services/image-upload.js';
 import { sanitizeSvg } from './services/svg-sanitizer.js';
 import { createChatImagesRouter } from './routes/chat-images.js';
 import { createDocumentSharesMount, createDocumentSharesRouter } from './routes/document-shares.js';
@@ -149,6 +155,7 @@ import {
     getDrainBlockingClaudeSessions,
     ghostDetachEnabled,
     releaseScheduledWakeupHoldsForDrain,
+    startBackgroundHoldProofForDrain,
     getScheduledWakeupHoldPids,
     releaseNativeHoldsOnRelayTransition,
     resolveToolApproval,
@@ -202,6 +209,7 @@ import {
     abortDshSession,
     isDshSessionActive,
     countDshRuns,
+    getActiveDshSessions,
     stopDshProcesses,
 } from './modules/providers/list/dsh/dsh-acp-runtime.js';
 import {
@@ -268,8 +276,8 @@ import { CLAUDE_HOME_READY } from './modules/providers/list/claude/claude-projec
 import harnessUpdateRoutes from './modules/providers/harness-update/harness-update.routes.js';
 import sessionSteerRoutes from './modules/session-steer/steer.routes.js';
 import {
-    startHarnessAutoUpdateScheduler,
-    stopHarnessAutoUpdateScheduler,
+    startHarnessSnapshotPruneScheduler,
+    stopHarnessSnapshotPruneScheduler,
 } from './modules/providers/harness-update/scheduler.js';
 import { startSsoAttestationSweep } from './services/sso-attestation-sweep.js';
 import { ssoAttestationFresh } from './services/sso-attestation.js';
@@ -278,6 +286,9 @@ import { startVendorKeyMigrationSweep } from './modules/providers/services/vendo
 import { logUnresolvedHarnessBinaries, resolveHarnessBinary } from './shared/harness-binaries.js';
 import governancePreferencesRoutes from './modules/providers/governance-preferences.routes.js';
 import { harnessFilesRoutes } from './modules/harness-files/index.js';
+import { createHarnessAvailabilityRouter } from './modules/harness-availability/harness-availability.routes.js';
+import { createCodexTransportRouter } from './modules/providers/list/codex/codex-transport.routes.js';
+import { isHarnessTurnedOffByOwner, sessionProviderOrLegacy } from './modules/harness-availability/index.js';
 import { getKnownValueService, startModelRedactionBundle } from './services/model-redaction/known-value-runtime.js';
 import modelRedactionRoutes from './routes/model-redaction.js';
 import { createModelRedactionWarningRouter } from './routes/model-redaction-warning.js';
@@ -297,7 +308,7 @@ import {
 import { createTurnSupervisorLifecycle } from './modules/turn-supervisor/lifecycle.js';
 import { createTurnCheckpointMaintenance } from './modules/turn-checkpoints/index.js';
 import { scheduleCodexLeaseBootReclaim } from './modules/providers/list/codex/codex-helpers-lease.js';
-import { initializeDatabase, closeConnection, getConnection, projectsDb, sessionsDb, participantsDb, appConfigDb, pendingServerActionsDb, sessionOutcomesDb, sourceUpdateJobsDb, hashSourceUpdateIdempotencyKey, sourceUpdateRequestFingerprint, isSourceUpdateLeaseOwnerAlive, scheduledMessagesDb, userDb, auditLogDb, closedSessionsDb, canAccessProject, canAccessRegisteredProjectPath, captureWorkspaceTopologyFence, isWorkspaceTopologyFenceCurrent, describePlatformModeVisibilityRisk, isProjectMembershipEnforced, DEVICE_COOKIE, getHardDeleteReadiness, isSecureDeleteActive, isSchemaGroupUnavailableError, schemaCatchupStatus } from './modules/database/index.js';
+import { initializeDatabase, closeConnection, getConnection, messageCoordinationDb, projectsDb, sessionsDb, participantsDb, appConfigDb, pendingServerActionsDb, sessionOutcomesDb, sourceUpdateJobsDb, hashSourceUpdateIdempotencyKey, sourceUpdateRequestFingerprint, isSourceUpdateLeaseOwnerAlive, scheduledMessagesDb, userDb, auditLogDb, closedSessionsDb, canAccessProject, canAccessRegisteredProjectPath, captureWorkspaceTopologyFence, isWorkspaceTopologyFenceCurrent, describePlatformModeVisibilityRisk, isProjectMembershipEnforced, DEVICE_COOKIE, getHardDeleteReadiness, isSecureDeleteActive, isSchemaGroupUnavailableError, schemaCatchupStatus } from './modules/database/index.js';
 import { installProcessFatalHandlers } from './services/process-fatal-handlers.js';
 import { onSessionOutcomeChange } from './modules/websocket/services/session-outcome.service.js';
 import { broadcastSessionOutcome } from './modules/websocket/services/presence.service.js';
@@ -310,6 +321,7 @@ import { loadProjectVisibilityMode } from './modules/projects/services/project-v
 import { createProjectVisibilityRouter } from './modules/projects/project-visibility.routes.js';
 import { wireAgyAcpLifecycle } from './modules/providers/list/antigravity/agy-acp-lifecycle.js';
 import { shutdownAgyAcp } from './modules/providers/list/antigravity/agy-acp-runner.js';
+import { stopCodexAppServerRuns } from './modules/providers/list/codex/codex-app-server-run.js';
 import { isProjectVisible, coerceUserId } from './modules/projects/index.js';
 import { configureWebPush } from './services/vapid-keys.js';
 import { createPrestageCandidateBuilder, createSourceUpdater, defaultGitCheckoutProbe, defaultSourceUpdateControlRoot, evaluateUpdateStorage, publicStorageFigures, resolveUpdateHostCapability, runFile, sourceUpdateErrorPayload } from './services/source-updater.js';
@@ -1078,6 +1090,8 @@ const wss = createWebSocketServer(server, {
         // returned undo runs when the Stop stopped nothing (qa L2).
         parkPeerDeliveries: (sessionId) => parkPeerRowsAfterHumanStop(sessionId),
         authorizeClaudeTurnStop,
+        // B-213: display and STOP for a CLI that outlived the previous server.
+        orphanRuns: orphanRunControl,
         abortCursorSession,
         abortCodexSession,
         abortAntigravitySession,
@@ -1142,6 +1156,7 @@ function noteScheduledHoldLapse() {
 const scheduledMessagesService = createScheduledMessagesService({
     repository: scheduledMessagesDb,
     getActiveUser: (userId) => userDb.getUserById(userId),
+    getSessionProvider: (sessionId) => sessionsDb.getSessionById(sessionId)?.provider,
     sessionExists: (sessionId) => Boolean(sessionsDb.getSessionById(sessionId)),
     canWriteSession: (sessionId, userId) => isSessionWritableByUser(sessionId, userId),
     // ADR-243 §4 (M1): person-addressed texts are rejected at create/edit and failed at dispatch.
@@ -1162,8 +1177,12 @@ const scheduledMessagesService = createScheduledMessagesService({
             writer.setSessionId(sessionId);
             return writer;
         },
-        dispatchProviderCommand: (messageType, data, writer, userId, principal) => dispatchProviderCommand(
-            messageType, data, writer, chatDependencies, userId, principal,
+        // B-1394 (H1): the spawn is the guard's last step; after a drain stopped the
+        // queue it refuses, and the row is refunded instead of launched.
+        dispatchProviderCommand: (messageType, data, writer, userId, principal) => (
+            scheduledMessagesService.guardTurnLaunch(data.sessionId, () => dispatchProviderCommand(
+                messageType, data, writer, chatDependencies, userId, principal,
+            ))
         ),
         isAcceptanceFrame: isModelActivityFrame,
         // Held for the whole turn (parity with interactive `provider-turn`), so
@@ -1849,7 +1868,7 @@ configureSessionControl({
     closeSession: (sessionId, userId) => closedSessionsDb.closeSession(sessionId, userId),
     reopenSession: (sessionId) => closedSessionsDb.reopenSession(sessionId),
     getProvider: (sessionId) => sessionsDb.getSessionById(sessionId)?.provider ?? null,
-    notifyChanged: (sessionId, provider) => notifySessionMetadataChanged(provider ?? 'claude', sessionId),
+    notifyChanged: (sessionId, provider) => notifySessionMetadataChanged(sessionProviderOrLegacy(provider), sessionId),
     audit: (userId, metadata) => auditLogDb.record('agent_session_control', { userId, metadata }),
 });
 app.use('/api/git', authenticateToken, (req, res, next) => {
@@ -1984,6 +2003,8 @@ setEngineSwitchLivenessProbe(isSessionEngineSwitchBlocked);
 // Unified provider MCP routes (protected). The owner/admin gate on skill writes
 // (B-26) is enforced in-handler inside provider.routes.ts, immune to Express's
 // case-insensitive path matching.
+// B-2038 stage 3: the owner's Codex transport switch (App Server by default).
+app.use('/api/providers/codex/transport', authenticateToken, createCodexTransportRouter());
 app.use('/api/providers', authenticateToken, harnessUpdateRoutes);
 // T-1903 (ADR-190): mid-turn steering policy (owner/admin) and personal consent.
 app.use('/api/session-steer', authenticateToken, sessionSteerRoutes);
@@ -1999,6 +2020,16 @@ app.use('/api/governance', authenticateToken, governancePreferencesRoutes);
 // Shared vs private skills (ADR-203, T-2003): self-scoped; the owner/admin
 // workspace switch is checked IN-HANDLER like the governance switch above.
 app.use('/api/harness-files', authenticateToken, harnessFilesRoutes);
+// ADR-258 (T-2231): the owner's harness switch. GET for every signed-in user, PUT owner-only
+// (checked in the router). After a save every chat socket gets the revision only and refetches.
+app.use('/api/harness-availability', authenticateToken, createHarnessAvailabilityRouter({
+    onChanged: (revision) => {
+        const frame = JSON.stringify({ kind: HARNESS_AVAILABILITY_CHANGED_KIND, revision });
+        for (const client of connectedClients) {
+            if (client.readyState === WS_OPEN_STATE) client.send(frame);
+        }
+    },
+}));
 // T-1801 (ADR-236): the owner-only model-redaction switch; the service re-checks the owner.
 app.use('/api/model-redaction', authenticateToken, requireRole('owner'), modelRedactionRoutes);
 // T-1801 M5: the session header warning, for every signed-in member (codes only, read only).
@@ -4031,112 +4062,9 @@ app.post('/api/projects/:projectId/upload-images', authenticateToken,
             return res.status(404).json({ error: 'Project not found' });
         }
 
-        const multer = (await import('multer')).default;
-        const path = (await import('path')).default;
-        const fs = (await import('fs')).promises;
-        const os = (await import('os')).default;
-
-        // Configure multer for image uploads
-        const storage = multer.diskStorage({
-            destination: async (req, file, cb) => {
-                try {
-                    // Was os.tmpdir()/claude-ui-uploads/<userId> — a fully
-                    // predictable path any local process could pre-create (or
-                    // pre-fill with symlinks) before the first upload. The
-                    // per-user split is kept, but under the unguessable 0700
-                    // staging root, and the subdir itself is created 0700.
-                    const stagingRoot = await getUploadStagingDir();
-                    const uploadDir = path.join(stagingRoot, String(req.user.id));
-                    await fs.mkdir(uploadDir, { recursive: true, mode: 0o700 });
-                    cb(null, uploadDir);
-                } catch (error) {
-                    cb(error);
-                }
-            },
-            filename: (req, file, cb) => {
-                const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-                const sanitizedName = file.originalname.replace(/[^a-zA-Z0-9.-]/g, '_');
-                cb(null, uniqueSuffix + '-' + sanitizedName);
-            }
-        });
-
-        const fileFilter = (req, file, cb) => {
-            const allowedMimes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/svg+xml'];
-            if (allowedMimes.includes(file.mimetype)) {
-                cb(null, true);
-            } else {
-                cb(new Error('Invalid file type. Only JPEG, PNG, GIF, WebP, and SVG are allowed.'));
-            }
-        };
-
-        const upload = multer({
-            storage,
-            fileFilter,
-            limits: {
-                fileSize: 5 * 1024 * 1024, // 5MB
-                files: 15
-            }
-        });
-
-        // Handle multipart form data
-        return new Promise((resolve, reject) => { upload.array('images', 15)(req, res, (err) => { void (async () => {
-            if (err) {
-                return res.status(400).json({ error: err.message });
-            }
-
-            if (!req.files || req.files.length === 0) {
-                return res.status(400).json({ error: 'No image files provided' });
-            }
-
-            try {
-                // Process uploaded images
-                const processedImages = await Promise.all(
-                    req.files.map(async (file) => {
-                        // Read file and convert to base64
-                        const buffer = await fs.readFile(file.path);
-                        const mimeType = file.mimetype;
-
-                        // Clean up temp file immediately
-                        await fs.unlink(file.path);
-
-                        // B-158: never emit an unsanitized SVG. An SVG can carry
-                        // <script>/on* handlers that run when the data: URL is
-                        // opened as a document, so strip active content server-side
-                        // (the same DOMPurify SVG profile the branding path uses)
-                        // and reject anything that isn't a real SVG once cleaned.
-                        let outBuffer = buffer;
-                        const isSvg = mimeType === 'image/svg+xml'
-                            || path.extname(file.originalname || '').toLowerCase() === '.svg';
-                        if (isSvg) {
-                            const sanitized = sanitizeSvg(buffer.toString('utf8'));
-                            if (!sanitized) {
-                                const svgErr = new Error('Invalid SVG file');
-                                svgErr.code = 'INVALID_SVG';
-                                throw svgErr;
-                            }
-                            outBuffer = Buffer.from(sanitized, 'utf8');
-                        }
-
-                        return {
-                            name: file.originalname,
-                            data: `data:${mimeType};base64,${outBuffer.toString('base64')}`,
-                            size: outBuffer.length,
-                            mimeType: mimeType
-                        };
-                    })
-                );
-
-                res.json({ images: processedImages });
-            } catch (error) {
-                console.error('Error processing images:', error);
-                // Clean up any remaining files
-                await Promise.all(req.files.map(f => fs.unlink(f.path).catch(() => { })));
-                if (error && error.code === 'INVALID_SVG') {
-                    return res.status(400).json({ error: 'Invalid SVG file' });
-                }
-                res.status(500).json({ error: 'Failed to process images' });
-            }
-        })().then(resolve, reject); }); });
+        const uploadDir = path.join(await getUploadStagingDir(), String(req.user.id));
+        await fsPromises.mkdir(uploadDir, { recursive: true, mode: 0o700 });
+        return await handleImageUpload(req, res, uploadDir);
     } catch (error) {
         console.error('Error in image upload endpoint:', error);
         res.status(500).json({ error: 'Internal server error' });
@@ -4758,6 +4686,15 @@ async function startServer() {
                 `PERMISSION_RECONCILIATION_BLOCKED:${JSON.stringify(permissionReconciliation)}`
             );
         }
+        // B-2038 P-1: no run survives a restart, so a steer still `queued` (any harness) is
+        // `unconfirmed` now and is never re-sent. A draining predecessor may still move one
+        // of its rows to `delivered` (`unconfirmed` is not final). Never fatal.
+        try {
+            const reconciledSteers = messageCoordinationDb.reconcileQueuedSteersAtBoot();
+            if (reconciledSteers > 0) console.warn('[session-steer] queued steers marked unconfirmed at boot', { count: reconciledSteers });
+        } catch (error) {
+            console.error('[session-steer] boot reconcile of queued steers failed:', error?.message || error);
+        }
         if (!forwardStartup && !OID_PAIR_BOOTSTRAP) runConnectorCredentialRetentionAtStartup();
         // B-1410: flag SSO links on owner accounts (planted before the fix). Never throws.
         warnOnOwnerOidcLinks();
@@ -4774,7 +4711,7 @@ async function startServer() {
         // resolve stays blocked by its own durable fence (others are unaffected).
         // T-1873 boot check: name every harness CLI the registry cannot resolve
         // (logged, never fatal — only that harness is unavailable).
-        logUnresolvedHarnessBinaries();
+        logUnresolvedHarnessBinaries(console.warn, isHarnessTurnedOffByOwner);
         warnDshPathOverride();
         // T-2108: per-turn layer directories left by a server that died mid local DSH turn.
         sweepStaleDshLocalRuns();
@@ -4938,6 +4875,9 @@ async function startServer() {
         });
         // T-2147 (ADR-236 U3): deploy/verify the Claude redaction hook bundle; no node install step.
         startModelRedactionBundle();
+        // ADR-259 D1: pin Claude's own transcript sweeper to 3650 days before the first
+        // spawn (after the bundle, so the managed tier keeps its hooks). Never throws.
+        pinEngineRetentionAtBoot();
         const credentialFileWatcher = createCredentialFileWatcher();
         const backgroundLifecycle = createServerBackgroundLifecycle({
             prepareTurnSupervisor: () => turnSupervisorLifecycle.prepare(),
@@ -4970,7 +4910,7 @@ async function startServer() {
         // ADR-219 (qa م-5): a second member ends native holds so the next turn spawns in relay mode.
         setInterval(() => { releaseNativeHoldsOnRelayTransition(); }, 60 * 1000).unref();
         privateSecurityReady = true;
-        startHarnessAutoUpdateScheduler();
+        startHarnessSnapshotPruneScheduler();
         // T-1939 slice 3: close live access of members whose SSO attestation aged out.
         startSsoAttestationSweep();
         // B-1608 T2: sweep aged transcript park files (parked_left) off the startup path.
@@ -5091,6 +5031,17 @@ async function startServer() {
         // minutes. The first sweep writes (UPDATE session_shares), so it must not run
         // in the security_startup_authorized phase; readers enforce expiry themselves.
         sessionShareRuntime.startSweeper();
+        // B-213: prune the previous server's ended runs (a write: serving phase only) and
+        // report each surviving reply's end with the existing idle frame (runEnded tells the
+        // client to merge the transcript tail); also the hard-delete busy source (L3).
+        startOrphanRunWatcher({
+            isInMemoryActive: isSessionRunningInMemory,
+            onIdle: (sessionId, provider) => broadcastToSessionMirrors(sessionId, JSON.stringify({
+                type: 'session-status', sessionId, provider, isProcessing: false, runEnded: true,
+            })),
+        });
+        // ADR-259 D6: Nassaj's retention sweep (dry run until the owner confirms); first tick ~10 min.
+        startRetentionSweepScheduler();
         if (localActivationMode && !OID_PAIR_BOOTSTRAP) startUpdateAutoActivator();
         if (OID_PAIR_BOOTSTRAP) {
             if (!OID_PAIR_BOOTSTRAP.rollback) await recordOidPairApplicationServing(APP_ROOT, OID_PAIR_BOOTSTRAP, {
@@ -5112,57 +5063,89 @@ async function startServer() {
         // bind it; fork mode starts the successor only after we exit, so that
         // opened a listener-less window for the whole drain.) Full semantics
         // and the measured evidence are in shutdown-drain.service.ts.
+        // The sessions the drain waits for, by id. B-1394 compares these ids with the
+        // scheduled queue's own turns to decide whether anything else holds the drain.
+        const drainSessionIdsByProvider = () => ({
+            // ADR-042 (B-80c): behind CLAUDE_GHOST_DETACH the drain stops
+            // counting detached ghost sessions (lost every listener past the
+            // grace period — still running + writing jsonl, just not blocking
+            // restart). Flag OFF ⇒ byte-for-byte the previous behaviour
+            // (every active session counts). Only the drain count changes;
+            // getActiveClaudeSDKSessions() stays the display/WS-DIAG source.
+            claude: ghostDetachEnabled() ? getDrainBlockingClaudeSessions() : getActiveClaudeSDKSessions(),
+            cursor: getActiveCursorSessions(),
+            codex: getActiveCodexSessions().map((session) => session.id),
+            antigravity: getActiveAntigravitySessions(),
+            opencode: getActiveOpenCodeSessions(),
+            // B-143: count the hosted-vendor runs too, so a restart DRAINS
+            // (waits for) in-flight glm sessions instead of
+            // killing them. Same shape as the CLI providers above.
+            glm: getActiveGlmSessions(),
+            dsh: getActiveDshSessions(),
+        });
+        const drainSessionCounts = () => ({
+            ...Object.fromEntries(Object.entries(drainSessionIdsByProvider()).map(([provider, ids]) => [provider, ids.length])),
+            // Every live dsh run, including one whose session id is not known yet.
+            dsh: countDshRuns(),
+        });
+        const drainBlockingSessions = () => {
+            const byProvider = drainSessionIdsByProvider();
+            return {
+                sessionIds: Object.values(byProvider).flat(),
+                // A dsh run before its first event has no id yet; it is never a scheduled turn.
+                unnamed: Math.max(0, countDshRuns() - byProvider.dsh.length),
+            };
+        };
         const drainThenShutdown = createShutdownDrain({
             server,
             wss,
             countActiveSessionsByProvider: () => ({
-                // ADR-042 (B-80c): behind CLAUDE_GHOST_DETACH the drain stops
-                // counting detached ghost sessions (lost every listener past the
-                // grace period — still running + writing jsonl, just not blocking
-                // restart). Flag OFF ⇒ byte-for-byte the previous behaviour
-                // (every active session counts). Only the drain count changes;
-                // getActiveClaudeSDKSessions() stays the display/WS-DIAG source.
-                claude: (ghostDetachEnabled()
-                    ? getDrainBlockingClaudeSessions()
-                    : getActiveClaudeSDKSessions()).length,
-                cursor: getActiveCursorSessions().length,
-                codex: getActiveCodexSessions().length,
-                antigravity: getActiveAntigravitySessions().length,
-                opencode: getActiveOpenCodeSessions().length,
-                // B-143: count the hosted-vendor runs too, so a restart DRAINS
-                // (waits for) in-flight glm sessions instead of
-                // killing them. Same shape as the CLI providers above.
-                glm: getActiveGlmSessions().length,
-                // Every live dsh run, including one whose session id is not known yet.
-                dsh: countDshRuns(),
+                ...drainSessionCounts(),
+                // B-1394 (H1): a claimed scheduled delivery is not a session until its
+                // provider starts, so the drain counts it until it is accepted.
+                scheduled: scheduledMessagesService.drainBlockingDeliveries(),
             }),
             finalCleanup: async () => {
                 // T-2094: no long-lived agy ACP process outlives the server.
                 shutdownAgyAcp();
                 peerRelayDispatcher.stop();
-                stopHarnessAutoUpdateScheduler();
+                stopHarnessSnapshotPruneScheduler();
                 await stopDshProcesses();
+                // B-2038 I-9: an App Server turn still running at exit is interrupted and its
+                // detached process group reaped, never left behind.
+                await stopCodexAppServerRuns();
                 await backgroundLifecycle.stop();
             },
             // Resolve every waiting approval BEFORE the sockets close, so a
             // restart mid-turn cannot surface as "the user doesn't want to
             // proceed" for a tool the user never refused.
             cancelPendingApprovals: () => cancelAllParityPermissions() + cancelAllPendingApprovals(),
-            // B-1390: no new scheduled turn may start once a drain begins; the
-            // queue resumes from durable state in the successor process.
-            onDrainStart: () => {
-                scheduledMessagesService.pause();
+            // B-1394 (owner default, D2): scheduled sends pause for a 2-minute grace,
+            // then resume while other work keeps the server up, and stop for good once
+            // only scheduled turns remain. Each step is isolated (review M5).
+            onDrainStart: () => runDrainStartSteps([
+                // Grace: SCHEDULED_DRAIN_GRACE_MS (120 s), the service default.
+                ['scheduled-messages', () => scheduledMessagesService.enterDrainMode({
+                    hasOtherBlockers: () => hasBlockersBeyond(drainBlockingSessions(), scheduledMessagesService.drainSessionTurnIds()),
+                })],
                 // ADR-219: no relay claim or delivery during a drain; sends still queue.
-                peerRelayDispatcher.pause();
+                ['peer-relay', () => peerRelayDispatcher.pause()],
                 // B-1699: a `/loop` never ends on its own; a run held only for its
                 // next wake-up must not keep the drain waiting.
-                const wakeHolds = releaseScheduledWakeupHoldsForDrain();
-                if (wakeHolds > 0) console.log(`[DRAIN] released ${wakeHolds} scheduled-wakeup hold(s)`);
+                ['wakeup-holds', () => {
+                    const wakeHolds = releaseScheduledWakeupHoldsForDrain();
+                    if (wakeHolds > 0) console.log(`[DRAIN] released ${wakeHolds} scheduled-wakeup hold(s)`);
+                }],
                 // ADR-207 §3.3: abort a running prestage (its launcher group dies) and discard it.
-                void updatePrestager?.stop({ drain: true });
+                ['prestage', () => { void updatePrestager?.stop({ drain: true }); }],
+                // B-1132: a run held for a background task is released only once the task is
+                // proven gone (ticks every 15 s; closes nothing now). NASSAJ_DRAIN_HOLD_PROOF=off.
+                ['background-holds', () => {
+                    if (startBackgroundHoldProofForDrain()) console.log('[DRAIN] background-hold proof started');
+                }],
                 // ADR-257 S0: last, measurement only; a no-op unless this process handed off an activation.
-                recordHandoffDrainMark('drainStartedAtMs');
-            },
+                ['handoff-mark', () => recordHandoffDrainMark('drainStartedAtMs')],
+            ]),
             // ADR-257 S0: the drain span is subtracted from the actual update only when it waited for a session.
             onDrainEnd: ({ waitedForSessions }) => {
                 if (waitedForSessions) recordHandoffDrainMark('drainedSessions');
@@ -5200,7 +5183,7 @@ async function startServer() {
     } catch (error) {
         normalAdmissionReady = false; privateSecurityReady = false;
         server.close(); server.closeAllConnections?.(); wss.close();
-        stopHarnessAutoUpdateScheduler();
+        stopHarnessSnapshotPruneScheduler();
         try { await startupBackground?.stop(); } catch { /* process exit remains mandatory */ }
         console.error('[ERROR] Failed to start server:', error);
         process.exit(1);

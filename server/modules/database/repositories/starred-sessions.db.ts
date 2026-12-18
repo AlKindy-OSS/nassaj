@@ -4,8 +4,9 @@
  * Persists a per-user star flag for a session so a user can mark conversations
  * they want to return to. Star is PER USER: the composite primary key
  * (user_id, session_id) means the same session can be starred by one user and
- * not another. All queries are parameterized and scoped by user_id — a user can
- * only ever see or mutate their own stars.
+ * not another. All queries are parameterized; per-user reads and writes are scoped
+ * by user_id. The only cross-user reads answer "starred by anyone?" for retention
+ * (B-2032) and never reveal who starred.
  */
 
 import { getConnection } from '@/modules/database/connection.js';
@@ -111,6 +112,70 @@ export const starredSessionsDb = {
       )
       .get(userId, sessionId);
     return Boolean(row);
+  },
+
+  /**
+   * True when ANY user has starred the session (B-2032). Retention never deletes a
+   * conversation a member marked to keep; this answers only "kept", never "by whom".
+   */
+  isStarredByAnyUser(sessionId: string): boolean {
+    const db = getConnection();
+    const row = db
+      .prepare('SELECT 1 FROM starred_sessions WHERE session_id = ? LIMIT 1')
+      .get(sessionId);
+    return Boolean(row);
+  },
+
+  /**
+   * ADR-259 D8: true when a member OTHER than `userId` stars the session, so that
+   * member's unstar exposes nothing to retention. Answers "kept", never "by whom".
+   */
+  isStarredByOtherUser(sessionId: string, userId: number): boolean {
+    const db = getConnection();
+    const row = db
+      .prepare('SELECT 1 FROM starred_sessions WHERE session_id = ? AND user_id <> ? LIMIT 1')
+      .get(sessionId, userId);
+    return Boolean(row);
+  },
+
+  /**
+   * ADR-259 D8 (F6): the existing conversations only `userId` stars, with the stored
+   * dates retention judges them by. Removing that member cascades these stars away;
+   * the caller counts the ones already past the retention period.
+   */
+  listSessionsStarredOnlyBy(userId: number): Array<{ session_id: string; updated_at: string | null; created_at: string | null }> {
+    const db = getConnection();
+    return db
+      .prepare(
+        `SELECT s.session_id, s.updated_at, s.created_at
+         FROM starred_sessions ss
+         INNER JOIN sessions s ON s.session_id = ss.session_id
+         WHERE ss.user_id = ?
+           AND NOT EXISTS (
+             SELECT 1 FROM starred_sessions other
+             WHERE other.session_id = ss.session_id AND other.user_id <> ss.user_id
+           )`
+      )
+      .all(userId) as Array<{ session_id: string; updated_at: string | null; created_at: string | null }>;
+  },
+
+  /**
+   * Batched form of `isStarredByAnyUser` for a page of sessions, in one query.
+   * An empty input yields an empty Set without touching the DB.
+   */
+  getSessionIdsStarredByAnyUser(sessionIds: string[]): Set<string> {
+    if (sessionIds.length === 0) {
+      return new Set<string>();
+    }
+    const db = getConnection();
+    const placeholders = sessionIds.map(() => '?').join(', ');
+    const rows = db
+      .prepare(
+        `SELECT DISTINCT session_id FROM starred_sessions
+         WHERE session_id IN (${placeholders})`
+      )
+      .all(...sessionIds) as { session_id: string }[];
+    return new Set(rows.map((row) => row.session_id));
   },
 
   /**

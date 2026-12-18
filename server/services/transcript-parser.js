@@ -411,21 +411,24 @@ export async function parseCodexRolloutTranscript(transcriptPath) {
     });
   }
 
-  const linkedByThread = new Map(
-    tree.linked.map((child) => [child.spawn.agentThreadId, child]),
-  );
+  // Use only the exact spawn whose child was admitted, not a matching task alias.
+  const bySpawn = new Map(tree.linked.map((child) => [child.spawn, child]));
+  const roles = new Set(tree.root.spawns.map((spawn) => bySpawn.get(spawn)?.agentRole));
   const workers = new Map();
   // Match Claude's header semantics: show only agents started directly by the
   // coordinator. Recursive descendants still belong in conversation cost.
   for (const spawn of tree.root.spawns) {
-    const name = spawn.taskName || path.basename(spawn.agentPath || '') || 'subagent';
-    const linked = spawn.agentThreadId ? linkedByThread.get(spawn.agentThreadId) : null;
+    const linked = bySpawn.get(spawn);
+    const task = spawn.taskName || path.basename(spawn.agentPath || '') || 'subagent';
+    // Legacy labels stay readable, but cannot increase a verified role's count.
+    const name = linked?.agentRole || (roles.has(task) || task.startsWith('task:') ? 'task:' + task : task);
     const existing = workers.get(name);
     workers.set(name, {
       agent_name: name,
       agent_kind: 'subagent',
       invocation_count: (existing?.invocation_count || 0) + 1,
-      agent_model: existing?.agent_model || linked?.model || null,
+      // The roster supports a single badge. Never attribute a mixed group to one model.
+      agent_model: existing && existing.agent_model !== linked?.model ? null : linked?.model ?? null,
       agent_provider: linked?.model ? 'openai' : existing?.agent_provider || null,
     });
   }
@@ -437,7 +440,8 @@ export async function parseCodexRolloutTranscript(transcriptPath) {
 async function codexRosterCacheKey(transcriptPath) {
   const tree = await resolveCodexLinkedRollouts(transcriptPath);
   const paths = [transcriptPath, ...tree.linked.map((child) => child.rolloutPath)].sort();
-  let hash = 1469598103934665603n;
+  // Salt the Codex fingerprint so cached task-only rows refresh even for idle sessions.
+  let hash = 1469598103934665603n ^ 1n;
   for (const rolloutPath of paths) {
     let signature = rolloutPath;
     try {

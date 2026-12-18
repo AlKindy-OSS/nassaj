@@ -1,0 +1,92 @@
+/**
+ * B-2038 Stage 1, guard G1: the shape of the harness capability matrix.
+ *
+ * KNOWN_GAPS is a ratchet (reviewer I-3): the suite asserts that EXACTLY these
+ * violations exist today. A new violation fails, and so does a listed one that
+ * disappears without being removed from the list, so a fix must also shrink it.
+ */
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import { BODY_AXIS_IDS } from './bodyEngineMatrix.js';
+import { RUN_PROVIDER_TO_HARNESS } from './harness-availability.contract.js';
+import {
+  HARNESS_CAPABILITIES,
+  RUN_ID_CAPABILITY_OVERLAYS,
+  declaredCapabilitiesOf,
+  harnessCapabilitiesOf,
+  matrixShapeViolations,
+  sharedWritingOf,
+} from './harness-capabilities.contract.js';
+import { RETIRED_PROVIDER_IDS } from './retiredProviders.js';
+
+/** Today's violations, each fixed by a later B-2038 stage (remove the line in the same change). */
+const KNOWN_GAPS: readonly string[] = [
+  // GLM sessions run on the OpenCode carrier, which refuses a non-creator; the glm id is not refused.
+  'G1:overlay-widens:glm:sharedWriting',
+];
+
+describe('G1 harness capability matrix', () => {
+  it('has exactly one cell per body-axis harness, in axis order', () => {
+    assert.deepEqual(Object.keys(HARNESS_CAPABILITIES), [...BODY_AXIS_IDS]);
+  });
+
+  it('has no separate scheduled mode set: a schedule offers the harness\'s own modes (owner 2026-12-17)', () => {
+    const cells = [...Object.entries(HARNESS_CAPABILITIES),
+      ...Object.entries(RUN_ID_CAPABILITY_OVERLAYS).map(([id, overlay]) => [id, overlay.cell] as const)];
+    for (const [id, value] of cells) {
+      assert.ok(!Object.prototype.hasOwnProperty.call(value, 'scheduledPermissionModes'), `${id} keeps its own scheduled modes`);
+    }
+  });
+
+  it('reports exactly the known gaps (ratchet)', () => {
+    assert.deepEqual([...matrixShapeViolations()].sort(), [...KNOWN_GAPS].sort());
+  });
+
+  it('every retired harness is a body-axis id', () => {
+    for (const id of BODY_AXIS_IDS.filter(id => RETIRED_PROVIDER_IDS.has(id))) {
+      assert.equal(HARNESS_CAPABILITIES[id].steer.midTurn, 'none', id);
+    }
+  });
+
+  it('overlays exist only for run ids outside the axis, each with a body ceiling', () => {
+    for (const [id, overlay] of Object.entries(RUN_ID_CAPABILITY_OVERLAYS)) {
+      assert.ok(!BODY_AXIS_IDS.some(body => body === id), `${id} is a body; it may not have an overlay`);
+      assert.ok(BODY_AXIS_IDS.some(body => body === overlay.narrows), `${id} narrows ${overlay.narrows}`);
+    }
+  });
+
+  it('a run id with a harness resolves through RUN_PROVIDER_TO_HARNESS unless an overlay narrows it', () => {
+    assert.equal(harnessCapabilitiesOf('agy'), HARNESS_CAPABILITIES.antigravity);
+    assert.equal(harnessCapabilitiesOf('glm'), RUN_ID_CAPABILITY_OVERLAYS.glm.cell);
+    for (const runId of Object.keys(RUN_PROVIDER_TO_HARNESS)) {
+      assert.notEqual(harnessCapabilitiesOf(runId), null, runId);
+    }
+  });
+
+  it('an alias has no declared cell of its own', () => {
+    assert.equal(declaredCapabilitiesOf('agy'), null);
+    assert.equal(declaredCapabilitiesOf('codex'), HARNESS_CAPABILITIES.codex);
+  });
+
+  it('an unknown or inherited-property id resolves to nothing', () => {
+    for (const id of ['future-body', 'toString', '__proto__', '', null, undefined, 42]) {
+      assert.equal(harnessCapabilitiesOf(id), null, String(id));
+      assert.equal(declaredCapabilitiesOf(id), null, String(id));
+      assert.equal(sharedWritingOf(id), 'unknown', String(id));
+    }
+  });
+
+  it('shared writing keeps the three states the server used before the matrix', () => {
+    assert.equal(sharedWritingOf('claude'), 'supported');
+    for (const id of ['codex', 'antigravity', 'opencode', 'dsh']) assert.equal(sharedWritingOf(id), 'creator_only', id);
+    for (const id of ['cursor', 'glm', 'deepseek', 'sakana', 'agy']) assert.equal(sharedWritingOf(id), 'unknown', id);
+  });
+
+  it('claude and codex steer mid-turn; codex only on the App Server transport (B-2038)', () => {
+    const native = BODY_AXIS_IDS.filter(id => HARNESS_CAPABILITIES[id].steer.midTurn === 'native');
+    assert.deepEqual(native, ['claude', 'codex']);
+    assert.equal(HARNESS_CAPABILITIES.codex.steer.requires, 'codex_transport_app_server');
+    assert.equal(HARNESS_CAPABILITIES.claude.steer.requires, undefined);
+  });
+});

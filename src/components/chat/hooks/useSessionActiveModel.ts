@@ -31,6 +31,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 
 import { authenticatedFetch } from '../../../utils/api';
 
+import { isDshCloudModel } from './dshTurnModel';
 import { consumePendingModelStamp } from './pendingModelStamp';
 
 interface ActiveModelApiResponse {
@@ -46,7 +47,48 @@ interface ActiveModelApiResponse {
   };
 }
 
+interface DshPick {
+  ownerId: number;
+  sessionId: string;
+  model?: string;
+}
+
+/** DSH has no active-model store. Only offer an in-memory turn choice for a verified cloud chat. */
+function useDshCloudPick(sessionId: string | null, ownerId: number | null, fallback: string) {
+  const [pick, setPick] = useState<DshPick | null>(null);
+  useEffect(() => {
+    setPick(null);
+    if (!sessionId || !ownerId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    // The roster exposes the authoritative provider and engine. Missing rows have
+    // no harness; a missing engine field must never be interpreted as a null pin.
+    void authenticatedFetch(`/api/sessions/${encodeURIComponent(sessionId)}/agents`, { signal })
+      .then(async response => response.ok ? response.json() : null)
+      .then(body => {
+        if (!signal.aborted && body?.success === true && body.data?.harness === 'dsh' && body.data.engine === null) {
+          setPick({ ownerId, sessionId });
+        }
+      })
+      .catch(() => { /* An unreadable session stays ineligible. */ });
+    return () => controller.abort();
+  }, [ownerId, sessionId]);
+
+  const model = pick?.model ?? fallback;
+  if (!pick || pick.sessionId !== sessionId || pick.ownerId !== ownerId || !isDshCloudModel(model)) return null;
+  return {
+    sessionId, model,
+    async select(next: string, engine?: string | null) {
+      if (engine != null || !isDshCloudModel(next)) throw new Error('Invalid DSH cloud model');
+      // A delayed context-fit confirmation cannot overwrite a newer session or pick.
+      setPick(current => current === pick ? { ...pick, model: next } : current);
+      return { scope: 'session' as const, model: next };
+    },
+  };
+}
+
 export interface UseSessionActiveModelResult {
+  dshSession: ReturnType<typeof useDshCloudPick>;
   /**
    * النموذج الفعّال للعرض:
    * - من الخادم إن توفّر sessionId وأُنجز الجلب.
@@ -79,7 +121,9 @@ export function useSessionActiveModel(
   provider: string,
   sessionId: string | null | undefined,
   fallbackModel: string,
+  dshOwnerId: number | null = null,
 ): UseSessionActiveModelResult {
+  const dshSession = useDshCloudPick(provider === 'dsh' ? sessionId ?? null : null, dshOwnerId, fallbackModel);
   const [displayModel, setDisplayModel] = useState<string>(fallbackModel);
   const [isLoading, setIsLoading] = useState(false);
   const [changed, setChanged] = useState(false);
@@ -105,6 +149,14 @@ export function useSessionActiveModel(
       prevSidRef.current = '';
       // لا sessionId → عرض المنتقي العام فوراً بلا جلب
       setDisplayModel(fallbackModel);
+      setIsLoading(false);
+      setChanged(false);
+      return;
+    }
+
+    if (provider === 'dsh') {
+      if (!prevSidRef.current) consumePendingModelStamp();
+      prevSidRef.current = sid;
       setIsLoading(false);
       setChanged(false);
       return;
@@ -195,5 +247,8 @@ export function useSessionActiveModel(
     }
   }, [fallbackModel, sessionId]);
 
-  return { displayModel, setDisplayModel, isLoading, changed, resetOverride };
+  return {
+    displayModel: provider === 'dsh' ? dshSession?.model ?? fallbackModel : displayModel,
+    setDisplayModel, isLoading, changed, resetOverride, dshSession,
+  };
 }

@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -58,9 +59,21 @@ class CurrentSourceIntegrityTests(unittest.TestCase):
             finally:
                 MODULE.PINNED_FILES = original
 
+    def test_command_interpreter_is_the_root_owned_release_python(self):
+        """ADR-265: the interpreter is discovered behind /usr/bin/python3 and must be root-owned."""
+        interpreter = MODULE.expected_command()[6]
+        self.assertEqual(interpreter, os.path.realpath('/usr/bin/python3'))
+        self.assertEqual(os.lstat(interpreter).st_uid, 0)
+        with tempfile.TemporaryDirectory(dir=ROOT / '.artifacts') as scratch:
+            user_owned = Path(scratch) / 'python3'
+            user_owned.write_bytes(b'')
+            user_owned.chmod(0o755)
+            with self.assertRaisesRegex(MODULE.IntegrityError, 'python_untrusted'):
+                MODULE.release_python(str(user_owned))
+
     def test_middle_command_argument_is_rejected(self):
         """A permitted prefix and suffix cannot hide an inserted environment assignment."""
-        tampered = list(MODULE.EXPECTED_COMMAND)
+        tampered = list(MODULE.expected_command())
         tampered.insert(6, 'PYTHONPATH=/tmp/attacker')
         command_bytes = shlex.join(tampered).encode('utf-8')
         with patch.object(MODULE, 'read_pinned', return_value=command_bytes) as reader:

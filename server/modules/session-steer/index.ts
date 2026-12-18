@@ -1,6 +1,6 @@
 /** Mid-turn steering (T-1903 / ADR-190) — public surface of the module. */
 export { createSteerRun } from './steer-run.js';
-export type { SteerItem, SteerRun } from './steer-run.js';
+export type { SteerDispatchOutcome, SteerItem, SteerRun } from './steer-run.js';
 export { getMidTurnInjection, registerMidTurnInjection, supportsMidTurnInjection } from './steer-registry.js';
 export {
   getSteerConsent, getSteerConsentState, isSteeringAllowedFor, setSteerConsent,

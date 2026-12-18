@@ -81,6 +81,13 @@ const DENY_EXACT = new Set([
     'scripts/lib/release-green-autostart.mjs',
     'scripts/lib/release-target.mjs',
     'scripts/release-target.test.mjs',
+    // T-2232: fedora mode names our private repo and host alias and imports the orchestrator.
+    'scripts/release-remote.mjs',
+    'scripts/release-remote.test.mjs',
+    'scripts/lib/release-remote.mjs',
+    'scripts/lib/release-remote-marker.mjs',
+    // ADR-265 A1.1: the release-Node test drives the excluded fedora wrapper's local fallback.
+    'scripts/release-node.test.mjs',
 ]);
 
 // Directory trees that must not ship even though they sit under an allowed prefix.

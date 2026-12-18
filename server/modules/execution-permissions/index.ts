@@ -11,5 +11,5 @@ export * from './in-process-read-descriptor.js';
 export * from './admission-failure.js';
 export * from './runtime-release-identity.js';
 export * from './session-fence-acknowledgement.js';
-export { scanServiceProcessesForTags, type ServiceTagScan } from './process-tag-identity.js';
+export { environHasExactPair, scanServiceProcessesForTags, type ServiceTagScan } from './process-tag-identity.js';
 export { describeFences } from './permission-fence.js';

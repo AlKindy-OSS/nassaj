@@ -15,6 +15,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Check, Copy, Loader2, MemoryStick } from 'lucide-react';
 
+import { copyTextToClipboard } from '../../../../utils/clipboard';
 import { authenticatedFetch } from '../../../../utils/api';
 import { Button } from '../../../../shared/view/ui';
 import SegmentedControl from '../SegmentedControl';
@@ -95,6 +96,7 @@ export default function TmpfsCapSection() {
   const [policy, setPolicy] = useState<TmpfsPolicy | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -135,11 +137,13 @@ export default function TmpfsCapSection() {
     }
   };
 
-  const copyCommand = () => {
+  const copyCommand = async () => {
     if (!policy?.command) return;
-    void navigator.clipboard?.writeText(policy.command);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    setCopied(false);
+    const success = await copyTextToClipboard(policy.command).catch(() => false);
+    setCopyFailed(!success);
+    setCopied(success);
+    if (success) setTimeout(() => setCopied(false), 2000);
   };
 
   // الفارق بين الواقع والمرغوب — هو كل قيمة هذا القسم.
@@ -287,6 +291,7 @@ export default function TmpfsCapSection() {
                   )}
                 </Button>
               </div>
+              {copyFailed && <p role="alert" className="text-[13px] text-danger">{t('readFailure.copy')}</p>}
               {policy.fstabHint && (
                 <p className="text-[13px] leading-relaxed text-muted-foreground">
                   {t('tmpfsCap.fstabNote')}{' '}

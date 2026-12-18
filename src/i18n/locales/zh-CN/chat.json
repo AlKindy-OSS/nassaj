@@ -289,7 +289,8 @@
     "scrollToBottom": "滚动到底部",
     "scrollToBottomAndSync": "跳至底部并刷新",
     "dropFilesHere": "将文件拖放至此",
-    "nonClaudeAttachmentHint": "附件仅适用于 Claude",
+    "imagesOnlyAttachmentHint": "仅可附加图片；其他文件不会发送给此代理",
+    "attachmentsUnsupportedHint": "此代理不接收附件",
     "voice": {
       "start": "语音输入",
       "stop": "停止语音输入",
@@ -345,6 +346,10 @@
     }
   },
   "scheduled": {
+    "permissionMode": {
+      "label": "Permission mode",
+      "unattendedWarning": "This message will run unattended in this mode and will not stop to ask for your approval."
+    },
     "open": "定时发送此消息",
     "title": "定时消息",
     "editTitle": "编辑定时消息",
@@ -382,7 +387,8 @@
       "tooSoon": "请选择至少一分钟后的时间。",
       "tooLate": "最多可提前 30 天安排消息。",
       "save": "无法保存定时消息。",
-      "load": "无法加载定时消息。"
+      "load": "无法加载定时消息。",
+      "unsupportedPermissionMode": "This agent doesn’t offer the chosen permission mode. Choose another mode from the message bar, then try again."
     }
   },
   "fileAttachment": {
@@ -754,5 +760,9 @@
   },
   "agyMessage": {
     "to": "发给 {{name}} 的消息"
+  },
+  "harnessDisabled": {
+    "notice": "所有者已在此服务器上关闭 {{provider}}。此对话仍可阅读，但无法发送新消息。",
+    "next": "如需继续，请使用其他代理开始新对话。"
   }
 }

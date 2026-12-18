@@ -109,7 +109,7 @@ test('ADR-242: a turn starts, its history reads and a steer records after an adm
         provider: 'claude', userId: FORWARD_OWNER_ID, clientMsgId: 'forward-steer-1',
         uuid: '6f1c3a52-6f7e-4d1a-9b8e-2f4a5c6d7e8f', payloadSha256: 'a'.repeat(64), sessionId: 'forward-x',
         turnId: 'turn-1', text: 'steer me',
-      }), true),
+      }), 'inserted'),
       listSteerBySession: () => assert.equal(messageCoordinationDb.listSteerBySession('forward-x').length, 1),
     });
     assert.deepEqual(failures, [], failures.join('\n'));

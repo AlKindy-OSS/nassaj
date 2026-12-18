@@ -14,13 +14,13 @@ type Writer = { send(payload: unknown): void; sent: unknown[] };
 
 type Leases = { acquired: string[]; released: number; refuseWith: string | null };
 
-function build(run: (writer: Writer, finish: Promise<void>) => Promise<void>) {
+function build(run: (writer: Writer, finish: Promise<void>) => Promise<void>, provider = 'codex') {
   const leases: Leases = { acquired: [], released: 0, refuseWith: null };
   let finishTurn!: () => void;
   const finish = new Promise<void>((resolve) => { finishTurn = resolve; });
   const calls: Array<{ messageType: string; data: Record<string, unknown>; principal: unknown }> = [];
   const dispatch = createScheduledTurnDispatcher<Writer>({
-    getSession: () => ({ project_path: '/p', provider: 'codex' }),
+    getSession: () => ({ project_path: '/p', provider }),
     createWriter: () => {
       const writer: Writer = { sent: [], send(payload) { writer.sent.push(payload); } };
       return writer;
@@ -176,4 +176,49 @@ test('B-1390: a non-transient gate code is retryable but spends its attempt; oth
   broken.leases.refuseWith = 'gate constructor exploded';
   await assert.rejects(() => broken.dispatch(MESSAGE, USER), /gate constructor exploded/);
   assert.equal(broken.calls.length, 0);
+});
+
+test('scheduled turns map logical effort once and use the actual session provider', async () => {
+  for (const [provider, effort, expected] of [
+    ['codex', 'xhigh', { reasoningEffort: 'xhigh' }],
+    ['claude', 'ultracode', { effort: 'ultracode' }],
+    ['claude', 'xhigh', { effort: 'xhigh' }],
+    ['dsh', 'max', { reasoningEffort: 'max' }],
+    ['dsh', undefined, {}],
+    ['opencode', undefined, {}],
+    ['antigravity', undefined, {}],
+  ] as const) {
+    const { dispatch, calls } = build(async writer => writer.send({ kind: 'complete', success: true }), provider);
+    const input = { ...(MESSAGE as object), options: effort ? { effort } : {} };
+    const verdict = await dispatch(input as never, USER);
+    assert.equal(verdict.success, true);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].data.options, {
+      cwd: '/p', clientMsgId: 'scheduled:scheduled-9', sessionId: 'session-9',
+      coordinationLevel: provider === 'dsh' ? 'direct' : 'delegate', ...expected,
+    });
+  }
+});
+
+test('invalid legacy options fail permanently before acquiring a lease or invoking the provider', async () => {
+  for (const [provider, options, errorCode] of [
+    ['cursor', {}, 'unsupported_provider'],
+    ['unknown', {}, 'unsupported_provider'],
+    ['dsh', { coordinationLevel: 'delegate' }, 'unsupported_coordination'],
+    ['dsh', { effort: 'medium' }, 'unsupported_effort'],
+    ['codex', { effort: 'max' }, 'unsupported_effort'],
+    ['opencode', { effort: 'high' }, 'unsupported_effort'],
+    ['antigravity', { effort: 'low' }, 'unsupported_effort'],
+    ['codex', { reasoningEffort: 'high' }, 'unsupported_option'],
+    ['claude', { permissionMode: 'yolo' }, 'invalid_permissionMode'],
+    // B-2043: a stored Codex plan never runs as Codex default.
+    ['codex', { permissionMode: 'plan' }, 'unsupported_permission_mode'],
+    ['antigravity', { permissionMode: 'auto' }, 'unsupported_permission_mode'],
+  ] as const) {
+    const { dispatch, calls, leases } = build(async () => {}, provider);
+    const verdict = await dispatch({ ...(MESSAGE as object), options } as never, USER);
+    assert.deepEqual(verdict, { success: false, retryable: false, errorCode });
+    assert.equal(calls.length, 0);
+    assert.deepEqual(leases.acquired, []);
+  }
 });

@@ -488,6 +488,23 @@ describe('(و) B-252 — خيار «اتبع الافتراضي الحالي»',
     expect(onClear).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the pinned option on failed reset and lets the user retry', async () => {
+    const clear = vi.fn().mockRejectedValueOnce(new Error('denied')).mockResolvedValue({ model: 'new' });
+    render(
+      <InlineModelSwitcher provider="claude" currentModel="claude-opus-4-8" catalog={CLAUDE_CATALOG}
+        onSelect={vi.fn()} sessionId="session-abc" sessionModelChanged onClearSessionModel={clear} />,
+    );
+    fireEvent.click(screen.getByRole('button'));
+    const retry = () => fireEvent.click(screen.getByText('inlineModelSwitcher.followDefault'));
+    await act(async () => { retry(); });
+    expect(screen.getByRole('alert').textContent).toContain('inlineModelSwitcher.clearFailed');
+    expect(screen.queryByText(/clearedNotice/)).toBeNull();
+    expect(screen.getByRole('option', { selected: true })).toBeDefined();
+    await act(async () => { retry(); });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText(/clearedNotice.*new/)).toBeDefined();
+  });
+
   it('يعرض clearedNotice بالنموذج العائد من DELETE بعد المسح', async () => {
     const clearedModel = 'claude-sonnet-4-5';
     const onClear = vi.fn().mockResolvedValue({ model: clearedModel });

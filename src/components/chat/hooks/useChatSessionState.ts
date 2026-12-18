@@ -7,8 +7,9 @@ import { canAutomaticallyReadHistory, HISTORY_SOURCE_UNAVAILABLE_CODE, isHistory
 import { useLightHistoryCapability } from '../../../stores/serverCapabilitiesStore';
 import type { ChatMessage, Provider } from '../types/types';
 import { createCachedDiffCalculator, type DiffCalculator } from '../utils/messageTransforms';
+import { LEGACY_SESSION_PROVIDER, resolveHarness } from '../../../stores/harnessAvailabilityStore';
 
-import { newestContextUsage } from './contextUsagePresentation';
+import { afterCodexCompact, newestContextUsage } from './contextUsagePresentation';
 import { normalizedToChatMessages } from './useChatMessages';
 import { runSessionActivityProbe, type SessionActivityProbeOutcome } from './sessionActivity';
 import { findSearchTargetElement } from './searchTargetMatch';
@@ -406,8 +407,7 @@ export function useChatSessionState({
   const selectedSessionId = selectedSession?.id;
   const selectedSessionProvider = selectedSession?.__provider;
   const resolveRowProvider = useCallback((sessionId: string): LLMProvider => (
-    (selectedSessionId === sessionId ? selectedSessionProvider : undefined)
-    || (localStorage.getItem('selected-provider') as LLMProvider) || 'claude'
+    resolveHarness(selectedSessionId === sessionId ? selectedSessionProvider : undefined) as LLMProvider
   ), [selectedSessionId, selectedSessionProvider]);
 
   useEffect(() => {
@@ -568,7 +568,7 @@ export function useChatSessionState({
       const error = sessionStore.getSessionSlot(selectedSession.id)?.historyError;
       if (error && (!manual || Date.now() < error.retryAt)) return false;
 
-      const sessionProvider = selectedSession.__provider || 'claude';
+      const sessionProvider = selectedSession.__provider || LEGACY_SESSION_PROVIDER;
       const requestSessionId = selectedSession.id;
       const epoch = historyEpochRef.current;
       const controller = new AbortController();
@@ -1054,7 +1054,7 @@ export function useChatSessionState({
       pendingViewSessionRef.current = null;
     }
 
-    const provider = (selectedSession.__provider || localStorage.getItem('selected-provider') as Provider) || 'claude';
+    const provider = resolveHarness(selectedSession.__provider) as Provider;
     const sessionKey = `${selectedSession.id}:${selectedProject.projectId}:${provider}`;
 
     // A failed read needs explicit recovery; WS/property updates must not restart it.
@@ -1455,7 +1455,7 @@ export function useChatSessionState({
     const isCurrent = () => selectedSessionIdRef.current === requestSessionId && historyEpochRef.current === epoch;
     const scrollToTarget = async () => {
       if (!allMessagesLoadedRef.current && selectedSession && selectedProject) {
-        const sessionProvider = selectedSession.__provider || 'claude';
+        const sessionProvider = selectedSession.__provider || LEGACY_SESSION_PROVIDER;
         const controller = new AbortController();
         paginationRequestsRef.current.add(controller);
           try {
@@ -1533,18 +1533,26 @@ export function useChatSessionState({
   // B-1666 #9: keyed by projectId — `selectedProject` is a new object on every
   // projects_updated frame, which refetched the usage each time.
   const tokenUsageProjectId = selectedProject?.projectId;
+  const usageEpoch = useRef(0);
+  const onCodexCompacted = useCallback((sessionId: string, usage: Record<string, unknown> | null, completedAt?: string) => {
+    if (selectedSessionIdRef.current !== sessionId) return;
+    usageEpoch.current += 1;
+    storeTokenBudget(current => afterCodexCompact(current, sessionId, usage, completedAt));
+  }, []);
   useEffect(() => {
     if (!tokenUsageProjectId || !selectedSession?.id) {
       setTokenBudget(null);
       return;
     }
-    const sessionProvider = selectedSession.__provider || 'claude';
+    const sessionProvider = selectedSession.__provider || LEGACY_SESSION_PROVIDER;
     if (sessionProvider !== 'claude' && sessionProvider !== 'codex' && sessionProvider !== 'opencode') {
       setTokenBudget(null);
       return;
     }
 
     let cancelled = false;
+    const epoch = usageEpoch.current;
+    const isCurrentUsage = () => !cancelled && usageEpoch.current === epoch;
     const fetchInitialTokenUsage = async () => {
       try {
         // Token usage endpoint is now keyed by the DB projectId.
@@ -1553,18 +1561,18 @@ export function useChatSessionState({
         const response = await authenticatedFetch(url);
         if (response.ok) {
           const incoming = await response.json();
-          if (!cancelled) storeTokenBudget((current) => newestContextUsage(current, incoming, 'hydration'));
+          if (isCurrentUsage()) storeTokenBudget((current) => newestContextUsage(current, incoming, 'hydration'));
         } else {
           // B-823: a failed lookup is NOT "no tokens used yet". Blanking to null
           // rendered the empty state, so a server-side transcript miss read as a
           // brand-new session. The marker carries no counts, so every consumer
           // that reads through `?? 0` behaves exactly as it did for null.
           const failure = await readUsageFailure(response);
-          if (!cancelled) setTokenBudget(failure);
+          if (isCurrentUsage()) setTokenBudget(failure);
         }
       } catch (error) {
         console.error('Failed to fetch initial token usage:', error);
-        if (!cancelled) setTokenBudget({ unavailable: true, reason: 'request_failed' });
+        if (isCurrentUsage()) setTokenBudget({ unavailable: true, reason: 'request_failed' });
       }
     };
     fetchInitialTokenUsage();
@@ -1637,7 +1645,7 @@ export function useChatSessionState({
     if (isLoadingAllMessages || isLoadingMoreRef.current) return;
     const previousError = sessionStore.getSessionSlot(selectedSession.id)?.historyError;
     if (previousError && Date.now() < previousError.retryAt) return;
-    const sessionProvider = selectedSession.__provider || 'claude';
+    const sessionProvider = selectedSession.__provider || LEGACY_SESSION_PROVIDER;
 
     const requestSessionId = selectedSession.id;
     const epoch = historyEpochRef.current;
@@ -1802,6 +1810,7 @@ export function useChatSessionState({
     canAbortSession,
     setCanAbortSession,
     tokenBudget,
+    onCodexCompacted,
     setTokenBudget,
     visibleMessageCount,
     visibleMessages,

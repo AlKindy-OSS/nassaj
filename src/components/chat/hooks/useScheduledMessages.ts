@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { getTurnCapabilities, resolveTurnOptions } from '../../../../shared/coordinationDirectives';
 import { authenticatedFetch } from '../../../utils/api';
+import { getProviderCapabilities } from '../constants/providerCapabilities';
 import { announceScheduledMessagesChanged } from '../../scheduled-messages/scheduledMessagesEvents';
 
 export type ScheduledMessageStatus = 'pending' | 'running' | 'sent' | 'failed' | 'cancelled';
@@ -10,6 +12,8 @@ export interface ScheduledMessage {
   sessionId: string;
   content: string;
   options: Record<string, unknown>;
+  provider?: string;
+  invalidOptions?: boolean;
   scheduledFor: string;
   status: ScheduledMessageStatus;
   attempts: number;
@@ -18,6 +22,48 @@ export interface ScheduledMessage {
   sentAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export type OptionField = 'coordinationLevel' | 'effort' | 'permissionMode';
+type Repair = { field: OptionField; choices: readonly string[] };
+
+/**
+ * B-2043 (owner 2026-12-17): a schedule offers exactly the permission modes the
+ * composer bar offers for its harness, from the same descriptor.
+ */
+export function scheduledPermissionModes(provider: string | null | undefined): readonly string[] {
+  return getProviderCapabilities(provider).permissions.modes;
+}
+
+/** Test each option independently because the resolver returns only the first error. */
+export function scheduledOptionRepairs(message: ScheduledMessage | null): Repair[] {
+  if (!message?.provider || message.invalidOptions) return [];
+  const { provider, options } = message;
+  const capabilities = getTurnCapabilities(provider);
+  const repairs: Repair[] = [];
+  if (!resolveTurnOptions(provider, { coordinationLevel: options.coordinationLevel }).ok) {
+    repairs.push({ field: 'coordinationLevel', choices: capabilities.coordinationLevels });
+  }
+  if (!resolveTurnOptions(provider, { effort: options.effort }).ok) {
+    repairs.push({ field: 'effort', choices: ['auto', ...capabilities.effortValues] });
+  }
+  const modes = scheduledPermissionModes(provider);
+  if (options.permissionMode !== undefined && !modes.includes(String(options.permissionMode))) {
+    repairs.push({ field: 'permissionMode', choices: modes });
+  }
+  return repairs;
+}
+
+/** A missing choice blocks submission. Keep logical keys intact for the server adapter. */
+export function correctedScheduleOptions(message: ScheduledMessage, selections: Partial<Record<OptionField, string>>) {
+  const options = { ...message.options };
+  for (const { field, choices } of scheduledOptionRepairs(message)) {
+    const value = selections[field];
+    if (!value || !choices.includes(value)) return null;
+    if (field === 'effort' && value === 'auto') delete options.effort;
+    else options[field] = value;
+  }
+  return options;
 }
 
 interface ScheduledMessagesResponse {
@@ -127,8 +173,8 @@ export function useScheduledMessages(sessionId: string | null | undefined) {
     return mutate('/api/scheduled-messages', 'POST', { sessionId, content, scheduledFor, options });
   }, [mutate, sessionId]);
 
-  const update = useCallback((id: string, content: string, scheduledFor: string) =>
-    mutate(`/api/scheduled-messages/${encodeURIComponent(id)}`, 'PATCH', { content, scheduledFor }, id), [mutate]);
+  const update = useCallback((id: string, content: string, scheduledFor: string | undefined, options?: ScheduledMessage['options']) =>
+    mutate(`/api/scheduled-messages/${encodeURIComponent(id)}`, 'PATCH', { content, scheduledFor, options }, id), [mutate]);
   const retry = useCallback((id: string) =>
     mutate(`/api/scheduled-messages/${encodeURIComponent(id)}`, 'PATCH', {}, id), [mutate]);
   const cancel = useCallback((id: string) =>

@@ -270,5 +270,12 @@
     "closedBadge": "Geschlossen",
     "closedTitle": "Diese Unterhaltung ist geschlossen",
     "closedAria": "Geschlossene Unterhaltung"
+  },
+  "retentionUnstar": {
+    "title": "Markierung aufheben?",
+    "message": "Diese Unterhaltung ist älter als {{days}} Tage. Ohne Markierung löscht die automatische Bereinigung sie endgültig.",
+    "messageNoDays": "Diese Unterhaltung ist älter als die Aufbewahrungsdauer. Ohne Markierung löscht die automatische Bereinigung sie endgültig.",
+    "confirm": "Markierung aufheben",
+    "cancel": "Markiert lassen"
   }
 }

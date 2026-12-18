@@ -51,6 +51,8 @@ export type CodexTokenBudget = {
   inputTokens: number | null;
   outputTokens: number | null;
   breakdown: { input: number | null; output: number | null };
+  /** Count of the last request, independent of evidence for context occupancy. */
+  lastRequestTotal?: number | null;
   cumulativeUsed?: number | null;
   cumulativeInputTokens?: number | null;
   cumulativeOutputTokens?: number | null;
@@ -112,6 +114,7 @@ export function extractCodexTokenBudget(event: any, model?: unknown, sessionId?:
     cacheSnapshot,
     used: nativeContextTokens, total, totalReported: total !== null, inputTokens, outputTokens,
     breakdown: { input: inputTokens, output: outputTokens },
+    ...(transport === 'history' && last ? { lastRequestTotal: nativeTokenCount(last.total_tokens) } : {}),
     cumulativeUsed: nativeTokenCount(consumption?.total_tokens) ?? sumCounts(cumulativeInputTokens, cumulativeOutputTokens),
     cumulativeInputTokens, cumulativeOutputTokens, cumulativeReported: Boolean(cumulative),
     contextSnapshot: {

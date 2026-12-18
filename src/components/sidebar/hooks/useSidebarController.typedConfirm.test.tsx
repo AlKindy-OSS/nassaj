@@ -222,7 +222,7 @@ describe('bulk hard delete', () => {
     language.current = 'ar';
     apiMocks.bulkSessions.mockResolvedValue(response({ success: true, data: { results: [] } }));
     await bulkDelete('sessions', ['s1', 's2']);
-    expect(apiMocks.bulkSessions).toHaveBeenCalledWith(['s1', 's2'], 'delete_permanently', 'احذف 2 محادثة');
+    expect(apiMocks.bulkSessions).toHaveBeenCalledWith(['s1', 's2'], 'delete_permanently', 'احذف محادثتين');
   });
 
   it('sessions: a cancelled phrase sends nothing and keeps the selection', async () => {

@@ -19,7 +19,7 @@ const ARABIC_CODEX_CATALOG: Record<string, CatalogEntry> = {
   '/help': { title: 'مساعدة', description: 'اعرض أوامر Codex ومعلومات الاستخدام.' },
   '/models': { title: 'النماذج', description: 'اعرض النماذج المتاحة في جلسة Codex.' },
   '/model': { title: 'النموذج', description: 'اعرض النموذج الحالي أو غيّره.' },
-  '/cost': { title: 'التكلفة', description: 'اعرض استهلاك الجلسة وتكلفتها.' },
+  '/cost': { title: 'استهلاك التوكنز', description: 'اعرض استهلاك الجلسة وآخر طلب عند توفّر القياس.' },
   '/status': { title: 'الحالة', description: 'اعرض حالة النظام والجلسة.' },
   '/compact': { title: 'ضغط', description: 'اضغط سياق Codex الحالي.', aliases: ['/ضغط'] },
   '/usage': { title: 'الاستخدام', description: 'اعرض حدود الاستخدام المتاحة.' },

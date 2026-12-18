@@ -290,7 +290,8 @@
     "scrollToBottom": "Nach unten scrollen",
     "scrollToBottomAndSync": "Nach unten & aktualisieren",
     "dropFilesHere": "Dateien hier ablegen",
-    "nonClaudeAttachmentHint": "Anhänge werden nur mit Claude verwendet",
+    "imagesOnlyAttachmentHint": "Nur Bilder anhängen; andere Dateien werden nicht an diesen Agenten gesendet",
+    "attachmentsUnsupportedHint": "Dieser Agent empfängt keine Anhänge",
     "voice": {
       "start": "Spracheingabe",
       "stop": "Spracheingabe beenden",
@@ -346,6 +347,10 @@
     }
   },
   "scheduled": {
+    "permissionMode": {
+      "label": "Permission mode",
+      "unattendedWarning": "This message will run unattended in this mode and will not stop to ask for your approval."
+    },
     "open": "Nachricht planen",
     "title": "Nachricht planen",
     "editTitle": "Geplante Nachricht bearbeiten",
@@ -383,7 +388,8 @@
       "tooSoon": "Wählen Sie einen Zeitpunkt mindestens eine Minute ab jetzt.",
       "tooLate": "Nachrichten können bis zu 30 Tage im Voraus geplant werden.",
       "save": "Die geplante Nachricht konnte nicht gespeichert werden.",
-      "load": "Geplante Nachrichten konnten nicht geladen werden."
+      "load": "Geplante Nachrichten konnten nicht geladen werden.",
+      "unsupportedPermissionMode": "This agent doesn’t offer the chosen permission mode. Choose another mode from the message bar, then try again."
     }
   },
   "fileAttachment": {
@@ -757,5 +763,9 @@
   },
   "agyMessage": {
     "to": "Nachricht an {{name}}"
+  },
+  "harnessDisabled": {
+    "notice": "Der Eigentümer hat {{provider}} auf diesem Server ausgeschaltet. Diese Unterhaltung bleibt lesbar, aber es können keine neuen Nachrichten gesendet werden.",
+    "next": "Um weiterzumachen, starte eine neue Unterhaltung mit einem anderen Agenten."
   }
 }

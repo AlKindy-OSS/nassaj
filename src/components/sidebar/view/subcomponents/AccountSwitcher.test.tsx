@@ -271,3 +271,22 @@ it('B-1836: a CSRF/origin rejection on add shows its own translated message, not
   expect(arSidebar.account.errors.csrf_or_origin_rejected).toBe(arAuth.login.errors.requestRejected);
   expect(enSidebar.account.errors.csrf_or_origin_rejected).toBe(enAuth.login.errors.requestRejected);
 });
+
+const pushIdentity = vi.hoisted(() => ({ suspendPushIdentity: vi.fn(), finishPushTransition: vi.fn() }));
+vi.mock('../../../../utils/pushIdentity', () => pushIdentity);
+const pushTicket = { generation: 3, binding: 'b'.repeat(64) };
+
+it.each([true, false])('isolates browser push during a switch, accepted=%s', async (accepted) => {
+  pushIdentity.suspendPushIdentity.mockResolvedValueOnce(pushTicket);
+  pushIdentity.finishPushTransition.mockClear();
+  fetchMock.mockResolvedValueOnce(response(wallet)).mockResolvedValueOnce(response({ csrfToken: 'switch' }))
+    .mockResolvedValueOnce(accepted ? response({ generation: 8, activeSlotId: 'slot-b' })
+      : response({ code: 'switch_rejected', wallet }, 403));
+  vi.stubGlobal('fetch', fetchMock);
+  renderSwitcher();
+  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nawras' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: /Maha/ }));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+  expect(JSON.parse(fetchMock.mock.calls[2][1].body).pushBinding).toBe(pushTicket.binding);
+  expect(pushIdentity.finishPushTransition).toHaveBeenCalledWith(pushTicket, !accepted);
+});

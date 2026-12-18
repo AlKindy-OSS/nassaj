@@ -1,4 +1,60 @@
 {
+  "harnessBatch": {
+    "title": "Coding agent updates",
+    "description": "Agents update one at a time. Busy agents are skipped. Review required confirmations individually.",
+    "check": "Check all",
+    "update": "Update all ({{number}})",
+    "retry": "Retry failed only",
+    "options": "Update options",
+    "close": "Close options",
+    "review": "Review confirmation",
+    "installed": "Installed",
+    "latest": "Available",
+    "vendor": "Vendor updater",
+    "lockVersion": "Release lock",
+    "lock": "Reviewed npm package",
+    "checked": "Last checked",
+    "batch": "Batch status",
+    "unreported": "Unknown",
+    "progress": "Completed {{done}} of {{total}}",
+    "result": "Updated {{updated}} · Unchanged {{unchanged}} · Skipped {{skipped}} · Failed {{failed}} · Awaiting confirmation {{review}}",
+    "rollback": "Rollback restores the executable by default. Data is included only when a backup exists and you select it in update options.",
+    "none": "No agents currently qualify for batch updates.",
+    "loading": "Checking…",
+    "recheck": "Check again",
+    "dismiss": "Dismiss missing result and check versions",
+    "error": {
+      "unknown": "Update status is unavailable. Check again without restarting the update.",
+      "busy": "Another operation is active or the retry expired. Check again.",
+      "unavailable": "The server declined the request. Check your access and try again later.",
+      "lost": "The last update result is unavailable. No update will restart automatically."
+    },
+    "state": {
+      "missing": "Not installed or unreadable",
+      "busy": "Busy",
+      "held": "Update on hold",
+      "up_to_date": "Up to date",
+      "not_updatable": "Manual update unavailable",
+      "probe_failed": "Version check unavailable",
+      "owner_lost": "Owner access lost",
+      "confirmation_required": "Individual confirmation needed",
+      "rolled_back": "Previous version restored",
+      "recovery_failed": "Safe recovery failed. Operator repair is required.",
+      "rollback_failed": "Rollback failed. Owner attention required.",
+      "verification_failed": "Post-update verification failed",
+      "failed": "Update failed",
+      "operator_override": "Server path override",
+      "pinned": "Version pinned",
+      "native": "Updater checks on start",
+      "available": "Update available",
+      "queued": "Queued",
+      "checking": "Checking",
+      "running": "Updating",
+      "updated": "Updated",
+      "unchanged": "Unchanged",
+      "skipped": "Skipped"
+    }
+  },
   "harnessInstall": {
     "install": "Install",
     "installing": "Installing…",
@@ -68,7 +124,6 @@
     "logs": "Update log",
     "ownerOnly": "Only the owner can update.",
     "glmManagedNote": "GLM runs through OpenCode and updates with it.",
-    "autoUpdateMovedNote": "Automatic update settings are in the System tab",
     "phase": {
       "downloading": "Downloading",
       "installing": "Installing",
@@ -169,21 +224,6 @@
       "retryFailed": "The hold could not be cleared. Try again in a moment."
     }
   },
-  "harnessAutoUpdate": {
-    "title": "Global automatic updates",
-    "description": "A global setting for supported coding agents.",
-    "enabled": "Enable global automatic updates",
-    "interval": "Interval in minutes",
-    "currentInterval": "Current interval: {{interval}} minutes",
-    "intervalError": "Enter a whole number between 30 and 10080 minutes.",
-    "save": "Save global setting",
-    "saving": "Saving…",
-    "saveError": "The setting could not be saved. Your changes remain available to retry.",
-    "lastRun": "Last run",
-    "nextRun": "Next run",
-    "notYet": "None",
-    "error": "The global update setting could not be loaded."
-  },
   "prestageSettings": {
     "title": "Nassaj updates",
     "description": "How this server gets ready for new Nassaj releases.",
@@ -264,29 +304,24 @@
   "storagePolicy": {
     "title": "Storage & retention",
     "description": "How long a conversation is kept before it is deleted for good, and the limits on images attached to its messages.",
-    "warning": "Shortening the period makes conversations older than the new one eligible for deletion right away. Deletion is final: the transcript and its images together, with no trash bin.",
+    "warning": "Once you confirm below, the daily automatic cleanup deletes every conversation older than the period. Deletion is final: the transcript and its images together, with no trash bin.",
     "retentionLabel": "Delete a conversation after",
-    "retentionHint": "Measured from the last activity in the conversation, not from when it was created, and carried out by the coding agent itself.",
+    "retentionHint": "Counted in days since the last activity, the same way for every agent tool. A conversation pinned by any member is never deleted automatically.",
     "days_one": "{{count}} day",
     "days_other": "{{count}} days",
     "imageMbLabel": "Largest single image",
     "imageMbUnit": "MB",
     "imageCountLabel": "Most images per message",
     "imageCountUnit": "images",
-    "imageCountHint": "Anything over the limit is refused with its reason shown to the sender, and the rest of their images still go through.",
+    "imageCountHint": "The full encoded message, including text, images and attachment details, must fit within 100 MiB. Some providers have lower limits.",
     "attachmentMbLabel": "Largest attached file",
     "attachmentMbUnit": "MB",
     "attachmentMbHint": "Above 100 MB, some networks in front of nassaj (for example Cloudflare's Free and Pro plans) may block the upload before it reaches the server.",
     "loadFailed": "Could not read the storage policy. Do not change a value before the current one appears.",
-    "saveFailed": "Could not save. The previous value is still in force.",
+    "saveFailed": "Could not confirm the saved setting. Check the value and try again.",
     "saveForbidden": "Only the owner can set the storage policy.",
-    "purgeLabel": "Run deletion now",
-    "purgeHint": "Saves the period, then immediately deletes every conversation whose last activity is older than it. Starred conversations are kept.",
-    "purgeButton": "Save and run now",
-    "purgeConfirm": "{{count}} conversations whose last activity is older than {{days}} days will be deleted for good. Starred conversations are kept. There is no trash bin.",
-    "purgeResult": "Deleted {{deleted}} conversations; kept {{skippedStarred}} starred.",
-    "purgeFailed": "The deletion could not run. Check the server log.",
-    "purgeConfirmTitle": "Delete old conversations permanently?"
+    "retentionInvalid": "The saved retention period could not be read. Enter it again (7 to 365 days); automatic cleanup stays stopped until you do.",
+    "invalidDays": "Enter a whole number from 7 to 365 days."
   },
   "title": "Settings",
   "common": {
@@ -1064,7 +1099,9 @@
         "rate_limited": "Too many attempts. Try again shortly.",
         "failed": "Could not save the setting. Try again."
       }
-    }
+    },
+    "removalStarsExpire_one": "{{count}} conversation kept only by this member's pin is past the retention period and will be deleted in the next automatic cleanup.",
+    "removalStarsExpire_other": "{{count}} conversations kept only by this member's pins are past the retention period and will be deleted in the next automatic cleanup."
   },
   "notifications": {
     "title": "Notifications",
@@ -1073,6 +1110,10 @@
       "title": "Notification channels"
     },
     "webPush": {
+      "statusFailed": "Could not verify this device’s subscription. Check again before changing it.",
+      "updateFailed": "Could not confirm the change to notifications on this device. Check its status again.",
+      "cleanupFailed": "The server stopped sending notifications to this device, but the browser could not unsubscribe.",
+      "retry": "Check again",
       "title": "Web Push Notifications",
       "enable": "Enable Push Notifications",
       "disable": "Disable Push Notifications",
@@ -1150,7 +1191,7 @@
       "label": "Project Sorting",
       "description": "In the sidebar",
       "alphabetical": "Alphabetical",
-      "recentActivity": "Recent Activity"
+      "recentActivity": "Newest conversation creation date"
     },
     "codeEditor": {
       "title": "Code Editor",
@@ -1312,6 +1353,7 @@
     }
   },
   "saveStatus": {
+    "loadError": "Could not load notification preferences. Reopen settings.",
     "success": "Settings saved successfully!",
     "error": "Failed to save settings",
     "saving": "Saving..."
@@ -1325,7 +1367,7 @@
       "title": "Commit identity"
     },
     "title": "Git Configuration",
-    "description": "Configure your git identity for commits. These settings will be applied globally via git config --global",
+    "description": "Nassaj uses this name and email for Git commits made with your account.",
     "name": {
       "label": "Git Name",
       "help": "Your name for git commits"
@@ -1341,6 +1383,15 @@
     "status": {
       "success": "Saved successfully"
     }
+  },
+  "readFailure": {
+    "access": "Could not verify programmatic access.",
+    "keys": "Could not load Nassaj API keys.",
+    "github": "Could not load GitHub tokens.",
+    "invites": "Could not load pending invitations.",
+    "users": "Could not load the user list.",
+    "copy": "Could not copy. Select the text and copy it manually.",
+    "retry": "Retry"
   },
   "externalApi": {
     "title": "Programmatic access",
@@ -1689,27 +1740,27 @@
       "modes": {
         "default": {
           "title": "Default",
-          "description": "Only trusted commands run automatically; others are skipped. Writing to the workspace is allowed."
+          "description": "Codex can ask for approval when needed. The server sets file and network access."
         },
         "acceptEdits": {
           "title": "Accept Edits",
-          "description": "All commands run automatically within the workspace. Full auto mode with sandboxed execution."
+          "description": "Requests automatic edits and commands without approval prompts, within the limits set by the server."
         },
         "bypassPermissions": {
           "title": "Bypass Permissions",
-          "description": "All commands run with no approval prompt, inside the workspace, network off."
+          "description": "Requests execution without approval prompts. This mode alone does not grant full file or network access."
         }
       },
       "technicalDetails": "Technical details",
       "technicalInfo": {
-        "default": "sandboxMode=workspace-write, approvalPolicy=untrusted, network access OFF. Trusted commands: cat, cd, grep, head, ls, pwd, tail, git status/log/diff/show, find (without -exec), etc.",
-        "acceptEdits": "sandboxMode=workspace-write, approvalPolicy=never, network access OFF. All commands auto-execute within project directory.",
-        "bypassPermissions": "sandboxMode=workspace-write, approvalPolicy=never, network OFF. Full disk/network access requires the CODEX_ALLOW_FULL_ACCESS flag, which is off.",
-        "overrideNote": "Override per session from the mode button in the chat."
+        "default": "The usual policy is approvalPolicy=on-request. The server decides which sandbox applies.",
+        "acceptEdits": "The usual policy is approvalPolicy=never. Workspace network access is off by default and can be enabled by the server.",
+        "bypassPermissions": "The usual policy is approvalPolicy=never. Full access depends on server policy.",
+        "overrideNote": "Change the mode in chat. Open Execution limits beside it to see the last launch settings."
       },
       "modesShort": {
-        "default": "Trusted",
-        "acceptEdits": "Workspace",
+        "default": "Default",
+        "acceptEdits": "Accept edits",
         "bypassPermissions": "Bypass"
       }
     },
@@ -1792,7 +1843,7 @@
   },
   "systemSettings": {
     "title": "System",
-    "description": "Automatic updates, storage caps, and permission fences — owner settings for the whole server."
+    "description": "Server-wide owner settings for Nassaj updates, storage, and permission fences."
   },
   "commandBoardSettings": {
     "title": "Command Board",
@@ -2630,6 +2681,10 @@
     }
   },
   "agentUsage": {
+    "own": "My account usage",
+    "shared": "Usage for {{name}}’s shared account",
+    "updating": "Updating usage…",
+    "unverified": "Could not confirm which account these limits belong to.",
     "title": "Usage limits",
     "claudeDescription": "Usage windows and extra usage credits for this Claude account",
     "providerDescription": "Usage windows reported by the provider",
@@ -3419,5 +3474,119 @@
         "unknown": "Not checked"
       }
     }
+  },
+  "harnessAvailability": {
+    "title": "Agents available on this server",
+    "description": "Choose which agents members can start new work with, and which one new conversations use by default. Turning an agent off does not uninstall it or stop its updates.",
+    "defaultLabel": "Default agent for new conversations",
+    "defaultHelp": "Only an agent that is on can be the default.",
+    "isDefault": "Default",
+    "toggleLabel": "{{name}} available for new work",
+    "state": {
+      "on": "On: members can start new work with it",
+      "off": "Off: still installed and updated; its old conversations stay readable"
+    },
+    "reasons": {
+      "last_enabled": "At least one agent must stay on.",
+      "default_disabled": "This is the default agent. Choose another default first, then turn it off.",
+      "malformed": "The server did not accept this change. Reload the page and try again."
+    },
+    "errors": {
+      "conflict": "Someone else changed this setting a moment ago. The current state is shown now; check it and try again.",
+      "unavailable": "The server cannot read this setting right now. Try again shortly.",
+      "forbidden": "Only the owner can change this setting.",
+      "failed": "The change was not saved. Check the connection and try again.",
+      "readFailed": "Could not load the latest state; showing the last known one."
+    },
+    "confirmOff": {
+      "title": "Turn off {{name}}?",
+      "refused": "New conversations, side questions, forks, peer turns, external API runs and commit messages on this agent will be refused.",
+      "running": "Turns that are running now will finish.",
+      "scheduled": "Scheduled messages for this agent will fail when their time comes.",
+      "features": "Features that depend on this agent stop working (listed below).",
+      "history": "Its conversations stay listed and readable.",
+      "installed": "The program stays installed and is still updated with the others.",
+      "notSandbox": "This controls what Nassaj starts. It does not stop someone with shell access to the server from running the program.",
+      "confirm": "Turn off",
+      "cancel": "Cancel"
+    },
+    "dependentsTitle": "Depends on this agent",
+    "dependentsNone": "No other feature depends on this agent.",
+    "dependents": {
+      "engineRuns": "Other vendors' models that run through this agent's engine switch.",
+      "glmCarrier": "GLM models, which run through this agent.",
+      "carrierModels": "Other vendors' models picked inside this agent, such as OpenRouter or local models."
+    }
+  },
+  "codexTransport": {
+    "title": "How Codex runs",
+    "description": "Codex runs through its App Server by default, which lets you steer Codex while it works. Turn the switch off to run Codex the earlier way (codex exec); Codex then cannot be steered while it works.",
+    "toggleLabel": "Run Codex through the App Server",
+    "isDefault": "Default",
+    "state": {
+      "on": "On: the next Codex turn runs through the App Server.",
+      "off": "Off: the next Codex turn runs the earlier way."
+    },
+    "note": "The change applies from the next turn; a turn that is already running finishes the way it started. If the App Server cannot start before a turn begins, that turn runs the earlier way on its own.",
+    "loading": "Loading…",
+    "retry": "Try again",
+    "errors": {
+      "loadFailed": "Could not read this setting.",
+      "saveFailed": "Could not save this setting. Please try again.",
+      "forbidden": "Only the owner can change this setting.",
+      "rateLimited": "Too many changes. Wait a minute, then try again."
+    }
+  },
+  "retentionSweep": {
+    "label": "Automatic cleanup",
+    "hint": "Once a day Nassaj deletes conversations past the period, the same way for every agent tool. A conversation pinned by any member is never deleted automatically.",
+    "mode": {
+      "dry_run": "Waiting for your confirmation",
+      "armed": "On",
+      "held": "Paused"
+    },
+    "hold": {
+      "first_run": "Nothing is deleted until you confirm the count below once.",
+      "retention_lowered": "The period was shortened, so more conversations are past it. Confirm the new count to resume.",
+      "cap_exceeded": "The last run found more than the safety limit of {{cap}} conversations and deleted nothing. Review the count and confirm to release one run.",
+      "policy_invalid": "The retention period could not be read, so automatic cleanup is stopped. Enter the period again."
+    },
+    "preview_one": "{{count}} conversation is older than {{days}} days and would be deleted now.",
+    "preview_other": "{{count}} conversations are older than {{days}} days and would be deleted now.",
+    "byProvider": "By agent tool",
+    "keptTitle": "Kept",
+    "kept": {
+      "starred": "Pinned by a member",
+      "busy": "Running now",
+      "scheduled": "Waiting for a scheduled message",
+      "badDate": "Date could not be read"
+    },
+    "storeBlocked": "Not deleted yet",
+    "storeBlockedHint": "Nassaj cannot yet remove this tool's history safely, so these conversations stay.",
+    "noStore": "Kept: history file not found",
+    "noStoreHint": "Nassaj does not delete a conversation while it cannot find its history file.",
+    "notListed": "Counted but not shown in any list",
+    "notListedHint": "These conversations are in the count above, but no conversation list shows them.",
+    "lastRun": {
+      "done": "Last run {{at}}: deleted {{deleted}}, kept {{skippedFreshFile}} with a recently restored file, {{failed}} failed.",
+      "held_cap": "Last run {{at}}: stopped by the safety limit, nothing deleted.",
+      "dry_run_one": "Last check {{at}}: {{count}} conversation was past the period; nothing was deleted while waiting for your confirmation.",
+      "dry_run_other": "Last check {{at}}: {{count}} conversations were past the period; nothing was deleted while waiting for your confirmation.",
+      "stopped": "Last run {{at}} stopped early for safety: deleted {{deleted}}, {{failed}} failed. Check the server log.",
+      "policy_invalid": "Last run {{at}}: the retention period could not be read, nothing deleted."
+    },
+    "enginePinFailed": "An agent tool's own cleanup setting could not be fixed ({{pinned}} of {{total}} user files). It may still delete its conversations by itself; check the server log.",
+    "confirmButton_one": "Confirm and delete {{count}} conversation",
+    "confirmButton_other": "Confirm and delete {{count}} conversations",
+    "armButton": "Turn on automatic cleanup",
+    "disarmButton": "Stop automatic cleanup",
+    "confirmTitle": "Delete old conversations permanently?",
+    "confirmMessage_one": "{{count}} conversation older than {{days}} days will be deleted for good now, and from then on the cleanup runs once a day. Conversations pinned by any member are kept. There is no trash bin.",
+    "confirmMessage_other": "{{count}} conversations older than {{days}} days will be deleted for good now, and from then on the cleanup runs once a day. Conversations pinned by any member are kept. There is no trash bin.",
+    "started": "Cleanup started. Automatic cleanup is now on.",
+    "disarmed": "Automatic cleanup is stopped. Nothing is deleted until you confirm again.",
+    "previewChanged": "The number changed since it was shown. Review the new count and confirm again. Nothing was deleted.",
+    "actionFailed": "The request could not be completed. Check the server log.",
+    "loadFailed": "Could not read the automatic cleanup status. Reopen settings to try again."
   }
 }

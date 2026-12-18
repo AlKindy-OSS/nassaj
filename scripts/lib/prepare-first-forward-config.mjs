@@ -14,8 +14,11 @@ import { prepareForwardStartupAuthority } from './release-runtime-public-descrip
 import { validateFirstForwardPlans } from './release-runtime-forward-plan-validation.mjs';
 import { attestPreparedMaintenance } from './release-runtime-host-operations.mjs';
 import { RELEASE_ASSET_LIMITS, validateCompatibleForwardDatabaseContract, verifyForwardExecutableManifest } from './update-release-asset.mjs';
+import { openOrAttestRootFile } from './root-executable-attestation.mjs';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const exact=(v,keys)=>{if(!v||Array.isArray(v)||Object.keys(v).sort().join(',')!==keys.split(',').sort().join(','))throw Error('forward_prepare_fields');};
+// ADR-265 D4: only the sudo key may be attested by root-only metadata, and only when its open alone fails with EACCES.
+const SUDO_ATTESTATION={unsafe:'forward_prepare_sudo_unsafe',notSetuid:'forward_prepare_sudo_not_setuid',changed:'forward_prepare_sudo_changed'};
 function readGenerationManifest(file) {
     const maximum=RELEASE_ASSET_LIMITS.manifestBytes;
     if(!path.isAbsolute(file)||fs.realpathSync(file)!==file)throw Error('forward_prepare_manifest_path');
@@ -32,10 +35,11 @@ function readGenerationManifest(file) {
         return Buffer.concat(chunks,total);
     }finally{fs.closeSync(fd);}
 }
-function filePin(file) {
+function filePin(file, sudo=false) {
     if(!path.isAbsolute(file||'')||fs.realpathSync(file)!==file)throw Error('forward_prepare_path');
     const before=fs.lstatSync(file);if(!before.isFile()||before.isSymbolicLink()||before.mode&0o022)throw Error('forward_prepare_file');
-    const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
+    const {fd,attested}=openOrAttestRootFile(file,before,sudo?SUDO_ATTESTATION:null);
+    if(attested)return {...attested,path:file,sha256:null};
     try {const opened=fs.fstatSync(fd);if(['dev','ino','uid','gid','mode','size','mtimeMs','ctimeMs'].some(k=>opened[k]!==before[k]))throw Error('forward_prepare_race');
         return {path:file,sha256:sha(fs.readFileSync(fd))};}finally{fs.closeSync(fd);}
 }
@@ -67,7 +71,7 @@ function assertHostIdentityAncestors(rows, uid) {
     if(actual.length!==rows.length||actual.some((row,index)=>row.directory!==rows[index].directory
         ||['dev','ino','uid','gid','mode'].some(key=>row.info[key]!==rows[index].info[key])))throw Error('forward_prepare_host_identity_ancestor_changed');
 }
-function measureHostIdentity(input, required) {
+function measureHostIdentity(input, required, sudoPath) {
     const files=hostIdentityPaths(input,required),identities=new Set();let planned=0,total=0;
     const rows=files.map(file=>{
         const before=fs.lstatSync(file);
@@ -82,7 +86,8 @@ function measureHostIdentity(input, required) {
     return rows.map(({file,before,ancestors})=>{
         const same=info=>['dev','ino','uid','gid','mode','size','nlink','mtimeMs','ctimeMs'].every(key=>info[key]===before[key]);
         assertHostIdentityAncestors(ancestors,input.serviceIdentity.uid);
-        const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW),hash=createHash('sha256');let size=0;
+        const {fd,attested}=openOrAttestRootFile(file,before,file===sudoPath?SUDO_ATTESTATION:null),hash=createHash('sha256');let size=0;
+        if(attested){assertHostIdentityAncestors(ancestors,input.serviceIdentity.uid);return {...attested,path:file,sha256:null,size:before.size};}
         try {
             if(!same(fs.fstatSync(fd)))throw Error('forward_prepare_host_identity_changed');
             const buffer=Buffer.alloc(65536);
@@ -95,8 +100,8 @@ function measureHostIdentity(input, required) {
         } finally {fs.closeSync(fd);}
     });
 }
-function trustedFilePin(file, executable=false) {
-    const pin=filePin(file),stat=fs.lstatSync(file);
+function trustedFilePin(file, executable=false, sudo=false) {
+    const pin=filePin(file,sudo),stat=fs.lstatSync(file);
     if(stat.uid!==0||(executable&&!(stat.mode&0o111)))throw Error('forward_prepare_untrusted_file');
     for(let parent=path.dirname(file);;parent=path.dirname(parent)){
         const info=fs.lstatSync(parent);
@@ -105,7 +110,13 @@ function trustedFilePin(file, executable=false) {
     }
     return pin;
 }
-function reviewedPin(pin,read=trustedFilePin) {exact(pin,'path,sha256');const actual=read(pin.path);if(actual.sha256!==pin.sha256)throw Error('forward_prepare_reviewed_pin');return actual;}
+/** A reviewed sudo pin may itself be an attestation record; it must then equal the fresh attestation exactly. */
+function reviewedPin(pin,read=trustedFilePin,sudo=false) {
+    const attested=sudo&&pin?.attestation!==undefined;exact(pin,attested?'path,sha256,attestation,metadata':'path,sha256');
+    const actual=read(pin.path,false,sudo);
+    if(attested?canonical(actual)!==canonical(pin):actual.attestation!==undefined||actual.sha256!==pin.sha256)throw Error('forward_prepare_reviewed_pin');
+    return actual;
+}
 function systemReader(pin,fixtureExec) {
     if(pin.path!=='/usr/bin/systemctl')throw Error('forward_prepare_systemctl_path');
     return (file,args,options={})=>{
@@ -192,7 +203,7 @@ export async function prepareFirstForwardConfig(input, deps={}) {
         report.measured.push('local-artifact');
         exact(input.executables,'systemctl,dispatcher,sudo,node,zeroWorkProbe,nft,conntrack');
         if(input.executables.systemctl.path!=='/usr/bin/systemctl'||input.executables.sudo.path!=='/usr/bin/sudo')throw Error('forward_prepare_fixed_executable');
-        const pins=Object.fromEntries(Object.entries(input.executables).map(([name,pin])=>[name,reviewedPin(pin,deps.trustedFile||trustedFilePin)]));
+        const pins=Object.fromEntries(Object.entries(input.executables).map(([name,pin])=>[name,reviewedPin(pin,deps.trustedFile||trustedFilePin,name==='sudo')]));
         const exec=systemReader(pins.systemctl,deps.exec);
         if(pins.node.path!==fs.realpathSync(process.execPath)||pins.dispatcher.sha256!==filePin(path.join(root,'dist-server/UPDATE_RUNTIME_BUNDLE/scripts/release-runtime-host-dispatcher.mjs')).sha256)throw Error('forward_prepare_fixed_executable');
         const bash=trustedFilePin(resolveForwardBashPath(),true);
@@ -254,7 +265,7 @@ function buildMaterial(input,m) {
     const flockStat=fs.lstatSync(flock.path);if(flockStat.uid!==0||!(flockStat.mode&0o111))throw Error('forward_prepare_flock_executable');
     const stateLock={schema:'nassaj-cutover-state-lock/v2',flock};
     const maintenanceFiles=[m.maintenance.cloudflared.executable,...(m.maintenance.boundary?[]:[m.maintenance.cloudflared.configFile,...m.maintenance.cloudflared.effectiveUnit.files]),...m.maintenance.responderEffectiveUnit.files];
-    const host=measureHostIdentity(input,[flock.path,m.bash.path,...Object.values(m.pins).map(pin=>pin.path),...maintenanceFiles]);
+    const host=measureHostIdentity(input,[flock.path,m.bash.path,...Object.values(m.pins).map(pin=>pin.path),...maintenanceFiles],m.pins.sudo.path);
     const expected={nodeInstanceId:input.nodeInstanceId,generationId:path.basename(root),artifactPolicy:LOCAL_BUILD_KIND,
         localBuild:input.build,localArtifact:input.artifact,hostIdentitySha256:sha(JSON.stringify(host)),
         releaseIdentitySha256:request.releaseIdentitySha256,migrationIdentitySha256:entry.sha256,

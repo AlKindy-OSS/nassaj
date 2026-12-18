@@ -7,6 +7,7 @@ import {
 } from '@/modules/database/schema-catchup-registry.js';
 import type { SessionExcerptRef } from '@/shared/types.js';
 
+import { harnessCapabilitiesOf } from '../../../../shared/harness-capabilities.contract.js';
 import { readSteerFileRefs, readSteerImageRefs } from '../../../../shared/session-steer.contract.js';
 import type { SteerFileRef, SteerImageRef } from '../../../../shared/session-steer.contract.js';
 
@@ -43,7 +44,22 @@ export type SteerIngressInput = {
   images?: SteerImageRef[];
   /** Inbox names and sizes of the steer's non-image files (never paths). */
   files?: SteerFileRef[];
+  /**
+   * The provider's runtime binds the native uuid to the receipt-identity column
+   * (its adapter says so). Otherwise that column stays NULL (B-2038 I-6; the
+   * fresh schema's CHECK allows it for one provider only) and the uuid rides the
+   * `verdict_json` carrier as `steerUuid`.
+   */
+  receiptIdentity?: boolean;
 };
+/**
+ * Outcome of recording a steer row (B-2022): an unsupported provider and a
+ * malformed input are told apart from a real duplicate clientMsgId, because a
+ * duplicate answer tells the client its steer was already recorded.
+ */
+export type SteerInsertOutcome = 'inserted' | 'duplicate' | 'provider_unsupported' | 'invalid';
+/** The store keeps steer rows only for a harness the capability matrix says takes mid-turn input. */
+const keepsSteerRows = (provider: string): boolean => harnessCapabilitiesOf(provider)?.steer.midTurn === 'native';
 export type SteerIngressRow = {
   clientMsgId: string; userId: number; uuid: string; payloadSha256: string; text: string;
   turnId: string; deliveryStatus: SteerStatus; createdAt: string;
@@ -60,13 +76,15 @@ export const STEER_ATTACHMENTS_JSON_MAX = 16_384;
  * B-1697: a steer row never receives a run verdict (recordVerdict/claim key on
  * delivery_kind='message' fingerprints), so its existing `verdict_json` column
  * carries the steer's attachment refs as `{"steerImages":[...],"steerFiles":[...]}`
- * — no schema change. Every verdict reader requires `kind`/`codexUserProof`,
- * which this never has.
+ * and, for a provider without the receipt-identity column, its native uuid as
+ * `steerUuid` (B-2038) — no schema change. Every verdict reader requires
+ * `kind`/`codexUserProof`, which this never has.
  */
-function attachmentsJson(images: SteerImageRef[], files: SteerFileRef[]): string | null {
-  if (images.length === 0 && files.length === 0) return null;
+function attachmentsJson(images: SteerImageRef[], files: SteerFileRef[], steerUuid?: string): string | null {
+  if (images.length === 0 && files.length === 0 && !steerUuid) return null;
   return JSON.stringify({
     ...(images.length > 0 ? { steerImages: images } : {}), ...(files.length > 0 ? { steerFiles: files } : {}),
+    ...(steerUuid ? { steerUuid } : {}),
   });
 }
 
@@ -78,25 +96,28 @@ function attachmentsJson(images: SteerImageRef[], files: SteerFileRef[]): string
  * there is nothing to store or nothing fits.
  */
 export function boundSteerAttachmentsJson(images: SteerImageRef[] | undefined, files: SteerFileRef[] | undefined,
-  max = STEER_ATTACHMENTS_JSON_MAX): string | null {
+  max = STEER_ATTACHMENTS_JSON_MAX, steerUuid?: string): string | null {
   const keptImages = readSteerImageRefs(images);
   const keptFiles = readSteerFileRefs(files);
-  let json = attachmentsJson(keptImages, keptFiles);
-  while (json && json.length > max) {
+  let json = attachmentsJson(keptImages, keptFiles, steerUuid);
+  while (json && json.length > max && (keptFiles.length > 0 || keptImages.length > 0)) {
     if (keptFiles.length > 0) keptFiles.pop(); else keptImages.pop();
-    json = attachmentsJson(keptImages, keptFiles);
+    json = attachmentsJson(keptImages, keptFiles, steerUuid);
   }
-  return json;
+  return json && json.length <= max ? json : null;
 }
 
-function readSteerAttachmentsJson(json: string | null | undefined): { images?: SteerImageRef[]; files?: SteerFileRef[] } {
+type SteerCarrier = { images?: SteerImageRef[]; files?: SteerFileRef[]; steerUuid?: string };
+
+function readSteerAttachmentsJson(json: string | null | undefined): SteerCarrier {
   if (!json || json.length > STEER_ATTACHMENTS_JSON_MAX) return {};
   try {
-    const parsed = JSON.parse(json) as { steerImages?: unknown; steerFiles?: unknown } | null;
+    const parsed = JSON.parse(json) as { steerImages?: unknown; steerFiles?: unknown; steerUuid?: unknown } | null;
     if (!parsed || typeof parsed !== 'object') return {};
     const images = readSteerImageRefs(parsed.steerImages);
     const files = readSteerFileRefs(parsed.steerFiles);
-    return { ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}) };
+    const steerUuid = typeof parsed.steerUuid === 'string' && UUID_V4.test(parsed.steerUuid) ? parsed.steerUuid : undefined;
+    return { ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}), ...(steerUuid ? { steerUuid } : {}) };
   } catch {
     return {};
   }
@@ -339,26 +360,46 @@ const messageCoordinationDbUnguarded = {
   /**
    * T-1903: records one mid-turn injection BEFORE it is queued to the run. The
    * row is the durable audit copy of the sender's full text; the uuid is fresh
-   * and bound to the SENDER, never to the turn starter.
+   * and bound to the SENDER, never to the turn starter. 'duplicate' means a row
+   * already holds this sender's clientMsgId; nothing else reports it (B-2022).
    */
-  insertSteer(input: SteerIngressInput): boolean {
-    if (input.provider !== 'claude' || !Number.isSafeInteger(input.userId) || input.userId <= 0
+  insertSteer(input: SteerIngressInput): SteerInsertOutcome {
+    if (!keepsSteerRows(input.provider)) return 'provider_unsupported';
+    if (!Number.isSafeInteger(input.userId) || input.userId <= 0
       || !CLIENT_MSG_ID.test(input.clientMsgId) || !UUID_V4.test(input.uuid)
       || !/^[0-9a-f]{64}$/u.test(input.payloadSha256) || !input.sessionId || !input.turnId
-      || (!input.text && !input.images?.length && !input.files?.length)) return false;
+      || (!input.text && !input.images?.length && !input.files?.length)) return 'invalid';
     const createdAt = new Date().toISOString();
     const requestFingerprint = crypto.createHash('sha256').update(JSON.stringify([
       'steer', input.userId, input.provider, input.sessionId, input.turnId, input.clientMsgId, input.text,
     ])).digest('hex');
+    const receiptUuid = input.receiptIdentity === true ? input.uuid : null;
+    const carrier = boundSteerAttachmentsJson(input.images, input.files, STEER_ATTACHMENTS_JSON_MAX,
+      receiptUuid ? undefined : input.uuid);
+    // Only a clientMsgId conflict is a duplicate; a CHECK or other constraint breach throws (B-2038).
     return getConnection().prepare(
-      `INSERT OR IGNORE INTO message_coordination_ingress
+      `INSERT INTO message_coordination_ingress
         (session_id, client_msg_id, user_id, provider, canonical_content, content_hash,
          request_fingerprint, coordination_level, lifecycle_status, claude_user_uuid,
          claude_payload_sha256, delivery_kind, turn_id, delivery_status, created_at, verdict_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'direct', 'started', ?, ?, 'steer', ?, 'queued', ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'direct', 'started', ?, ?, 'steer', ?, 'queued', ?, ?)
+       ON CONFLICT(client_msg_id) DO NOTHING`,
     ).run(input.sessionId, input.clientMsgId, input.userId, input.provider, input.text,
-      hashMessageAuthorContent(input.text), requestFingerprint, input.uuid, input.payloadSha256,
-      input.turnId, createdAt, boundSteerAttachmentsJson(input.images, input.files)).changes === 1;
+      hashMessageAuthorContent(input.text), requestFingerprint, receiptUuid, input.payloadSha256,
+      input.turnId, createdAt, carrier).changes === 1
+      ? 'inserted' : 'duplicate';
+  },
+
+  /**
+   * P-1 (B-2038): at boot no run is alive, so a steer row still `queued` can no
+   * longer be delivered by this server; it becomes `unconfirmed` (any provider).
+   * Nothing is re-sent. Returns how many rows moved.
+   */
+  reconcileQueuedSteersAtBoot(): number {
+    return getConnection().prepare(
+      `UPDATE message_coordination_ingress SET delivery_status = 'unconfirmed'
+       WHERE delivery_kind = 'steer' AND delivery_status = 'queued'`,
+    ).run().changes;
   },
 
   /** Moves a steer row forward; a delivered or rejected row is final. */
@@ -384,7 +425,10 @@ const messageCoordinationDbUnguarded = {
     const rows = lease ? lease.queryRows<Stored>(db, sql, [sessionId])
       : db.prepare(sql).all(sessionId) as Stored[];
     if (rows.length > 1000) return [];
-    return rows.map(({ attachmentsJson, ...row }) => ({ ...row, ...readSteerAttachmentsJson(attachmentsJson) }));
+    return rows.map(({ attachmentsJson, ...row }) => {
+      const { steerUuid, ...attachments } = readSteerAttachmentsJson(attachmentsJson);
+      return { ...row, uuid: row.uuid ?? steerUuid ?? '', ...attachments };
+    });
   },
 
   /**
@@ -430,6 +474,7 @@ const messageCoordinationDbUnguarded = {
 export const messageCoordinationDb = guardSchemaGroup('session_excerpt', guardSchemaGroup('ingress_delivery',
   guardSchemaGroup('ingress_receipt', messageCoordinationDbUnguarded,
     ['bindClaudeIdentity', 'readClaudeIdentities', 'insertSteer', 'listSteerBySession']),
-  ['readClaudeIdentities', 'transitionStarted', 'insertSteer', 'updateSteerStatus', 'listSteerBySession', 'listBySession',
+  ['readClaudeIdentities', 'transitionStarted', 'insertSteer', 'updateSteerStatus', 'reconcileQueuedSteersAtBoot',
+    'listSteerBySession', 'listBySession',
     'findDelivered']), ['findDelivered']);
 ;

@@ -21,6 +21,14 @@ import TokenUsageSummary from './TokenUsageSummary';
 afterEach(cleanup);
 
 describe('Codex context-window usage', () => {
+  it('distinguishes a confirmed compaction awaiting a measurement from a failed lookup', () => {
+    const contextSnapshot = nativeSnapshot({ usageKind: 'unknown', usedTokens: null, invalidatedBy: 'compact_boundary' });
+    render(<TokenUsageSummary provider="codex" sessionId="s1" modelId="m1" usage={{ contextSnapshot }} />);
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    const button = screen.getByRole('button', { name: 'contextRot.awaitingMeasurement' });
+    expect(button.textContent).toContain('…');
+  });
+
   it('shows cumulative usage without inventing occupancy or alerting', () => {
     render(<TokenUsageSummary provider="codex" sessionId="s1" modelId="m1" usage={{ contextSnapshot: nativeSnapshot({ usageKind: 'last_request_input', usedTokens: 220_000 }), cumulativeUsed: 20_000_000 }} />);
     expect(screen.queryByRole('progressbar')).toBeNull();

@@ -123,14 +123,37 @@ export function buildSqliteFromSource(root, { node, env }) {
 }
 
 /**
- * Run @vscode/ripgrep's downloader, then require the committed sha256.
- * @param {string} root
- * @param {{node: {node: string}, env: object, pin: {file: string, sha256: string}}} input
+ * The persistent ripgrep download cache for a build whose TMPDIR is the
+ * builder's per-run `<work-parent>/nassaj-generation-XXXXXX/tmp`: it sits in the
+ * work parent (already refused when memory-backed), beside the default Node
+ * cache, so it outlives each run's work tree (B-1944).
+ * @param {string} tmpDir the build TMPDIR
+ * @returns {string}
  */
-export function installPinnedRipgrep(root, { node, env, pin }) {
+export function ripgrepCacheDir(tmpDir) {
+    if (!tmpDir) throw new TypeError('ripgrepCacheDir needs the build TMPDIR');
+    return path.join(path.dirname(path.dirname(path.resolve(tmpDir))), 'nassaj-ripgrep-cache');
+}
+
+/**
+ * Run @vscode/ripgrep's downloader, then require the committed sha256. The
+ * downloader caches in os.tmpdir(), so it gets `cacheDir` as its TMPDIR: a
+ * fresh TMPDIR per run re-downloaded rg every run and hit the GitHub API rate
+ * limit (B-1944). A cached binary that fails the pin is dropped.
+ * @param {string} root
+ * @param {{node: {node: string}, env: object, pin: {file: string, sha256: string}, cacheDir?: string}} input
+ */
+export function installPinnedRipgrep(root, { node, env, pin, cacheDir = ripgrepCacheDir(env.TMPDIR) }) {
     const packageDir = path.join(root, 'node_modules', '@vscode', 'ripgrep');
-    run(node.node, ['lib/postinstall.js'], { cwd: packageDir, env }, 'ripgrep_download_failed');
-    assertRipgrepPin(root, pin);
+    fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+    run(node.node, ['lib/postinstall.js'], { cwd: packageDir, env: { ...env, TMPDIR: cacheDir } },
+        'ripgrep_download_failed');
+    try {
+        assertRipgrepPin(root, pin);
+    } catch (error) {
+        fs.rmSync(cacheDir, { recursive: true, force: true });
+        throw error;
+    }
 }
 
 /**

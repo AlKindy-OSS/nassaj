@@ -158,7 +158,7 @@ function runtimeFromDeps(deps: UpdateServiceDeps): SnapshotRuntime {
  */
 export async function startHarnessUpdate(
   idOrAlias: string,
-  options: { userId?: number | null; trigger?: UpdateTrigger; deps?: UpdateServiceDeps; acks?: unknown } = {},
+  options: { userId?: number | null; trigger?: UpdateTrigger; deps?: UpdateServiceDeps; acks?: unknown; installedOnly?: boolean } = {},
 ): Promise<HarnessUpdateJob> {
   const descriptor = requireUpdatableDescriptor(idOrAlias);
   const userId = options.userId ?? null;
@@ -169,7 +169,7 @@ export async function startHarnessUpdate(
     });
   }
   const rt = runtimeFromDeps(options.deps ?? {});
-  if (descriptor.installMethod === 'npm-lock') return startNpmLockUpdate(descriptor, rt, { userId, trigger });
+  if (descriptor.installMethod === 'npm-lock') return startNpmLockUpdate(descriptor, rt, { userId, trigger, installedOnly: options.installedOnly });
   if (descriptor.snapshot) return startSnapshotUpdate(descriptor, { rt, userId, trigger, acks: options.acks });
   // Every updatable harness is snapshot-backed or npm-lock since the npm-prefix
   // harness (qwen) was removed (ADR-229); anything else fails closed.

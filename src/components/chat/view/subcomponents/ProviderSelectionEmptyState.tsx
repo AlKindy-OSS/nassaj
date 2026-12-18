@@ -69,6 +69,10 @@ import {
 } from "./localOverlayRows";
 import { localServerText } from "./localModelText";
 import { useFavoriteModels } from "../../../../hooks/useFavoriteModels";
+import {
+  isHarnessOffered,
+  useHarnessAvailabilitySnapshot,
+} from "../../../../stores/harnessAvailabilityStore";
 
 // Globally disabled providers (T-864, shared/disabledProviders.ts) never make
 // it into the picker: the full list stays here for upstream-sync friendliness
@@ -84,6 +88,14 @@ export const ALL_PROVIDER_META: { id: ActiveBodyProvider; name: string }[] = [
 ];
 
 const PROVIDER_META = ALL_PROVIDER_META.filter((meta) => !isProviderGloballyDisabled(meta.id));
+
+/**
+ * ADR-258 A1: the groups a new conversation may pick — the static list minus
+ * every harness the owner turned off on this node.
+ */
+export function pickerProviderMeta(enabled: readonly string[]): typeof PROVIDER_META {
+  return PROVIDER_META.filter((meta) => isHarnessOffered(meta.id, enabled));
+}
 
 /**
  * English fallbacks for the engine sentence on every row (B-245). Kept beside
@@ -403,14 +415,17 @@ export default function ProviderSelectionEmptyState({
 
   // Compute per-provider visibility and disabled state via shared filter helpers.
   // Logic lives in providerAuthFilter.ts — no inline duplication here.
+  const harnessAvailability = useHarnessAvailabilitySnapshot();
+  const offeredMeta = useMemo(() => pickerProviderMeta(harnessAvailability.enabled), [harnessAvailability.enabled]);
+
   const providerVisibilityMap = useMemo<Record<LLMProvider, boolean>>(() => {
     const result = {} as Record<LLMProvider, boolean>;
-    for (const p of PROVIDER_META) {
+    for (const p of offeredMeta) {
       const status = providerAuthStatus[p.id];
       result[p.id] = status ? isProviderVisible(status) : false;
     }
     return result;
-  }, [providerAuthStatus]);
+  }, [offeredMeta, providerAuthStatus]);
 
   const providerDisabledMap = useMemo<Record<LLMProvider, boolean>>(() => {
     const result = {} as Record<LLMProvider, boolean>;
@@ -422,7 +437,7 @@ export default function ProviderSelectionEmptyState({
   }, [providerAuthStatus]);
 
   const visibleProviderGroups = useMemo<ProviderGroup[]>(() => {
-    return PROVIDER_META
+    return offeredMeta
       .filter((p) => providerVisibilityMap[p.id])
       .map((p) => {
         const models = providerModelCatalog[p.id]?.OPTIONS ?? [];
@@ -444,7 +459,7 @@ export default function ProviderSelectionEmptyState({
         if (providerModelsLoading) return true; // fail-open during load
         return g.models.length > 0;
       });
-  }, [providerModelCatalog, providerVisibilityMap, providerDisabledMap, providerModelsLoading, hideUnlinked, vendorKeyStatuses]);
+  }, [offeredMeta, providerModelCatalog, providerVisibilityMap, providerDisabledMap, providerModelsLoading, hideUnlinked, vendorKeyStatuses]);
 
   // Flat list of all rows across all visible groups — used by resolveFavoriteRows
   // to handle stale favourites: a favourite key that is no longer in this flat

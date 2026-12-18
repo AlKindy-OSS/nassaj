@@ -3,9 +3,15 @@ import type {
   ScheduledMessageOptions,
   ScheduledMessageStatus,
 } from '@/modules/database/index.js';
+import { availabilityRefusal } from '@/modules/harness-availability/index.js';
 
+import { BODY_AXIS_IDS } from '../../../shared/bodyEngineMatrix.js';
+import { isProviderGloballyDisabled } from '../../../shared/disabledProviders.js';
+import { isRetiredProvider } from '../../../shared/retiredProviders.js';
+import { COORDINATION_LEVELS, TURN_EFFORTS, resolveTurnOptions } from '../../../shared/coordinationDirectives.js';
 import { startsWithPersonHandle } from '../../../shared/person-note-address.js';
 import { EXCERPT_MAX_SOURCES } from '../../../shared/session-excerpt.contract.js';
+import { harnessCapabilitiesOf, type HarnessPermissionMode } from '../../../shared/harness-capabilities.contract.js';
 import { runLocalUpdateBackground, withLocalUpdateWriterLease } from '../../services/update-writer-lease.js';
 
 export const MAX_SCHEDULED_CONTENT_BYTES = 32 * 1024;
@@ -33,6 +39,32 @@ export const MAINTENANCE_RETRY_DELAY_MS = 60_000;
 export const MAINTENANCE_REFUND_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** The code a scheduled turn refused by update maintenance reports (parity with interactive turns). */
 export const UPDATE_MAINTENANCE_ACTIVE = 'update_maintenance_active';
+/** B-1394: how long a restart drain holds every new claim before the soft pause may resume them. */
+export const SCHEDULED_DRAIN_GRACE_MS = 120_000;
+/** B-1394: a delivery claimed but not spawned when the drain stopped the queue; refunded for the next process. */
+export const DRAIN_DEFERRED = 'drain_deferred';
+
+/**
+ * B-2043: a permission mode the session's harness does not offer in its composer
+ * bar. Refused at save and at fire time; a stored row with it waits for the user
+ * to pick a mode the harness offers (it never runs as another mode).
+ */
+export const UNSUPPORTED_PERMISSION_MODE = 'unsupported_permission_mode';
+
+/** Thrown by `guardTurnLaunch` once the drain stopped the queue: the turn must not spawn. */
+export class ScheduledDrainDeferral extends Error {
+  constructor() {
+    super(DRAIN_DEFERRED);
+    this.name = 'ScheduledDrainDeferral';
+  }
+}
+
+const DRAIN_REFUND = Object.freeze({
+  success: false, retryable: true, errorCode: DRAIN_DEFERRED, refundAttempt: true,
+});
+
+/** B-1394: drain-mode options; `hasOtherBlockers` reads the drain's blocking sessions other than this queue's turns. */
+export type ScheduledDrainMode = { graceMs?: number; hasOtherBlockers: () => boolean };
 
 type SettleOutcome = {
   success: boolean; retryable: boolean; errorCode?: string; retryAt?: string; refundAttempt?: boolean;
@@ -127,6 +159,26 @@ function normalizeExcerptInclude(value: unknown): readonly string[] {
   return Object.freeze([...new Set(value as string[])]);
 }
 
+/**
+ * Every permission mode any harness offers. A value outside it is malformed
+ * (`invalid_permissionMode`); a known mode the session's harness lacks is
+ * repairable (`unsupported_permission_mode`, see `assertHarnessPermissionMode`).
+ */
+const KNOWN_PERMISSION_MODES: readonly HarnessPermissionMode[] = Object.freeze(
+  ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan'],
+);
+
+/**
+ * B-2043 (owner 2026-12-17): a schedule carries exactly the modes the composer
+ * bar offers for its harness, read from the same capability matrix.
+ */
+function assertHarnessPermissionMode(provider: string, mode: string | undefined): void {
+  if (mode === undefined) return;
+  const offered: readonly string[] = harnessCapabilitiesOf(provider)?.permissionModes ?? [];
+  if (!offered.includes(mode)) throw new ScheduledMessageError(UNSUPPORTED_PERMISSION_MODE, 400);
+}
+
+/** Validate the logical options accepted from either the schedule editor or a stored row. */
 export function normalizeScheduledOptions(value: unknown): ScheduledMessageOptions {
   if (value === undefined) return {};
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -146,10 +198,10 @@ export function normalizeScheduledOptions(value: unknown): ScheduledMessageOptio
     output.model = input.model.trim();
   }
   const enums: Record<string, readonly string[]> = {
-    effort: ['low', 'medium', 'high', 'max'],
-    permissionMode: ['default', 'acceptEdits', 'plan'],
+    effort: TURN_EFFORTS,
+    permissionMode: KNOWN_PERMISSION_MODES,
     mode: ['chat', 'agent'],
-    coordinationLevel: ['direct', 'delegate', 'delegate_review'],
+    coordinationLevel: COORDINATION_LEVELS,
   };
   for (const [key, values] of Object.entries(enums)) {
     if (input[key] !== undefined) {
@@ -160,6 +212,22 @@ export function normalizeScheduledOptions(value: unknown): ScheduledMessageOptio
     }
   }
   return Object.freeze(output) as ScheduledMessageOptions;
+}
+
+/** Both admission and delivery use the authorized session provider, never a client alias or model. */
+export function scheduledTurnOptions(provider: string, input: unknown) {
+  if (!BODY_AXIS_IDS.some(id => id === provider) || isRetiredProvider(provider) || isProviderGloballyDisabled(provider)) {
+    throw new ScheduledMessageError('unsupported_provider', 400);
+  }
+  // ADR-258 C3: a harness the owner turned off is refused at create and at delivery.
+  const availability = availabilityRefusal(provider);
+  if (availability) throw new ScheduledMessageError(availability.code, availability.retryable ? 503 : 409);
+  const stored = normalizeScheduledOptions(input);
+  assertHarnessPermissionMode(provider, stored.permissionMode);
+  const { effort, coordinationLevel, ...other } = stored;
+  const result = resolveTurnOptions(provider, { effort, coordinationLevel });
+  if (!result.ok) throw new ScheduledMessageError(result.code, 400);
+  return { stored, runtime: { ...other, ...result.options } };
 }
 
 function normalizeContent(value: unknown): string {
@@ -181,9 +249,23 @@ function normalizeScheduledFor(value: unknown, nowMs: number): string {
   return new Date(timestamp).toISOString();
 }
 
+/** Expose recognized legacy choices for correction, never malformed values or unknown fields. */
+function publicOptions(options: ScheduledMessageOptions | null): {
+  options: ScheduledMessageOptions; invalidOptions?: true;
+} {
+  try {
+    return { options: normalizeScheduledOptions(options) };
+  } catch (error) {
+    if (!(error instanceof ScheduledMessageError)) throw error;
+    return { options: {}, invalidOptions: true };
+  }
+}
+
+/** Public queue row without internal ownership, availability or lease data. */
 export function toPublicScheduledMessage(row: ScheduledMessage) {
   return {
-    id: row.id, sessionId: row.sessionId, content: row.content, options: row.options,
+    id: row.id, sessionId: row.sessionId, content: row.content, ...publicOptions(row.options),
+    ...(BODY_AXIS_IDS.some(id => id === row.provider) ? { provider: row.provider } : {}),
     scheduledFor: row.scheduledFor, status: row.status, attempts: row.attempts,
     maxAttempts: row.maxAttempts, lastErrorCode: row.lastErrorCode, sentAt: row.sentAt,
     createdAt: row.createdAt, updatedAt: row.updatedAt,
@@ -194,6 +276,7 @@ export function createScheduledMessagesService(deps: {
   repository: Repository;
   getActiveUser(userId: number): ActiveUser | undefined;
   sessionExists(sessionId: string): boolean;
+  getSessionProvider(sessionId: string): string | null | undefined;
   canWriteSession(sessionId: string, userId: number): boolean;
   dispatch(message: ScheduledMessage, user: ActiveUser): Promise<ScheduledDispatchAcceptance>;
   /** ADR-243 §4 (M1): classifier port; absent = person-addressed texts are refused. */
@@ -212,6 +295,10 @@ export function createScheduledMessagesService(deps: {
   const logger = deps.logger ?? console;
   let timer: NodeJS.Timeout | null = null;
   let paused = false;
+  // B-1394: set once a restart drain begins; `stopped` is final for this process.
+  let drain: { startedAt: number; graceMs: number; hasOtherBlockers: () => boolean; stopped: boolean } | null = null;
+  // Sessions claimed whose provider turn has not been spawned yet (see guardTurnLaunch).
+  const preSpawn = new Set<string>();
   // B-1390: the claim phase is serialized; deliveries are not. A session stays
   // in `busySessions` (session -> owning user) from claim until its accepted
   // turn completes, and every pre-acceptance delivery is tracked in `inflight`
@@ -239,6 +326,12 @@ export function createScheduledMessagesService(deps: {
     }
     return (sessionId as string).trim();
   };
+  const validatedOptions = (sessionId: string, input: unknown): ScheduledMessageOptions => {
+    const provider = deps.getSessionProvider(sessionId);
+    if (!provider) throw new ScheduledMessageError('session_not_found', 404);
+    return scheduledTurnOptions(provider, input).stored;
+  };
+
   /** ADR-243 (M1, j): a person-addressed text is refused at create and edit (422 with the hint). */
   const assertNotANote = (content: string, userId: number, sessionId: string): string => {
     const refusal = scheduledNoteRefusal(deps.personNoteCheck, content, userId, sessionId);
@@ -304,8 +397,10 @@ export function createScheduledMessagesService(deps: {
     });
     try {
       return await Promise.race([
-        dispatched.catch((): ScheduledDispatchAcceptance => (
-          { success: false, retryable: true, errorCode: 'dispatch_unavailable' }
+        dispatched.catch((error: unknown): ScheduledDispatchAcceptance => (
+          error instanceof ScheduledDrainDeferral
+            ? { ...DRAIN_REFUND }
+            : { success: false, retryable: true, errorCode: 'dispatch_unavailable' }
         )),
         timedOut,
       ]);
@@ -321,6 +416,7 @@ export function createScheduledMessagesService(deps: {
     if (!deps.canWriteSession(message.sessionId, message.userId)) {
       return { success: false, retryable: false, errorCode: 'session_write_revoked' };
     }
+    if (message.options === null) return { success: false, retryable: false, errorCode: 'invalid_options' };
     // ADR-243 (M1): re-checked at dispatch with the author; a note is never sent to a provider.
     const note = scheduledNoteRefusal(deps.personNoteCheck, message.content, message.userId, message.sessionId);
     if (note) return { success: false, retryable: false, errorCode: note.code };
@@ -375,7 +471,8 @@ export function createScheduledMessagesService(deps: {
 
   const settleOutcome = async (message: ScheduledMessage, verdict: ScheduledDispatchResult): Promise<boolean> => {
     const outcome = boundRefund(message, verdict);
-    const retryDelayMs = verdict.refundAttempt
+    // A drain deferral is due again as soon as the next process polls.
+    const retryDelayMs = verdict.errorCode === DRAIN_DEFERRED ? 0 : verdict.refundAttempt
       ? MAINTENANCE_RETRY_DELAY_MS
       : Math.min(30_000 * (2 ** Math.max(0, message.attempts - 1)), 15 * 60_000);
     const settledOutcome = !outcome.success && outcome.retryable
@@ -435,6 +532,7 @@ export function createScheduledMessagesService(deps: {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+    preSpawn.delete(message.sessionId);
     const release = () => { busySessions.delete(message.sessionId); };
     if (!completion) { release(); return; }
     void completion
@@ -462,6 +560,7 @@ export function createScheduledMessagesService(deps: {
       );
       if (!message?.leaseToken) break;
       busySessions.set(message.sessionId, message.userId);
+      preSpawn.add(message.sessionId);
       const task: Promise<void> = deliver(message).finally(() => { inflight.delete(task); });
       inflight.add(task);
       launched.push(task);
@@ -470,12 +569,33 @@ export function createScheduledMessagesService(deps: {
   };
 
   /**
+   * B-1394 soft pause: no claim during the grace; after it, claim only while
+   * something besides this queue still holds the drain. The first "no" is
+   * final, so scheduled turns alone never keep a restarting server up. A
+   * failing probe counts as "no".
+   */
+  const drainAllowsClaim = (): boolean => {
+    if (!drain) return true;
+    if (drain.stopped || now() - drain.startedAt < drain.graceMs) return false;
+    let others = false;
+    try {
+      others = drain.hasOtherBlockers() === true;
+    } catch (error) {
+      logger.error('[scheduled-messages] drain blocker probe failed; stopping the queue until exit', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    if (!others) drain.stopped = true;
+    return others;
+  };
+
+  /**
    * One poll: claim due rows (serialized across overlapping calls), launch each
    * delivery independently, and resolve once this poll's deliveries settle.
    * It never waits for an accepted provider turn to finish (B-1390).
    */
   const tick = async (): Promise<void> => {
-    if (paused) return;
+    if (paused || !drainAllowsClaim()) return;
     if (!claiming) {
       claiming = runLocalUpdateBackground('scheduled-message', claimAndLaunch)
         .catch((error: unknown) => {
@@ -552,7 +672,7 @@ export function createScheduledMessagesService(deps: {
         userId,
         sessionId,
         content: assertNotANote(normalizeContent(input.content), userId, sessionId),
-        options: normalizeScheduledOptions(input.options),
+        options: validatedOptions(sessionId, input.options),
         scheduledFor: normalizeScheduledFor(input.scheduledFor, now()),
       });
       deps.audit('scheduled_message_created', { scheduledMessageId: row.id, sessionId: row.sessionId }, userId);
@@ -565,10 +685,12 @@ export function createScheduledMessagesService(deps: {
         throw new ScheduledMessageError('scheduled_message_state_conflict', 409);
       }
       assertWritable(existing.sessionId, userId);
+      // PATCH {} retries a failed row. Revalidate inherited choices before resetting its attempts.
+      const options = validatedOptions(existing.sessionId, input.options === undefined ? existing.options : input.options);
       const row = deps.repository.updateOwned(id, userId, {
         content: input.content === undefined ? existing.content
           : assertNotANote(normalizeContent(input.content), userId, existing.sessionId),
-        options: input.options === undefined ? existing.options : normalizeScheduledOptions(input.options),
+        options,
         scheduledFor: input.scheduledFor === undefined
           ? existing.scheduledFor
           : normalizeScheduledFor(input.scheduledFor, now()),
@@ -595,6 +717,36 @@ export function createScheduledMessagesService(deps: {
       timer.unref();
     },
     pause,
+    /**
+     * B-1394: called once when a restart drain begins, instead of `pause()`.
+     * The poll timer keeps running; `drainAllowsClaim` decides each poll.
+     */
+    enterDrainMode(mode: ScheduledDrainMode): void {
+      if (drain) return;
+      const graceMs = mode.graceMs ?? SCHEDULED_DRAIN_GRACE_MS;
+      drain = {
+        startedAt: now(), graceMs: Number.isFinite(graceMs) && graceMs > 0 ? graceMs : 0,
+        hasOtherBlockers: mode.hasOtherBlockers, stopped: false,
+      };
+    },
+    /** B-1394 (H1): claimed deliveries not yet accepted; the drain waits for them. */
+    drainBlockingDeliveries(): number {
+      return inflight.size;
+    },
+    /** B-1394: session ids of this queue's turns that may already be provider sessions (spawned, not ended). */
+    drainSessionTurnIds(): string[] {
+      return [...busySessions.keys()].filter((sessionId) => !preSpawn.has(sessionId));
+    },
+    /**
+     * B-1394 (H1): the dispatcher's last step before spawning a provider turn.
+     * After the drain stopped the queue it rejects with ScheduledDrainDeferral,
+     * so the row is refunded instead of launched.
+     */
+    async guardTurnLaunch<T>(sessionId: string, launch: () => Promise<T>): Promise<T> {
+      if (drain?.stopped) throw new ScheduledDrainDeferral();
+      preSpawn.delete(sessionId);
+      return launch();
+    },
     /** Pauses, then waits for the claim phase and every pre-acceptance delivery. */
     async stop() {
       pause();

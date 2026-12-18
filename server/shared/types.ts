@@ -619,6 +619,8 @@ export type ProviderSkillListOptions = {
   userId?: string | number | null;
   signal?: AbortSignal;
   readBudget?: ProviderSkillScanBudget;
+  /** Internal reference reader only. Preserve pinned bytes outside serialized skill records. */
+  pinnedContent?: WeakMap<ProviderSkill, string>;
   scanLimits?: {
     deadline: number;
     maxEntries: number;
@@ -694,7 +696,7 @@ export type ProviderSkillRemoveOptions = {
  * Normalized skill record returned by provider skill adapters.
  *
  * The `command` value is the exact invocation text the selected provider expects
- * for this skill. Claude plugin skills use a namespaced command such as
+ * for this skill, or an empty string for inventory-only entries. Claude plugin skills use a namespaced command such as
  * `/plugin-name:skill-name`, while Codex skills use the `$skill-name` form.
  * `sourcePath` points to the skill markdown file that produced the record so
  * callers can distinguish duplicate skill names across scopes.
@@ -1281,6 +1283,8 @@ export type ProviderExtraUsageCredits =
  * the provider's raw `credits` object never do.
  */
 export type ProviderQuotaWindows = {
+  /** Effective credential for this reading, distinct from the upstream endpoint. */
+  credentialSource?: { kind: 'own' } | { kind: 'grant'; ownerUserId: number };
   provider: string;
   /** Plan label as the provider names it (`plus`, `lite`, `pro`…), or null. */
   plan: string | null;

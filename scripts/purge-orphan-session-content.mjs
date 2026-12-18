@@ -38,6 +38,8 @@ export const ORPHAN_TABLES = Object.freeze([
   ['provider_run_failures', 'session_id', 'failed_at', 'sqlite'],
   ['response_turn_metrics', 'session_id', 'created_at', 'iso'],
   ['response_turn_metrics_v2', 'session_id', null, null],
+  // B-213: liveness rows of a session that no longer exists (deletion manifest: transactional_delete).
+  ['run_liveness', 'session_id', 'recorded_at', 'epoch_ms'],
   ['scheduled_messages', 'session_id', 'created_at', 'sqlite'],
   ['session_actor_model_observations_v2', 'session_id', null, null],
   ['session_actors_meta_v2', 'session_id', 'parsed_at_ms', 'epoch_ms'],

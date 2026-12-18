@@ -4,9 +4,15 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import net from 'node:net';
 import path from 'node:path';
 import test from 'node:test';
+
+import { resolvePm2Package } from '../scripts/fixtures/resolve-pm2-package.mjs';
 import { installReleaseBootstrapEntry } from '../scripts/server-build-atomic.mjs';
 
-const CONTAINER = '/usr/lib/node_modules/pm2/lib/ProcessContainerFork.js';
+// The installed PM2 fork container (env var, `npm root -g`, then the repo dependency); no daemon is started.
+const PM2_PACKAGE = resolvePm2Package();
+const CONTAINER = PM2_PACKAGE && existsSync(path.join(PM2_PACKAGE, 'lib/ProcessContainerFork.js'))
+    ? path.join(PM2_PACKAGE, 'lib/ProcessContainerFork.js') : null;
+const NEEDS_PM2 = { skip: CONTAINER ? false : 'PM2 is not installed: no NASSAJ_TEST_PM2_PACKAGE, no global pm2, no pm2 dependency' };
 
 /** Build only an entry fixture; startup admission and application are explicitly lightweight doubles. */
 function fixture() {
@@ -39,8 +45,7 @@ function execute(args, env = {}) {
     assert.equal(child.status, 0, child.stderr);
 }
 
-test('real PM2 fork container and direct CLI each start the produced bootstrap exactly once', () => {
-    assert.ok(existsSync(CONTAINER), 'Test requires the installed PM2 fork container; no daemon is started.');
+test('real PM2 fork container and direct CLI each start the produced bootstrap exactly once', NEEDS_PM2, () => {
     for (const mode of ['pm2', 'direct']) {
         const value = fixture();
         try {
@@ -50,7 +55,7 @@ test('real PM2 fork container and direct CLI each start the produced bootstrap e
     }
 });
 
-test('ordinary import with forged PM2 environment and wrong PM2 target remains inert', () => {
+test('ordinary import with forged PM2 environment and wrong PM2 target remains inert', NEEDS_PM2, () => {
     for (const mode of ['ordinary-import', 'wrong-target']) {
         const value = fixture();
         try {
@@ -84,7 +89,7 @@ async function freePort() {
     return port;
 }
 
-test('real PM2 container keeps the MANUAL pre-import refusal but serves 503 instead of crash-looping', async () => {
+test('real PM2 container keeps the MANUAL pre-import refusal but serves 503 instead of crash-looping', NEEDS_PM2, async () => {
     const value = fixture();
     let child = null;
     try {

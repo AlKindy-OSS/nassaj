@@ -11,7 +11,7 @@ const scratch = await mkdtemp(path.join(tmpdir(), 'system-local-update-'));
 process.env.DATABASE_PATH = path.join(scratch, 'db.sqlite');
 process.env.JWT_SECRET ||= 'local-update-test-secret-at-least-thirty-two-characters';
 const previousMode = process.env.NASSAJ_UPDATE_MODE;
-const { default: router } = await import('../system.js');
+const { default: router, localUpdateFailure } = await import('../system.js');
 const { resolveHostUpdateMode, publicLocalUpdate } = await import('../../services/local-preview-server-control.js');
 const { closeConnection, getConnection } = await import('../../modules/database/connection.js');
 const { initializeDatabase } = await import('../../modules/database/init-db.js');
@@ -112,4 +112,27 @@ test('development policy is owner-only and invalid mutation cannot create author
   assert.equal((await request('member', '/update/local/policy', {}, 'PUT')).status, 403);
   const result = await request('owner', '/update/local/policy', { mode: 'dev-full-auto', expectedRevision: 0, ownerId: 9 }, 'PUT');
   assert.equal(result.status, 400); assert.equal(result.body.code, 'local_update_policy_invalid_request');
+});
+
+/** Capture what localUpdateFailure sends, so the mapping is checked without a live Git tree. */
+function failureResponse(error: object) {
+  const sent: { status?: number; body?: any } = {};
+  const res: any = { status(code: number) { sent.status = code; return res; }, json(body: object) { sent.body = body; return res; } };
+  localUpdateFailure(res, error);
+  return sent;
+}
+
+test('a corrupt preview sequence reaches the owner as its own repairable code without the path', () => {
+  const sent = failureResponse(Object.assign(new Error('preview_sequence_state_corrupt: /srv/repo/.git/nassaj/commit-arbiter/sequence.json'),
+    { code: 'preview_sequence_state_corrupt' }));
+  assert.equal(sent.status, 409);
+  assert.deepEqual(sent.body, { success: false, code: 'preview_sequence_state_corrupt' });
+  assert.doesNotMatch(JSON.stringify(sent.body), /\.git|\/srv/);
+});
+
+test('a busy preview event lock reaches the owner as a retryable 503 with its own code', () => {
+  const sent = failureResponse(Object.assign(new Error('preview_sequence_lock_timeout: lock busy at /srv/repo/.git/x.lock'),
+    { code: 'preview_sequence_lock_timeout' }));
+  assert.equal(sent.status, 503);
+  assert.deepEqual(sent.body, { success: false, code: 'preview_sequence_lock_timeout' });
 });

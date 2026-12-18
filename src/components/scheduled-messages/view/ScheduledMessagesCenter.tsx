@@ -4,8 +4,8 @@ import { AlertCircle, CalendarClock, Eye, EyeOff, Loader2, MessageSquare, Pencil
 
 import { Button } from '../../../shared/view/ui';
 import type { Project } from '../../../types/app';
-import type { ScheduledMessage } from '../../chat/hooks/useScheduledMessages';
-import { ScheduleMessageDialog } from '../../chat/view/subcomponents/ScheduledMessages';
+import { scheduledOptionRepairs, type ScheduledMessage } from '../../chat/hooks/useScheduledMessages';
+import { ScheduleMessageDialog, ScheduledPermissionMode } from '../../chat/view/subcomponents/ScheduledMessages';
 import { getAllSessions } from '../../sidebar/utils/utils';
 import type { useAllScheduledMessages } from '../hooks/useAllScheduledMessages';
 import { groupScheduledMessages } from '../utils/groupScheduledMessages';
@@ -112,7 +112,7 @@ export default function ScheduledMessagesCenter({
           <div className="mt-6 space-y-7">
             {(['failed', 'today', 'tomorrow', 'later'] as const).map((group) => groups[group].length > 0 && (
               <section key={group} aria-labelledby={`scheduled-${group}`}>
-                <h2 id={`scheduled-${group}`} className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t(`scheduled.center.groups.${group}`)}</h2>
+                <h2 id={`scheduled-${group}`} className="mb-2 text-xs font-semibold ltr:uppercase ltr:tracking-wide text-muted-foreground">{t(`scheduled.center.groups.${group}`)}</h2>
                 <div className="space-y-2" role="list">
                   {groups[group].map((message) => {
                     const label = labels.get(message.sessionId);
@@ -123,6 +123,7 @@ export default function ScheduledMessagesCenter({
                     const isRevealed = revealed.has(message.id);
                     const running = message.status === 'running';
                     const busy = controller.busyIds.has(message.id);
+                    const needsRepair = scheduledOptionRepairs(message).length > 0;
                     return (
                       <article key={message.id} role="listitem" aria-label={t('scheduled.center.rowLabel', { project: projectName, session: sessionName, status: statusLabel, time: scheduledTime })} aria-busy={busy} data-scheduled-message-row data-scheduled-message-id={message.id} className="rounded-xl border border-border/70 bg-card p-3 shadow-sm sm:p-4">
                         <div className="flex items-start gap-3">
@@ -131,6 +132,7 @@ export default function ScheduledMessagesCenter({
                               <bdi data-scheduled-project className="max-w-full truncate text-xs font-semibold text-foreground" title={projectName}>{projectName}</bdi>
                               <span data-scheduled-status className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${message.status === 'failed' ? 'bg-destructive/10 text-destructive' : message.status === 'running' ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300' : 'bg-amber-500/10 text-amber-700 dark:text-amber-300'}`}>{statusLabel}</span>
                               <time dateTime={message.scheduledFor} className="text-xs text-muted-foreground">{scheduledTime}</time>
+                              {!message.invalidOptions && <ScheduledPermissionMode mode={message.options.permissionMode} className="px-2 py-0.5 text-[11px]" />}
                             </div>
                             <button type="button" onClick={() => onOpenSession(message.sessionId)} className="mt-2 flex max-w-full items-center gap-1.5 text-start text-sm font-medium text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                               <MessageSquare aria-hidden="true" className="size-4 shrink-0" />
@@ -139,7 +141,10 @@ export default function ScheduledMessagesCenter({
                             <div className="mt-3 rounded-lg bg-muted/45 px-3 py-2.5">
                               {isRevealed ? <p dir="auto" className="whitespace-pre-wrap break-words text-start text-sm text-foreground/90">{message.content}</p> : <p className="text-sm text-muted-foreground">{t('scheduled.center.contentHidden')}</p>}
                             </div>
-                            {message.status === 'failed' && message.lastErrorCode && <p className="mt-2 text-xs text-destructive">{t('scheduled.failureMessage')} (<bdi>{message.lastErrorCode}</bdi>)</p>}
+                            {message.invalidOptions && <p className="mt-2 text-sm text-destructive">{t('scheduled.unreadableOptions')}</p>}
+                            {needsRepair && !running && <Button type="button" variant="outline" size="sm" className="mt-2" disabled={busy}
+                              onClick={() => { setSuccessMessage(''); setEditing(message); }}>{t('scheduled.fixOptions')}</Button>}
+                            {!message.invalidOptions && !needsRepair && message.status === 'failed' && message.lastErrorCode && <p className="mt-2 text-xs text-destructive">{t('scheduled.failureMessage')} (<bdi>{message.lastErrorCode}</bdi>)</p>}
                           </div>
                           <div className="flex shrink-0 items-center gap-1">
                             <button type="button" onClick={() => setRevealed((current) => { const next = new Set(current); if (next.has(message.id)) next.delete(message.id); else next.add(message.id); return next; })} className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label={t(isRevealed ? 'scheduled.center.hideContent' : 'scheduled.center.showContent')}>
@@ -147,7 +152,7 @@ export default function ScheduledMessagesCenter({
                             </button>
                             {busy && <Loader2 aria-hidden="true" className="m-2 size-4 animate-spin motion-reduce:animate-none" />}
                             {!running && <>
-                              <button type="button" disabled={busy} onClick={() => { setSuccessMessage(''); setEditing(message); }} className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50" aria-label={t(message.status === 'failed' ? 'scheduled.center.reschedule' : 'scheduled.edit')}><Pencil aria-hidden="true" className="size-4" /></button>
+                              {!needsRepair && !message.invalidOptions && <button type="button" disabled={busy} onClick={() => { setSuccessMessage(''); setEditing(message); }} className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50" aria-label={t(message.status === 'failed' ? 'scheduled.center.reschedule' : 'scheduled.edit')}><Pencil aria-hidden="true" className="size-4" /></button>}
                               <button type="button" disabled={busy} onClick={() => void cancelMessage(message).catch(() => undefined)} className="rounded-lg p-2 text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50" aria-label={t('scheduled.cancel')}><Trash2 aria-hidden="true" className="size-4" /></button>
                             </>}
                           </div>
@@ -170,7 +175,18 @@ export default function ScheduledMessagesCenter({
           </div>
         )}
       </div>
-      <ScheduleMessageDialog open={Boolean(editing)} message={editing} initialContent="" busy={Boolean(editing && controller.busyIds.has(editing.id))} onOpenChange={(open) => { if (!open) setEditing(null); }} onSave={async (content, scheduledFor) => { if (!editing) return; setSuccessMessage(''); await controller.update(editing.id, content, scheduledFor); setEditing(null); setSuccessMessage(t('scheduled.center.rescheduledSuccess')); recoverFocus(); }} />
+      <ScheduleMessageDialog open={Boolean(editing)} message={editing} initialContent=""
+        busy={Boolean(editing && controller.busyIds.has(editing.id))}
+        onOpenChange={(open) => { if (!open) setEditing(null); }}
+        onSave={async (content, scheduledFor, options) => {
+          if (!editing) return;
+          setSuccessMessage('');
+          await controller.update(editing.id, content, scheduledFor, options);
+          setEditing(null);
+          setSuccessMessage(t(scheduledFor ? 'scheduled.center.rescheduledSuccess' : 'scheduled.retryQueued'));
+          recoverFocus();
+        }}
+      />
     </main>
   );
 }

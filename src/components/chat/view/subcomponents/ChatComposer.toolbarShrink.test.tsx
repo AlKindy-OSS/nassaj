@@ -12,7 +12,7 @@
 import { createRef } from 'react';
 import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 
 import ChatComposer from './ChatComposer';
@@ -110,6 +110,35 @@ const props = (overrides: Partial<ComponentProps<typeof ChatComposer>> = {}) =>
 
 afterEach(() => {
   cleanup();
+});
+
+describe('DSH toolbar model selection', () => {
+  it('uses the open-chat selector only when the host supplies a verified selection', () => {
+    const base = props({ displayProvider: 'dsh', sessionId: 'cloud', sessionCurrentModel: 'deepseek-v4-flash',
+      providerModelCatalog: { dsh: { OPTIONS: [{ value: 'deepseek-v4-pro', label: 'Pro' }], DEFAULT: 'deepseek-v4-pro' } } });
+    const { rerender } = render(<ChatComposer {...base} />);
+    const trigger = () => screen.queryByRole('button', { name: 'inlineModelSwitcher.ariaLabel' });
+    expect(trigger()).toBeNull();
+    rerender(<ChatComposer {...base} onChangeSessionModel={vi.fn()} />);
+    expect(trigger()).toBeTruthy();
+    rerender(<ChatComposer {...base} sessionId={null} onChangeSessionModel={vi.fn()} />);
+    expect(trigger()).toBeNull();
+  });
+});
+
+describe('execution limits in the composer', () => {
+  it.each(['codex', 'claude', 'antigravity', 'dsh', 'opencode'])('opens separately from %s permissions', (displayProvider) => {
+    const onModeSwitch = vi.fn();
+    render(<ChatComposer {...props({ displayProvider, onModeSwitch })} />);
+    const info = screen.getByRole('button', { name: 'executionLimits.title' });
+    fireEvent.click(info);
+    expect(screen.getByText('executionLimits.unverified')).toBeTruthy();
+    expect(onModeSwitch).not.toHaveBeenCalled();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(info.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(screen.getByRole('button', { name: /input.clickToChangeMode/ }));
+    expect(onModeSwitch).toHaveBeenCalledOnce();
+  });
 });
 
 describe('ChatComposer tools row (T-910 overlap invariant)', () => {

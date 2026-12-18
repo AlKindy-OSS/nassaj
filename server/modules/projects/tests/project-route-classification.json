@@ -228,6 +228,10 @@
   "class": "global",
   "reason": "no project context: refused to every plain user by role or missing resource (404)"
  },
+ "GET /api/providers/:provider/quota/options": {
+  "class": "global",
+  "reason": "Direct Codex grants to the authenticated caller (T-2225) are scoped to the session user and independent of projects."
+ },
  "GET /api/providers/:provider/sessions/:sessionId/active-model": {
   "class": "project",
   "creatorDenied": "probe session has no active-model pin for provider 'claude' → 404 [inferred from handler code, not individually probed]"
@@ -468,7 +472,13 @@
  "POST /api/git/delete-untracked": {
   "class": "project"
  },
+ "POST /api/git/delete-untracked-session-overlay": {
+  "class": "project"
+ },
  "POST /api/git/discard": {
+  "class": "project"
+ },
+ "POST /api/git/discard-session-overlay": {
   "class": "project"
  },
  "POST /api/git/fetch": {

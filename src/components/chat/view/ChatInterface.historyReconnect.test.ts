@@ -17,7 +17,7 @@ function callbackSource(name = 'handleWebSocketReconnect') {
     ts.forEachChild(node, visit);
   };
   visit(source);
-  if (!callback) throw new Error('Reconnect callback not found');
+  if (!callback) throw new Error(`Callback not found: ${name}`);
   return ts.transpileModule(`(${callback.getText(source)})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 }
 function mount(failure: HistoryFailure) {
@@ -37,6 +37,8 @@ function mount(failure: HistoryFailure) {
     // so the eval harness must provide it; a no-op spy keeps these assertions
     // (which are about mergeTailFromServer + timers) unaffected.
     recoverHistoryNow: vi.fn(),
+    // ADR-258 D7: the one client resolver; the session's own provider wins.
+    resolveHarness: (sessionProvider: string) => sessionProvider,
   };
   const handler = new Function(...Object.keys(deps), `return ${callbackSource()}`)(...Object.values(deps));
   return { handler, merge, clear, controllerRef, sessionRef };
@@ -126,5 +128,34 @@ describe('actual delivery verification callback preserves independent receipt re
     expect(mergeTail.mock.calls[0][0]).toBe('s1');
     expect(mergeTail.mock.calls[0][1]).toMatchObject({ signal: controller.signal });
     expect(mergeTail.mock.calls[0][1]?.limit).toBeGreaterThan(0);
+  });
+});
+
+describe('session model reset callback', () => {
+  const mountReset = (clearSessionModel: () => Promise<unknown>, currentSessionId: string | null = 's1') => {
+    const resetSessionModelOverride = vi.fn();
+    const deps = {
+      clearSessionModel, resetSessionModelOverride, currentSessionId, selectedSession: null,
+      displayProvider: 'claude', sessionCurrentModel: 'pinned',
+    };
+    const handler = new Function(...Object.keys(deps), `return ${callbackSource('handleClearSessionModel')}`)(...Object.values(deps));
+    return { handler, resetSessionModelOverride };
+  };
+
+  it.each(['refused', 'missing model', 'missing session'])('keeps a pin when reset fails: %s', async (reason) => {
+    const clear = vi.fn(async () => {
+      if (reason === 'refused') throw new Error('denied');
+      return { cleared: true, model: '' };
+    });
+    const { handler, resetSessionModelOverride } = mountReset(clear, reason === 'missing session' ? null : 's1');
+    await expect(handler()).rejects.toThrow();
+    expect(resetSessionModelOverride).not.toHaveBeenCalled();
+    expect(clear).toHaveBeenCalledTimes(reason === 'missing session' ? 0 : 1);
+  });
+
+  it('accepts an already-unpinned session with the confirmed effective model', async () => {
+    const { handler, resetSessionModelOverride } = mountReset(async () => ({ cleared: false, model: 'default' }));
+    await expect(handler()).resolves.toEqual({ model: 'default' });
+    expect(resetSessionModelOverride).toHaveBeenCalledWith('default');
   });
 });

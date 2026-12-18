@@ -1,9 +1,11 @@
 /**
  * Server-registered `midTurnInjection` capability (T-1903). A provider is
  * steerable only when its runtime registered an adapter here; the client's
- * word about the provider is never consulted. Claude registers at load; Codex
- * can be added later by registering its own adapter.
+ * word about the provider is never consulted. Claude and Codex (App Server
+ * runs, B-2038) register at load; the matrix (`steer.midTurn`) must agree (G3).
  */
+
+import type { SteerImageRef } from '../../../shared/session-steer.contract.js';
 
 import type { SteerRun } from './steer-run.js';
 
@@ -12,8 +14,13 @@ export type MidTurnInjectionAdapter = {
   findRun(sessionId: string): SteerRun | null;
   /** A run is live but was started without a steer controller (no consent/hooks at start). */
   hasUnarmedRun?(sessionId: string): boolean;
-  /** Provider-native payload hash persisted to prove delivery from the transcript. */
-  payloadHash(wrapped: string): string | null;
+  /**
+   * Provider-native payload hash persisted to prove delivery from the transcript,
+   * over the canonical form the provider records (with the steer's stored images).
+   */
+  payloadHash(wrapped: string, images?: readonly SteerImageRef[]): string | null;
+  /** The runtime binds the native uuid to the receipt-identity column (else the row carrier holds it). */
+  receiptIdentity?: boolean;
 };
 
 const adapters = new Map<string, MidTurnInjectionAdapter>();

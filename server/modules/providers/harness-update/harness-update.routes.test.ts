@@ -33,7 +33,7 @@ import { acquireHarnessLease, _resetHarnessLeases } from './lease.js';
 import { snapshotError } from './snapshot/errors.js';
 import { removeFixture } from './snapshot/__tests__/fixtures.js';
 import { _setSnapshotRuntimeOverrides } from './snapshot-runtime.js';
-import { isSchedulerRunning, stopHarnessAutoUpdateScheduler } from './scheduler.js';
+import { isSchedulerRunning, stopHarnessSnapshotPruneScheduler } from './scheduler.js';
 import router from './harness-update.routes.js';
 import { _setVersionStatusTestDeps } from './version-status.service.js';
 
@@ -91,7 +91,7 @@ before(async () => {
 });
 
 after(async () => {
-  stopHarnessAutoUpdateScheduler();
+  stopHarnessSnapshotPruneScheduler();
   _resetHarnessLeases();
   await new Promise<void>((resolve) => server.close(() => resolve()));
   closeConnection();
@@ -207,30 +207,15 @@ test('a command-shaped provider id stays data and never reaches an updater', asy
   assert.equal(res.json.code, 'UNKNOWN_HARNESS');
 });
 
-test('saving auto-update settings re-arms the scheduler timer', async () => {
-  stopHarnessAutoUpdateScheduler();
-  assert.equal(isSchedulerRunning(), false, 'precondition: no timer armed');
-
-  const res = await call('PUT', '/api/providers/autoupdate-settings', { id: 1, role: 'owner' }, {
+test('B-2036: the removed global auto-update settings routes are gone', async () => {
+  const owner = { id: 1, role: 'owner' };
+  const read = await call('GET', '/api/providers/autoupdate-settings', owner);
+  assert.equal(read.status, 404);
+  const write = await call('PUT', '/api/providers/autoupdate-settings', owner, {
     enabled: true, intervalMinutes: 60,
   });
-  assert.equal(res.status, 200);
-  assert.equal(res.json.intervalMinutes, 60);
-  assert.equal(isSchedulerRunning(), true, 'the saved interval reaches a live timer');
-  stopHarnessAutoUpdateScheduler();
-});
-
-test('corrupt persisted settings disable scheduling and string intervals are rejected', async () => {
-  appConfigDb.set('harness_autoupdate', '{corrupt');
-  const read = await call('GET', '/api/providers/autoupdate-settings', { id: 1, role: 'owner' });
-  assert.equal(read.status, 200);
-  assert.equal(read.json.enabled, false);
-  assert.equal(read.json.intervalMinutes, 720);
-
-  const write = await call('PUT', '/api/providers/autoupdate-settings', { id: 1, role: 'owner' }, {
-    enabled: true, intervalMinutes: '60',
-  });
-  assert.equal(write.status, 400);
+  assert.equal(write.status, 404);
+  assert.equal(isSchedulerRunning(), false, 'no route arms a timer');
 });
 
 test('T-1871 owner routes: non-owners refused; refusals always carry a code', async () => {

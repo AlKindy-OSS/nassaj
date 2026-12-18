@@ -2,11 +2,15 @@ import { randomUUID } from 'node:crypto';
 
 import { getConnection } from '@/modules/database/connection.js';
 
+import type { TurnEffort } from '../../../../shared/coordinationDirectives.js';
+import type { HarnessPermissionMode } from '../../../../shared/harness-capabilities.contract.js';
+
 export type ScheduledMessageStatus = 'pending' | 'running' | 'sent' | 'failed' | 'cancelled';
 export type ScheduledMessageOptions = Readonly<{
   model?: string;
-  effort?: 'low' | 'medium' | 'high' | 'max';
-  permissionMode?: 'default' | 'acceptEdits' | 'plan';
+  effort?: TurnEffort;
+  /** Any harness mode; the session's harness decides which (`scheduledTurnOptions`). */
+  permissionMode?: HarnessPermissionMode;
   mode?: 'chat' | 'agent';
   coordinationLevel?: 'direct' | 'delegate' | 'delegate_review';
   /** ADR-249 §9: the session ids kept in the composer preview at scheduling time. */
@@ -21,7 +25,11 @@ type StoredRow = {
 };
 
 export type ScheduledMessage = {
-  id: string; userId: number; sessionId: string; content: string; options: ScheduledMessageOptions;
+  id: string; userId: number; sessionId: string; content: string;
+  /** Display hint from accessible lists only. Re-read from the session before saving or sending. */
+  provider?: string | null;
+  /** Null marks corrupt storage. It must never be dispatched as an implicit default. */
+  options: ScheduledMessageOptions | null;
   scheduledFor: string; availableAt: string; status: ScheduledMessageStatus; attempts: number; maxAttempts: number;
   leaseToken: string | null; leaseExpiresAt: string | null; lastErrorCode: string | null;
   sentAt: string | null; createdAt: string; updatedAt: string;
@@ -109,8 +117,14 @@ function listOrder(status?: ScheduledMessageStatus): string {
     id ASC`;
 }
 
-const parseOptions = (value: string): ScheduledMessageOptions => {
-  try { return JSON.parse(value) as ScheduledMessageOptions; } catch { return {}; }
+const parseOptions = (value: string): ScheduledMessageOptions | null => {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as ScheduledMessageOptions : null;
+  } catch {
+    return null;
+  }
 };
 const mapRow = (row: StoredRow): ScheduledMessage => ({
   id: row.id, userId: row.user_id, sessionId: row.session_id, content: row.content,
@@ -162,10 +176,12 @@ export const scheduledMessagesDb = {
     const db = getConnection();
     const count = db.prepare(`SELECT COUNT(*) AS count FROM scheduled_messages WHERE ${where}`)
       .get(...values) as { count: number };
-    const rows = db.prepare(`SELECT scheduled_messages.* FROM scheduled_messages
+    const rows = db.prepare(`SELECT scheduled_messages.*,
+        (SELECT provider FROM sessions WHERE session_id = scheduled_messages.session_id) AS provider
+      FROM scheduled_messages
       WHERE ${where} ORDER BY ${listOrder(filters.status)} LIMIT ? OFFSET ?`)
-      .all(...values, filters.limit, filters.offset) as StoredRow[];
-    return { messages: rows.map(mapRow), total: count.count };
+      .all(...values, filters.limit, filters.offset) as Array<StoredRow & { provider: string | null }>;
+    return { messages: rows.map(row => ({ ...mapRow(row), provider: row.provider })), total: count.count };
   },
 
   /** Returns metadata-only badge counts after the same current write gate. */

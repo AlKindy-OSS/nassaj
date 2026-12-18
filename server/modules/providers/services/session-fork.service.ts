@@ -4,6 +4,7 @@ import path from 'node:path';
 // eslint-disable-next-line boundaries/dependencies
 import { createAuthenticatedLaunchActor } from '@/modules/execution-permissions/actor.js';
 import { participantsDb, sessionsDb } from '@/modules/database/index.js';
+import { availabilityRefusal } from '@/modules/harness-availability/index.js';
 import {
   forkClaudeTranscript,
   TranscriptForkError,
@@ -109,7 +110,10 @@ export type SessionForkErrorCode =
   | 'LINK_MODE_KEY_MISSING'
   | 'LINK_MODE_RECORD_UNREADABLE'
   /** ADR-227 / T-2107: a chat pinned to a local model server is not forked. */
-  | 'local_engine_unsupported';
+  | 'local_engine_unsupported'
+  /** ADR-258 C4: the owner turned the session's harness off, or the setting is unreadable. */
+  | 'harness_disabled'
+  | 'harness_availability_unavailable';
 
 export class SessionForkError extends Error {
   readonly code: SessionForkErrorCode;
@@ -120,6 +124,15 @@ export class SessionForkError extends Error {
     this.name = 'SessionForkError';
     this.code = code;
   }
+}
+
+/** ADR-258 C4: a fork is new work on the session's harness; refused before any transcript is read. */
+function assertForkHarnessAvailable(provider: string | null | undefined): void {
+  const refusal = availabilityRefusal(provider);
+  if (!refusal) return;
+  throw new SessionForkError(refusal.code, refusal.code === 'harness_disabled'
+    ? 'This conversation\'s harness is turned off on this node.'
+    : 'Harness availability cannot be read right now. Please try again in a moment.');
 }
 
 /**
@@ -310,6 +323,7 @@ export async function forkSessionFromSideQuery(
       `Forking a side question supports Claude sessions only (this session runs on "${row.provider}").`,
     );
   }
+  assertForkHarnessAvailable(row.provider);
 
   const projectPath = (row.project_path ?? '').trim() || null;
   if (!projectPath) {
@@ -386,7 +400,9 @@ export async function forkSessionAtMessage(
   params: ForkSessionAtMessageParams,
 ): Promise<ForkSessionResult> {
   requireForkAuthorization(params.sessionId, params.userId);
-  if (sessionsDb.getSessionById(params.sessionId)?.provider === 'codex') return forkCodexMessage(params);
+  const provider = sessionsDb.getSessionById(params.sessionId)?.provider;
+  assertForkHarnessAvailable(provider);
+  if (provider === 'codex') return forkCodexMessage(params);
   if (params.retryRegistrationOnly || params.expectedForkedSessionId !== undefined) {
     throw new SessionForkError('registration_evidence_expired', 'Registration evidence unavailable. No new fork was created.');
   }

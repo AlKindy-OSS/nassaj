@@ -1353,11 +1353,13 @@ async function sealAndQueue(ctx, built) {
  * characterization goldens pin as it is. Changing it is a separate, reviewed
  * behaviour change, not part of the build/seal split.
  *
- * B-1948: a memory refusal is transient like `resource_ceiling`; it is raised
- * only on this path, so the OID list has no counterpart for it.
+ * B-1949: `candidate_memory_insufficient` is NOT deferrable. Nothing retries
+ * a refused click, so a kept waiter stayed `waiting` forever and blocked
+ * dev-client-auto publish and local-recovery verification. The refusal fails
+ * the waiter; the job carries the code and the owner-readable message.
  */
 const DEFERRABLE_REFUSALS = Object.freeze([
-    'resource_ceiling', 'insufficient_disk', 'update_lock_contended', 'candidate_memory_insufficient',
+    'resource_ceiling', 'insufficient_disk', 'update_lock_contended',
 ]);
 async function releaseWaiterOnFailure(ctx, error) {
     const { run, jobIdentity, appRoot } = ctx;

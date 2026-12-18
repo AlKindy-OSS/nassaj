@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Bell, BellOff, BellRing, Loader2, Megaphone, Play, Radio } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import type { PushError } from '../../../../hooks/useWebPush';
 import { onApplyServerPreference } from '../../../../preferences/preferencesSync';
 import { Button } from '../../../../shared/view/ui';
 import {
@@ -25,6 +26,8 @@ type NotificationsSettingsTabProps = {
   pushPermission: NotificationPermission | 'unsupported';
   isPushSubscribed: boolean;
   isPushLoading: boolean;
+  pushError: PushError | null;
+  onRetryPush: () => void;
   onEnablePush: () => void;
   onDisablePush: () => void;
 };
@@ -45,6 +48,8 @@ export default function NotificationsSettingsTab({
   pushPermission,
   isPushSubscribed,
   isPushLoading,
+  pushError,
+  onRetryPush,
   onEnablePush,
   onDisablePush,
 }: NotificationsSettingsTabProps) {
@@ -68,7 +73,7 @@ export default function NotificationsSettingsTab({
     ? t('notifications.webPush.unsupported')
     : pushDenied
       ? t('notifications.webPush.denied')
-      : null;
+      : pushError ? t(`notifications.webPush.${pushError}`) : null;
 
   return (
     <div className="space-y-8">
@@ -80,7 +85,7 @@ export default function NotificationsSettingsTab({
       >
         {pushBlockedReason && (
           <SettingsCard tone="warning">
-            <p className="text-[13px] leading-relaxed text-warning">{pushBlockedReason}</p>
+            <p role="alert" className="text-[13px] leading-relaxed text-warning">{pushBlockedReason}</p>
           </SettingsCard>
         )}
 
@@ -94,7 +99,12 @@ export default function NotificationsSettingsTab({
         >
         <SettingsGroup>
           <SettingsRow label={t('notifications.webPush.title')}>
-            {pushSupported && !pushDenied && (
+            {pushSupported && !pushDenied && pushError && (
+              <Button type="button" size="sm" onClick={onRetryPush}>
+                {t('notifications.webPush.retry')}
+              </Button>
+            )}
+            {pushSupported && !pushDenied && !pushError && (
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {/* اشتراكٌ قائم = نبرة `success` بنصّ الخريطة الدلالية (سماح/اتصال
                     قائم)، لا شارةً محايدة تُقرأ لصيقةً لا حالة. */}

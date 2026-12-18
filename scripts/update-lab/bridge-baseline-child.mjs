@@ -11,8 +11,9 @@ import {seedBridgeStrandedJob,readBridgeStrandedJob} from './bridge-source-job-f
 import {prepareBridgeAction,startBridgeAction,assertBridgeTerminal,assertBridgeClientAssets,assertBridgeRollbackTerminal} from './bridge-action-fixture.mjs';
 const lab=process.cwd(),meta=JSON.parse(fs.readFileSync(path.join(lab,'scenario.json')));
 if(process.pid!==1 || process.env.PM2_HOME!==path.join(process.env.HOME,'.pm2') || !lab.includes('/.artifacts/t1772-bridge-rehearsal/run-'))throw Error('bridge_child_not_isolated');
+// ADR-265 D5: the release Node runs the PM2 package the lab binds read-only at <lab>/pm2-package.
 const call=args=>{
-    const result=spawnSync('/usr/bin/pm2',args,{encoding:'utf8',timeout:20000,env:process.env});
+    const result=spawnSync(process.execPath,[path.join(lab,'pm2-package/bin/pm2'),...args],{encoding:'utf8',timeout:20000,env:process.env});
     if(result.status!==0)throw Error(`bridge_pm2_failed:${args[0]}:${String(result.stderr).slice(-1000)}`);
     return result.stdout;
 };

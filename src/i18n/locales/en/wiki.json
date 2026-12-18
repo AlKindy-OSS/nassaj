@@ -60,6 +60,7 @@
   },
   "code": {
     "copy": "Copy code",
+    "copyFailed": "Could not copy. Select the code and copy manually.",
     "copied": "Copied"
   },
   "heading": {

@@ -16,6 +16,7 @@ import {
   assertCodexIdentityUnchanged,
 } from '../shared/codex-executable.js';
 import { codexLaunchIdentityFor, spawnReservedCodex } from '../modules/providers/list/codex/codex-reserved-spawn.js';
+import { codexAppServerEnv } from '../modules/providers/list/codex/codex-app-server-launch.js';
 import { peekCodexRuntimeVerdict } from '../shared/codex-runtime-compat.js';
 
 import { assertLinkModeRunAllowed } from './isolation/link-mode-run-gate.js';
@@ -39,6 +40,16 @@ const codexModelRunEnv = (userId, provider, baseEnv) => resolveModelRunEnv(userI
 function admitCodexCredential(userId, options) {
   if (!options.envResolver) assertCredentialLinked({ actor: userId, provider: 'codex', mode: 'agent' });
 }
+
+/**
+ * B-2044 / B-2045: every App Server child here gets the remote-control lever (env,
+ * codexAppServerEnv) and no MCP servers of its own (`mcp_servers={}`, as the main turn).
+ * The one exception is `mcpServerStatus/list`, whose whole answer IS the member's MCP
+ * servers. Measured on 0.177.4 (B-2038 spike item 5): `-c mcp_servers={}` merges and
+ * does not yet empty a configured set; it is sent for parity with the main turn.
+ */
+const NO_MCP_ARGS = Object.freeze(['--config', 'mcp_servers={}', 'app-server']);
+const appServerArgsFor = (method) => (method === 'mcpServerStatus/list' ? ['app-server'] : [...NO_MCP_ARGS]);
 
 const START_TIMEOUT_MS = 20_000;
 const COMPLETION_TIMEOUT_MS = 5 * 60_000;
@@ -193,8 +204,8 @@ async function executeCodexAppServerRpc(sessionId, userId, method, params = {}, 
       session,
     );
     const spawnImpl = options.spawnImpl || spawn;
-    const env = envResolver(userId, 'codex', process.env);
-    const child = spawnReservedCodex(spawnImpl, launchIdentity, env, ['app-server'], {
+    const env = codexAppServerEnv(envResolver(userId, 'codex', process.env));
+    const child = spawnReservedCodex(spawnImpl, launchIdentity, env, appServerArgsFor(method), {
       cwd: session.project_path || process.cwd(),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -396,7 +407,7 @@ export async function spawnCodexSideQuery(params = {}, callbacks = {}, options =
   let child;
   try {
     const launchIdentity = await codexLaunchIdentityFor(null);
-    child = spawnReservedCodex(spawnImpl, launchIdentity, envResolver(userId, 'codex', process.env), ['app-server'], {
+    child = spawnReservedCodex(spawnImpl, launchIdentity, codexAppServerEnv(envResolver(userId, 'codex', process.env)), [...NO_MCP_ARGS], {
     cwd,
     stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -594,8 +605,8 @@ export async function startCodexCompaction(sessionId, userId, options = {}) {
   const launchIdentity = await codexLaunchIdentityFor(permissionExecution);
   return runPermissionExecutionAdapter(permissionExecution, async () => {
     const spawnImpl = options.spawnImpl || spawn;
-    const env = envResolver(userId, 'codex', process.env);
-    const child = spawnReservedCodex(spawnImpl, launchIdentity, env, ['app-server'], {
+    const env = codexAppServerEnv(envResolver(userId, 'codex', process.env));
+    const child = spawnReservedCodex(spawnImpl, launchIdentity, env, [...NO_MCP_ARGS], {
       cwd: session.project_path || process.cwd(),
       stdio: ['pipe', 'pipe', 'pipe'],
     });

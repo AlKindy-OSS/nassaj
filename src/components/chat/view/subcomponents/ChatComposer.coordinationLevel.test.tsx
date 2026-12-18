@@ -264,3 +264,73 @@ describe('ChatComposer coordination level control', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
+
+const createScheduled = vi.hoisted(() => vi.fn(async () => {}));
+const updateScheduled = vi.hoisted(() => vi.fn(async () => {}));
+const scheduledRows = vi.hoisted(() => vi.fn((): unknown[] => []));
+vi.mock('../../hooks/useScheduledMessages', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../hooks/useScheduledMessages')>(),
+  useScheduledMessages: () => ({ messages: scheduledRows(), busyId: null, create: createScheduled, update: updateScheduled }),
+}));
+
+describe('scheduled turn capabilities', () => {
+  it('uses the saved provider and options even when the conversation composer has other defaults', () => {
+    const row = {
+      id: 'old', sessionId: 's', provider: 'opencode', content: 'تابع', status: 'failed',
+      scheduledFor: new Date(Date.now() - 3_600_000).toISOString(),
+      options: { model: 'saved', coordinationLevel: 'delegate', effort: 'medium' },
+    };
+    scheduledRows.mockReturnValue([row]);
+    try {
+      render(<ChatComposer {...props(true)} sessionId="s" displayProvider="claude" thinkingMode="high" />);
+      fireEvent.click(screen.getByRole('button', { name: 'scheduled.fixOptions' }));
+      fireEvent.change(screen.getByRole('combobox', { name: 'effortMode.selector.title' }), { target: { value: 'auto' } });
+      expect(updateScheduled).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'scheduled.retryNow' }));
+      expect(updateScheduled).toHaveBeenCalledWith('old', 'تابع', undefined, { model: 'saved', coordinationLevel: 'delegate' });
+    } finally {
+      scheduledRows.mockReturnValue([]);
+    }
+  });
+
+  // B-2043 / B-1709: the schedule carries the composer bar's own mode, never a narrower one.
+  it.each([
+    ['claude', 'auto'],
+    ['claude', 'bypassPermissions'],
+    ['claude', 'plan'],
+    ['codex', 'bypassPermissions'],
+    ['opencode', 'bypassPermissions'],
+  ] as const)('schedules %s with the composer mode %s', (displayProvider, permissionMode) => {
+    createScheduled.mockClear();
+    render(<ChatComposer {...props(true)} sessionId="s" input="hello" hasInput
+      displayProvider={displayProvider} permissionMode={permissionMode} />);
+    fireEvent.click(screen.getByRole('button', { name: 'scheduled.open' }));
+    fireEvent.click(screen.getByRole('button', { name: 'scheduled.schedule' }));
+    expect(createScheduled).toHaveBeenCalledWith('hello', expect.any(String), expect.objectContaining({ permissionMode }));
+  });
+
+  it.each([
+    ['claude', 'ultracode', 'ultracode'],
+    ['claude', 'xhigh', 'xhigh'],
+    ['codex', 'xhigh', 'xhigh'],
+    ['dsh', 'medium', undefined],
+    ['dsh', 'max', 'max'],
+    ['opencode', 'medium', undefined],
+    ['antigravity', 'medium', undefined],
+  ] as const)('schedules the displayed %s/%s options only', async (displayProvider, thinkingMode, expected) => {
+    createScheduled.mockClear();
+    render(<ChatComposer {...props(true)} sessionId="s" input="hello" hasInput
+      displayProvider={displayProvider} thinkingMode={thinkingMode} coordinationLevel="delegate" />);
+    if (displayProvider === 'dsh') {
+      expect(screen.queryByRole('button', { name: 'coordinationLevel.ariaLabel' })).toBeNull();
+      expect(screen.getByText('coordinationLevel.levels.direct.short')).toBeTruthy();
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'scheduled.open' }));
+    fireEvent.click(screen.getByRole('button', { name: 'scheduled.schedule' }));
+    expect(createScheduled).toHaveBeenCalledWith('hello', expect.any(String), {
+      mode: 'chat', permissionMode: 'default',
+      coordinationLevel: displayProvider === 'dsh' ? 'direct' : 'delegate',
+      ...(expected ? { effort: expected } : {}),
+    });
+  });
+});

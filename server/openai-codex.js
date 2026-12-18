@@ -20,6 +20,7 @@ import path from 'node:path';
 
 import { Codex } from '@openai/codex-sdk';
 
+import { sendExecutionLimits } from './services/execution-limits.js';
 import { getRuntimeInstructions } from './services/runtime-instructions.js';
 import {
   acquireCodexLaunchIdentity,
@@ -71,6 +72,13 @@ import {
   resolveCodexMultiAgentEngine,
 } from './modules/providers/list/codex/codex-multi-agent.js';
 import { composeCodexLaunchConfig } from './modules/providers/list/codex/codex-launch-config.js';
+import { CODEX_APP_SERVER_SHUTDOWN, createCodexAppServerThread } from './modules/providers/list/codex/codex-app-server-run.js';
+import { selectCodexTurnTransport } from './modules/providers/list/codex/codex-turn-transport.js';
+import {
+  armCodexSteerRun,
+  bindCodexSteerSession,
+  unbindCodexSteerSession,
+} from './modules/providers/list/codex/codex-steer-adapter.js';
 import {
   codexHelpersOffUserNotice,
   codexTurnDeveloperInstructions,
@@ -406,6 +414,8 @@ function transformCodexEvent(event, turnNonce) {
  * future follow-up.
  *
  * @param {string} permissionMode - 'default', 'acceptEdits', or 'bypassPermissions'
+ *   (absent = 'default'); any other value, 'plan' included, throws
+ *   `codex_permission_mode_unsupported` (B-2043, fail closed)
  * @param {object} [env] - environment carrying the escape-hatch flag (defaults to process.env)
  * @returns {{ sandboxMode: string, approvalPolicy: string }}
  */
@@ -438,15 +448,26 @@ function mapPermissionModeToCodexOptions(permissionMode, env = process.env, perm
       // Absent the flag (the fleet default) bypassPermissions stays indistinguishable
       // from acceptEdits — capped to workspace-write, the original T-884 ceiling.
       return unsandboxed ? { sandboxMode: 'danger-full-access', approvalPolicy: 'never' } : workspaceWriteAutonomous;
+    case undefined:
     case 'default':
-    default:
       // Was 'untrusted' (ask before each action); see B-CODEX-0153 note below.
       // default mode. Under the parity override the sandbox no longer ALSO refuses
       // what the user just approved.
       // B-CODEX-0153: codex-cli 0.153 dropped 'untrusted' ("no longer supported"); 'on-request'
       // is the closest surviving policy — the model asks before risky actions.
       return { sandboxMode: writeCeiling, approvalPolicy: 'on-request' };
+    default:
+      // B-2043: Codex has no plan mode, and an unknown mode must not run as
+      // 'default' (danger-full-access under the parity flag). Refuse before launch.
+      throw codexPermissionModeUnsupported();
   }
+}
+
+/** B-2043: the fail-closed refusal of a permission mode Codex does not offer. */
+function codexPermissionModeUnsupported() {
+  const error = new Error('CODEX_PERMISSION_MODE_UNSUPPORTED');
+  error.code = 'codex_permission_mode_unsupported';
+  return error;
 }
 
 /**
@@ -605,6 +626,8 @@ async function queryCodexOwned(invocation) {
   const abortController = new AbortController();
   let transferHandle, branchContext = null, coordinatorTokenBudget = null;
   let codex, thread, preparedInput, streamedTurn, streamIterator;
+  // B-2038 stage 4: the steer side of an App Server run (null on the SDK transport or in plan mode).
+  let codexSteer = null;
   // ADR-227 / T-2107: the local-engine launch, or null for a cloud Codex chat.
   let localRun = null;
   let transferEffectEntered = false, iteratorDone = false;
@@ -940,6 +963,8 @@ async function queryCodexOwned(invocation) {
     // executed by exact realpath — never the SDK-bundled copy, never PATH.
     let launchIdentity;
     let spawnEnv;
+    // B-2038 stage 3: the hooks this launch trusted, re-checked by an App Server run's own process.
+    let trustedHooks = [];
     try {
       // ADR-227 / T-2107: a local-pinned chat, or a new chat on a local model, runs
       // on the member's own local server or is refused; a cloud chat never moves.
@@ -980,7 +1005,7 @@ async function queryCodexOwned(invocation) {
       if (!localRun) {
         const codexHome = spawnEnv.CODEX_HOME || path.join(spawnEnv.HOME || os.homedir(), '.codex');
         materializeCodexHomeHooks(codexHome);
-        await ensureCodexHomeHookTrust({ codexBin: launchIdentity.executablePath, cwd: workingDirectory, codexHome });
+        trustedHooks = await ensureCodexHomeHookTrust({ codexBin: launchIdentity.executablePath, cwd: workingDirectory, codexHome });
       }
     } catch (identityError) {
       permissionExecution?.notStarted();
@@ -990,15 +1015,22 @@ async function queryCodexOwned(invocation) {
       permissionExecution.consume();
       permissionConsumed = true;
     }
+    // B-395: PROCESS_TAG_ENV_VAR rides along in the child env so the process
+    // monitor can match this run to a pid in /proc (codex-sdk exposes none).
+    // Appended AFTER the isolation resolver so it can never displace a
+    // per-user credential var. B-2038: the App Server transport gets this same env.
+    const codexRunEnv = { ...spawnEnv, [PROCESS_TAG_ENV_VAR]: processRunTag };
+    const codexRunConfig = composeCodexLaunchConfig({
+      multiAgentConfig,
+      developerInstructions: codexTurnDeveloperInstructions(
+        options?.coordinationLevel, helpersDecision, getRuntimeInstructions,
+      ),
+      sandboxMode,
+      docsWritableRoots,
+      localConfig: localRun ? localRun.config : null,
+    });
     codex = new Codex({
-      // B-395: PROCESS_TAG_ENV_VAR rides along in the child env so the process
-      // monitor can match this run to a pid in /proc (codex-sdk exposes none).
-      // Appended AFTER the isolation resolver so it can never displace a
-      // per-user credential var.
-      ...codexLaunchOptions({
-        ...spawnEnv,
-        [PROCESS_TAG_ENV_VAR]: processRunTag,
-      }, launchIdentity),
+      ...codexLaunchOptions(codexRunEnv, launchIdentity),
       // ADR-206 S1: `agents.max_depth = 10` (T-1601) rides every launch but binds v1 models
       // only; on v2 the only mechanical bound is the slot count: Codex's own limit for
       // B = 1 (Nassaj sets none, owner decision 2026-10-13), root-only for B = 0.
@@ -1014,15 +1046,7 @@ async function queryCodexOwned(invocation) {
       // under an operator NASSAJ_CODEX_AGENT_CAP override (see codex-multi-agent.ts).
       // ADR-206 S1: a B = 0 turn pins root-only slots here, for this launch only.
       // T-1315 slot; ADR-206 §2.2: when B = 0 the notice replaces the level directive.
-      config: composeCodexLaunchConfig({
-        multiAgentConfig,
-        developerInstructions: codexTurnDeveloperInstructions(
-          options?.coordinationLevel, helpersDecision, getRuntimeInstructions,
-        ),
-        sandboxMode,
-        docsWritableRoots,
-        localConfig: localRun ? localRun.config : null,
-      }),
+      config: codexRunConfig,
     });
 
     // Thread options with sandbox and approval settings. networkAccessEnabled is
@@ -1051,11 +1075,36 @@ async function queryCodexOwned(invocation) {
     } else {
       thread = codex.startThread(threadOptions);
     }
+    // B-2038 stage 3: the owner's transport switch (App Server by default), chosen once per
+    // turn. `sdk` leaves the thread above untouched; the App Server thread falls back to it
+    // only before turn/start is written.
+    const turnTransport = await selectCodexTurnTransport(launchIdentity);
+    console.log('[Codex] turn transport', turnTransport);
+    if (turnTransport.transport === 'app-server') {
+      thread = createCodexAppServerThread({
+        identity: launchIdentity,
+        env: codexRunEnv,
+        config: codexRunConfig,
+        threadOptions,
+        resumeThreadId: sessionId && !isCrossHomeBranch ? sessionId : null,
+        codexHome: codexRunEnv.CODEX_HOME || path.join(codexRunEnv.HOME || os.homedir(), '.codex'),
+        expectedHookTrust: trustedHooks.map(({ key, hash }) => ({ key, hash })),
+        sdkThread: thread,
+      });
+      codexSteer = armCodexSteerRun({
+        thread, starterUserId: ws?.userId, permissionMode,
+        sessionId: () => capturedSessionId || sessionId || null,
+        send: (frame) => sendMessage(ws, frame),
+      });
+    }
 
     const registerSession = (id) => {
       if (!id) {
         return;
       }
+      // B-2038: a steer to this session reaches this run (an SDK-transport run is live but unarmed).
+      if (codexSteer) codexSteer.bind(id);
+      else bindCodexSteerSession(id, null);
       activeCodexSessions.set(id, {
         thread,
         codex,
@@ -1123,6 +1172,11 @@ async function queryCodexOwned(invocation) {
       signal: abortController.signal
     });
     streamIterator = streamedTurn.events[Symbol.asyncIterator]();
+    const reportLimits = () => sendExecutionLimits(ws, { sessionId: capturedSessionId, ...clientMsgIdField }, {
+      provider: 'codex', sandboxMode: threadOptions.sandboxMode, approvalPolicy: threadOptions.approvalPolicy,
+      networkAccessEnabled: threadOptions.networkAccessEnabled,
+    });
+    if (capturedSessionId) reportLimits();
     // ADR-206 §2.2: the user sees why this turn runs without helpers (one status line,
     // the T-1665 pattern). Sent once the turn is underway, never in place of it.
     if (!helpersDecision.helpers && helpersDecision.reason) {
@@ -1227,9 +1281,13 @@ async function queryCodexOwned(invocation) {
               provider: 'codex',
               ...clientMsgIdField,
             }));
+            reportLimits();
           }
         }
       }
+
+      // B-2038: the native turn is bound now; tell the starter and every mirror they may steer it.
+      if (event.type === 'turn.started') codexSteer?.announce();
 
       // Check if session was aborted
       if (abortController.signal.aborted) {
@@ -1349,7 +1407,8 @@ async function queryCodexOwned(invocation) {
       let durableTiming = {};
       const codexUserProof = completedSessionId && !abortController.signal.aborted
         ? await resolveCodexUserProof(completedSessionId, receiptWindow,
-          reservedNewReceiptSession === completedSessionId, receiptPayloadHash) : null;
+          reservedNewReceiptSession === completedSessionId, receiptPayloadHash,
+          new Set(codexSteer?.sentHashes() ?? [])) : null;
       // The durable ids come from the rollout, never from the live stream: the
       // live row is `codex-<turnNonce>-item_N` (B-1489) while Codex files the
       // answer under `msg_<hex>`, so
@@ -1471,6 +1530,10 @@ async function queryCodexOwned(invocation) {
       } else if (error?.code === CODEX_RUNTIME_INCOMPATIBLE) {
         errorCode = 'codex_runtime_incompatible';
         errorContent = error.message;
+      } else if (error?.code === CODEX_APP_SERVER_SHUTDOWN) {
+        // B-2038 I-9: the server stopped mid-turn and interrupted it; a stop, never a refusal.
+        errorCode = CODEX_APP_SERVER_SHUTDOWN;
+        errorContent = error.message;
       } else if (error?.code === CODEX_RUNTIME_CHANGED) {
         errorCode = 'codex_runtime_changed';
         errorContent = 'The Codex installation changed while starting. Please try again.';
@@ -1553,6 +1616,9 @@ async function queryCodexOwned(invocation) {
         console.warn('[Codex] Failed to clean temporary images:', error?.message || error);
       });
     }
+    // B-2038: what is still in flight settles (never re-sent); the session takes no more steers.
+    if (codexSteer) codexSteer.close(turnAborted ? 'turn_aborted' : 'input_closed');
+    else unbindCodexSteerSession(capturedSessionId, null);
     // Update session status
     if (capturedSessionId) {
       activeCodexSessions.delete(capturedSessionId);

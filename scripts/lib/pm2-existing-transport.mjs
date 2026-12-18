@@ -6,6 +6,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { inspectForwardChildIdentity, canonicalForwardValue } from './release-runtime-forward-child-protocol.mjs';
+import { discoverRootPython } from './root-python-runtime.mjs';
 const CAP = 1024 * 1024;
 const HEX = /^[a-f0-9]{64}$/;
 const DECIMAL = /^(0|[1-9][0-9]*)$/;
@@ -81,8 +82,12 @@ export function verifyPm2ConnectedPeer(output, clientInode, daemonSockets) {
     check(peer.length === 1 && peer[0].peer === clientInode, 'peer_ambiguous');
     return local[0].peer;
 }
-const PYTHON_PATH = '/usr/bin/python3.13';
-const PYTHON_STDLIB = '/usr/lib/python3.13';
+// ADR-265 A1.1: interpreter, stdlib and zip come from the profile-free root-owned discovery, so a
+// node in a user namespace, on an unlisted distro or architecture keeps its prior behaviour.
+let discoveredPython = null;
+function python() {
+    try { return (discoveredPython ||= discoverRootPython()); } catch (error) { throw unknown(`python_discovery:${error.message}`); }
+}
 const PYTHON_ENV = { PATH: '/usr/bin:/bin', LC_ALL: 'C' };
 const PYTHON_IMPORTS = 'import json,socket,struct,os,sys\n';
 const PYTHON_MAPS = 'sorted({line.split(maxsplit=5)[5].strip() for line in open("/proc/self/maps") if len(line.split(maxsplit=5))==6 and line.split(maxsplit=5)[5].startswith("/")})';
@@ -119,15 +124,15 @@ function pythonStandardLibraryDigest(deadline) {
             else entries.push(rootRuntimeFile(file, deadline));
         }
     }
-    visit(PYTHON_STDLIB);
+    visit(python().stdlib);
     return hash(canonicalForwardValue(entries));
 }
 function pythonRuntimeInventory(maps, searchPath, deadline) {
-    check(canonicalForwardValue(searchPath) === canonicalForwardValue(['/usr/lib/python313.zip', PYTHON_STDLIB,
-        path.join(PYTHON_STDLIB, 'lib-dynload')]), 'python_search_path');
-    check(Array.isArray(maps) && maps.length > 1 && maps.length <= 64 && maps.includes(PYTHON_PATH)
+    const { path: interpreter, zip, searchPath: expected } = python();
+    check(canonicalForwardValue(searchPath) === canonicalForwardValue(expected), 'python_search_path');
+    check(Array.isArray(maps) && maps.length > 1 && maps.length <= 64 && maps.includes(interpreter)
         && maps.some(file => /\/ld-linux[^/]*\.so(?:\.[0-9]+)*$/.test(file)), 'python_runtime_maps');
-    for (const file of ['/usr/lib/python313.zip', '/etc/ld.so.preload']) {
+    for (const file of [zip, '/etc/ld.so.preload']) {
         try { fs.lstatSync(file); throw unknown('python_runtime_unexpected_search'); }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
@@ -141,16 +146,16 @@ function pythonRuntimeInventory(maps, searchPath, deadline) {
 /** Prepare a read-only root-owned Python runtime inventory; this does not contact PM2. */
 export function capturePm2PeerCredentialReader() {
     const deadline = performance.now() + 5000;
-    const interpreter = rootRuntimeFile(PYTHON_PATH, deadline);
+    const file = python().path, interpreter = rootRuntimeFile(file, deadline);
     const source = PYTHON_IMPORTS + `print(json.dumps({"maps":${PYTHON_MAPS},"searchPath":sys.path}))`;
-    const value = JSON.parse(execFileSync(PYTHON_PATH, ['-I', '-S', '-B', '-c', source], {
+    const value = JSON.parse(execFileSync(file, ['-I', '-S', '-B', '-c', source], {
         env: PYTHON_ENV, encoding: 'utf8', timeout: remaining(deadline), maxBuffer: 4096,
     }));
-    return { path: PYTHON_PATH, sha256: interpreter.sha256,
+    return { path: file, sha256: interpreter.sha256,
         runtime: pythonRuntimeInventory(value.maps, value.searchPath, deadline) };
 }
 function verifyPythonRuntime(reader, deadline) {
-    check(reader?.path === PYTHON_PATH && reader.runtime?.schema === 'nassaj-pm2-python-runtime/v1', 'peer_credentials_reader');
+    check(reader?.path === python().path && reader.runtime?.schema === 'nassaj-pm2-python-runtime/v1', 'peer_credentials_reader');
     pinPm2RuntimeFile(reader.path, reader.sha256, 0, deadline, 32 * CAP);
     const current = pythonRuntimeInventory(reader.runtime.maps, reader.runtime.searchPath, deadline);
     check(canonicalForwardValue(current) === canonicalForwardValue(reader.runtime), 'python_runtime_changed');

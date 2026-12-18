@@ -157,6 +157,7 @@ export default function InlineModelSwitcher({
   const [isOpen, setIsOpen] = useState(false);
   const [isSwitching, setIsSwitching] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
+  const [clearFailed, setClearFailed] = useState(false);
   const [lastResult, setLastResult] = useState<SwitcherResult | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -169,6 +170,7 @@ export default function InlineModelSwitcher({
   // وعلى جسد opencode (يبوّب `qwen-plan/*` خلف مفتاح Alibaba Coding Plan، قرار
   // المالك 2026-09-28) — فلا طلبات شبكة زائدة على بقية المزوّدات.
   const isClaudeBody = provider === 'claude';
+  const isDshBody = provider === 'dsh';
   const needsVendorKeyStatuses = isClaudeBody || provider === 'opencode';
   const { statuses: vendorKeyStatuses } = useVendorKeyStatuses(needsVendorKeyStatuses);
   // ADR-200 S9: unlinked vendor cells are absent from the list in the unified mode.
@@ -249,6 +251,7 @@ export default function InlineModelSwitcher({
       confirmTimeoutRef.current = null;
     }
     setIsOpen(false);
+    setClearFailed(false);
     setLastResult(null);
   }, []);
 
@@ -309,7 +312,7 @@ export default function InlineModelSwitcher({
       window.removeEventListener('resize', handleViewportChange);
       window.removeEventListener('scroll', handleViewportChange, true);
     };
-  }, [isOpen, updateDropdownPosition]);
+  }, [isOpen, updateDropdownPosition, clearFailed]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -345,6 +348,7 @@ export default function InlineModelSwitcher({
       closeDropdown();
       return;
     }
+    setClearFailed(false);
     setIsSwitching(true);
     try {
       // T-1021/6be3c7ab: قيمة الكتالوج تُمرَّر حرفياً — لا تشذيب ولا اشتقاق.
@@ -371,6 +375,7 @@ export default function InlineModelSwitcher({
    */
   const handleClear = useCallback(async () => {
     if (isSwitching || isClearing || !onClearSessionModel) return;
+    setClearFailed(false);
     setIsClearing(true);
     try {
       const result = await onClearSessionModel();
@@ -381,11 +386,11 @@ export default function InlineModelSwitcher({
         setLastResult(null);
       }, 1400);
     } catch {
-      closeDropdown();
+      setClearFailed(true);
     } finally {
       setIsClearing(false);
     }
-  }, [isSwitching, isClearing, onClearSessionModel, closeDropdown]);
+  }, [isSwitching, isClearing, onClearSessionModel]);
 
   // B-352: المحرّك لم يعد سبب تعطيل. يبقى التعطيل لأسبابه الحقيقية وحدها:
   // بثٌّ جارٍ، عملية تبديل/مسح قائمة، أو لا صفوف أصلاً.
@@ -464,6 +469,7 @@ export default function InlineModelSwitcher({
         >
           {/* رأس القائمة — يتبدّل بين: شارة النطاق (قبل) وتأكيد النتيجة (بعد) */}
           <div
+            dir={isDshBody ? document.documentElement.dir : undefined}
             className={cn(
               'border-b border-border px-3 py-2 transition-colors duration-200',
               lastResult && 'bg-primary/[0.06]',
@@ -482,7 +488,9 @@ export default function InlineModelSwitcher({
                 >
                   {lastResult.kind === 'select'
                     ? lastResult.scope === 'session'
-                      ? t('inlineModelSwitcher.confirmedSession', { model: lastResult.model })
+                      ? t(isDshBody ? 'inlineModelSwitcher.confirmedOpenChat' : 'inlineModelSwitcher.confirmedSession', {
+                          model: lastResult.model,
+                        })
                       : t('inlineModelSwitcher.confirmedDefault', { model: lastResult.model })
                     : t('inlineModelSwitcher.clearedNotice', { model: lastResult.model })}
                 </span>
@@ -490,7 +498,9 @@ export default function InlineModelSwitcher({
             ) : (
               /* B-251 شارة النطاق قبل الاختيار */
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold uppercase tracking-widest text-foreground/70">
+                <span className={isDshBody
+                  ? 'text-xs font-semibold text-foreground'
+                  : 'text-[11px] font-semibold uppercase tracking-widest text-foreground/70'}>
                   {/* B-352: حين تعمل الجلسة على محرّك، الرأس يقول أين هي —
                       المعلومة التي كانت تُقدَّم سابقاً كسببِ تعطيل. */}
                   {activeEngineName
@@ -503,20 +513,26 @@ export default function InlineModelSwitcher({
                 <span
                   dir="auto"
                   className={cn(
-                    'inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[10px] font-medium',
-                    hasSession
+                    'inline-flex items-center rounded px-1.5 py-0.5 font-medium',
+                    isDshBody ? 'text-xs' : 'shrink-0 text-[10px]',
+                    isDshBody ? 'bg-muted text-foreground' : hasSession
                       ? 'bg-primary/10 text-primary'
                       : 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
                   )}
                 >
                   {hasSession
-                    ? t('inlineModelSwitcher.scopeSession')
+                    ? t(isDshBody ? 'inlineModelSwitcher.scopeOpenChat' : 'inlineModelSwitcher.scopeSession')
                     : t('inlineModelSwitcher.scopeDefault')}
                 </span>
               </div>
             )}
           </div>
 
+          {clearFailed && showClearOption && (
+            <p role="alert" dir={document.documentElement.dir || undefined} className="px-3 py-2 text-sm font-medium text-foreground">
+              {t('inlineModelSwitcher.clearFailed')}
+            </p>
+          )}
           <div className="min-h-0 overflow-y-auto p-1">
             {rows.length === 0 && localRows.length === 0 ? (
               <p className="px-3 py-2 text-xs text-muted-foreground">
@@ -541,11 +557,12 @@ export default function InlineModelSwitcher({
                     <div
                       role="presentation"
                       className={cn(
-                        'px-2.5 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70',
+                        'px-2.5 pb-1 pt-2 font-semibold',
+                        isDshBody ? 'text-xs text-muted-foreground' : 'text-[10px] uppercase tracking-wider text-muted-foreground/70',
                         index === 0 && 'pt-1',
                       )}
                     >
-                      {rowEngine
+                      {isDshBody ? engineProviderLabel('deepseek') : rowEngine
                         ? engineProviderLabel(rowEngine)
                         : t('inlineModelSwitcher.officialEngine', { defaultValue: 'Anthropic' })}
                     </div>

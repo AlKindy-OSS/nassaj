@@ -33,6 +33,7 @@ import {
     clearAntigravityProjectPath,
     registerAntigravityProjectPath,
 } from './modules/providers/list/antigravity/antigravity-project-registry.js';
+import { sendExecutionLimits } from './services/execution-limits.js';
 import { notifyRunFailed, notifyRunStopped } from './services/notification-orchestrator.js';
 import { beginProviderRun } from './services/provider-run-presence.js';
 import { beginHarnessLaunch, refuseSpawnIfHarnessUpdating } from './modules/providers/harness-update/spawn-admission.js';
@@ -48,6 +49,7 @@ import { assertModelRunActor } from './services/isolation/credential-actor.js';
 import { resolveCagedLaunch } from './services/isolation/provider-cage-wiring.js';
 import { SessionRegistry } from './session-registry.js';
 import {
+    AGY_ACP_ARGS,
     abortAgyAcpTurn,
     admitAgyAcpTurn,
     driveAgyAcpTurn,
@@ -981,6 +983,9 @@ async function runAgyPrintTurn(turn) {
     const { agProcess, releaseHarnessLaunch } = spawnAgyPrintProcess(turn, run, args, freeDiscoveryLock);
     activeSessions.set(run.finalSessionId, { process: agProcess, brainUUID: existingBrainUUID });
     registerAgyRunPresence(turn, run, { pid: agProcess.pid, launchReservation: releaseHarnessLaunch });
+    run.reportLimits = () => sendExecutionLimits(ws, { sessionId: run.finalSessionId, clientMsgId: turn.opts.clientMsgId },
+        { provider: 'antigravity', transport: 'print', skip: args[2] === '--dangerously-skip-permissions' });
+    if (!run.isNewSession) run.reportLimits();
     return watchAgyPrintProcess(turn, run, agProcess, {
         freeDiscoveryLock, priorBrainIds, spawnStartedAtMs,
     });
@@ -1042,6 +1047,7 @@ function watchAgyPrintProcess(turn, run, agProcess, discovery) {
             if (!state.sessionCreatedSent && run.isNewSession) {
                 state.sessionCreatedSent = true;
                 sendAgySessionCreated(turn, run);
+                run.reportLimits();
             }
             // Bind the real workspace path as early as possible (agy has the
             // brain folder by its first output) so a mid-run synchronize()
@@ -1372,12 +1378,15 @@ async function driveAgyAcpRun(turn, run, entry, { env, active, spawnStartedAtMs 
         modelLabel: turn.agyModelLabel,
         isRevoked: () => turn.ws?.runFenceRevoked === true || active.aborted,
         onSessionReady: ({ brainUUID, isNew }) => {
-            if (!isNew) return;
-            discoveredBrainUUID = brainUUID;
-            active.brainUUID = brainUUID;
-            // session/new answered the brain UUID: no snapshot diff, no lock.
-            bindBrainToRun(brainUUID, turn.cleanCwd, run.finalSessionId, turn.userId);
-            if (run.isNewSession) sendAgySessionCreated(turn, run);
+            if (isNew) {
+                discoveredBrainUUID = brainUUID;
+                active.brainUUID = brainUUID;
+                // session/new answered the brain UUID: no snapshot diff, no lock.
+                bindBrainToRun(brainUUID, turn.cleanCwd, run.finalSessionId, turn.userId);
+                if (run.isNewSession) sendAgySessionCreated(turn, run);
+            }
+            sendExecutionLimits(turn.ws, { sessionId: run.finalSessionId, clientMsgId: turn.opts.clientMsgId },
+                { provider: 'antigravity', transport: 'acp', skip: AGY_ACP_ARGS.includes('--dangerously-skip-permissions') });
         },
         onText: (text) => {
             run.turnTimer.markModelActivity();

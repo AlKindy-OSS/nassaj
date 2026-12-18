@@ -44,7 +44,7 @@ mock.module('@/modules/database/index.js', {
     },
     auditLogDb: { recordStrict: (_a: string, o: Record<string, unknown>) => { audits.push(o); }, record: () => {} },
     messageCoordinationDb: {
-      insertSteer: (row: Record<string, unknown>) => { inserts.push(row); return true; },
+      insertSteer: (row: Record<string, unknown>) => { inserts.push(row); return 'inserted'; },
       updateSteerStatus: () => true,
     },
   },
@@ -295,4 +295,12 @@ test('no frame for an idle session', async () => {
   ws.emit('message', JSON.stringify({ type: 'check-session-status', sessionId: SID, provider: 'claude' }));
   await flush();
   assert.equal(ws.sent.filter(m => m.type === 'steer-turn-state').length, 0);
+});
+
+test('B-1388: a failing steer-turn-state lookup skips only that frame; the status reply still goes', async () => {
+  const ws = connect(WRITER, { ...live('claude'), getProviderRunWriter: () => { throw new Error('registry down'); } });
+  ws.emit('message', JSON.stringify({ type: 'check-session-status', sessionId: SID, provider: 'claude' }));
+  await flush();
+  assert.equal(ws.sent.filter(m => m.type === 'steer-turn-state').length, 0);
+  assert.equal(ws.sent.filter(m => m.type === 'session-status').length, 1);
 });

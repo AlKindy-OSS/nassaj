@@ -40,6 +40,9 @@ export class ChatUploadError extends Error {
 /** A phone upload over a weak link may be slow, but never silent forever. */
 export const CHAT_IMAGE_UPLOAD_TIMEOUT_MS = 120_000;
 
+/** Only for sends where WebSocketContext checks the complete serialized image frame. */
+export const IMAGE_FRAME_CHECK_HEADERS = { 'X-Nassaj-Image-Frame-Check': '1' } as const;
+
 async function readServerError(response: Response): Promise<string> {
   try {
     const body: unknown = await response.json();
@@ -60,6 +63,7 @@ export async function uploadChatImages(
   projectId: string,
   files: File[],
   timeoutMs = CHAT_IMAGE_UPLOAD_TIMEOUT_MS,
+  { checksImageFrame = false } = {},
 ): Promise<unknown[]> {
   if (files.length === 0) return [];
   const formData = new FormData();
@@ -69,7 +73,10 @@ export async function uploadChatImages(
   let response: Response;
   try {
     response = await authenticatedFetch(`/api/projects/${projectId}/upload-images`, {
-      method: 'POST', headers: {}, body: formData, signal: controller.signal,
+      method: 'POST',
+      headers: checksImageFrame ? IMAGE_FRAME_CHECK_HEADERS : {},
+      body: formData,
+      signal: controller.signal,
     });
   } catch (error) {
     if (controller.signal.aborted) throw new ChatUploadError({ kind: 'timeout' });

@@ -29,6 +29,7 @@ import express from 'express';
 import { createRateLimiter } from '../middleware/rate-limit.js';
 import { isForbiddenProjectRoot } from '../shared/secret-path-guard.js';
 import { bindDeviceHttpResponseLifetime } from '../modules/account-wallet/connection-revocation-registry.js';
+import { sessionProviderOrLegacy } from '../modules/harness-availability/index.js';
 
 /** Largest image body served; larger files are refused with 413. */
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -260,7 +261,7 @@ export function sessionOverlayEvidence({ projectRoot, provider, jsonlPath, findO
   const encoding = typeof jsonlPath === 'string' && jsonlPath ? path.basename(path.dirname(jsonlPath)) : null;
   const encodings = encoding ? [encoding] : [];
   const fromTranscript = encoding ? deriveOverlayWorkspace(projectRoot, encoding) : null;
-  if (fromTranscript || (provider ?? 'claude') === 'claude' || typeof findOverlay !== 'function') {
+  if (fromTranscript || sessionProviderOrLegacy(provider) === 'claude' || typeof findOverlay !== 'function') {
     return { overlayWorkspace: fromTranscript, encodings };
   }
   let overlayCwd = null;

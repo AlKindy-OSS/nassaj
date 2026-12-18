@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   KeyRound,
@@ -21,6 +21,7 @@ import { useUsersAdmin } from '../../../hooks/useUsersAdmin';
 import type { ManagedUser, ManagedUserRole } from '../../../hooks/useUsersAdmin';
 import ParticipantAvatar from '../../../../participants/ParticipantAvatar';
 import { formatLastSeen } from '../../../../participants/utils';
+import SettingsReadFailure from '../../SettingsReadFailure';
 import SettingsCard from '../../SettingsCard';
 import SettingsGroup from '../../SettingsGroup';
 import SettingsRow from '../../SettingsRow';
@@ -39,6 +40,8 @@ import ResetPasswordModal from './ResetPasswordModal';
 import SsoIdentityModal from './SsoIdentityModal';
 
 const ROLE_OPTIONS: ManagedUserRole[] = ['user', 'admin', 'owner'];
+/** ADR-259 D8: the delete exposes starred conversations the owner has not seen counted. */
+const MEMBER_STARS_WOULD_EXPIRE = 'MEMBER_STARS_WOULD_EXPIRE';
 
 /**
  * Users management tab (C-UI-2 + C-UI-3).
@@ -61,12 +64,15 @@ export default function UsersSettingsTab() {
     invites,
     isLoading,
     loadError,
+    invitesError,
+    refresh,
     updateRole,
     updateStatus,
     createInvite,
     revokeInvite,
     resetPassword,
     deleteUser,
+    removalPreview,
     unlinkSsoIdentity,
     unlinkOwnSsoIdentity,
   } = useUsersAdmin(true);
@@ -78,6 +84,10 @@ export default function UsersSettingsTab() {
   const [ssoTarget, setSsoTarget] = useState<ManagedUser | null>(null);
   // Two-click confirmation: store the id of the user pending deletion.
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
+  // ADR-259 D8: expiring-star count for the pending member; undefined while loading,
+  // null when unreadable (the server then refuses an unacknowledged exposure).
+  const [removalStars, setRemovalStars] = useState<number | null | undefined>(undefined);
+  const removalRequest = useRef<number | null>(null);
 
   // Reset visibility: owner may reset anyone (but self), admin may reset only
   // non-owners (but self). Mirrors the server-side authorization.
@@ -145,22 +155,58 @@ export default function UsersSettingsTab() {
     [revokeInvite],
   );
 
+  // ADR-259 D8: read how many conversations only this member's stars keep past
+  // the retention period; a reply for a member no longer pending is dropped.
+  const loadRemovalStars = useCallback(
+    async (id: number) => {
+      removalRequest.current = id;
+      setRemovalStars(undefined);
+      const count = await removalPreview(id);
+      if (removalRequest.current === id) setRemovalStars(count);
+    },
+    [removalPreview],
+  );
+
+  const openDeleteConfirm = useCallback(
+    (id: number) => {
+      setDeleteConfirmId(id);
+      void loadRemovalStars(id);
+    },
+    [loadRemovalStars],
+  );
+
+  const closeDeleteConfirm = useCallback(() => {
+    removalRequest.current = null;
+    setDeleteConfirmId(null);
+  }, []);
+
   const handleDeleteUser = useCallback(
     async (id: number) => {
       if (deleteConfirmId !== id) {
         // First click: ask for confirmation.
-        setDeleteConfirmId(id);
+        openDeleteConfirm(id);
         return;
       }
-      // Second click: proceed.
-      setDeleteConfirmId(null);
+      // Second click: proceed, acknowledging only a count the owner was shown.
+      const acknowledgeStarExpiry = typeof removalStars === 'number' && removalStars > 0;
+      closeDeleteConfirm();
       setActionError('');
-      const result = await deleteUser(id);
-      if (!result.success) {
-        setActionError(result.error);
+      const result = await deleteUser(id, { acknowledgeStarExpiry });
+      if (result.success) return;
+      if (result.code === MEMBER_STARS_WOULD_EXPIRE) {
+        // The count grew or could not be read: show the server's count and ask again.
+        if (typeof result.keptOnlyByStar === 'number') {
+          removalRequest.current = id;
+          setDeleteConfirmId(id);
+          setRemovalStars(result.keptOnlyByStar);
+        } else {
+          openDeleteConfirm(id);
+        }
+        return;
       }
+      setActionError(result.error);
     },
-    [deleteConfirmId, deleteUser],
+    [closeDeleteConfirm, deleteConfirmId, deleteUser, openDeleteConfirm, removalStars],
   );
 
   return (
@@ -195,13 +241,6 @@ export default function UsersSettingsTab() {
         </Alert>
       )}
 
-      {loadError && (
-        <Alert variant="destructive">
-          <AlertTriangle />
-          <AlertDescription>{loadError}</AlertDescription>
-        </Alert>
-      )}
-
       {/* Users list */}
       {/* `UserCheck` لا `Users`: أيقونة التبويب فوقه هي `Users`، وتكرارُها هنا
           يجعل الرمزين لا يفرّقان بين الحاوي والمحتوى. هذا القسم عن الأعضاء
@@ -212,6 +251,8 @@ export default function UsersSettingsTab() {
       <SettingsSection boxed icon={UserCheck} title={t('users.listHeading')}>
         {isLoading ? (
           <p className={EMPTY_STATE_CLASS}>{t('users.loading')}</p>
+        ) : loadError ? (
+          <SettingsReadFailure message={t('readFailure.users')} retry={refresh} />
         ) : users.length === 0 ? (
           <p className={EMPTY_STATE_CLASS}>{t('users.empty')}</p>
         ) : (
@@ -270,7 +311,7 @@ export default function UsersSettingsTab() {
                   // Opens the inline confirmation below rather than deleting.
                   // A two-click confirm inside a menu that closes on select is
                   // invisible — the second click would land on a closed menu.
-                  onSelect: () => setDeleteConfirmId(managedUser.id),
+                  onSelect: () => openDeleteConfirm(managedUser.id),
                 });
               }
 
@@ -396,20 +437,29 @@ export default function UsersSettingsTab() {
                   {isConfirmingDelete && (
                     <SettingsCard tone="danger" className="mt-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-[13px] leading-relaxed text-foreground">
-                        {t('users.deleteUserConfirm', { username: managedUser.username })}
-                      </p>
+                      <div className="min-w-0 space-y-1">
+                        <p className="text-[13px] leading-relaxed text-foreground">
+                          {t('users.deleteUserConfirm', { username: managedUser.username })}
+                        </p>
+                        {/* ADR-259 D8: stars leave with the member; say what that exposes. */}
+                        {typeof removalStars === 'number' && removalStars > 0 && (
+                          <p className="text-[13px] leading-relaxed text-danger">
+                            {t('users.removalStarsExpire', { count: removalStars })}
+                          </p>
+                        )}
+                      </div>
                       <div className="flex items-center gap-2">
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => setDeleteConfirmId(null)}
+                          onClick={closeDeleteConfirm}
                         >
                           {t('users.reset.cancel')}
                         </Button>
                         <Button
                           variant="destructive"
                           size="sm"
+                          disabled={removalStars === undefined}
                           onClick={() => void handleDeleteUser(managedUser.id)}
                         >
                           {t('users.deleteUser')}
@@ -429,7 +479,11 @@ export default function UsersSettingsTab() {
       {/* دعوةٌ معلّقة ليست تحذيراً ولا خطراً — هي إجراءٌ جارٍ ينتظر طرفاً آخر.
           `info` تبرزه دون أن تَعِد بعطل. */}
       <SettingsSection boxed icon={MailPlus} tone="info" title={t('users.pendingInvites')}>
-        {pendingInvites.length === 0 ? (
+        {isLoading ? (
+          <p className={EMPTY_STATE_CLASS}>{t('users.loading')}</p>
+        ) : invitesError ? (
+          <SettingsReadFailure message={t('readFailure.invites')} retry={refresh} />
+        ) : pendingInvites.length === 0 ? (
           <p className={EMPTY_STATE_CLASS}>{t('users.noPendingInvites')}</p>
         ) : (
           // **بلا خطوط — عمداً، وهذا موضع الحدّ.** الدعوة المعلّقة سطرٌ يُقرأ

@@ -7,8 +7,10 @@ import costRoutes from '@/modules/providers/cost.routes.js';
 import resourceRoutes from '@/modules/providers/resources.routes.js';
 import { DeviceBoundSseStream } from '@/modules/account-wallet/index.js';
 import { contextGuard } from '@/modules/context-guard/index.js';
+import { sessionProviderOrLegacy } from '@/modules/harness-availability/index.js';
 import { antigravityActiveModelService } from '@/modules/providers/services/antigravity-active-model.service.js';
 import {
+  type ProviderQuotaDeps,
   providerQuotaService,
   resolveQuotaVendor,
 } from '@/modules/providers/services/usage/provider-quota.service.js';
@@ -112,7 +114,7 @@ import localModelsRoutes from './local-models.routes.js';
 import localOverlayRoutes from './local-overlay.routes.js';
 import { HistoryHttpSink } from './services/history-response.service.js';
 import {
-  buildSessionDeletePreview, bulkConfirmationMatches, issueRetentionRun, readBulkConfirmation, readDeleteConfirm,
+  buildSessionDeletePreview, bulkConfirmationMatches, readBulkConfirmation, readDeleteConfirm,
 } from './services/session-hard-delete.service.js';
 
 const router = express.Router();
@@ -288,7 +290,7 @@ function bulkFailure(id: string, error: unknown): BulkMutationResult {
 }
 
 function notifyChangedSession(sessionId: string, provider: string | null | undefined): void {
-  notifySessionMetadataChanged((provider ?? 'claude') as Parameters<typeof notifySessionMetadataChanged>[0], sessionId);
+  notifySessionMetadataChanged(sessionProviderOrLegacy(provider) as Parameters<typeof notifySessionMetadataChanged>[0], sessionId);
 }
 
 // Reads the raw API key from a key-set body without ever logging or echoing it.
@@ -963,7 +965,7 @@ router.get(
     if (userId === null) {
       throw new AppError('Authentication required.', { code: 'UNAUTHENTICATED', statusCode: 401 });
     }
-    res.json(await claudeUsageService.getOptions(
+    res.set('Cache-Control', 'private, no-store').json(await claudeUsageService.getOptions(
       userId,
       effect => runAuthorizedProviderSideQuery(req, 'quota', 'claude', effect),
     ));
@@ -1134,6 +1136,36 @@ const sendProviderQuotaError = (res: Response, provider: string, error: unknown)
   res.status(500).json({ error: 'Provider quota is currently unavailable.', code: 'PROVIDER_QUOTA_ERROR' });
 };
 
+// T-1910: each live quota GET uses the requesting principal, even for a direct grant.
+function quotaReader(req: Request, provider: string): NonNullable<ProviderQuotaDeps['read']> {
+  return descriptor => runAuthorizedInProcessRead({
+    authenticatedPrincipal: (req as Request & { user?: unknown }).user,
+    provider,
+    purpose: 'quota',
+  }, descriptor);
+}
+
+// Example: curl -b "$COOKIE_JAR" "$BASE_URL/api/providers/codex/quota/options"
+router.get(
+  '/:provider/quota/options',
+  asyncHandler(async (req: Request, res: Response) => {
+    const userId = readRequesterUserId(req);
+    if (userId === null) {
+      throw new AppError('Authentication required.', { code: 'UNAUTHENTICATED', statusCode: 401 });
+    }
+    if (req.params.provider !== 'codex') {
+      res.status(404).json({ error: 'No grant quota source for this provider.', code: 'PROVIDER_QUOTA_UNAVAILABLE' });
+      return;
+    }
+    try {
+      const options = await providerQuotaService.getCodexGrantOptions(userId, quotaReader(req, 'codex'));
+      res.set('Cache-Control', 'private, no-store').json({ options });
+    } catch (error) {
+      sendProviderQuotaError(res, 'codex', error);
+    }
+  }),
+);
+
 // ----------------- Per-provider quota windows route -----------------
 // Specific path declared before the generic `/:provider/*` routes so it is not
 // shadowed. Quota as the PROVIDER itself reports it, read backend-side only —
@@ -1171,15 +1203,7 @@ router.get(
       windows = await providerQuotaService.getWindows(
         provider,
         userId,
-        {
-          // T-1910: codex/glm/kimi quota reads are idempotent GETs carried by this process;
-          // an interrupted read reconciles without fencing the user's quota scope.
-          read: descriptor => runAuthorizedInProcessRead({
-            authenticatedPrincipal: (req as Request & { user?: unknown }).user,
-            provider,
-            purpose: 'quota',
-          }, descriptor),
-        },
+        { read: quotaReader(req, provider) },
         model,
       );
     } catch (error) {
@@ -2578,7 +2602,7 @@ router.post(
     const requesterUserId = readRequesterUserId(req);
     const results: BulkMutationResult[] = [];
     let anyEffectStarted = false;
-    // ADR-241 D10: the bulk phrase (or a retention run token) is checked before any item.
+    // ADR-241 D10: the bulk phrase is checked before any item (ADR-259 D9 removed the run token).
     const confirmation = readBulkConfirmation(req, ids.length);
     if (action === 'delete_permanently' && !bulkConfirmationMatches(confirmation)) {
       throw new AppError('The confirmation does not match. Nothing was deleted.', {
@@ -2641,18 +2665,6 @@ router.post(
       }
     }
     res.json(createApiSuccessResponse({ action, results }));
-  }),
-);
-
-/**
- * ADR-241 D10: one confirmation for a Settings retention run (`delete N conversations
- * older than D days`) → a one-time token for the chunks, bound to the caller, N, D and
- * 10 minutes. Body: { count, olderThanDays, confirm }.
- */
-router.post(
-  '/sessions/retention-run',
-  asyncHandler(async (req: Request, res: Response) => {
-    res.json(createApiSuccessResponse(issueRetentionRun(readRequesterUserId(req), req.body)));
   }),
 );
 

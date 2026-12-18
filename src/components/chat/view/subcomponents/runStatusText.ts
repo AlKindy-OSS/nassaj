@@ -7,18 +7,13 @@
  */
 type Translate = (key: string, options?: { defaultValue?: string }) => string;
 
-export const ACTION_KEYS = [
-  'claudeStatus.actions.thinking',
-  'claudeStatus.actions.processing',
-  'claudeStatus.actions.analyzing',
-  'claudeStatus.actions.working',
-  'claudeStatus.actions.computing',
-  'claudeStatus.actions.reasoning',
-];
-export const DEFAULT_ACTION_WORDS = ['Thinking', 'Processing', 'Analyzing', 'Working', 'Computing', 'Reasoning'];
-
 const STATUS_TEXT_KEYS: Record<string, string> = {
-  ...Object.fromEntries(DEFAULT_ACTION_WORDS.map((word, i) => [word.toLowerCase(), ACTION_KEYS[i]])),
+  thinking: 'claudeStatus.actions.thinking',
+  processing: 'claudeStatus.actions.processing',
+  analyzing: 'claudeStatus.actions.analyzing',
+  working: 'claudeStatus.actions.working',
+  computing: 'claudeStatus.actions.computing',
+  reasoning: 'claudeStatus.actions.reasoning',
   'waiting for permission': 'claudeStatus.actions.waitingPermission',
   // T-2113: the server's line while a turn waits on hooks (tool_progress heartbeats).
   'running checks': 'claudeStatus.actions.runningChecks',
@@ -43,4 +38,10 @@ export function statusTranslationKey(text: string): string | undefined {
 export function localizeStatusText(text: string, t: Translate): string {
   const key = statusTranslationKey(text);
   return key ? t(key, { defaultValue: text }) : text;
+}
+
+/** Elapsed time is not evidence of a particular activity. */
+export function activeRunLabel(text: string | null | undefined, t: Translate): string {
+  const label = stripTrailingEllipsis(text?.trim() ?? '');
+  return localizeStatusText(label || 'Working', t);
 }

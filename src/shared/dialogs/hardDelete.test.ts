@@ -47,9 +47,9 @@ describe('readDeletePreview', () => {
 
 describe('phraseForLanguage', () => {
   it('picks Arabic for an Arabic UI and English otherwise', () => {
-    const phrases = { en: 'delete 2 conversations', ar: 'احذف 2 محادثة' };
-    expect(phraseForLanguage(phrases, 'ar')).toBe('احذف 2 محادثة');
-    expect(phraseForLanguage(phrases, 'ar-SA')).toBe('احذف 2 محادثة');
+    const phrases = { en: 'delete 2 conversations', ar: 'احذف محادثتين' };
+    expect(phraseForLanguage(phrases, 'ar')).toBe('احذف محادثتين');
+    expect(phraseForLanguage(phrases, 'ar-SA')).toBe('احذف محادثتين');
     expect(phraseForLanguage(phrases, 'en')).toBe('delete 2 conversations');
     expect(phraseForLanguage(phrases, undefined)).toBe('delete 2 conversations');
   });

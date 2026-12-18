@@ -1,4 +1,6 @@
 {
+  "copyFailed": "Could not copy. Try the browser menu.",
+  "pasteFailed": "Could not paste. Check the connection and try the browser paste menu.",
   "title": "Terminals",
   "newTerminal": "New terminal",
   "defaults": {

@@ -78,6 +78,19 @@ describe('dsh refusal copy', () => {
     expect(verdict).toMatchObject({ action: 'fail', code: 'dsh_permission_mode_unsupported', detail: null });
   });
 
+  it('B-2029: a code-only coordination refusal renders its localized copy', () => {
+    const verdict = resolveOutboxVerdict({
+      kind: 'complete', clientMsgId: 'm1', success: false, notStarted: true, provider: 'dsh',
+      code: 'dsh_coordination_unsupported',
+    } as never, { isActiveViewSession: true, readErrorCode: (m) => (m as { code: string }).code, readErrorDetail: () => null });
+    expect(verdict).toMatchObject({ action: 'fail', code: 'dsh_coordination_unsupported', detail: null });
+    render(<OutboxCard entry={entry('dsh_coordination_unsupported')} onRetry={noop} onEdit={noop} onDelete={noop} onVerify={noop} />);
+    const card = screen.getByTestId('outbox-card');
+    expect(card.textContent).toContain(reasonOf('dsh_coordination_unsupported'));
+    expect(card.textContent).not.toMatch(/[؀-ۿ]/);
+    expect(card.textContent).not.toContain(en.serverError.unknown);
+  });
+
   it('another provider keeps its server sentence', () => {
     const verdict = resolveOutboxVerdict({
       kind: 'complete', clientMsgId: 'm1', success: false, provider: 'claude', code: 'spawn_failed', error: 'busy',

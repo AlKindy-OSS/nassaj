@@ -87,6 +87,7 @@ import {
 import * as sessionWorkspacesModule from '@/modules/session-workspaces/index.js';
 import { isSharedSessionWritingEnabled } from '@/modules/providers/list/claude/shared-session-writing-flag.js';
 import { isTurnCheckpointFrame, withTurnCheckpoint } from '@/modules/turn-checkpoints/index.js';
+import { availabilityRefusalOfRunProvider } from '@/modules/harness-availability/index.js';
 import {
   AGY_BRAIN_ID_PATTERN,
   AGY_SPAWN_KEY_PATTERN,
@@ -114,11 +115,14 @@ import { readAttachmentLimit } from '../../../services/attachment-limits.js';
 import { buildChatImageNote, chatImageRefsFromPaths, saveChatImages } from '../../../services/chat-image-store.js';
 // eslint-disable-next-line boundaries/no-unknown -- ADR-210: display masking is a leaf service shared by every viewer egress.
 import { createBtwDisplaySink, createDisplayReplaySink, maskPendingPermissionsFor } from '../../../services/display-secret-mask.js';
+// eslint-disable-next-line boundaries/no-unknown -- identical policy for HTTP uploads and socket input.
+import { BYTES_PER_MB, readImageLimits } from '../../../services/image-limits.js';
 import { reportWriterLeaseRefusal, withLocalUpdateWriterLease } from '../../../services/update-writer-lease.js';
 // Top-level shared/ (compiled into dist-server/shared/) — the single source of
 // truth for globally disabled providers (T-864). Relative on purpose: the `@/`
 // alias maps to server/* only.
 import { isProviderGloballyDisabled } from '../../../../shared/disabledProviders.js';
+import { sharedWritingOf } from '../../../../shared/harness-capabilities.contract.js';
 import {
   PROVIDER_REMOVED_CODE,
   PROVIDER_REMOVED_MESSAGE,
@@ -127,6 +131,7 @@ import {
 } from '../../../../shared/retiredProviders.js';
 import {
   normalizeCoordinationLevel,
+  resolveTurnOptions,
   type CoordinationLevel,
 } from '../../../../shared/coordinationDirectives.js';
 
@@ -149,8 +154,6 @@ type ChatIncomingMessage = AnyRecord & {
 };
 
 const DEFAULT_PROVIDER: LLMProvider = 'claude';
-const MAX_CHAT_IMAGES = 15;
-const MAX_CHAT_IMAGE_BYTES = 5 * 1024 * 1024;
 const CHAT_IMAGE_DATA_URL = /^data:image\/(png|jpe?g|gif|webp|svg\+xml);base64,([a-zA-Z0-9+/]+={0,2})$/u;
 
 type AttachmentIdentity =
@@ -159,20 +162,24 @@ type AttachmentIdentity =
   | { kind: 'images'; fingerprint: string; dataUrls: string[] };
 
 /** Validate and fingerprint the ordered image bytes received from the upload API. */
-function readAttachmentIdentity(images: unknown): AttachmentIdentity {
+export function readAttachmentIdentity(images: unknown): AttachmentIdentity {
   if (images === undefined || (Array.isArray(images) && images.length === 0)) return { kind: 'none' };
-  if (!Array.isArray(images) || images.length > MAX_CHAT_IMAGES) return { kind: 'invalid' };
+  const { imageMaxCount, imageMaxMb, imageMaxTotalBytes } = readImageLimits();
+  if (!Array.isArray(images) || images.length > imageMaxCount) return { kind: 'invalid' };
+  const maxBytes = imageMaxMb * BYTES_PER_MB;
+  let total = 0;
   const digests: string[] = [], dataUrls: string[] = [];
   for (const image of images) {
     if (!image || typeof image !== 'object' || Array.isArray(image)) return { kind: 'invalid' };
     const data = (image as AnyRecord).data;
-    if (typeof data !== 'string' || data.length > Math.ceil(MAX_CHAT_IMAGE_BYTES * 4 / 3) + 64) {
+    if (typeof data !== 'string' || data.length > Math.ceil(maxBytes / 3) * 4 + 64) {
       return { kind: 'invalid' };
     }
     const match = data.match(CHAT_IMAGE_DATA_URL);
     if (!match) return { kind: 'invalid' };
     const bytes = Buffer.from(match[2], 'base64');
-    if (bytes.length === 0 || bytes.length > MAX_CHAT_IMAGE_BYTES
+    total += bytes.length;
+    if (bytes.length === 0 || bytes.length > maxBytes || total > imageMaxTotalBytes
       || bytes.toString('base64') !== match[2]) return { kind: 'invalid' };
     digests.push(createHash('sha256').update(bytes).digest('hex'));
     dataUrls.push(data);
@@ -306,7 +313,19 @@ export function __resetBtwFloodStateForTests(): void {
   btwForksByUser.clear();
 }
 
+/**
+ * B-213: the run liveness ledger port (providers module, wired at the composition root).
+ * `isAlive`: a CLI that outlived the previous server is still writing this session's reply.
+ * `stop`: one SIGINT to that CLI, after the ledger's own stop-right check (stored starter).
+ */
+export type OrphanRunPort = {
+  isAlive(sessionId: string): boolean;
+  stop(sessionId: string, requesterUserId: number | null): 'not_found' | 'unstoppable' | 'forbidden' | 'signalled' | 'failed';
+};
+
 export type ChatWebSocketDependencies = {
+  /** B-213: a reply that outlived a restart (display + STOP). Absent = today's behaviour. */
+  orphanRuns?: OrphanRunPort;
   /**
    * ADR-219 P2 (T-2208): a member (or their agent, qa M3) is stopping a turn; the relay
    * parks that session's peer messages until the next interactive human turn there.
@@ -703,6 +722,24 @@ export function resolveSessionControlProvider(
  * Typed pre-start refusal for a provider retired as a body (T-1853, T-1953).
  * Nothing is spawned and no session state is written (`notStarted`).
  */
+/**
+ * ADR-258 C1: the availability refusal of a turn, or null. A GLM turn is a
+ * hosted turn with no harness binary unless it is a carrier run (agent mode with
+ * the OpenCode carrier armed), which launches OpenCode and is checked as such.
+ * The check has no other bypass: supervised and revived runs are checked too.
+ */
+function harnessAvailabilityFrame(targetProvider: string, data: ChatIncomingMessage) {
+  const carrierRun = isAgentModeRequested(data) && isOpenCodeCarrierEnabled();
+  const hostedWithoutHarness = hostedProvider(targetProvider) && !carrierRun;
+  const refusal = availabilityRefusalOfRunProvider(targetProvider, { hostedWithoutHarness });
+  if (!refusal) return null;
+  return createNormalizedMessage({
+    kind: 'complete', provider: targetProvider as LLMProvider, exitCode: 1, success: false,
+    code: refusal.code, retryable: refusal.retryable, notStarted: true,
+    ...clientMsgIdEcho(data),
+  });
+}
+
 function retiredProviderRefusal(provider: LLMProvider, data: ChatIncomingMessage) {
   return createNormalizedMessage({
     kind: 'complete',
@@ -1100,8 +1137,6 @@ function resumeIdentityFor(
   return { sharedResume, sharedParticipant: creator !== 'self' };
 }
 
-/** ADR-173 v1: providers whose conversation a member other than its creator may not continue. */
-const SHARED_WRITING_UNSUPPORTED_PROVIDERS: ReadonlySet<string> = new Set(['codex', 'antigravity', 'opencode', 'dsh']);
 /** Providers whose conversation a member can fork into one of his own (forkSessionAtMessage). */
 const FORKABLE_PROVIDERS: ReadonlySet<string> = new Set(['claude', 'codex']);
 
@@ -1118,7 +1153,9 @@ export function sharedWritingUnsupportedRefusal(input: {
   supervisedClaude: boolean;
 }): Parameters<typeof createNormalizedMessage>[0] | null {
   const { provider, resumeSessionId, userId } = input;
-  const unsupported = SHARED_WRITING_UNSUPPORTED_PROVIDERS.has(provider)
+  // ADR-173 v1: the matrix (shared/harness-capabilities.contract.ts) names the harnesses whose
+  // conversation only its creator may continue; the composer reads the same cell.
+  const unsupported = sharedWritingOf(provider) === 'creator_only'
     || (provider === 'claude' && input.supervisedClaude);
   if (!unsupported || !resumeSessionId || userId === null) return null;
   let creator: { userId: number; username: string } | undefined;
@@ -2296,6 +2333,13 @@ async function dispatchFencedProviderCommand(
     return;
   }
 
+  // ADR-258 C1: the owner's harness switch, before options, supervisor or writer registration.
+  const availabilityFrame = targetProvider ? harnessAvailabilityFrame(targetProvider, data) : null;
+  if (availabilityFrame) {
+    writer.send(availabilityFrame);
+    return;
+  }
+
   if (!targetProvider) {
     writer.send({
       kind: 'complete',
@@ -2339,7 +2383,20 @@ async function dispatchFencedProviderCommand(
     agentRequested
     && targetProvider === 'glm'
     && isOpenCodeCarrierEnabled();
-  const immutableCoordinationLevel = readCoordinationLevel(data);
+  // Use the persisted provider before choosing a default. Legacy direct launchers
+  // still own their own effort vocabulary (including explicit DSH 'off').
+  const requestedLevel = targetProvider === 'dsh' ? data.options?.coordinationLevel : readCoordinationLevel(data);
+  const resolved = resolveTurnOptions(targetProvider, { coordinationLevel: requestedLevel });
+  if (!resolved.ok) {
+    writer.send(createNormalizedMessage({
+      kind: 'complete', provider: targetProvider, exitCode: 1, success: false,
+      // B-2029: the code alone; the client renders `serverError.<code>` in the UI language.
+      code: 'dsh_coordination_unsupported', notStarted: true,
+      ...clientMsgIdEcho(data),
+    }));
+    return;
+  }
+  const immutableCoordinationLevel = resolved.options.coordinationLevel;
   const hostedMode = agentRequested ? 'agent' : 'chat';
   const requestedModel = typeof data.options?.model === 'string' && data.options.model.trim()
     ? data.options.model.trim()
@@ -3234,7 +3291,7 @@ function abortRefusalFrame(sessionId: string, provider: ReturnType<typeof readPr
 
 /** Today's `complete`/`aborted` frame for one stop, sent to the session's viewers. */
 function abortCompleteFrame(
-  outcome: Pick<TurnAbortOutcome, 'success' | 'resolvedSessionId' | 'abortReason' | 'provider'>,
+  outcome: Pick<TurnAbortOutcome, 'success' | 'resolvedSessionId' | 'abortReason' | 'provider' | 'code'>,
   sessionId: string,
   stoppedBy: TurnStoppedBy | null = null,
 ): unknown {
@@ -3248,6 +3305,8 @@ function abortCompleteFrame(
     // right run's spinner even when it sent an empty/stale id.
     sessionId: outcome.resolvedSessionId ?? sessionId,
     ...(success ? {} : { abortFailed: true, error: outcome.abortReason ?? 'abort failed' }),
+    // B-213: an orphan-stop refusal carries a code the client maps to plain text.
+    ...(!success && outcome.code ? { code: outcome.code } : {}),
     // ADR-173 P8 B4: every viewer (the starter included) reads who stopped it.
     ...(success && stoppedBy ? { stoppedBy } : {}),
   } as const;
@@ -3415,7 +3474,7 @@ export async function abortSessionTurn(
   userId: number | null,
   rawWs: unknown = null,
   expectedTurnKey: string | null = null,
-  options: { parkPeers?: boolean } = {},
+  options: { parkPeers?: boolean; orphanStop?: boolean } = {},
 ): Promise<TurnAbortOutcome & { provider: ReturnType<typeof resolveSessionControlProvider> }> {
   // ADR-219 P2 (T-2208): a member's Stop (a socket) or their agent's control_sessions stop
   // (qa M3) parks relayed messages; access-loss stops do not. The park lands BEFORE the
@@ -3427,13 +3486,58 @@ export async function abortSessionTurn(
     try { return dependencies.parkPeerDeliveries?.(id) ?? null; } catch { return null; /* never fails the stop */ }
   };
   const undo = park(sessionId);
-  const outcome = await abortSessionTurnOnce(dependencies, sessionId, requestedProvider, userId, rawWs, expectedTurnKey);
+  let outcome = await abortSessionTurnOnce(dependencies, sessionId, requestedProvider, userId, rawWs, expectedTurnKey);
+  if (options.orphanStop && !outcome.success && outcome.notRunning) {
+    outcome = { ...outcome, ...stopOrphanRun(dependencies, sessionId, userId) };
+  }
   if (!outcome.success) {
     try { undo?.(); } catch { /* the stop's answer stands */ }
   } else if (outcome.resolvedSessionId && outcome.resolvedSessionId !== sessionId) {
     park(outcome.resolvedSessionId);
   }
   return outcome;
+}
+
+/** The part of an abort outcome the orphan stop decides (never the provider or the id). */
+type OrphanStopOutcome = Partial<Pick<TurnAbortOutcome, 'success' | 'notRunning' | 'abortReason' | 'code'>>;
+
+const ORPHAN_STOP_OUTCOMES: Readonly<Record<string, OrphanStopOutcome>> = Object.freeze({
+  signalled: { success: true, notRunning: false, abortReason: null },
+  forbidden: { success: false, notRunning: false, abortReason: 'turn_stop_forbidden', code: 'turn_stop_forbidden' },
+  unstoppable: { success: false, notRunning: false, abortReason: 'orphan_run_unstoppable', code: 'orphan_run_unstoppable' },
+  failed: { success: false, notRunning: false, abortReason: 'abort failed' },
+});
+
+/**
+ * B-213 (owner decision D1): STOP on a reply that outlived a restart. Reached only when no
+ * run of this process was stopped, for a NON-EMPTY id the caller named, and only after
+ * `isSessionWritableByUser` passes here again: the empty-id connection fallback can never
+ * reach the ledger or a signal. The ledger checks the stop right from the stored starter
+ * (ADR-173 P5), audits a non-starter, and sends one SIGINT to the CLI pid only.
+ */
+function stopOrphanRun(
+  dependencies: ChatWebSocketDependencies,
+  sessionId: string,
+  userId: number | null,
+): OrphanStopOutcome {
+  if (!sessionId || !dependencies.orphanRuns || !isSessionWritableByUser(sessionId, userId)) return {};
+  let verdict: ReturnType<OrphanRunPort['stop']>;
+  try {
+    verdict = dependencies.orphanRuns.stop(sessionId, userId);
+  } catch {
+    verdict = 'failed';
+  }
+  return ORPHAN_STOP_OUTCOMES[verdict] ?? {};
+}
+
+/** B-213: the display half of the orphan port; a fault answers today's `false`. */
+function isOrphanRunAliveFor(dependencies: ChatWebSocketDependencies, sessionId: string): boolean {
+  if (!sessionId || !dependencies.orphanRuns) return false;
+  try {
+    return dependencies.orphanRuns.isAlive(sessionId) === true;
+  } catch {
+    return false;
+  }
 }
 
 /** The stop itself, without the relay's park (see abortSessionTurn). */
@@ -3490,7 +3594,9 @@ export async function stopSessionTurnForUser(
   if (decision.refusal) return { stopped: false, code: 'stop_forbidden' };
   const registry = dependencies.activeTurnRegistry ?? activeTurnRegistry;
   const expectedTurnKey = registry.get(sessionId)?.turnKey ?? null;
-  const outcome = await abortSessionTurn(dependencies, sessionId, null, userId, null, expectedTurnKey, { parkPeers: true });
+  const outcome = await abortSessionTurn(dependencies, sessionId, null, userId, null, expectedTurnKey, {
+    parkPeers: true, orphanStop: true,
+  });
   if (outcome.staleTarget) return { stopped: false, code: 'turn_changed' };
   if (outcome.success) {
     try {
@@ -3776,6 +3882,8 @@ export function handleChatConnection(
             },
             abort: (target, expectedTurnKey) => abortSessionTurn(
               dependencies, target, requestedControlProvider, requesterId, ws, expectedTurnKey,
+              // B-213: only a client-named id may reach the orphan stop, never a resolved empty one.
+              { orphanStop: Boolean(sessionId) },
             ),
             sendTurnFrame: (target, outcome) => writer.send(
               abortCompleteFrame(outcome, target, turnStopDecision?.stoppedBy ?? null),
@@ -3804,6 +3912,9 @@ export function handleChatConnection(
           requestedControlProvider,
           requesterId,
           ws,
+          null,
+          // B-213: the empty-id fallback above never reaches the orphan stop.
+          { orphanStop: Boolean(sessionId) },
         );
         writer.send(abortCompleteFrame(outcome, sessionId, stopDecision.stoppedBy));
         return;
@@ -4728,15 +4839,22 @@ export function handleChatConnection(
         // T-1903 (E2E): a viewer joining a LIVE run — even a brand-new session's
         // first turn — learns who started it and whether it may steer, unicast
         // and computed for this viewer, so it is never treated as the starter.
+        // B-1388: the lookup is wrapped; a failure only skips this frame, never the status reply.
+        // The frame still goes for a provider without an adapter: it names the starter for every
+        // live run (capability false), which the client needs to never treat a viewer as starter.
         if (sessionId && isActive) {
-          const launcher = dependencies.getProviderRunWriter?.(sessionId) as { userId?: unknown } | null;
-          const persistedProvider = databaseModule.sessionsDb.getSessionById(sessionId)?.provider;
-          sendRawToThisSocket(describeSteerTurnForViewer({
-            sessionId, provider: typeof persistedProvider === 'string' ? persistedProvider : provider,
-            viewerUserId: toNumericUserId(presenceUserId),
-            runStarterUserId: toNumericUserId(launcher?.userId ?? null),
-            isWritable: (id, userId) => isSessionWritableByUser(id, userId),
-          }));
+          try {
+            const launcher = dependencies.getProviderRunWriter?.(sessionId) as { userId?: unknown } | null;
+            const persistedProvider = databaseModule.sessionsDb.getSessionById(sessionId)?.provider;
+            sendRawToThisSocket(describeSteerTurnForViewer({
+              sessionId, provider: typeof persistedProvider === 'string' ? persistedProvider : provider,
+              viewerUserId: toNumericUserId(presenceUserId),
+              runStarterUserId: toNumericUserId(launcher?.userId ?? null),
+              isWritable: (id, userId) => isSessionWritableByUser(id, userId),
+            }));
+          } catch (error) {
+            console.warn('[session-steer] steer-turn-state lookup failed', { error: error instanceof Error ? error.message : String(error) });
+          }
         }
 
         // ج1 (2026-07-26): `isProcessing` MUST serialize as an explicit boolean.
@@ -4747,11 +4865,13 @@ export function handleChatConnection(
         // fixed at the source (claude-sdk.js isClaudeSDKSessionActive), and this
         // coercion pins the WIRE contract so a future provider probe that leaks a
         // non-boolean can never silently delete the field again.
+        // B-213: a CLI that outlived the previous server is still writing this reply.
+        // Display only, after the B-137 gate: `isActive` keeps driving every decision above.
         writer.send({
           type: 'session-status',
           sessionId,
           provider,
-          isProcessing: Boolean(isActive),
+          isProcessing: Boolean(isActive) || isOrphanRunAliveFor(dependencies, sessionId),
         });
         return;
       }

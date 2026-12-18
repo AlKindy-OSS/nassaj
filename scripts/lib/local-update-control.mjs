@@ -7,7 +7,7 @@ import { gitControlPath } from '../git-control-root.mjs';
 import { listPreviewEvents, previewEventRefs, withPreviewEventMutationLock } from '../local-preview-ledger.mjs';
 import { assertNoNonterminalOidTransaction, listOidControlTransactions } from '../oid-control-journal.mjs';
 import { validateOidTripleTargetDescriptor, computeOidTripleTargetDigest } from './oid-triple-target.mjs';
-import { nextPreviewControlSequence } from './client-publication-control.mjs';
+import { reservePreviewSequence } from './preview-sequence.mjs';
 import { verifyOidDependencyCandidate } from './oid-dependency-candidate.mjs';
 import { assertLocalUpdatePolicy, createLocalUpdatePolicyGrant, inspectLocalUpdatePolicyGrant } from './local-update-policy.mjs';
 
@@ -128,7 +128,7 @@ export async function prepareLocalUpdate(root, input) {
         }
         assertMain(root, input.expectedOid);
         if (all.some(record => !TERMINAL.has(validate(record).phase))) fail('local_update_in_progress');
-        const sequence = nextPreviewControlSequence(root);
+        const sequence = reservePreviewSequence(root);
         const group = previewEventRefs(sequence, ['client', 'server']).group;
         const state = { schema: 'nassaj-local-update/v1', revision: 1, mode: 'local-main', sequence, group,
             oid: input.expectedOid, domains: ['client', 'server'],

@@ -13,6 +13,7 @@ import { handleIdentityRevocation } from '../../auth/bearerRevocation';
 import type { OneShotFrame, ShellErrorInfo } from '../types/types';
 import { TERMINAL_INIT_DELAY_MS } from '../constants/constants';
 import { getShellWebSocketUrl, parseShellMessage, sendSocketMessage } from '../utils/socket';
+import { resolveHarness } from '../../../stores/harnessAvailabilityStore';
 import {
   MAX_RECONNECT_ATTEMPTS,
   computeBackoffDelay,
@@ -437,9 +438,7 @@ export function useShellConnection({
                 providerOverrideRef?.current ||
                 (isPlainShellRef.current
                   ? 'plain-shell'
-                  : selectedSessionRef.current?.__provider ||
-                    localStorage.getItem('selected-provider') ||
-                    'claude'),
+                  : resolveHarness(selectedSessionRef.current?.__provider)),
               cols: currentTerminal.cols,
               rows: currentTerminal.rows,
               initialCommand: initialCommandRef.current,

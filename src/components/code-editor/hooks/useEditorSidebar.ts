@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
+
 import type { Project } from '../../../types/app';
+import { sameEditorFile } from '../utils/sameEditorFile';
 import type { CodeEditorDiffInfo, CodeEditorFile } from '../types/types';
 
 type UseEditorSidebarOptions = {
@@ -69,7 +71,9 @@ export const useEditorSidebar = ({
 
       const openedInNewSession = !sessionIdRef.current && newSessionScopeRef.current;
       const current = editingFileRef.current;
-      if (dirtyRef.current && current && current.path !== filePath) {
+      if (dirtyRef.current && current) {
+        // A chat overlay or a new replacement can share the same display path.
+        if (sameEditorFile(current, nextFile)) return;
         pendingFileRef.current = nextFile;
         setClosePromptOpen(true);
         return;

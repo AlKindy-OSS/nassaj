@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTheme } from '../../../contexts/ThemeContext';
 import { loadConnectors } from '../../../stores/connectorsStore';
 import { authenticatedFetch } from '../../../utils/api';
-import { setNotificationSoundEnabled } from '../../../utils/notificationSound';
+import { isNotificationSoundEnabled, setNotificationSoundEnabled } from '../../../utils/notificationSound';
+import { identityRequestSignal } from '../../auth/accountIdentityBarrier';
 import { useProviderAuthStatus } from '../../provider-auth/hooks/useProviderAuthStatus';
 import type { ActiveBodyProvider } from '../../../types/app';
 import { DEFAULT_CODE_EDITOR_SETTINGS } from '../constants/constants';
@@ -99,9 +100,9 @@ const createEmptyClaudePermissions = (): ClaudePermissionsState => ({
 
 const createDefaultNotificationPreferences = (): NotificationPreferencesState => ({
   channels: {
-    inApp: true,
+    inApp: false,
     webPush: false,
-    sound: true,
+    sound: isNotificationSoundEnabled(),
   },
   events: {
     actionRequired: true,
@@ -129,12 +130,101 @@ const normalizeNotificationPreferences = (
   };
 };
 
+type NotificationPatch = {
+  channels?: Partial<Pick<NotificationPreferencesState['channels'], 'inApp' | 'sound'>>;
+  events?: Partial<NotificationPreferencesState['events']>;
+};
+
+const notificationEndpoint = '/api/settings/notification-preferences';
+
+// A reopened dialog must wait for writes from the one that just closed.
+let pendingWrite: Promise<void> | undefined;
+
+// Only the identity which submitted a rejected edit can explicitly retry it.
+const rejectedEdits = new WeakMap<AbortSignal, NotificationPatch>();
+
+function recordOutcome(signal: AbortSignal, patch: NotificationPatch, failed: boolean) {
+  if (signal.aborted) return;
+  const rejected = rejectedEdits.get(signal) ?? {};
+  for (const group of ['channels', 'events'] as const) {
+    const entries: Record<string, boolean> = rejected[group] ?? {};
+    for (const [key, value] of Object.entries(patch[group] ?? {})) {
+      if (failed) entries[key] = value;
+      else delete entries[key];
+    }
+    if (Object.keys(entries).length) rejected[group] = entries;
+    else delete rejected[group];
+  }
+  if (rejected.channels || rejected.events) rejectedEdits.set(signal, rejected);
+  else rejectedEdits.delete(signal);
+}
+
+function patchBetween(before: NotificationPreferencesState, after: NotificationPreferencesState): NotificationPatch {
+  const patch: NotificationPatch = {};
+  for (const key of ['inApp', 'sound'] as const) {
+    if (after.channels[key] !== before.channels[key]) (patch.channels ??= {})[key] = after.channels[key];
+  }
+  for (const key of ['actionRequired', 'stop', 'error'] as const) {
+    if (after.events[key] !== before.events[key]) (patch.events ??= {})[key] = after.events[key];
+  }
+  return patch;
+}
+
+function applyPatch(base: NotificationPreferencesState, patch: NotificationPatch): NotificationPreferencesState {
+  return {
+    channels: { ...base.channels, ...patch.channels },
+    events: { ...base.events, ...patch.events },
+  };
+}
+
+function readClaudePermissions(saved: ClaudeSettingsStorage): ClaudePermissionsState {
+  return {
+    allowedTools: saved.allowedTools ?? [],
+    disallowedTools: saved.disallowedTools ?? [],
+    skipPermissions: Boolean(saved.skipPermissions),
+    allowVendorDelegation: Boolean(saved.allowVendorDelegation),
+  };
+}
+
+function notificationSession() {
+  return {
+    confirmed: createDefaultNotificationPreferences(),
+    pending: new Set<NotificationPatch>(),
+    receivedWrite: false,
+    identity: identityRequestSignal(),
+    open: true,
+  };
+}
+
+async function enqueueWrite(patch: NotificationPatch, signal: AbortSignal): Promise<NotificationPreferencesState> {
+  const send = async () => {
+    signal.throwIfAborted();
+    const response = await authenticatedFetch(notificationEndpoint, {
+      method: 'PUT', body: JSON.stringify(patch), signal,
+    });
+    if (!response.ok) throw new Error('Failed to save notification preferences');
+    const data = await toResponseJson<NotificationPreferencesResponse>(response);
+    if (!data.success || !data.preferences) throw new Error('Missing saved preferences');
+    return normalizeNotificationPreferences(data.preferences);
+  };
+  const write = pendingWrite ? pendingWrite.then(send) : send();
+  const finished = write.then(
+    () => recordOutcome(signal, patch, false),
+    () => recordOutcome(signal, patch, true),
+  );
+  pendingWrite = finished;
+  void finished.then(() => { if (pendingWrite === finished) pendingWrite = undefined; });
+  return write;
+}
+
+/** Persist user changes at the point of interaction, independently of dialog lifetime. */
 export function useSettingsController({ isOpen, initialTab }: UseSettingsControllerArgs) {
   const { isDarkMode, toggleDarkMode } = useTheme() as ThemeContextValue;
-  const closeTimerRef = useRef<number | null>(null);
+  const session = useRef<ReturnType<typeof notificationSession> | null>(null);
 
   const [activeTab, setActiveTab] = useState<SettingsMainTab>(() => normalizeMainTab(initialTab));
-  const [saveStatus, setSaveStatus] = useState<'success' | 'error' | null>(null);
+  const [retryAvailable, setRetryAvailable] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<'success' | 'error' | 'loadError' | null>(null);
   const [projectSortOrder, setProjectSortOrder] = useState<ProjectSortOrder>('name');
   const [codeEditorSettings, setCodeEditorSettings] = useState<CodeEditorSettingsState>(() => (
     readCodeEditorSettings()
@@ -156,50 +246,38 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     refreshProviderAuthStatuses,
   } = useProviderAuthStatus();
 
-  const loadSettings = useCallback(async () => {
-    try {
-      const savedClaudeSettings = parseJson<ClaudeSettingsStorage>(
-        localStorage.getItem('claude-settings'),
-        {},
-      );
-      setClaudePermissions({
-        allowedTools: savedClaudeSettings.allowedTools || [],
-        disallowedTools: savedClaudeSettings.disallowedTools || [],
-        skipPermissions: Boolean(savedClaudeSettings.skipPermissions),
-        allowVendorDelegation: Boolean(savedClaudeSettings.allowVendorDelegation),
-      });
-      setProjectSortOrder(savedClaudeSettings.projectSortOrder === 'date' ? 'date' : 'name');
-
-      const savedCodexSettings = parseJson<CodexSettingsStorage>(
-        localStorage.getItem('codex-settings'),
-        {},
-      );
-      setCodexPermissionMode(toCodexPermissionMode(savedCodexSettings.permissionMode));
-
-      try {
-        const notificationResponse = await authenticatedFetch('/api/settings/notification-preferences');
-        if (notificationResponse.ok) {
-          const notificationData = await toResponseJson<NotificationPreferencesResponse>(notificationResponse);
-          if (notificationData.success && notificationData.preferences) {
-            setNotificationPreferences(normalizeNotificationPreferences(notificationData.preferences));
-          } else {
-            setNotificationPreferences(createDefaultNotificationPreferences());
-          }
-        } else {
-          setNotificationPreferences(createDefaultNotificationPreferences());
-        }
-      } catch {
-        setNotificationPreferences(createDefaultNotificationPreferences());
-      }
-
-    } catch (error) {
-      console.error('Error loading settings:', error);
-      setClaudePermissions(createEmptyClaudePermissions());
-      setNotificationPreferences(createDefaultNotificationPreferences());
-      setCodexPermissionMode('default');
-      setProjectSortOrder('name');
-    }
+  const showNotifications = useCallback((state: ReturnType<typeof notificationSession>) => {
+    if (!state.open || state.identity.aborted) return;
+    const prefs = [...state.pending].reduce(applyPatch, state.confirmed);
+    setNotificationPreferences(prefs);
+    setNotificationSoundEnabled(prefs.channels.sound);
   }, []);
+
+  const loadSettings = useCallback(async (state: ReturnType<typeof notificationSession>) => {
+    try {
+      const claude = parseJson<ClaudeSettingsStorage>(localStorage.getItem('claude-settings'), {});
+      setClaudePermissions(readClaudePermissions(claude));
+      setProjectSortOrder(claude.projectSortOrder === 'date' ? 'date' : 'name');
+      const codex = parseJson<CodexSettingsStorage>(localStorage.getItem('codex-settings'), {});
+      setCodexPermissionMode(toCodexPermissionMode(codex.permissionMode));
+
+      if (pendingWrite) await pendingWrite;
+      if (!state.open || state.receivedWrite || state.identity.aborted) return;
+      if (rejectedEdits.has(state.identity)) {
+        setRetryAvailable(true);
+        setSaveStatus('error');
+      }
+      const response = await authenticatedFetch(notificationEndpoint);
+      if (!response.ok) throw new Error('Failed to load preferences');
+      const data = await toResponseJson<NotificationPreferencesResponse>(response);
+      if (!data.success || !data.preferences) throw new Error('Missing preferences');
+      if (!state.open || state.receivedWrite) return;
+      state.confirmed = normalizeNotificationPreferences(data.preferences);
+      showNotifications(state);
+    } catch {
+      if (state.open && !state.receivedWrite) setSaveStatus('loadError');
+    }
+  }, [showNotifications]);
 
   const openLoginForProvider = useCallback((provider: AgentProvider) => {
     setLoginProvider(provider);
@@ -225,47 +303,41 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     })();
   }, [checkProviderAuthStatus, loginProvider]);
 
-  const saveSettings = useCallback(async () => {
-    setSaveStatus(null);
-
+  const saveLocal = (key: string, patch: ClaudeSettingsStorage | CodexSettingsStorage) => {
     try {
-      const now = new Date().toISOString();
-      localStorage.setItem('claude-settings', JSON.stringify({
-        allowedTools: claudePermissions.allowedTools,
-        disallowedTools: claudePermissions.disallowedTools,
-        skipPermissions: claudePermissions.skipPermissions,
-        allowVendorDelegation: claudePermissions.allowVendorDelegation,
-        projectSortOrder,
-        lastUpdated: now,
-      }));
-
-      localStorage.setItem('codex-settings', JSON.stringify({
-        permissionMode: codexPermissionMode,
-        lastUpdated: now,
-      }));
-
-      const notificationResponse = await authenticatedFetch('/api/settings/notification-preferences', {
-        method: 'PUT',
-        body: JSON.stringify(notificationPreferences),
-      });
-      if (!notificationResponse.ok) {
-        throw new Error('Failed to save notification preferences');
-      }
-
+      const saved = parseJson(localStorage.getItem(key), {});
+      const next = { ...saved, ...patch, lastUpdated: new Date().toISOString() };
+      localStorage.setItem(key, JSON.stringify(next));
       setSaveStatus('success');
-    } catch (error) {
-      console.error('Error saving settings:', error);
+      return next;
+    } catch {
       setSaveStatus('error');
+      return null;
     }
-  }, [
-    claudePermissions.allowedTools,
-    claudePermissions.disallowedTools,
-    claudePermissions.skipPermissions,
-    claudePermissions.allowVendorDelegation,
-    codexPermissionMode,
-    notificationPreferences,
-    projectSortOrder,
-  ]);
+  };
+
+  const saveNotifications = async (patch: NotificationPatch) => {
+    // The notification endpoint merges changed fields. The subscription API owns webPush.
+    const state = session.current;
+    if (!state?.open || state.identity.aborted || (!patch.channels && !patch.events)) return;
+    setRetryAvailable(false);
+    state.pending.add(patch);
+    showNotifications(state);
+    setSaveStatus(null);
+    try {
+      state.confirmed = await enqueueWrite(patch, state.identity);
+      state.receivedWrite = true;
+    } catch {
+      // The queue retains failed fields for an explicit retry, even after close.
+    }
+    state.pending.delete(patch);
+    showNotifications(state);
+    if (state.open && !state.pending.size && !state.identity.aborted) {
+      const failed = rejectedEdits.has(state.identity);
+      setRetryAvailable(failed);
+      setSaveStatus(failed ? 'error' : 'success');
+    }
+  };
 
   const updateCodeEditorSetting = useCallback(
     <K extends keyof CodeEditorSettingsState>(key: K, value: CodeEditorSettingsState[K]) => {
@@ -280,18 +352,24 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     }
 
     setActiveTab(normalizeMainTab(initialTab));
-    void loadSettings();
+    let state: ReturnType<typeof notificationSession>;
+    try {
+      state = notificationSession();
+    } catch {
+      setSaveStatus('loadError');
+      return;
+    }
+    setRetryAvailable(false);
+    session.current = state;
+    void loadSettings(state);
     void refreshProviderAuthStatuses();
     // Connectors joins the open-burst instead of fetching when its own tab is
     // clicked. Measured: everything else landed at 2887ms and Connectors started
     // at 3635ms, which is the whole reason that one tab showed a spinner.
     // Cheap to call unconditionally — the store returns early once loaded.
     void loadConnectors();
+    return () => { state.open = false; };
   }, [initialTab, isOpen, loadSettings, refreshProviderAuthStatuses]);
-
-  useEffect(() => {
-    setNotificationSoundEnabled(notificationPreferences.channels.sound);
-  }, [notificationPreferences.channels.sound]);
 
   useEffect(() => {
     localStorage.setItem('codeEditorTheme', codeEditorSettings.theme);
@@ -302,76 +380,46 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     window.dispatchEvent(new Event('codeEditorSettingsChanged'));
   }, [codeEditorSettings]);
 
-  // Auto-save permissions and sort order with debounce
-  const autoSaveTimerRef = useRef<number | null>(null);
-  const isInitialLoadRef = useRef(true);
-
-  useEffect(() => {
-    // Skip auto-save on initial load (settings are being loaded from localStorage)
-    if (isInitialLoadRef.current) {
-      isInitialLoadRef.current = false;
-      return;
-    }
-
-    if (autoSaveTimerRef.current !== null) {
-      window.clearTimeout(autoSaveTimerRef.current);
-    }
-
-    autoSaveTimerRef.current = window.setTimeout(() => {
-      saveSettings();
-    }, 500);
-
-    return () => {
-      if (autoSaveTimerRef.current !== null) {
-        window.clearTimeout(autoSaveTimerRef.current);
-      }
-    };
-  }, [saveSettings]);
-
   // Clear save status after 2 seconds
   useEffect(() => {
-    if (saveStatus === null) {
+    if (saveStatus === null || retryAvailable) {
       return;
     }
 
     const timer = window.setTimeout(() => setSaveStatus(null), 2000);
     return () => window.clearTimeout(timer);
-  }, [saveStatus]);
-
-  // Reset initial load flag when settings dialog opens
-  useEffect(() => {
-    if (isOpen) {
-      isInitialLoadRef.current = true;
-    }
-  }, [isOpen]);
-
-  useEffect(() => () => {
-    if (closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-    if (autoSaveTimerRef.current !== null) {
-      window.clearTimeout(autoSaveTimerRef.current);
-      autoSaveTimerRef.current = null;
-    }
-  }, []);
+  }, [saveStatus, retryAvailable]);
 
   return {
     activeTab,
     setActiveTab,
     isDarkMode,
     toggleDarkMode,
-    saveStatus,
+    saveStatus: retryAvailable ? 'error' as const : saveStatus,
+    retryNotificationSave: retryAvailable ? () => {
+      const current = session.current;
+      const patch = current && rejectedEdits.get(current.identity);
+      if (patch) void saveNotifications(patch);
+    } : undefined,
     projectSortOrder,
-    setProjectSortOrder,
+    setProjectSortOrder: (value: ProjectSortOrder) => {
+      if (saveLocal('claude-settings', { projectSortOrder: value })) setProjectSortOrder(value);
+    },
     codeEditorSettings,
     updateCodeEditorSetting,
     claudePermissions,
-    setClaudePermissions,
+    setClaudePermissions: (value: ClaudePermissionsState) => {
+      const patch = Object.fromEntries(Object.entries(value).filter(([key, next]) =>
+        JSON.stringify(claudePermissions[key as keyof ClaudePermissionsState]) !== JSON.stringify(next)));
+      const saved = saveLocal('claude-settings', patch) as ClaudeSettingsStorage | null;
+      if (saved) setClaudePermissions(readClaudePermissions(saved));
+    },
     notificationPreferences,
-    setNotificationPreferences,
+    setNotificationPreferences: (value: NotificationPreferencesState) => { void saveNotifications(patchBetween(notificationPreferences, value)); },
     codexPermissionMode,
-    setCodexPermissionMode,
+    setCodexPermissionMode: (value: CodexPermissionMode) => {
+      if (saveLocal('codex-settings', { permissionMode: value })) setCodexPermissionMode(value);
+    },
     providerAuthStatus,
     checkProviderAuthStatus,
     openLoginForProvider,

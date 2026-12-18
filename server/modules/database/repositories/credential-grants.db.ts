@@ -109,6 +109,18 @@ const credentialGrantsDbUnguarded = {
     return rows.map(toPublic);
   },
 
+  /** Direct grants including unselected ones, excluding disabled or deleted owners. */
+  activeOwnerIds(grantee: number, provider: string): number[] {
+    const rows = getConnection().prepare(
+      `SELECT g.owner_user_id FROM provider_credential_grants g
+         JOIN users u ON u.id = g.owner_user_id
+        WHERE g.grantee_user_id = ? AND g.provider = ?
+          AND u.is_active = 1 AND u.status = 'active'
+        ORDER BY g.created_at ASC, g.owner_user_id ASC`,
+    ).all(grantee, provider) as Array<{ owner_user_id: number }>;
+    return rows.map(row => row.owner_user_id);
+  },
+
   /** Every grant offered to this grantee, declined ones included, oldest first. */
   listByGrantee(granteeUserId: string | number | null | undefined): CredentialGrantRow[] {
     const grantee = numericUserId(granteeUserId);

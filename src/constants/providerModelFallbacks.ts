@@ -29,10 +29,7 @@
  * importable from a NodeNext server-build context (e.g. a future server-side
  * drift-guard test that imports the client catalog).
  */
-import type { ActiveBodyProvider, LLMProvider, ProviderModelOption, ProviderModelsDefinition } from '../types/app.js';
-// Explicit .js extension: keeps this file importable from a NodeNext
-// server-build context (see the file header note).
-import { isProviderGloballyDisabled } from '../../shared/disabledProviders.js';
+import type { ActiveBodyProvider, ProviderModelOption, ProviderModelsDefinition } from '../types/app.js';
 
 // Mirror of the server's claude degraded-fallback catalog
 // (server/modules/providers/list/claude/claude-models.provider.ts →
@@ -263,30 +260,4 @@ export function sanitizeStoredModel(provider: FallbackCatalogProvider, stored: s
     return stored;
   }
   return def.DEFAULT;
-}
-
-/**
- * The default active provider. `claude` is always a valid, authenticated-or-not
- * escape provider and never locks the picker.
- */
-export const DEFAULT_PROVIDER: LLMProvider = 'claude';
-
-/**
- * Validates the persisted `selected-provider` value against the known provider
- * list, falling back to {@link DEFAULT_PROVIDER}. A corrupt or unknown stored
- * provider must never be cast straight into app state — that is how the UI could
- * land on a provider with no usable picker affordance and get stuck.
- */
-export function sanitizeStoredProvider(stored: string | null): LLMProvider {
-  if (
-    stored &&
-    Object.prototype.hasOwnProperty.call(PROVIDER_FALLBACK_MODELS, stored) &&
-    // A persisted selection of a globally disabled provider (T-864) must not
-    // revive it — it has no picker affordance anymore and the server refuses
-    // to dispatch it; fall back to the default provider instead.
-    !isProviderGloballyDisabled(stored)
-  ) {
-    return stored as LLMProvider;
-  }
-  return DEFAULT_PROVIDER;
 }

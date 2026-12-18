@@ -13,7 +13,7 @@
  *  5. capabilities hide what dsh does not support.
  */
 
-import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -48,7 +48,9 @@ vi.mock('../../hooks/useSlashCommands', async (importOriginal) => ({
   }),
 }));
 vi.mock('../../../../utils/api', () => ({
-  authenticatedFetch: async () => ({ ok: false, status: 500, json: async () => ({}) }),
+  authenticatedFetch: async (url: string) => url === '/api/sessions/cloud/agents'
+    ? { ok: true, json: async () => ({ success: true, data: { harness: 'dsh', engine: null } }) }
+    : { ok: false, status: 500, json: async () => ({}) },
 }));
 vi.mock('../../utils/messageOutbox', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../utils/messageOutbox')>();
@@ -89,6 +91,8 @@ import { useChatProviderState } from '../../hooks/useChatProviderState';
 import { clearOutbox, setOutboxBlobStore, setOutboxUser } from '../../utils/messageOutbox';
 import { DSH_FALLBACK_MODELS } from '../../../../constants/providerModelFallbacks';
 
+import { useSessionActiveModel } from '../../hooks/useSessionActiveModel';
+import InlineModelSwitcher from './InlineModelSwitcher';
 import PermissionRequestsBanner from './PermissionRequestsBanner';
 import ProviderSelectionEmptyState from './ProviderSelectionEmptyState';
 
@@ -135,7 +139,9 @@ function renderComposer(session: Session) {
   const sent: any[] = [];
   const hook = renderHook(() => {
     const ps = useChatProviderState({ selectedSession: session as any, selectedProject: null });
+    const { dshSession } = useSessionActiveModel('dsh', session?.id, ps.dshModel, 1);
     const composer = useChatComposerState({
+      dshSession,
       selectedProject: { projectId: 'p1', name: 'p', path: '/p', fullPath: '/p' },
       selectedSession: session,
       currentSessionId: session?.id ?? null,
@@ -153,7 +159,7 @@ function renderComposer(session: Session) {
       setCanAbortSession: noop, setClaudeStatus: noop, setIsUserScrolledUp: noop,
       setPendingPermissionRequests: noop, onBtwQuery: noop,
     } as any);
-    return { ps, composer };
+    return { ps, composer, dshSession };
   });
   return { hook, sent };
 }
@@ -212,6 +218,27 @@ describe('DeepSeek Harness selection disclosure', () => {
 });
 
 describe('DeepSeek Harness send path', () => {
+  it('choosing Pro in my open cloud chat sends Pro only on that resume and keeps the new-chat pick', async () => {
+    const view = renderComposer({ id: 'cloud', __provider: 'dsh' });
+    await waitFor(() => expect(view.hook.result.current.dshSession).toBeTruthy());
+    const selection = view.hook.result.current.dshSession!;
+    render(<InlineModelSwitcher provider="dsh" sessionId="cloud" currentModel={selection.model}
+      catalog={{ dsh: DSH_FALLBACK_MODELS }} onSelect={selection.select} />);
+    fireEvent.click(screen.getByRole('button', { name: 'inlineModelSwitcher.ariaLabel' }));
+    expect(screen.getByText('inlineModelSwitcher.scopeOpenChat')).toBeTruthy();
+    expect(screen.queryByText('Anthropic')).toBeNull();
+    expect(screen.getByText('DeepSeek')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('option', { name: /DeepSeek V4 Pro/ }));
+    await waitFor(() => expect(view.hook.result.current.dshSession?.model).toBe('deepseek-v4-pro'));
+    act(() => view.hook.result.current.composer.setInput('مرحبا'));
+    await act(async () => view.hook.result.current.composer.handleSubmit({ preventDefault: noop } as any));
+    expect(view.sent[0]).toMatchObject({ type: 'dsh-command', options: {
+      sessionId: 'cloud', resume: true, model: 'deepseek-v4-pro',
+    } });
+    expect(view.hook.result.current.ps.dshModel).toBe(DSH_FALLBACK_MODELS.DEFAULT);
+    expect(localStorage.getItem('dsh-model')).not.toBe('deepseek-v4-pro');
+  });
+
   it('sends dsh-command with the model and Claude restriction inputs', async () => {
     localStorage.setItem('selected-provider', 'dsh');
     const view = renderComposer({ id: 's1', __provider: 'dsh' });

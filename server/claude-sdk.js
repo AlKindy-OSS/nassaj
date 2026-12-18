@@ -25,6 +25,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { getRuntimeInstructions } from './services/runtime-instructions.js';
 import { engineProviderLabel } from '../shared/engineProviders.js';
 
+import { sendExecutionLimits } from './services/execution-limits.js';
 import { claudeDelegationProfile, prepareClaudeReviewedDelegation } from './services/claude-delegation-admission.js';
 import { evaluatePublicPageWrite } from './services/public-page-agent-guidance.js';
 import { claudeSpawnEnvFor } from './services/isolation/claude-spawn-env.js';
@@ -47,6 +48,10 @@ import { createWakeupHoldBudget, peakUsagePercent, planWakeupHold, readWakeupHol
 import { claudeUsageService } from './modules/providers/services/claude-usage.service.js';
 import { createSeededLiveFold } from './modules/providers/list/claude/claude-progress-seed.js';
 import { createClaudeStreamNotices } from './modules/providers/list/claude/claude-stream-notices.js';
+import { DRAIN_PROVEN_IDLE_REASON, trackControlCallbacks }
+  from './modules/providers/list/claude/claude-drain-hold-proof.js';
+import { createBaselineGate, createRunDrainHold, resetDrainHoldProofForTests, setDrainHoldProofPortsForTests,
+  startBackgroundHoldProofForDrain } from './modules/providers/list/claude/claude-drain-hold-registry.js';
 import { createLaunchReservations, createRunActivity, describeRunOccupancy, isForeignRunSender,
   readLaunchReservationMaxMs, readRunStuckAfterMs } from './modules/providers/list/claude/claude-run-occupancy.js';
 import { claudeParticipantContext } from './modules/providers/list/claude/claude-participant-context.js';
@@ -99,10 +104,10 @@ import { resolveProviderEnv } from './services/isolation/resolve-provider-env.js
 import { assertModelRunActor } from './services/isolation/credential-actor.js';
 import { reconcileClaudeSkillsForEnv } from './services/isolation/claude-skills-link.js';
 import {
+  admissionRefusal,
+  admissionRefusalMessage,
   assertHarnessNotUpdating,
   beginHarnessLaunch,
-  harnessUpdatingMessage,
-  isSpawnBlockedForRunProvider,
   refuseSpawnIfHarnessUpdating,
 } from './modules/providers/harness-update/spawn-admission.js';
 import { assertAnthropicBaseUrlAllowed } from './services/isolation/anthropic-base-url-guard.js';
@@ -487,6 +492,8 @@ registerMidTurnInjection('claude', {
     return Boolean(session && session.status === 'active' && !session.steerRun);
   },
   payloadHash: (wrapped) => claudeTextPayloadHash(wrapped),
+  // The native uuid lives in the receipt-identity column (B-1025); history proves it there.
+  receiptIdentity: true,
 });
 
 /**
@@ -724,6 +731,8 @@ const sdkContinuationWaitMs = () =>
 // the session releases the hold and starts a fresh run.
 const wakeOnlyHolds = new Map();
 let scheduledWakeupHoldsDraining = false;
+// B-1132: the notice a run gets when a drain proves its held task gone and closes the channel.
+const BACKGROUND_HOLD_CLOSED_NOTICE_CODE = 'background_hold_closed';
 
 /**
  * Called at the start of a drain: closes the input of every run held only for a
@@ -1212,8 +1221,10 @@ function createBackgroundTaskTracker() {
       // A workflow always runs in the background; is_backgrounded is only set for
       // agent and bash tasks.
       const inBackground = message.is_backgrounded === true || message.task_type === 'local_workflow';
+      // B-1132: the type decides whether a drain may ever prove the task gone.
       pendingTasks.set(taskId, { toolUseId, backgrounded: inBackground, startedAt: Date.now(),
-        timeoutMs: toolUseId ? declaredTimeouts.get(toolUseId) ?? null : null });
+        timeoutMs: toolUseId ? declaredTimeouts.get(toolUseId) ?? null : null,
+        taskType: typeof message.task_type === 'string' ? message.task_type : null });
       if (toolUseId) declaredTimeouts.delete(toolUseId);
       holdAnchorAt = Date.now();
       return message.is_backgrounded === true;
@@ -1289,6 +1300,8 @@ function createBackgroundTaskTracker() {
       return { quiet, pending: pendingTasks.size, continuationExpected, backgrounded, holdAnchorAt,
         endedToolUseIds: [...new Set(endedToolUseIds)], timeoutHoldUntil: timeoutHoldUntil() };
     },
+    /** B-1132: the pending tasks by id and type (null when the CLI gave none). */
+    pendingTasks: () => [...pendingTasks].map(([id, task]) => ({ id, taskType: task.taskType ?? null })),
   };
 }
 
@@ -2731,8 +2744,11 @@ async function spawnClaudeSideQuery(params = {}, callbacks = {}) {
   const onErrorRaw = typeof callbacks.onError === 'function' ? callbacks.onError : () => {};
   const onComplete = typeof callbacks.onComplete === 'function' ? callbacks.onComplete : () => {};
 
-  if (isSpawnBlockedForRunProvider('claude')) {
-    onErrorRaw('harness_updating', harnessUpdatingMessage('claude'));
+  // ADR-258 C2: the typed admission code (harness_disabled, harness_availability_unavailable
+  // or harness_updating) reaches the /btw client as the error code.
+  const admission = admissionRefusal('claude');
+  if (admission) {
+    onErrorRaw(admission.code, admissionRefusalMessage('claude', admission));
     return;
   }
   // A-1: invoked once with an { interrupt } handle as soon as the fork is
@@ -4055,6 +4071,10 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
   // into the run are judged once its message loop is over).
   let runPeerState = null;
   const releaseNativeHold = () => releaseInput('relay-mode-transition');
+  // B-1132: the close plan currently armed, and this run's drain hold proof (set once
+  // the message loop starts; see claude-drain-hold-registry.ts).
+  let armedCloseReason = null;
+  let drainHold = null;
   const releaseInput = (reason) => {
     const firstRelease = inputReleasedAt === null;
     nativeRelayHoldReleasers.delete(releaseNativeHold);
@@ -4072,12 +4092,15 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       } catch { /* logging must never break the run */ }
     }
     releaseInputStream();
+    // B-1132 (qa L2): after the close, so a failing proof cleanup can never keep the input open.
+    try { drainHold?.dispose(); } catch { /* the close already happened */ }
     // B-1699: after the close, so a failing notice can never keep the input open.
     if (firstRelease) {
       try { wakeHold.closed(reason); } catch { /* the notice is best-effort */ }
     }
   };
   const disarmInputClose = () => {
+    armedCloseReason = null;
     if (inputCloseTimer) {
       clearTimeout(inputCloseTimer);
       inputCloseTimer = null;
@@ -4091,8 +4114,10 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
   // was before this fix, so nothing that used to work can regress.
   const armInputClose = (delayMs = sdkInputCloseGraceMs(), reason = 'grace-expired') => {
     disarmInputClose();
+    armedCloseReason = reason;
     inputCloseTimer = setTimeout(() => {
       inputCloseTimer = null;
+      armedCloseReason = null;
       releaseInput(reason);
     }, delayMs);
     if (typeof inputCloseTimer.unref === 'function') inputCloseTimer.unref();
@@ -4148,7 +4173,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
   // but a wake-up is registered as such: a drain or a new user message releases it,
   // the restart scan exempts it, and the listener/quota guards watch it.
   // `renewal`: this message is a top-level result, so the hold is being renewed.
-  const reconsiderInputClose = (taskState, continuationPossible, turnAnswered, wakeState = null,
+  const reconsiderInputCloseNow = (taskState, continuationPossible, turnAnswered, wakeState = null,
     renewal = false) => {
     disarmInputClose();
     wakeHold.setWakeOnly(false);
@@ -4181,6 +4206,14 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     } else {
       wakeHold.setWakeOnly(true, renewal);
       armInputClose(wake.delayMs, wake.reason);
+    }
+  };
+  // B-1132: after every re-plan the drain hold proof follows the plan actually armed.
+  const reconsiderInputClose = (taskState, ...rest) => {
+    try {
+      reconsiderInputCloseNow(taskState, ...rest);
+    } finally {
+      drainHold?.sync(inputReleasedAt === null ? armedCloseReason : null, taskState.holdAnchorAt);
     }
   };
 
@@ -5251,6 +5284,8 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       peerDelivery.consumed = true;
       if (sessionId) peerDeliverySessions.add(sessionId);
     }
+    // B-1132: hook and permission callbacks the CLI waits on (reinitialize() would cancel one).
+    const controlCallbacks = trackControlCallbacks(sdkOptions);
     try {
       try {
         queryInstance = query({
@@ -5285,12 +5320,15 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     }
 
     // Track the query instance for abort capability
+    const reportLimits = () => sendExecutionLimits(ws, { sessionId: capturedSessionId, ...clientMsgIdField },
+      { provider: 'claude', mode: spawnPermissionMode });
     if (capturedSessionId) {
       if (!addSession(capturedSessionId, queryInstance, tempImagePaths, tempDir, ws, processRunTag, options.cwd || options.projectPath || null, runToken, () => releaseInput('abort'), () => runAbortController.abort(), runActivity, options.clientMsgId)) {
         throw runRegistrationRefused(capturedSessionId, runAbortController);
       }
       attachSteerRun(capturedSessionId);
       recordParticipant(capturedSessionId);
+      reportLimits();
       // ADR-173 P6/P8 B3: the other viewers see every turn's prompt as it starts.
       if (shouldAnnounceUserTurn({
         sharingEnabled: isSharedSessionWritingEnabled(), peerDelivery: Boolean(peerDelivery),
@@ -5355,6 +5393,32 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     // B-1699: wake-ups this CLI process owes (no task_* event announces them).
     const scheduledWakeups = createScheduledWakeupTracker(readWakeupHoldConfig().marginMs);
     notifyWakeHold = sendAndBuffer;
+    // B-1132: during a drain, this run's channel is released only once its pending task is
+    // proven gone (claude-drain-hold-proof.ts); the baseline gate follows the raw stream.
+    const baselineGate = createBaselineGate();
+    let lastTaskState = null;
+    drainHold = createRunDrainHold({
+      runTag: processRunTag,
+      sessionId: () => capturedSessionId || sessionId || null,
+      snapshot: () => ({
+        quiet: Boolean(lastTaskState?.quiet), pending: lastTaskState?.pending ?? 0,
+        continuationExpected: Boolean(lastTaskState?.continuationExpected),
+        steerPending: Boolean(steerRun?.hasPendingWork()),
+        planReason: inputReleasedAt === null ? armedCloseReason : null,
+        holdAnchorAt: lastTaskState?.holdAnchorAt ?? 0,
+        pendingTasks: backgroundTasks.pendingTasks(), callbacksInFlight: controlCallbacks.inFlight(),
+      }),
+      reinitialize: () => queryInstance.reinitialize(),
+      release: () => {
+        releaseInput(DRAIN_PROVEN_IDLE_REASON);
+        sendAndBuffer(createNormalizedMessage({ kind: 'notice', noticeCode: BACKGROUND_HOLD_CLOSED_NOTICE_CODE,
+          noticeReason: 'drain_proven_idle',
+          content: 'Background-task wait ended for a restart: no running task was found.',
+          sessionId: capturedSessionId || sessionId || null, provider: 'claude' }));
+      },
+      baselineEligible: () => baselineGate.eligible(),
+      baselineMarks: () => baselineGate.marks(),
+    });
     // ADR-199: this run's progress fold (task list, delegations); dies with the run.
     // A resumed run is seeded from the full transcript before its first event;
     // T-1988: the seed is size-capped and time-budgeted, past which the run
@@ -5517,6 +5581,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
             provider: 'claude',
             ...clientMsgIdField,
           }));
+          reportLimits();
         }
       } else {
         // session_id already captured
@@ -5550,6 +5615,8 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       // so does a known task ending after the main loop went quiet. A background
       // Bash is not caught by the tool_use scan below, yet re-enters the same way.
       const taskState = backgroundTasks.observe(message);
+      lastTaskState = taskState;
+      baselineGate.observe(message);
       runActivity.observe(message, taskState);
       for (const toolUseId of taskState.endedToolUseIds) unresolvedWorkflows.delete(toolUseId);
       settleAnnouncedWorkflows(capturedSessionId || sessionId, taskState.endedToolUseIds, 'notified',
@@ -5750,6 +5817,8 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       }
       reconsiderInputClose(taskState, continuationPossible, turnAnswered, wakeState,
         message.type === 'result' && !message.parent_tool_use_id);
+      // B-1132: a level frame answering the proof's reinitialize(), judged after the re-plan.
+      drainHold?.onMessage(message);
 
       // Fork: stale `resume` surfaces as an error result whose text names the
       // missing conversation. Throw a tagged error so the shared catch path
@@ -6713,6 +6782,9 @@ export {
   releaseScheduledWakeupHoldsForDrain,
   getScheduledWakeupHoldPids,
   resetScheduledWakeupDrainForTests,
+  startBackgroundHoldProofForDrain,
+  setDrainHoldProofPortsForTests,
+  resetDrainHoldProofForTests,
   // ADR-219 (qa م-5): native holds end when the node gains a second member.
   releaseNativeHoldsOnRelayTransition,
   // Test seam for the ghost sweep (ADR-042 test plan). addSession/removeSession

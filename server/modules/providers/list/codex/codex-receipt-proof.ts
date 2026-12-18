@@ -166,11 +166,21 @@ class ReceiptReducer {
   private final: { id: string; turnId: string } | undefined;
   private completed: string | undefined;
   private turn: string | undefined;
+  /** The current native turn has completed (its task_complete was seen). */
+  private turnDone = false;
+  /**
+   * B-2038 I-10: the current turn is a follow-up the server started itself for a
+   * steer accepted at the end of the previous one. It is part of the same run only
+   * when it opens with one of this run's own steers and completes.
+   */
+  private followUp: { steered: boolean; final: boolean } | undefined;
+  private readonly turnsSeen = new Set<string>();
   private metas = 0;
   private bootstrap = 0;
   private starts = 0;
   private readonly ids = new Set<string>();
-  constructor(private readonly sessionId: string, private readonly mode: 'resume' | 'new', private readonly hash: string, private readonly budget: ReceiptBudget) {}
+  constructor(private readonly sessionId: string, private readonly mode: 'resume' | 'new', private readonly hash: string,
+    private readonly budget: ReceiptBudget, private readonly steerHashes: ReadonlySet<string> = new Set()) {}
   observe(entry: Row) {
     const p = entry?.payload;
     if (!p || typeof p !== 'object') invalid();
@@ -178,43 +188,64 @@ class ReceiptReducer {
       || p.id !== this.sessionId || p.forked_from_id || p.parent_thread_id
       || (p.session_id !== undefined && p.session_id !== this.sessionId) || (p.source && typeof p.source === 'object'))) invalid();
     if (entry.type === 'event_msg' && ['turn_aborted', 'task_failed'].includes(p.type)) invalid();
-    if (entry.type === 'event_msg' && p.type === 'task_started' && ++this.starts > 1) invalid();
-    const turn = p.turn_id ?? p.internal_chat_message_metadata_passthrough?.turn_id;
-    if (turn !== undefined) {
-      if (this.mode === 'new' && this.metas === 0) invalid();
-      if (!boundedId(turn) || (this.turn !== undefined && this.turn !== turn)) invalid();
-      this.turn = turn;
+    if (entry.type === 'event_msg' && p.type === 'task_started' && ++this.starts > 1) this.openFollowUp(p.turn_id);
+    this.trackTurn(p.turn_id ?? p.internal_chat_message_metadata_passthrough?.turn_id);
+    if (entry.type === 'response_item' && p.type === 'message') this.observeMessage(p);
+    if (entry.type === 'event_msg' && p.type === 'task_complete') this.completeTurn(p);
+  }
+  /** A second task_started: valid only as the follow-up of a completed turn of a run that wrote steers. */
+  private openFollowUp(turnId: unknown) {
+    if (this.steerHashes.size === 0 || !this.user || !this.turnDone || !boundedId(turnId) || this.turnsSeen.has(turnId)) invalid();
+    if (this.mode === 'new' && this.metas === 0) invalid();
+    this.followUp = { steered: false, final: false };
+    this.turnDone = false;
+    this.turn = turnId;
+    this.turnsSeen.add(turnId);
+  }
+  private trackTurn(turn: unknown) {
+    if (turn === undefined) return;
+    if (this.mode === 'new' && this.metas === 0) invalid();
+    if (!boundedId(turn)) invalid();
+    // The turn moves only through openFollowUp; any other turn id is foreign.
+    if (this.turn !== undefined && this.turn !== turn) invalid();
+    this.turn = turn;
+    this.turnsSeen.add(turn);
+  }
+  private observeMessage(p: Row) {
+    if (p.id !== undefined) {
+      if (!boundedId(p.id) || this.ids.has(p.id) || this.ids.size >= RECEIPT_LIMITS.ids) invalid();
+      this.budget.messageId();
+      this.ids.add(p.id);
     }
-    if (entry.type === 'response_item' && p.type === 'message') {
-      if (p.id !== undefined) {
-        if (!boundedId(p.id) || this.ids.has(p.id) || this.ids.size >= RECEIPT_LIMITS.ids) invalid();
-        this.budget.messageId();
-        this.ids.add(p.id);
+    if (p.role === 'user') {
+      if (isCodexGoalContext(p)) {
+        if (p.isSidechain || p.isSynthetic || p.isReplay || p.parent_tool_use_id || p.agentId) invalid();
+        return;
       }
-      if (p.role === 'user') {
-        if (isCodexGoalContext(p)) {
-          if (p.isSidechain || p.isSynthetic || p.isReplay || p.parent_tool_use_id || p.agentId) invalid();
-          return;
-        }
-        if (isCodexBootstrapContext(p)) {
-          if (this.user || ++this.bootstrap > 1
-            || p.isSidechain || p.isSynthetic || p.isReplay || p.parent_tool_use_id || p.agentId) invalid();
-          return;
-        }
-        this.acceptUser(p);
+      if (isCodexBootstrapContext(p)) {
+        if (this.user || ++this.bootstrap > 1
+          || p.isSidechain || p.isSynthetic || p.isReplay || p.parent_tool_use_id || p.agentId) invalid();
+        return;
       }
-      if (p.role === 'assistant' && p.phase === 'final_answer') {
-        if (this.final || !this.user || this.completed || !boundedId(p.id)
-          || p.internal_chat_message_metadata_passthrough?.turn_id !== this.user.turnId) invalid();
-        this.final = { id: p.id, turnId: this.user.turnId };
-      }
+      this.acceptUser(p);
     }
-    if (entry.type === 'event_msg' && p.type === 'task_complete') {
-      if (this.completed || !this.final || !boundedId(p.turn_id)) invalid();
-      this.completed = p.turn_id;
-    }
+    if (p.role === 'assistant' && p.phase === 'final_answer') this.acceptFinal(p);
+  }
+  /** One of this run's own steers (payload hash), recorded in the current turn as a plain user message. */
+  private isOwnSteer(p: Row): boolean {
+    return p.internal_chat_message_metadata_passthrough?.turn_id === this.turn && boundedId(p.id) && !p.isSidechain
+      && !p.isSynthetic && !p.isReplay && !p.parent_tool_use_id && !p.agentId
+      && this.steerHashes.has(codexNativePayloadHash(p) ?? '');
   }
   private acceptUser(p: Row) {
+    // B-2038 D9: a later user message of the run is valid only when it is one of this
+    // run's own steers (its payload hash); any other extra input stays invalid (r5.1).
+    if (this.followUp) {
+      if (!this.isOwnSteer(p)) invalid();
+      this.followUp.steered = true;
+      return;
+    }
+    if (this.user && this.turn === this.user.turnId && this.isOwnSteer(p)) return;
     const turnId = p.internal_chat_message_metadata_passthrough?.turn_id;
     if (this.user || p.isSidechain || p.isSynthetic || p.isReplay || p.parent_tool_use_id || p.agentId
       || !boundedId(p.id) || !boundedId(turnId)) invalid();
@@ -222,9 +253,30 @@ class ReceiptReducer {
     if (hash === null || hash !== this.hash) invalid();
     this.user = { id: p.id, turnId, hash };
   }
+  private acceptFinal(p: Row) {
+    const turnId = p.internal_chat_message_metadata_passthrough?.turn_id;
+    if (this.followUp) {
+      if (!this.followUp.steered || this.followUp.final || !boundedId(p.id) || turnId !== this.turn) invalid();
+      this.followUp.final = true;
+      return;
+    }
+    if (this.final || !this.user || this.completed || !boundedId(p.id) || turnId !== this.user.turnId) invalid();
+    this.final = { id: p.id, turnId: this.user.turnId };
+  }
+  private completeTurn(p: Row) {
+    if (this.followUp) {
+      if (!this.followUp.final || this.turnDone || p.turn_id !== this.turn) invalid();
+      this.turnDone = true;
+      return;
+    }
+    if (this.completed || !this.final || !boundedId(p.turn_id)) invalid();
+    this.completed = p.turn_id;
+    this.turnDone = p.turn_id === this.turn;
+  }
   finish(): CodexUserProof | null {
-    if ((this.mode === 'new' && this.metas !== 1) || !this.user || !this.final
-      || this.turn !== this.user.turnId || this.completed !== this.user.turnId) return null;
+    if ((this.mode === 'new' && this.metas !== 1) || !this.user || !this.final || this.completed !== this.user.turnId) return null;
+    // Without a follow-up the prompt turn is the last one; with one, the last follow-up must have completed.
+    if (this.followUp ? !this.turnDone : this.turn !== this.user.turnId) return null;
     return { version: 'codex_user_v1', userMessageId: this.user.id, turnId: this.user.turnId, payloadSha256: this.user.hash };
   }
 }
@@ -241,9 +293,10 @@ function consumeReceiptRecord(bytes: Buffer, budget: ReceiptBudget, reducer: Rec
 }
 
 /** Preserve the legacy four-MiB string helper, without allocating a split-line array. */
-export function codexUserProofFromJsonl(text: string, sessionId: string, mode: 'resume' | 'new', expectedHash: string): CodexUserProof | null {
+export function codexUserProofFromJsonl(text: string, sessionId: string, mode: 'resume' | 'new', expectedHash: string,
+  steerHashes: ReadonlySet<string> = new Set()): CodexUserProof | null {
   if (!text.endsWith('\n') || Buffer.byteLength(text) > MAX_BYTES) return null;
-  const budget = new ReceiptBudget(), reducer = new ReceiptReducer(sessionId, mode, expectedHash, budget);
+  const budget = new ReceiptBudget(), reducer = new ReceiptReducer(sessionId, mode, expectedHash, budget, steerHashes);
   try {
     let start = 0;
     while (start < text.length) {
@@ -401,7 +454,8 @@ async function scanReceiptRecords(file: FileHandle, window: CodexReceiptWindow, 
   if (length !== 0) invalid();
 }
 
-async function readCodexProofSnapshot(window: CodexReceiptWindow, expectedHash: string, budget: ReceiptBudget): Promise<CodexUserProof | null> {
+async function readCodexProofSnapshot(window: CodexReceiptWindow, expectedHash: string, budget: ReceiptBudget,
+  steerHashes: ReadonlySet<string>): Promise<CodexUserProof | null> {
   budget.check();
   const file = await openWindowFile(window);
   if (!file) invalid();
@@ -410,7 +464,7 @@ async function readCodexProofSnapshot(window: CodexReceiptWindow, expectedHash: 
     const before = await file.stat(), size = before.size - window.byteOffset;
     if (!matchesReceiptFile(before, window) || size < 0 || size > RECEIPT_LIMITS.window) invalid();
     await verifyReceiptBoundary(file, window, budget);
-    const reducer = new ReceiptReducer(window.sessionId, window.mode, expectedHash, budget);
+    const reducer = new ReceiptReducer(window.sessionId, window.mode, expectedHash, budget, steerHashes);
     await scanReceiptRecords(file, window, size, budget, reducer);
     await verifyReceiptSnapshot(file, window, before, budget);
     budget.check(); return reducer.finish();
@@ -419,7 +473,7 @@ async function readCodexProofSnapshot(window: CodexReceiptWindow, expectedHash: 
 
 /** One shared budget; only stable incomplete snapshots or delayed new indexing can retry. */
 export async function resolveCodexUserProof(sessionId: string, window: CodexReceiptWindow | null,
-  newThread: boolean, expectedHash: string | null): Promise<CodexUserProof | null> {
+  newThread: boolean, expectedHash: string | null, steerHashes: ReadonlySet<string> = new Set()): Promise<CodexUserProof | null> {
   if (!expectedHash || (!window && !newThread)) return null;
   const budget = new ReceiptBudget();
   try {
@@ -428,7 +482,7 @@ export async function resolveCodexUserProof(sessionId: string, window: CodexRece
       window ??= newThread ? await captureCodexReceiptWindow(sessionId, 'new') : null;
       budget.check();
       if (window) {
-        const proof = await readCodexProofSnapshot(window, expectedHash, budget);
+        const proof = await readCodexProofSnapshot(window, expectedHash, budget, steerHashes);
         budget.check();
         if (proof) return proof;
       }

@@ -41,6 +41,7 @@ import {
 } from './lab-common.mjs';
 import { judgeCarryHop, judgeRuns, readStepDurations, REQUIRED_CONSECUTIVE_RUNS } from './actual-update-acceptance.mjs';
 import { ECOSYSTEM, PM2_HOME, PROC_NAME, labEnvironment } from './provision-node.mjs';
+import { labRuntime, pm2Invocation } from './lab-runtime.mjs';
 
 const PROVISION = path.join(path.dirname(new URL(import.meta.url).pathname), 'provision-node.mjs');
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
@@ -944,7 +945,8 @@ async function installThroughInstaller(meta) {
 }
 
 function labPm2(args, meta) {
-    return run('/usr/bin/pm2', args, {
+    const pm2Call = pm2Invocation(labRuntime(), args);
+    return run(pm2Call.program, pm2Call.args, {
         env: labChildEnvironment(meta), cwd: NODE_APP, timeout: 20_000, killSignal: 'SIGKILL',
     });
 }

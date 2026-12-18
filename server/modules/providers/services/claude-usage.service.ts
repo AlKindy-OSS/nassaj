@@ -232,19 +232,27 @@ class ClaudeUsageService {
     userId: string | number | null = null,
     runEffect?: RunEffect,
   ): Promise<ClaudeUsageSummary & { source: ClaudeUsageSource }> {
-    const state = userId === null ? null : claudeSelectionState(Number(userId));
-    if (state === null || state.selected.kind === 'own') {
-      return { ...(await this.getOwnUsage(this.ownCredentialsPath(userId), runEffect)), source: { kind: 'own' } };
+    const selected = userId === null ? { kind: 'own' } as const : claudeSelectionState(Number(userId)).selected;
+    const usage = selected.kind === 'own'
+      ? await this.getOwnUsage(this.ownCredentialsPath(userId), runEffect)
+      : (await this.readOnlyUsage(this.grantorCredentialsPath(selected.ownerUserId), runEffect)).usage;
+
+    // The member may have switched accounts or lost a grant during the read.
+    // Only return the reading if its original owner is still the active source.
+    if (selected.kind === 'own') {
+      if (usage && (userId === null || claudeSelectionState(Number(userId)).selected.kind === 'own')) {
+        return { ...usage, source: selected };
+      }
+    } else {
+      const active = listClaudeUsageSources(Number(userId)).sources.find(option => option.active)?.source;
+      if (usage && active?.kind === 'grant' && active.ownerUserId === selected.ownerUserId) {
+        return { ...usage, source: active };
+      }
     }
-    const plan = listClaudeUsageSources(Number(userId)).sources.find((option) => option.active);
-    const read = await this.readOnlyUsage(this.grantorCredentialsPath(state.selected.ownerUserId), runEffect);
-    if (!plan || !read.usage) {
-      throw new AppError('Claude usage of the shared credential is currently unknown.', {
-        code: CLAUDE_USAGE_UNAVAILABLE,
-        statusCode: PROVIDER_CREDENTIAL_STATUS,
-      });
-    }
-    return { ...read.usage, source: plan.source };
+    throw new AppError('Claude usage of the active credential is currently unknown.', {
+      code: CLAUDE_USAGE_UNAVAILABLE,
+      statusCode: PROVIDER_CREDENTIAL_STATUS,
+    });
   }
 
   /**
@@ -253,9 +261,16 @@ class ClaudeUsageService {
    * source at most every 180s; concurrent callers share it.
    */
   async getOptions(userId: number, runEffect?: RunEffect): Promise<ClaudeSelectionState & { options: ClaudeUsageOption[] }> {
-    const { sources, ...state } = listClaudeUsageSources(userId);
+    const { sources } = listClaudeUsageSources(userId);
     const options = await Promise.all(sources.map((plan) => this.getOption(userId, plan, runEffect)));
-    return { ...state, options };
+    // A grant may be withdrawn while another source is still being read.
+    const { sources: live, ...state } = listClaudeUsageSources(userId);
+    const active = new Map(live.map(({ source, active }) =>
+      [source.kind === 'own' ? null : source.ownerUserId, active]));
+    return { ...state, options: options.flatMap(option => {
+      const selected = active.get(option.source.kind === 'own' ? null : option.source.ownerUserId);
+      return selected === undefined ? [] : [{ ...option, active: selected }];
+    }) };
   }
 
   /**

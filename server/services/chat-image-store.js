@@ -24,8 +24,7 @@ import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
 
-import { appConfigDb } from '../modules/database/index.js';
-
+import { BYTES_PER_MB, readImageLimits } from './image-limits.js';
 import { sanitizeSvg } from './svg-sanitizer.js';
 
 
@@ -89,56 +88,6 @@ const RESIZABLE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp']);
 
 /** Extensions we are willing to write and later serve back. */
 const ALLOWED_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg']);
-
-/**
- * Ceilings, mirroring the `/upload-images` multer limits (5MB × 15).
- *
- * WHY THEY LIVE HERE TOO (qa-critic veto 2): the browser reaches the store
- * through that guarded endpoint, but the SERVER does not require it — the
- * `images` array arrives over the WebSocket and is fully client-controlled, so a
- * single crafted message could write unbounded bytes onto the partition that
- * holds db.sqlite. These files are now durable by design, so nothing reclaims
- * them afterwards either. A cap the transport cannot bypass is the only real one.
- */
-const DEFAULT_MAX_IMAGES_PER_MESSAGE = 15;
-const DEFAULT_MAX_MB_PER_IMAGE = 5;
-/** Absolute ceilings the owner's setting may not exceed. */
-const HARD_MAX_IMAGES = 50;
-const HARD_MAX_MB = 25;
-
-/**
- * The owner-configured ceilings (`/api/system/storage-policy`), falling back to
- * the defaults whenever the value is missing or out of range.
- *
- * Read per call, NOT cached: the setting is changed from the UI and must take
- * effect on the next message, not on the next restart. `appConfigDb` is a
- * synchronous SQLite read of one row — cheaper than the base64 decode that
- * follows it.
- */
-function readImageLimits() {
-  let maxCount = DEFAULT_MAX_IMAGES_PER_MESSAGE;
-  let maxMb = DEFAULT_MAX_MB_PER_IMAGE;
-  try {
-    const storedCount = Number(appConfigDb.get('chat_image_max_count'));
-    const storedMb = Number(appConfigDb.get('chat_image_max_mb'));
-    if (Number.isInteger(storedCount) && storedCount > 0 && storedCount <= HARD_MAX_IMAGES) {
-      maxCount = storedCount;
-    }
-    if (Number.isInteger(storedMb) && storedMb > 0 && storedMb <= HARD_MAX_MB) {
-      maxMb = storedMb;
-    }
-  } catch {
-    // A settings read must never cost the user their attachment: fall back to
-    // the defaults, which are the values that shipped before the setting existed.
-  }
-  return {
-    maxCount,
-    maxBytesPerImage: maxMb * 1024 * 1024,
-    // Per-message total: the count cap times the per-image cap is the honest
-    // implied ceiling, so no separate knob can contradict the two visible ones.
-    maxBytesPerMessage: maxCount * maxMb * 1024 * 1024,
-  };
-}
 
 const MIME_BY_EXTENSION = {
   png: 'image/png',
@@ -211,6 +160,7 @@ function decodeImagePayload(image, maxBytesPerImage) {
       return { ok: false, reason: 'not a valid SVG once sanitized' };
     }
     bytes = Buffer.from(sanitized, 'utf8');
+    if (bytes.length > maxBytesPerImage) return { ok: false, reason: 'sanitized image exceeds per-image limit' };
   }
 
   return { ok: true, bytes, extension };
@@ -305,18 +255,18 @@ export async function saveChatImages(images) {
   // Decode and vet everything BEFORE creating the bucket, so a message whose
   // images are all invalid leaves no empty directory behind.
   for (const [index, image] of images.entries()) {
-    if (accepted.length >= limits.maxCount) {
-      failures.push({ index, reason: `over the ${limits.maxCount}-image limit` });
+    if (accepted.length >= limits.imageMaxCount) {
+      failures.push({ index, reason: `over the ${limits.imageMaxCount}-image limit` });
       continue;
     }
 
-    const decoded = decodeImagePayload(image, limits.maxBytesPerImage);
+    const decoded = decodeImagePayload(image, limits.imageMaxMb * BYTES_PER_MB);
     if (!decoded.ok) {
       failures.push({ index, reason: decoded.reason });
       continue;
     }
-    if (totalBytes + decoded.bytes.length > limits.maxBytesPerMessage) {
-      failures.push({ index, reason: `over the ${Math.round(limits.maxBytesPerMessage / 1048576)}MB message limit` });
+    if (totalBytes + decoded.bytes.length > limits.imageMaxTotalBytes) {
+      failures.push({ index, reason: `over the ${Math.round(limits.imageMaxTotalBytes / 1048576)}MB message limit` });
       continue;
     }
 

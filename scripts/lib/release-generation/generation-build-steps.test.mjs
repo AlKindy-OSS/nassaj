@@ -5,8 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import {
-    SERVED_CLIENT_GENERATIONS, assertRipgrepPin, buildEnvironment, copyNativeArtifacts, gitEnvironment, prepareBuildTree,
-    removeExcludedPackages, seedServedClientGeneration,
+    SERVED_CLIENT_GENERATIONS, assertRipgrepPin, buildEnvironment, copyNativeArtifacts, gitEnvironment, installPinnedRipgrep,
+    prepareBuildTree, removeExcludedPackages, seedServedClientGeneration,
 } from './generation-build-steps.mjs';
 import { createClientAssetManifest, verifyAssetClosure } from '../client-publication-artifacts.mjs';
 import { readArchivedClientAsset } from '../../../server/services/client-publication-static.js';
@@ -118,6 +118,58 @@ test('a ripgrep binary that differs from the committed sha256 fails the build', 
     const dir = scratch(t);
     nativeTree(dir, '12.6.2', 'tampered');
     assert.throws(() => assertRipgrepPin(dir, { file: 'bin/rg', sha256: '0'.repeat(64) }), /ripgrep_digest_mismatch/);
+});
+
+/**
+ * A stand-in @vscode/ripgrep: like the real lib/postinstall.js it caches its
+ * download in os.tmpdir()/vscode-ripgrep-cache-<version> and reuses it; each
+ * real "download" appends a line to `downloads`.
+ */
+function fakeRipgrepPackage(root, downloads) {
+    const pkg = path.join(root, 'node_modules/@vscode/ripgrep');
+    write(path.join(pkg, 'package.json'), JSON.stringify({ version: '1.17.1' }));
+    write(path.join(pkg, 'lib/postinstall.js'), `
+const fs = require('fs'); const os = require('os'); const path = require('path');
+const cache = path.join(os.tmpdir(), 'vscode-ripgrep-cache-1.17.1');
+const cached = path.join(cache, 'rg');
+if (!fs.existsSync(cached)) {
+    fs.appendFileSync(${JSON.stringify(downloads)}, cache + '\\n');
+    fs.mkdirSync(cache, { recursive: true });
+    fs.writeFileSync(cached, 'rg-binary');
+}
+fs.mkdirSync(path.join(__dirname, '..', 'bin'), { recursive: true });
+fs.copyFileSync(cached, path.join(__dirname, '..', 'bin', 'rg'));
+`);
+}
+
+test('the pinned ripgrep download is cached across runs outside the per-run TMPDIR (B-1944)', t => {
+    const dir = scratch(t);
+    const downloads = path.join(dir, 'downloads.log');
+    const pin = { file: 'bin/rg', sha256: createHash('sha256').update('rg-binary').digest('hex') };
+    const workDirs = [];
+    for (const run of ['nassaj-generation-a', 'nassaj-generation-b']) {
+        const work = path.join(dir, 'work-parent', run);
+        const tmpDir = path.join(work, 'tmp');
+        fs.mkdirSync(tmpDir, { recursive: true });
+        fakeRipgrepPackage(path.join(work, 'build'), downloads);
+        installPinnedRipgrep(path.join(work, 'build'), { node: { node: process.execPath }, env: { ...process.env, TMPDIR: tmpDir },
+            pin });
+        workDirs.push(work);
+        fs.rmSync(work, { recursive: true, force: true }); // each run's work tree is removed, as the builder does
+    }
+    const lines = fs.readFileSync(downloads, 'utf8').trim().split('\n');
+    assert.equal(lines.length, 1, 'the second run reuses the cached download');
+    for (const work of workDirs) assert.ok(!lines[0].startsWith(`${work}${path.sep}`), 'the cache is not inside a run');
+});
+
+test('a cached ripgrep that fails the pin is dropped so the next run downloads again (B-1944)', t => {
+    const dir = scratch(t);
+    const root = path.join(dir, 'build');
+    const cacheDir = path.join(dir, 'rg-cache');
+    fakeRipgrepPackage(root, path.join(dir, 'downloads.log'));
+    assert.throws(() => installPinnedRipgrep(root, { node: { node: process.execPath }, env: process.env, cacheDir,
+        pin: { file: 'bin/rg', sha256: '0'.repeat(64) } }), /ripgrep_digest_mismatch/);
+    assert.equal(fs.existsSync(cacheDir), false);
 });
 
 test('the served client archive is seeded from the sealed dist and readable by the server', t => {

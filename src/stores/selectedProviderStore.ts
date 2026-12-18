@@ -24,18 +24,11 @@
 
 import { useSyncExternalStore } from 'react';
 
-const STORAGE_KEY = 'selected-provider';
+import { MEMBER_HARNESS_CHOICE_KEY, resolveNewWorkHarness } from './harnessAvailabilityStore';
 
-function readInitialSnapshot(): string {
-  if (typeof window === 'undefined') return 'claude';
-  try {
-    return window.localStorage.getItem(STORAGE_KEY) ?? 'claude';
-  } catch {
-    return 'claude';
-  }
-}
-
-let currentSnapshot: string = readInitialSnapshot();
+// ADR-258 D7: the starting value is the resolved harness for new work (the
+// member's choice if enabled, else the node default) — never a fixed id.
+let currentSnapshot: string = resolveNewWorkHarness();
 
 /**
  * محور **المحرّك** (‏ADR-037/T-915) منفصلٌ عن محور الجسم: جلسة جسمها `claude`
@@ -78,7 +71,7 @@ function getSnapshot(): string {
 }
 
 function getServerSnapshot(): string {
-  return 'claude';
+  return resolveNewWorkHarness(null);
 }
 
 /**
@@ -87,7 +80,7 @@ function getServerSnapshot(): string {
  * حتى لا يُعاد رسم المشتركين بلا داعٍ.
  */
 export function setSelectedProvider(next: string): void {
-  const value = next || 'claude';
+  const value = next || resolveNewWorkHarness();
   if (value === currentSnapshot) {
     return;
   }
@@ -101,10 +94,10 @@ export function setSelectedProvider(next: string): void {
  */
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event: StorageEvent) => {
-    if (event.key !== STORAGE_KEY) {
+    if (event.key !== MEMBER_HARNESS_CHOICE_KEY) {
       return;
     }
-    const value = event.newValue ?? 'claude';
+    const value = event.newValue || resolveNewWorkHarness(null);
     if (value !== currentSnapshot) {
       currentSnapshot = value;
       emitChange();
@@ -168,7 +161,7 @@ export function useSelectedActiveModel(): string | null {
 }
 
 /**
- * للاختبارات فقط: يُعيد اللقطة إلى `'claude'` ويُفرِّغ المشتركين، كي لا تتسرّب
+ * للاختبارات فقط: يُعيد اللقطة إلى الوكيل المُحلَّل للعمل الجديد ويُفرِّغ المشتركين، كي لا تتسرّب
  * حالة حالةِ اختبار إلى التالية (الحالة module-level بطبيعتها). نفس عُرف
  * `__resetWorkflowStatusStore`.
  */
@@ -179,7 +172,7 @@ export function __resetSelectedProviderStore(): void {
 
 /** Clears account-derived provider reflections without detaching live consumers. */
 export function resetSelectedProviderIdentityState(): void {
-  currentSnapshot = 'claude';
+  currentSnapshot = resolveNewWorkHarness(null);
   currentEngineSnapshot = null;
   currentActiveModelSnapshot = null;
   emitChange();

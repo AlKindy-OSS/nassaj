@@ -1,8 +1,18 @@
 import {
   COORDINATION_ENFORCEMENT,
+  getTurnCapabilities,
   type CoordinationEnforcement,
   type CoordinationLevel,
 } from '../../../../shared/coordinationDirectives';
+import {
+  NO_PROGRESS,
+  capabilityCell,
+  declaredCapabilitiesOf,
+  sharedWritingOf,
+  type DeclaredCapabilityId,
+  type ProgressSignalTiming,
+  type SharedWritingSupport,
+} from '../../../../shared/harness-capabilities.contract';
 import type { ActiveBodyProvider } from '../../../types/app';
 import type { PermissionMode } from '../types/types';
 
@@ -28,8 +38,7 @@ export type { CoordinationEnforcement, CoordinationLevel };
  *
  * T-905 يضيف حقلين فقط: effort.modes (مجموعة فرعية اختيارية من هويّات
  * effortModes حين لا يطابق المزوّد مجموعة claude الكاملة) وposture.supported
- * (زر معلومات السقف الفعلي — sandbox/شبكة — بجانب زرّ وضع الأذونات؛ codex
- * فقط اليوم لأنه المزوّد الوحيد ذو سقف قابل للتباين الفعلي بين الأوضاع).
+ * (عرض قرار التشغيل الوارد من الخادم بجانب زرّ وضع الأذونات).
  */
 
 export interface ProviderUiCapabilities {
@@ -50,8 +59,12 @@ export interface ProviderUiCapabilities {
   effort: { supported: boolean; modes?: string[] };
   /** عدّاد التوكنز/تعفّن السياق (TokenUsageSummary). */
   tokenCounter: { supported: boolean };
-  /** شكل أمر الإرسال ذو الصلة بالمُؤلِّف (تلميح إرفاق الملفات/الصور). */
-  command: { supportsImages: boolean };
+  /**
+   * ما يوصله الخادم فعلاً من مرفقات هذا المزوّد (تلميح زرّ الإرفاق). B-2019:
+   * ‏codex يحوّل الصور إلى `local_image` ولا تُرسَل له الملفات الأخرى؛ opencode
+   * يمرّر الصور والملفات معاً عبر `--file`.
+   */
+  command: { supportsImages: boolean; supportsFiles: boolean };
   /** أوضاع الأذونات المتاحة فعلياً لهذا المزوّد (getPermissionModesForProvider سابقاً). */
   permissions: { modes: PermissionMode[] };
   /**
@@ -156,65 +169,37 @@ export interface ProviderUiCapabilities {
   progress: ProgressCapability;
 }
 
-export type ProgressSignalTiming = 'live' | 'turn' | 'history' | 'none';
+export type { ProgressSignalTiming };
 export interface ProgressCapability {
   plan: ProgressSignalTiming;
   subagents: ProgressSignalTiming;
 }
 
-const PROGRESS_NONE: ProgressCapability = { plan: 'none', subagents: 'none' };
 
 /**
- * ADR-199 Decision 5: every server-registered provider (provider.registry.ts)
- * listed explicitly, including retired bodies that still open old sessions
- * through the fallback descriptor. Upgrade a value only with a real capture.
- * - claude: plan and subagents live (claude-progress.ts, P1).
- * - codex: plan live (todo_list); subagents live but anonymous (P4a).
- * - antigravity: plan and subagents once per turn (task.md, P5).
- * - opencode: plan live (each todowrite part settles at once); subagents
- *   `turn` — `run --format json` emits only settled parts, so a delegation
- *   appears when it finishes (Addendum B, Decisions 16–18).
- * - the rest: none until their adapters are proven.
+ * ADR-199 Decision 5: progress timing per provider comes from the capability
+ * matrix (`shared/harness-capabilities.contract.ts`), which lists every
+ * server-registered provider, retired bodies and run-id overlays included.
+ * Upgrade a value there only with a real capture. Unknown ids get `none`/`none`.
  */
-const PROGRESS_CAPABILITIES: Readonly<Record<string, ProgressCapability>> = Object.freeze({
-  claude: { plan: 'live', subagents: 'live' },
-  codex: { plan: 'live', subagents: 'live' },
-  antigravity: { plan: 'turn', subagents: 'turn' },
-  opencode: { plan: 'live', subagents: 'turn' },
-  cursor: PROGRESS_NONE,
-  deepseek: PROGRESS_NONE,
-  glm: PROGRESS_NONE,
-  sakana: PROGRESS_NONE,
-  dsh: PROGRESS_NONE,
-});
-
-/** Progress capability for any provider id; unknown ids get `none`/`none`. */
 export function getProgressCapability(id: string): ProgressCapability {
-  return Object.prototype.hasOwnProperty.call(PROGRESS_CAPABILITIES, id) ? PROGRESS_CAPABILITIES[id] : PROGRESS_NONE;
+  return declaredCapabilitiesOf(id)?.progress ?? NO_PROGRESS;
 }
 
-// المجموعة الافتراضية لأي مزوّد لم يُخصَّص له سلوك أذونات خاص — مطابقة
-// حرفياً لفرع else في getPermissionModesForProvider الأصلية.
-const DEFAULT_PERMISSION_MODES: PermissionMode[] = [
-  'default',
-  'acceptEdits',
-  'bypassPermissions',
-  'plan',
-];
-
 /**
- * B-1707 (owner ruling 2026-10-28: every harness gets exactly Claude Code's
- * permissions and restrictions): Claude's mode set, shared by every body that
- * mirrors it so the two lists cannot drift. The server resolves the chosen mode
- * through Claude's own resolver (claude-permission-mode.js) before mapping it.
+ * B-2038: the descriptor fields the matrix owns (attachments, permission modes,
+ * progress). B-1707 (owner ruling 2026-10-28): bodies that mirror Claude Code
+ * share its mode set there, so the lists cannot drift; the server resolves the
+ * chosen mode through Claude's own resolver before mapping it.
  */
-const CLAUDE_PERMISSION_MODES: PermissionMode[] = [
-  'default',
-  'auto',
-  'acceptEdits',
-  'bypassPermissions',
-  'plan',
-];
+function matrixFields(id: DeclaredCapabilityId): Pick<ProviderUiCapabilities, 'command' | 'permissions' | 'progress'> {
+  const cell = capabilityCell(id);
+  return {
+    command: { supportsImages: cell.input.images, supportsFiles: cell.input.files },
+    permissions: { modes: [...cell.permissionModes] },
+    progress: cell.progress,
+  };
+}
 
 /**
  * سقوط آمن لمزوّد غير مُدرَج في PROVIDER_UI_CAPABILITIES (مزوّد مستقبلي، أو
@@ -232,7 +217,7 @@ function safeFallbackCapabilities(id: string): ProviderUiCapabilities {
     displayName: id ? id.charAt(0).toUpperCase() + id.slice(1) : 'Unknown',
     effort: { supported: false },
     tokenCounter: { supported: false },
-    command: { supportsImages: false },
+    command: { supportsImages: false, supportsFiles: false },
     permissions: { modes: ['default'] },
     // fail-closed أيضاً على سطح الحصّة: مزوّد مجهول لا صفّ دورة له خادمياً،
     // فوعدٌ بسطحٍ يُنتج مكوّناً يجلب ولا يعرض شيئاً أبداً.
@@ -257,10 +242,8 @@ export const PROVIDER_UI_CAPABILITIES: Record<ActiveBodyProvider, ProviderUiCapa
     displayName: 'Claude',
     effort: { supported: true },
     tokenCounter: { supported: true },
-    command: { supportsImages: true },
-    permissions: { modes: CLAUDE_PERMISSION_MODES },
     quota: { isClaudeAccount: true, surface: 'claude-windows' },
-    posture: { supported: false },
+    posture: { supported: true },
     // T-849: القناة الجانبية «/btw» — claude وحده يملك آلية الفرك (fork) اليوم.
     sideChannel: { supported: true, supportsFork: true },
     messageFork: { supported: true },
@@ -271,7 +254,7 @@ export const PROVIDER_UI_CAPABILITIES: Record<ActiveBodyProvider, ProviderUiCapa
     coordinationLevel: { supported: true, enforcement: COORDINATION_ENFORCEMENT.claude },
     // T-1028: تبديل النموذج وسط المحادثة — مدعوم (نقطة النهاية active-model تكتب المفتاح).
     modelSwitch: { supported: true },
-    progress: getProgressCapability('claude'),
+    ...matrixFields('claude'),
   },
   codex: {
     id: 'codex',
@@ -279,13 +262,9 @@ export const PROVIDER_UI_CAPABILITIES: Record<ActiveBodyProvider, ProviderUiCapa
     // T-905: يفعّل ThinkingModeSelector للـcodex بمجموعة فرعية بلا max/ultracode
     // (لا مقابل لهما في ModelReasoningEffort). 'none' يبقى مضمَّناً — يعني حذف
     // الحقل فيُترك للجهد الافتراضي config.toml (medium)، مطابقاً معنى claude.
-    effort: { supported: true, modes: ['none', 'low', 'medium', 'high', 'xhigh'] },
+    effort: { supported: true, modes: ['none', ...getTurnCapabilities('codex').effortValues] },
     tokenCounter: { supported: true },
-    command: { supportsImages: false },
-    permissions: { modes: ['default', 'acceptEdits', 'bypassPermissions'] },
     quota: { isClaudeAccount: false, surface: 'provider-windows' },
-    // T-894/T-905: زرّ معلومات السقف الفعلي (sandbox/شبكة) بجانب زرّ وضع
-    // الأذونات — codex وحده اليوم لأن نصوصه القديمة كانت تُضلِّل (ADR-058/T-884).
     posture: { supported: true },
     // Codex side queries fork the authorized App Server thread server-side.
     sideChannel: { supported: true, supportsFork: false },
@@ -296,19 +275,15 @@ export const PROVIDER_UI_CAPABILITIES: Record<ActiveBodyProvider, ProviderUiCapa
     coordinationLevel: { supported: true, enforcement: COORDINATION_ENFORCEMENT.codex },
     // T-1028: مدعوم — resolveResumeModel يقرأ المفتاح ويمرّره لـcodex.
     modelSwitch: { supported: true },
-    progress: getProgressCapability('codex'),
+    ...matrixFields('codex'),
   },
   opencode: {
     id: 'opencode',
     displayName: 'OpenCode',
     effort: { supported: false },
     tokenCounter: { supported: true },
-    command: { supportsImages: false },
-    // B-1707: Claude's exact mode set; the composer sends the chosen mode and
-    // toolsSettings the way a Claude send does (useChatComposerState).
-    permissions: { modes: CLAUDE_PERMISSION_MODES },
     quota: { isClaudeAccount: false, surface: 'cycle' },
-    posture: { supported: false },
+    posture: { supported: true },
     sideChannel: { supported: false },
     // KM-3/GL-8: لا مبدّل «دردشة⇄وكيل» هنا لأن opencode وكيلٌ دائماً — لا سطح
     // دردشة عديم أدوات يقابله. وبعد طيّ GLM (قرار المالك 2026-07-26) يُبلَغ GLM
@@ -317,17 +292,15 @@ export const PROVIDER_UI_CAPABILITIES: Record<ActiveBodyProvider, ProviderUiCapa
     coordinationLevel: { supported: true, enforcement: COORDINATION_ENFORCEMENT.opencode },
     // T-1028: مدعوم — المعرِّف المؤهَّل (glm/glm-5.2) يُمرَّر حرفياً (T-1021/6be3c7ab).
     modelSwitch: { supported: true },
-    progress: getProgressCapability('opencode'),
+    ...matrixFields('opencode'),
   },
   antigravity: {
     id: 'antigravity',
     displayName: 'Antigravity (agy)',
     effort: { supported: false },
     tokenCounter: { supported: false },
-    command: { supportsImages: false },
-    permissions: { modes: DEFAULT_PERMISSION_MODES },
     quota: { isClaudeAccount: false, surface: 'cycle' },
-    posture: { supported: false },
+    posture: { supported: true },
     sideChannel: { supported: false },
     agentMode: { supported: false },
     coordinationLevel: { supported: true, enforcement: COORDINATION_ENFORCEMENT.antigravity },
@@ -335,15 +308,13 @@ export const PROVIDER_UI_CAPABILITIES: Record<ActiveBodyProvider, ProviderUiCapa
     // agy يحذف --model عند الاستئناف العادي لكنه يقرأ التغيير الصريح عبر
     // getChangedActiveModel وinline switcher هذا تغييرٌ صريح (agy-cli.js:530-535).
     modelSwitch: { supported: true },
-    progress: getProgressCapability('antigravity'),
+    ...matrixFields('antigravity'),
   },
   deepseek: {
     id: 'deepseek',
     displayName: 'DeepSeek',
     effort: { supported: false },
     tokenCounter: { supported: false },
-    command: { supportsImages: false },
-    permissions: { modes: DEFAULT_PERMISSION_MODES },
     quota: { isClaudeAccount: false, surface: 'cycle' },
     posture: { supported: false },
     sideChannel: { supported: false },
@@ -351,15 +322,13 @@ export const PROVIDER_UI_CAPABILITIES: Record<ActiveBodyProvider, ProviderUiCapa
     coordinationLevel: { supported: true, enforcement: COORDINATION_ENFORCEMENT.deepseek },
     // T-1028: مدعوم — نقطة النهاية active-model تكتب المفتاح.
     modelSwitch: { supported: true },
-    progress: getProgressCapability('deepseek'),
+    ...matrixFields('deepseek'),
   },
   glm: {
     id: 'glm',
     displayName: 'GLM',
     effort: { supported: false },
     tokenCounter: { supported: false },
-    command: { supportsImages: false },
-    permissions: { modes: DEFAULT_PERMISSION_MODES },
     quota: { isClaudeAccount: false, surface: 'provider-windows' },
     posture: { supported: false },
     sideChannel: { supported: false },
@@ -374,15 +343,13 @@ export const PROVIDER_UI_CAPABILITIES: Record<ActiveBodyProvider, ProviderUiCapa
     coordinationLevel: { supported: true, enforcement: COORDINATION_ENFORCEMENT.glm },
     // T-1028: مدعوم للجلسات التاريخية glm — نقطة النهاية active-model تكتب المفتاح.
     modelSwitch: { supported: true },
-    progress: getProgressCapability('glm'),
+    ...matrixFields('glm'),
   },
   sakana: {
     id: 'sakana',
     displayName: 'Sakana',
     effort: { supported: false },
     tokenCounter: { supported: false },
-    command: { supportsImages: false },
-    permissions: { modes: DEFAULT_PERMISSION_MODES },
     // `none` لا `cycle`: ‏sakana مستبعَد من SUBSCRIPTION_PROVIDERS خادمياً
     // (‏subscription-config.service.ts — «مُعرِّف في نوع الاتحاد بلا تنفيذ خلفه»)
     // فلا صفّ دورة له أبداً؛ وعدٌ بسطحٍ هنا كان سيبقى فارغاً بلا سبب مقروء.
@@ -396,7 +363,7 @@ export const PROVIDER_UI_CAPABILITIES: Record<ActiveBodyProvider, ProviderUiCapa
     // T-1028: false — sakana مزوّد stub (STUB_API_PROVIDERS في provider.routes.ts:547)،
     // لا تنفيذ حقيقي لـchangeActiveModel؛ تفعيله يُضلِّل بلا تأثير فعلي.
     modelSwitch: { supported: false },
-    progress: getProgressCapability('sakana'),
+    ...matrixFields('sakana'),
   },
   // T-2086/ADR-224: DeepSeek Harness over ACP. History is the Nassaj-owned
   // transcript the runtime records (dsh has no session/load), read through the
@@ -406,17 +373,12 @@ export const PROVIDER_UI_CAPABILITIES: Record<ActiveBodyProvider, ProviderUiCapa
     displayName: 'DeepSeek Harness',
     // dsh offers reasoning_effort off|low|high|max; `none` sends nothing and
     // leaves dsh's own default. medium/xhigh/ultracode have no dsh value.
-    effort: { supported: true, modes: ['none', 'low', 'high', 'max'] },
+    effort: { supported: true, modes: ['none', ...getTurnCapabilities('dsh').effortValues] },
     // No usage frame reaches the client from the ACP runtime yet.
     tokenCounter: { supported: false },
-    command: { supportsImages: false },
-    // Owner decision 2026-11-07: Claude's exact mode set and default. The server
-    // resolves the turn's mode through Claude's own resolver (dsh-permission-
-    // parity.js) and refuses, with a named code, a mode dsh cannot enforce.
-    permissions: { modes: CLAUDE_PERMISSION_MODES },
     // A DeepSeek API key: no subscription window to show.
     quota: { isClaudeAccount: false, surface: 'none' },
-    posture: { supported: false },
+    posture: { supported: true },
     sideChannel: { supported: false },
     agentMode: { supported: false },
     coordinationLevel: { supported: true, enforcement: COORDINATION_ENFORCEMENT.dsh },
@@ -425,7 +387,7 @@ export const PROVIDER_UI_CAPABILITIES: Record<ActiveBodyProvider, ProviderUiCapa
     // history-only reader). The model is picked in the provider picker and sent
     // with every turn instead.
     modelSwitch: { supported: false },
-    progress: getProgressCapability('dsh'),
+    ...matrixFields('dsh'),
   },
 };
 
@@ -440,6 +402,14 @@ export function getProviderCapabilities(
 ): ProviderUiCapabilities {
   const key = provider || 'claude';
   return PROVIDER_UI_CAPABILITIES[key as ActiveBodyProvider] ?? safeFallbackCapabilities(key);
+}
+
+/** B-2019: the attachment button's i18n key ('chat' namespace), true to what the server forwards. */
+export function attachmentHintKey(capabilities: Pick<ProviderUiCapabilities, 'command'>): string {
+  const { supportsImages, supportsFiles } = capabilities.command;
+  if (supportsImages && supportsFiles) return 'input.attachFilesAndImages';
+  if (supportsImages) return 'input.imagesOnlyAttachmentHint';
+  return 'input.attachmentsUnsupportedHint';
 }
 
 /**
@@ -482,15 +452,20 @@ export function isAgentModeAvailable(
 
 /**
  * ADR-173 rev.3 decision 8 (v1): can a member continue a conversation another
- * member started on this provider? Mirrors the server's refusal set
- * (SHARED_WRITING_UNSUPPORTED_PROVIDERS); display only — the server decides.
- * `unknown` = the server keeps today's path for it, so the UI says nothing.
+ * member started on this provider? Read from the matrix cell the server's
+ * refusal also reads; display only — the server decides. `unknown` = the
+ * server keeps today's path for it, so the UI says nothing.
  */
-const SHARED_WRITING_CREATOR_ONLY: ReadonlySet<string> = new Set(['codex', 'antigravity', 'opencode', 'dsh']);
+export function getSharedWritingSupport(provider: string | null | undefined): SharedWritingSupport {
+  return sharedWritingOf(provider);
+}
 
-export function getSharedWritingSupport(
-  provider: string | null | undefined,
-): 'supported' | 'creator_only' | 'unknown' {
-  if (provider === 'claude') return 'supported';
-  return provider && SHARED_WRITING_CREATOR_ONLY.has(provider) ? 'creator_only' : 'unknown';
+/** Resolve only a fresh pick. Persisted outbox intents are validated separately without coercion. */
+export function composerTurnSelection(provider: string, level: CoordinationLevel, thinkingMode: string) {
+  const { coordinationLevels, effortValues } = getTurnCapabilities(provider);
+  return {
+    fixedCoordination: coordinationLevels.length === 1,
+    coordinationLevel: coordinationLevels.length === 1 ? coordinationLevels[0] : level,
+    thinkingMode: effortValues.includes(thinkingMode) ? thinkingMode : 'none',
+  };
 }

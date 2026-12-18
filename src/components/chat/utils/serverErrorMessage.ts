@@ -25,6 +25,8 @@ export const SERVER_ERROR_CODE_KEYS: Record<string, string> = {
   shared_writing_cli_unproven: 'serverError.shared_writing_cli_unproven',
   shared_writing_forbidden: 'serverError.shared_writing_forbidden',
   turn_stop_forbidden: 'serverError.turn_stop_forbidden',
+  // B-213 (M4): a reply that outlived a restart, on a provider not proven to stop on SIGINT.
+  orphan_run_unstoppable: 'serverError.orphan_run_unstoppable',
   // B-1374 / B-1367: قاطعان قبل أي تشغيل، وسببهما في يد المستخدم.
   attachment_rejected: 'serverError.attachment_rejected',
   opencode_project_config_refused: 'serverError.opencode_project_config_refused',
@@ -70,6 +72,11 @@ export const SERVER_ERROR_CODE_KEYS: Record<string, string> = {
   opencode_parity_not_loaded: 'serverError.opencode_parity_not_loaded',
   opencode_parity_selftest_failed: 'serverError.opencode_parity_selftest_failed',
   opencode_parity_selftest_unavailable: 'serverError.opencode_parity_selftest_unavailable',
+  // B-1776 (ADR-226): runtime refusals of a running OpenCode turn and the parity broker.
+  opencode_prompt_blocked: 'serverError.opencode_prompt_blocked',
+  parity_undecided_result: 'serverError.parity_undecided_result',
+  opencode_policy_violation: 'serverError.opencode_policy_violation',
+  parity_hello_refused: 'serverError.parity_hello_refused',
   // B-1298: رموز أخطاء المزوّد المحلي — تصل مباشرةً على إطار kind:'error' أو
   // في حقل providerErrorCode على إطار message_dispatch_unconfirmed.
   provider_auth_failed: 'serverError.provider_auth_failed',
@@ -97,6 +104,7 @@ export const SELF_EXPLAINING_REFUSAL_CODES: ReadonlySet<string> = new Set([
   'shared_writing_cli_unproven',
   'shared_writing_forbidden',
   'turn_stop_forbidden',
+  'orphan_run_unstoppable',
 ]);
 
 /** نطاق حجب الصلاحية كما يصل من الخادم. */

@@ -6,6 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { hashOidPairTree, inspectOidTripleGenerationPlan, assertOidTripleRuntime, runOidTripleNativeProbe, validateOidTriplePm2Slot, validateOidTriplePm2Dump, validateOidPairTerminal, readOidPairServingReceipt, assertOidTripleEffectiveMode, prepareOidTripleDependencyExchange, oidTripleDependencySlot } from './oid-control-capsule.mjs';
 import { hashDependencyTreeV2 } from './lib/dependency-tree-identity-v2.mjs';
+import { releaseHostProfile } from './lib/release-host-profile.mjs';
 import { computeOidTripleTargetDigest } from './lib/oid-triple-target.mjs';
 
 test('real three-directory exchange without receipts reconciles backwards and UNKNOWN blocks downgrade', () => {
@@ -191,8 +192,11 @@ for(const flag of ['ro','nosuid','nodev','noexec'])assert.ok(proc[5].split(',').
         seal(dependencies);
         fs.chmodSync(dependencies, 0o700);
         const expected = { transactionNonce: 'f'.repeat(64), nodeModulesTreeSha256: hashDependencyTreeV2(dependencies, { requireSealed: true }).sha256, installRuntime: runtime };
-        const result = runOidTripleNativeProbe(root, dependencies, expected);
+        const result = runOidTripleNativeProbe(root, dependencies, expected, { nodeExecutable: releaseHostProfile().node });
         assert.equal(result.processExited, true); assert.equal(result.loaded.length, 8);
+        // ADR-265 S3: the namespace ran the root-only profile Node (fedora: /usr/local/lib/nassaj-node).
+        const profileNode = releaseHostProfile().node;
+        assert.equal(result.nodeVersion, spawnSync(profileNode, ['-v'], { encoding: 'utf8' }).stdout.trim());
         assert.equal(fs.readFileSync(sentinel, 'utf8'), 'must-remain-private');
         assert.equal(hashDependencyTreeV2(dependencies, { requireSealed: true }).sha256, expected.nodeModulesTreeSha256);
     } finally {

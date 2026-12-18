@@ -4,11 +4,12 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { gitControlPath } from '../git-control-root.mjs';
-import { listPreviewEvents, withPreviewEventMutationLock } from '../local-preview-ledger.mjs';
+import { withPreviewEventMutationLock } from '../local-preview-ledger.mjs';
 import { assertNoNonterminalOidTransaction } from '../oid-control-journal.mjs';
 import { clientPublicationDigest } from './client-publication-artifacts.mjs';
 import { validateClientPublicationJournal } from './client-publication-journal.mjs';
 import { assertClientPublicationPolicy } from './client-publication-policy.mjs';
+import { reservePreviewSequence } from './preview-sequence.mjs';
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 const TERMINAL = new Set(['served', 'cancelled', 'superseded', 'build_failed', 'rolled_back']);
 const PHASES = new Set(['reserved', 'building', 'prepared', 'publishing', 'verifying', 'served', 'waiting', 'recovery_required', 'cancelled', 'superseded', 'build_failed', 'rolled_back']);
@@ -127,7 +128,7 @@ export async function reserveFullUpdateWaiter(root, { sequence = null, requestId
         if (sequence === null) {
             const records = all(root);
             const replay = records.find(item => item.fullUpdateWaiter?.requestId === requestId);
-            sequence = replay?.sequence ?? Math.max(0, ...records.map(item => item.sequence), ...listPreviewEvents(root).map(item => item.sequence)) + 1;
+            sequence = replay?.sequence ?? reservePreviewSequence(root);
         }
         const file = eventFile(root, sequence), record = read(file);
         if (record && (record.schema !== 'nassaj-oid-control-event/v1' || record.oid !== sourceOid)) fail('full_update_waiter_event_conflict');
@@ -213,9 +214,4 @@ export async function reconcileReleaseUpdateWaiters(root) {
             break;
         }
     }
-}
-
-/** Allocate across every extension writer, including release waiters without preview refs; caller holds event EX. */
-export function nextPreviewControlSequence(root) {
-    return Math.max(0, ...all(root).map(record => record.sequence), ...listPreviewEvents(root).map(event => event.sequence)) + 1;
 }

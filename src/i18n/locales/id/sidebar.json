@@ -298,5 +298,12 @@
     "scopeTooltip": "Cakupan pencarian: {{scope}}",
     "scopeMenuLabel": "Cakupan pencarian",
     "searchingConversations": "Mencari percakapan…"
+  },
+  "retentionUnstar": {
+    "title": "Hapus bintang percakapan ini?",
+    "message": "Percakapan ini lebih lama dari {{days}} hari. Tanpa sematan, pembersihan otomatis akan menghapusnya secara permanen.",
+    "messageNoDays": "Percakapan ini lebih lama dari masa simpan. Tanpa sematan, pembersihan otomatis akan menghapusnya secara permanen.",
+    "confirm": "Hapus bintang",
+    "cancel": "Tetap berbintang"
   }
 }

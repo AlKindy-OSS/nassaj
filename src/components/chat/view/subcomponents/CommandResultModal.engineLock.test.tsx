@@ -197,3 +197,14 @@ describe('(د) محادثة Codex على خادم محلي (T-2107)', () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 });
+
+it('does not display a copied checkmark on clipboard failure', async () => {
+  const writeText = vi.fn().mockRejectedValue(new Error('denied'));
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  renderPanel({ model: 'sonnet', onSelect: vi.fn() });
+  const button = screen.getByRole('button', { name: 'Copy model id sonnet' });
+  await act(async () => { fireEvent.click(button); });
+  vi.unstubAllGlobals();
+  expect(writeText).toHaveBeenCalledWith('sonnet');
+  expect(button.querySelector('.lucide-check')).toBeNull();
+});

@@ -79,10 +79,10 @@ export default function FileChangeItem({
                   onRequestFileAction(filePath, status);
                 }}
                 className={`${isMobile ? 'px-2 py-1 text-xs' : 'p-1'} flex items-center gap-1 rounded font-medium text-destructive hover:bg-destructive/10`}
-                title={status === 'U' ? 'Delete untracked file' : 'Discard changes'}
+                title={t(status === 'U' ? 'git.operations.deleteTitle' : 'git.operations.discardTitle')}
               >
                 <Trash2 className="h-3 w-3" />
-                {isMobile && <span>{status === 'U' ? 'Delete' : 'Discard'}</span>}
+                {isMobile && <span>{t(status === 'U' ? 'git.operations.delete' : 'git.operations.discard')}</span>}
               </button>
             )}
 

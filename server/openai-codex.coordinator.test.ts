@@ -219,15 +219,10 @@ describe('mapPermissionModeToCodexOptions — no coordinator branch (T-886 redir
     });
   });
 
-  it("'coordinator' is inert — no read-only branch, falls through to the default", () => {
-    assert.deepEqual(mapPermissionModeToCodexOptions('coordinator', {}), {
-      sandboxMode: 'workspace-write',
-      approvalPolicy: 'on-request',
-    });
-    assert.deepEqual(
-      mapPermissionModeToCodexOptions('coordinator', { CODEX_ALLOW_FULL_ACCESS: 'true' }),
-      { sandboxMode: 'danger-full-access', approvalPolicy: 'on-request' },
-    );
+  it("'coordinator' is not a mode: refused like any unknown mode (B-2043 fail closed)", () => {
+    for (const env of [{}, { CODEX_ALLOW_FULL_ACCESS: 'true' }]) {
+      assert.throws(() => mapPermissionModeToCodexOptions('coordinator', env), /CODEX_PERMISSION_MODE_UNSUPPORTED/u);
+    }
   });
 });
 
@@ -335,8 +330,11 @@ describe('delegation block — single Codex construction disables native multi-a
     assert.match(codexSrc,
       /const multiAgentConfig = codexMultiAgentConfig\(resolveCodexAgentCap\(process\.env\), helpersDecision\.helpers\);/);
     // T-2107: the config is composed by composeCodexLaunchConfig (shared with the proofs).
-    assert.match(codexSrc, /config: composeCodexLaunchConfig\(\{[\s\S]{0,200}multiAgentConfig,/,
+    // B-2038 stage 3: composed once into codexRunConfig, which both transports receive.
+    assert.match(codexSrc, /const codexRunConfig = composeCodexLaunchConfig\(\{[\s\S]{0,200}multiAgentConfig,/,
       'the Codex config must carry the pinned multi-agent config');
+    assert.match(codexSrc, /new Codex\(\{[\s\S]{0,1500}config: codexRunConfig,/, 'the single construction uses that config');
+    assert.match(codexSrc, /createCodexAppServerThread\(\{[\s\S]{0,200}config: codexRunConfig,/, 'the App Server run uses the same config');
     const composed = composeCodexLaunchConfig({
       multiAgentConfig: { 'features.multi_agent': false }, developerInstructions: 'x',
       sandboxMode: 'read-only', docsWritableRoots: [], localConfig: null,

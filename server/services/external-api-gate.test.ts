@@ -38,7 +38,7 @@ import { after, before, test } from 'node:test';
 
 import express from 'express';
 
-import { closeConnection } from '@/modules/database/connection.js';
+import { closeConnection, getConnection } from '@/modules/database/connection.js';
 import { initializeDatabase } from '@/modules/database/init-db.js';
 import { stopReconcileScheduler } from '@/modules/database/project-reconcile.service.js';
 import { appConfigDb } from '@/modules/database/index.js';
@@ -67,6 +67,11 @@ before(async () => {
   // The gate in front of a stand-in for the agent handler. Reaching the
   // handler (200 'open') is what "the gate let the request through" means.
   const app = express();
+  const { default: settings } = await import('../routes/settings.js');
+  app.use('/api/settings', express.json(), (req, _res, next) => {
+    Object.assign(req, { user: { role: 'owner' } });
+    next();
+  }, settings);
   app.post('/api/agent', requireExternalApiEnabled, (_req, res) => {
     res.json({ reached: true });
   });
@@ -157,4 +162,47 @@ test('structural: the gate is registered before the API-key middleware', async (
     'requireExternalApiEnabled must precede validateExternalApiKey: the latter authenticates '
       + 'without a credential in IS_PLATFORM mode, so a gate behind it does not gate that path'
   );
+});
+
+const readSetting = () => fetch(baseUrl + '/api/settings/external-api');
+const updateSetting = (enabled: boolean) => fetch(baseUrl + '/api/settings/external-api', {
+  method: 'PUT',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ enabled }),
+});
+
+test('settings reports an absent value as off and reflects confirmed writes', async () => {
+  appConfigDb.delete(EXTERNAL_API_ENABLED_KEY);
+  const missing = await readSetting();
+  assert.equal(missing.status, 200);
+  assert.deepEqual(await missing.json(), { enabled: false, canManage: true });
+  assert.deepEqual(await (await updateSetting(true)).json(), { success: true, enabled: true });
+  assert.deepEqual(await (await readSetting()).json(), { enabled: true, canManage: true });
+});
+
+test('an unreadable policy is unknown to settings but still blocks access at runtime', async () => {
+  setExternalApiEnabled(true);
+  const db = getConnection();
+  db.exec('CREATE TEMP TABLE app_config (unrelated TEXT)');
+  try {
+    const response = await readSetting();
+    assert.equal(response.status, 500);
+    assert.equal('enabled' in await response.json(), false);
+    assert.equal((await postAgent()).status, 404);
+  } finally {
+    db.exec('DROP TABLE temp.app_config');
+  }
+  assert.equal((await postAgent()).status, 200);
+});
+
+test('an ignored SQLite write never reports a successful settings change', async () => {
+  setExternalApiEnabled(false);
+  const db = getConnection();
+  db.exec('CREATE TEMP TRIGGER ignore_external_api BEFORE UPDATE ON app_config BEGIN SELECT RAISE(IGNORE); END');
+  try {
+    assert.equal((await updateSetting(true)).status, 500);
+    assert.equal(isExternalApiEnabled(), false);
+  } finally {
+    db.exec('DROP TRIGGER ignore_external_api');
+  }
 });

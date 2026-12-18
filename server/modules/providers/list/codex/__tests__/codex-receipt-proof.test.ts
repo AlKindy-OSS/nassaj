@@ -598,3 +598,62 @@ test('processed message IDs share the resolve budget while retry duplicate sets 
   assert.equal(processedIds, 8193); // All 5000 first-snapshot IDs, then 3193 fresh retry IDs.
   await assertClosed(reads.handles);
 });
+
+test('B-2038 D9: a steered turn keeps its receipt only for the run\'s own steer hashes', () => {
+  const steerText = '<nassaj-steer from="bob" role="member">\nalso this\n</nassaj-steer>';
+  const steer = (id = 'native-steer', turn = 'turn-one', text = steerText) => ({ type: 'response_item', payload: {
+    type: 'message', id, role: 'user', content: [{ type: 'input_text', text }],
+    internal_chat_message_metadata_passthrough: { turn_id: turn, content_item_kinds: ['user.text'] },
+  } });
+  const steerHash = codexReceiptPayloadHash(steerText)!;
+  const rows = [human(), steer(), ...ending()];
+  assert.equal(codexUserProofFromJsonl(encode(rows), 'receipt-session', 'resume', hash), null, 'without steer hashes: invalid, as before');
+  const proof = codexUserProofFromJsonl(encode(rows), 'receipt-session', 'resume', hash, new Set([steerHash]));
+  assert.deepEqual([proof?.userMessageId, proof?.payloadSha256], ['native-user', hash], 'the main message stays the proven one');
+  assert.equal(codexUserProofFromJsonl(encode([human(), steer('x', 'turn-one', 'foreign text'), ...ending()]), 'receipt-session', 'resume',
+    hash, new Set([steerHash])), null, 'foreign input stays invalid (r5.1)');
+  assert.equal(codexUserProofFromJsonl(encode([steer(), human(), ...ending()]), 'receipt-session', 'resume',
+    hash, new Set([steerHash])), null, 'a steer is never the first user message');
+});
+
+test('B-2038 I-10: a steer accepted at the turn end runs in the server\'s follow-up turn and the receipt keeps the run', () => {
+  const steerText = '<nassaj-steer from="bob" role="member">\nlate note\n</nassaj-steer>';
+  const steerHashes = new Set([codexReceiptPayloadHash(steerText)!]);
+  const started = (turn: string) => ({ type: 'event_msg', payload: { type: 'task_started', turn_id: turn } });
+  const user = (id: string, turn: string, text: string) => ({ type: 'response_item', payload: {
+    type: 'message', id, role: 'user', content: [{ type: 'input_text', text }],
+    internal_chat_message_metadata_passthrough: { turn_id: turn, content_item_kinds: ['user.text'] },
+  } });
+  const context = (turn: string) => ({ type: 'turn_context', payload: { turn_id: turn } });
+  const followUp = (turn = 'turn-two', text = steerText) => [started(turn), context(turn), user(`steer-${turn}`, turn, text), ...ending(turn)];
+  const prove = (rows: unknown[], hashes: ReadonlySet<string> = steerHashes) =>
+    codexUserProofFromJsonl(encode(rows), 'receipt-session', 'resume', hash, hashes);
+  const run = [started('turn-one'), context('turn-one'), human(), ...ending('turn-one'), ...followUp()];
+
+  assert.deepEqual(prove(run), { version: 'codex_user_v1', userMessageId: 'native-user', turnId: 'turn-one', payloadSha256: hash },
+    'the prompt\'s receipt holds across the steer-caused follow-up turn');
+  assert.equal(prove([...run, ...followUp('turn-three')])?.userMessageId, 'native-user', 'a second tail steer chains one more turn');
+  assert.equal(prove(run, new Set()), null, 'no steer was written by this run: a second turn stays invalid');
+  assert.equal(prove([started('turn-one'), human(), ...ending('turn-one'), ...followUp('turn-two', 'someone else typed this')]), null,
+    'a follow-up turn opened by input that is not this run\'s steer is foreign');
+  assert.equal(prove([started('turn-one'), human(), ending('turn-one')[0], ...followUp()]), null,
+    'the prompt turn must complete before a follow-up starts');
+  assert.equal(prove([started('turn-one'), human(), ...ending('turn-one'), started('turn-two'), user('steer-2', 'turn-two', steerText)]), null,
+    'an unfinished follow-up turn is no receipt');
+  assert.equal(prove([started('turn-one'), human(), ...ending('turn-one'), ...followUp('turn-one')]), null,
+    'the follow-up is a new native turn, never the prompt turn again');
+  assert.equal(prove([started('turn-one'), human(), ...ending('turn-one'), started('turn-two'),
+    user('steer-2', 'turn-two', steerText), { type: 'event_msg', payload: { type: 'turn_aborted', turn_id: 'turn-two' } }]), null,
+    'an aborted follow-up stays invalid');
+});
+
+test('B-2038 I-10: inside a follow-up turn no other turn id may appear', () => {
+  const steerText = '<nassaj-steer from="bob" role="member">\nlate note\n</nassaj-steer>';
+  const started = (turn: string) => ({ type: 'event_msg', payload: { type: 'task_started', turn_id: turn } });
+  const rows = [started('turn-one'), human(), ...ending('turn-one'), started('turn-two'),
+    { type: 'turn_context', payload: { turn_id: 'turn-x' } },
+    { type: 'response_item', payload: { type: 'message', id: 'steer-x', role: 'user', content: [{ type: 'input_text', text: steerText }],
+      internal_chat_message_metadata_passthrough: { turn_id: 'turn-x', content_item_kinds: ['user.text'] } } }, ...ending('turn-x')];
+  assert.equal(codexUserProofFromJsonl(encode(rows), 'receipt-session', 'resume', hash,
+    new Set([codexReceiptPayloadHash(steerText)!])), null);
+});

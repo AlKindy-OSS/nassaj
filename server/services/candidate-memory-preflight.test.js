@@ -5,6 +5,7 @@ import { VITE_HEAP_LIMIT_MB, VITE_NON_HEAP_OVERHEAD_MB } from '../../scripts/lib
 
 import {
     CANDIDATE_BUILD_MEMORY_NEED_BYTES, assertCandidateBuildMemory, readMemAvailableBytes,
+    resolveCandidateBuildMemoryNeedBytes,
 } from './candidate-memory-preflight.js';
 
 const MIB = 1024 * 1024;
@@ -61,4 +62,28 @@ test('normal pass-through with ample memory reports the figures and logs nothing
     const result = assertCandidateBuildMemory(() => 16 * 1024 * MIB, (line) => lines.push(line));
     assert.equal(result.checked, true);
     assert.deepEqual(lines, []);
+});
+
+test('ACCEPTANCE B-1949: an operator can relax the threshold with NASSAJ_UPDATE_BUILD_MIN_MEM_MB', () => {
+    const env = { NASSAJ_UPDATE_BUILD_MIN_MEM_MB: '1024' };
+    assert.equal(resolveCandidateBuildMemoryNeedBytes(env), 1024 * MIB);
+    assert.deepEqual(assertCandidateBuildMemory(() => 1024 * MIB, undefined, undefined, env),
+        { checked: true, availableBytes: 1024 * MIB, requiredBytes: 1024 * MIB });
+    assert.throws(() => assertCandidateBuildMemory(() => 1023 * MIB, undefined, undefined, env),
+        (error) => error.code === 'candidate_memory_insufficient' && /1024 MiB needed/.test(error.message));
+});
+
+test('an unset or empty override keeps the computed default', () => {
+    assert.equal(resolveCandidateBuildMemoryNeedBytes({}), NEED);
+    assert.equal(resolveCandidateBuildMemoryNeedBytes({ NASSAJ_UPDATE_BUILD_MIN_MEM_MB: '' }), NEED);
+});
+
+test('an invalid override is ignored (default kept) and reported, never silently loosening the check', () => {
+    for (const bad of ['0', '-5', '1.5', 'abc', '12abc', ' 1e3', '99999999999999999999']) {
+        const lines = [];
+        const env = { NASSAJ_UPDATE_BUILD_MIN_MEM_MB: bad };
+        assert.equal(resolveCandidateBuildMemoryNeedBytes(env, (line) => lines.push(line)), NEED, bad);
+        assert.equal(lines.length, 1, bad);
+        assert.match(lines[0], /NASSAJ_UPDATE_BUILD_MIN_MEM_MB/);
+    }
 });

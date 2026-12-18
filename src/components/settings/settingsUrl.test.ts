@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { OWNER_TOGGLEABLE_HARNESS_IDS } from '../../../shared/harness-availability.contract';
+import {
+  __resetHarnessAvailabilityStore,
+  applyHarnessAvailabilityResponse,
+} from '../../stores/harnessAvailabilityStore';
+
 import {
   canOpenSettingsTab,
   clearSettingsDestination,
@@ -9,6 +15,23 @@ import {
 
 afterEach(() => {
   window.history.replaceState(null, '', '/');
+  __resetHarnessAvailabilityStore();
+});
+
+/** ADR-258 A14 (T-2231): a link to a harness the owner turned off opens the agents list. */
+describe('settings URL destination — owner harness switch', () => {
+  it.each(OWNER_TOGGLEABLE_HARNESS_IDS)('drops switched-off %s and keeps the agents tab', (off) => {
+    const enabled = OWNER_TOGGLEABLE_HARNESS_IDS.filter((id) => id !== off);
+    applyHarnessAvailabilityResponse({ enabled, default: enabled[0], revision: 1 });
+    expect(readSettingsDestination(`?settings=agents&settingsAgent=${off}&settingsCategory=account`)).toEqual({
+      tab: 'agents',
+      category: 'account',
+    });
+    expect(readSettingsDestination(`?settings=agents&settingsAgent=${enabled[0]}`)).toEqual({
+      tab: 'agents',
+      agent: enabled[0],
+    });
+  });
 });
 
 describe('settings URL destination', () => {
@@ -72,7 +95,7 @@ describe('settings URL destination', () => {
 
   // T-1866: the old ?settings=command-board deep link must keep opening
   // Command Board itself (role access / raw-exec / safe & custom commands) —
-  // moving storage/tmpfs/permissions/auto-update out of it must not touch
+  // moving storage/tmpfs/permissions out of it must not touch
   // this destination's own validity or role gate.
   it('T-1866: ?settings=command-board still opens Command Board unchanged', () => {
     expect(readSettingsDestination('?settings=command-board')).toEqual({ tab: 'command-board' });

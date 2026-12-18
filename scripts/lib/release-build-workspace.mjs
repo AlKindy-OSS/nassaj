@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { verifyCodexSdkImageOnlySync } from '../patch-codex-sdk-image-only.mjs';
+import { releaseHostProfile } from './release-host-profile.mjs';
 
 export const LOCAL_KIND = 'owner-reviewed-local-build/v1';
 export const LOCAL_PROFILE = 'local-forward-349/v2';
@@ -14,10 +15,6 @@ export const CANDIDATE_DIRECTORY = '.local-forward-candidate';
 export const BUILD_IN_PROGRESS_MARKER = '.build-in-progress';
 const FIXED_GITLINK = Object.freeze({path:'plugins/starter',gitMode:'160000',materialization:'empty-directory',oid:'4895cd3fd33362471e739b786493aba048487bcc'});
 const SHA = /^[a-f0-9]{64}$/;
-const OS_PATHS = Object.freeze(['/usr/bin/node', '/usr/bin/env', '/usr/bin/tar', '/usr/bin/gzip', '/bin/sh',
-    '/lib64/ld-linux-x86-64.so.2', ...['libdl.so.2','libstdc++.so.6','libm.so.6','libgcc_s.so.1',
-        'libpthread.so.0','libc.so.6','ld-linux-x86-64.so.2','libacl.so.1','libselinux.so.1',
-        'libresolv.so.2','libutil.so.1','librt.so.1','libpcre2-8.so.0'].map(name => `/lib/x86_64-linux-gnu/${name}`)]);
 const same = (a,b) => ['dev','ino','mode','uid','gid','nlink','size','mtimeMs','ctimeMs'].every(key => a[key] === b[key]);
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const inside = (root,file) => file === root || file.startsWith(root + path.sep);
@@ -164,19 +161,30 @@ export function verifyBuildDependencyLock(root, lock, records) {
     }
 }
 
-/** Measure only the reviewed local-forward OS file list, never a host directory. */
-function measuredRootFile(file) {
-        const canonical = fs.realpathSync(file), info = fs.statSync(canonical);
-        if (info.uid !== 0 || info.mode & 0o022 || info.nlink !== 1) throw Error('build_os_file');
+/**
+ * Measure one root-owned host file; the record names it by its path inside the build namespace.
+ * ADR-265 A2: hard links (nlink > 1) are accepted for this toolchain/OS list only. Another name for
+ * a root-owned inode without group/other write cannot let a non-root user change its bytes, and the
+ * bytes are hashed. A link count other than 1 is recorded (`nlink`), so a change shows in the record;
+ * single-link records stay byte-equal to the pre-A2 ones.
+ */
+function measuredRootFile(file, hostPath = file) {
+        const canonical = fs.realpathSync(hostPath), info = fs.statSync(canonical);
+        if (!info.isFile() || info.uid !== 0 || info.mode & 0o022) throw Error('build_os_file');
         for (let directory=path.dirname(canonical);;directory=path.dirname(directory)) {
             const parent=fs.lstatSync(directory);
             if (!parent.isDirectory() || parent.uid !== 0 || parent.mode & 0o022) throw Error('build_os_ancestor');
             if (directory === path.dirname(directory)) break;
         }
-        return { path:file, canonical, ...measuredFile(canonical) };
+        const record = { path:file, canonical, ...measuredFile(canonical) };
+        return info.nlink === 1 ? record : { ...record, nlink:info.nlink };
 }
-export function measuredOperatingSystem() {
-    return OS_PATHS.map(measuredRootFile);
+/**
+ * Measure only the reviewed local-forward OS file list (ADR-265 D2: the host profile's
+ * `{ namespacePath, hostPath }` pairs, release Node first), never a host directory.
+ */
+export function measuredOperatingSystem(osPaths = releaseHostProfile().osPaths) {
+    return osPaths.map(entry => measuredRootFile(entry.namespacePath, entry.hostPath));
 }
 
 function controlQuery(file,args) {
@@ -184,6 +192,18 @@ function controlQuery(file,args) {
     const result=spawnSync(file,args,{cwd:'/',env:CONTROL_ENV,encoding:'utf8',timeout:10000,maxBuffer:2*1024*1024});
     if(result.status!==0)throw Error('build_control_query');
     return result.stdout;
+}
+
+/**
+ * Where the host compiler takes one link input from, as an absolute path. `-print-file-name` first;
+ * only when it echoes the bare name back (not found), `-print-prog-name`: fedora's GCC keeps
+ * liblto_plugin.so beside cc1 under libexec. The file is measured by the same root-file check after.
+ */
+export function compilerLinkInput(file, query = controlQuery) {
+    let resolved = query('/usr/bin/cc', [`-print-file-name=${file}`]).trim();
+    if (!path.isAbsolute(resolved)) resolved = query('/usr/bin/cc', [`-print-prog-name=${file}`]).trim();
+    if (!path.isAbsolute(resolved)) throw Error('build_control_link_input');
+    return path.resolve(resolved);
 }
 
 /** Pin the separate host compiler/unshare chain and exact C header/link inputs. */
@@ -194,8 +214,7 @@ export function measuredBuildControls(sourceFile) {
     for(const tool of ['cc1','collect2'])files.add(controlQuery('/usr/bin/cc',[`-print-prog-name=${tool}`]).trim());
     if(controlQuery('/usr/bin/cc',['-print-file-name=specs']).trim()!=='specs')throw Error('build_control_external_specs');
     for(const file of ['crtbeginS.o','crtendS.o','libgcc.a','libgcc_s.so','liblto_plugin.so','Scrt1.o','crti.o','crtn.o','libc.so','libc_nonshared.a']) {
-        const resolved=controlQuery('/usr/bin/cc',[`-print-file-name=${file}`]).trim();
-        if(!path.isAbsolute(resolved))throw Error('build_control_link_input');files.add(path.resolve(resolved));
+        files.add(compilerLinkInput(file));
     }
     const headers=controlQuery('/usr/bin/cc',['-M',sourceFile]).replace(/\\\n/g,' ').split(/\s+/).filter(word=>path.isAbsolute(word)&&word!==sourceFile);
     for(const header of headers)files.add(header);
@@ -214,7 +233,7 @@ export function measuredBuildControls(sourceFile) {
             if(!files.has(dependency)){files.add(dependency);queue.push(dependency);}
         }
     }
-    return [...files].sort().map(measuredRootFile);
+    return [...files].sort().map(file => measuredRootFile(file));
 }
 
 /** Every file of codex-sdk, codex and codex-linux-x64 0.169.0 (the 0.169 platform

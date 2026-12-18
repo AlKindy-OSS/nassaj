@@ -6,6 +6,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+import { getConnection } from '@/modules/database/index.js';
+
+import {
+  HARNESS_AVAILABILITY_KEY,
+  OWNER_TOGGLEABLE_HARNESS_IDS,
+  RUN_PROVIDER_TO_HARNESS as CONTRACT_RUN_PROVIDER_TO_HARNESS,
+} from '../../../../shared/harness-availability.contract.js';
+
 import { HARNESS_UPDATE_DESCRIPTORS } from './descriptors.js';
 import {
   _resetHarnessLeases,
@@ -15,8 +23,10 @@ import {
 import {
   RUN_PROVIDER_TO_HARNESS,
   _resetHarnessLaunches,
+  admissionRefusal,
   assertHarnessNotUpdating,
   beginHarnessLaunch,
+  hasLiveHarnessLaunch,
   isHarnessRecoveryBlocked,
   isSpawnBlockedForRunProvider,
   refuseSpawnIfHarnessUpdating,
@@ -131,7 +141,7 @@ test('RUN_PROVIDER_TO_HARNESS is in parity with the descriptor runProviders', ()
  */
 const WRITERLESS_SPAWN_SITES: ReadonlyArray<{ file: string; needle: string }> = [
   { file: 'claude-sdk.js', needle: "assertHarnessNotUpdating('claude')" },
-  { file: 'claude-sdk.js', needle: "isSpawnBlockedForRunProvider('claude')" },
+  { file: 'claude-sdk.js', needle: "admissionRefusal('claude')" },
   { file: 'modules/providers/list/claude/claude-catalog.client.ts', needle: "beginHarnessLaunch('claude')" },
   { file: 'services/isolation/managed-claude-launcher.ts', needle: "assertHarnessNotUpdating('claude')" },
   { file: 'modules/workflow-supervisor/systemd.ts', needle: "beginHarnessLaunch('claude')" },
@@ -185,4 +195,100 @@ test('an unreadable durable recovery fence blocks admission', () => {
   assert.equal(isHarnessRecoveryBlocked('opencode', () => {
     throw new Error('database unavailable');
   }), true);
+});
+
+// ── ADR-258 C2 (T-2231): availability is checked first, before the lease and the ledger ──
+
+const storeAvailability = (value: string | null) => {
+  const db = getConnection();
+  if (value === null) db.prepare('DELETE FROM app_config WHERE key = ?').run(HARNESS_AVAILABILITY_KEY);
+  else db.prepare('INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run(HARNESS_AVAILABILITY_KEY, value);
+};
+
+/** A stored row with `harnessId` turned off and a valid default. */
+const disabling = (harnessId: string) => JSON.stringify({
+  disabled: [harnessId],
+  defaultHarness: OWNER_TOGGLEABLE_HARNESS_IDS.find(id => id !== harnessId) ?? null,
+  revision: 1,
+});
+
+const runProvidersOf = (harnessId: string) => Object.entries(RUN_PROVIDER_TO_HARNESS)
+  .filter(([, harness]) => harness === harnessId).map(([runProvider]) => runProvider);
+
+test('the spawn map is the shared contract map (one mapping for both gates)', () => {
+  assert.equal(RUN_PROVIDER_TO_HARNESS, CONTRACT_RUN_PROVIDER_TO_HARNESS);
+});
+
+for (const harnessId of OWNER_TOGGLEABLE_HARNESS_IDS) {
+  test(`${harnessId} turned off: every admission form refuses harness_disabled, not retryable`, () => {
+    _resetHarnessLeases();
+    _resetHarnessLaunches();
+    storeAvailability(disabling(harnessId));
+    try {
+      for (const runProvider of runProvidersOf(harnessId)) {
+        assert.deepEqual(admissionRefusal(runProvider), { code: 'harness_disabled', retryable: false }, runProvider);
+        assert.equal(isSpawnBlockedForRunProvider(runProvider), true);
+        const sent: Array<Record<string, unknown>> = [];
+        assert.equal(refuseSpawnIfHarnessUpdating(runProvider, { send: (m: Record<string, unknown>) => sent.push(m) }, { sessionId: 's' }), true);
+        assert.deepEqual([sent[0]?.code, sent[0]?.retryable, sent[0]?.notStarted], ['harness_disabled', false, true]);
+        assert.throws(() => assertHarnessNotUpdating(runProvider),
+          (error: Error & { code?: string; retryable?: boolean }) => error.code === 'harness_disabled' && error.retryable === false);
+        assert.throws(() => beginHarnessLaunch(runProvider), { code: 'harness_disabled' });
+        assert.equal(hasLiveHarnessLaunch([runProvider]), false, 'a refused launch is never counted');
+      }
+      for (const other of OWNER_TOGGLEABLE_HARNESS_IDS.filter(id => id !== harnessId)) {
+        assert.equal(admissionRefusal(other), null, `${other} stays admitted`);
+      }
+    } finally {
+      storeAvailability(null);
+    }
+  });
+
+  test(`${harnessId} turned off and mid-update: the availability refusal wins over the lease`, () => {
+    _resetHarnessLeases();
+    storeAvailability(disabling(harnessId));
+    acquireHarnessLease(harnessId, 'job-disabled');
+    try {
+      assert.equal(admissionRefusal(harnessId)?.code, 'harness_disabled');
+    } finally {
+      releaseHarnessLease(harnessId, 'job-disabled');
+      storeAvailability(null);
+    }
+  });
+}
+
+test('B1: a GLM spawn rides opencode; turning opencode off refuses it', () => {
+  storeAvailability(disabling('opencode'));
+  try {
+    assert.equal(admissionRefusal('glm')?.code, 'harness_disabled');
+    assert.equal(admissionRefusal('deepseek'), null, 'no body, outside the axis');
+  } finally {
+    storeAvailability(null);
+  }
+});
+
+test('B2: an unreadable setting refuses every harness launch retryably', () => {
+  storeAvailability('{corrupt');
+  try {
+    for (const harnessId of OWNER_TOGGLEABLE_HARNESS_IDS) {
+      assert.deepEqual(admissionRefusal(harnessId), { code: 'harness_availability_unavailable', retryable: true }, harnessId);
+      assert.throws(() => assertHarnessNotUpdating(harnessId),
+        (error: Error & { code?: string; retryable?: boolean }) =>
+          error.code === 'harness_availability_unavailable' && error.retryable === true);
+    }
+  } finally {
+    storeAvailability(null);
+  }
+});
+
+test('no stored row: admission is unchanged, including a retired body (Joining)', () => {
+  storeAvailability(null);
+  for (const runProvider of Object.keys(RUN_PROVIDER_TO_HARNESS)) assert.equal(admissionRefusal(runProvider), null, runProvider);
+  storeAvailability('{corrupt');
+  try {
+    assert.equal(admissionRefusal('cursor'), null, 'outside the owner list: never refused on availability');
+  } finally {
+    storeAvailability(null);
+  }
 });

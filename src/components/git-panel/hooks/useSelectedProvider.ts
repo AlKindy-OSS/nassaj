@@ -1,20 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useResolvedNewWorkHarness } from '../../../stores/harnessAvailabilityStore';
 
-export function useSelectedProvider() {
-  const [provider, setProvider] = useState(() => {
-    return localStorage.getItem('selected-provider') || 'claude';
-  });
-
-  useEffect(() => {
-    // Keep provider in sync when another tab changes the selected provider.
-    const handleStorageChange = () => {
-      const nextProvider = localStorage.getItem('selected-provider') || 'claude';
-      setProvider(nextProvider);
-    };
-
-    window.addEventListener('storage', handleStorageChange);
-    return () => window.removeEventListener('storage', handleStorageChange);
-  }, []);
-
-  return provider;
+/**
+ * The harness the git panel uses for commit messages: the member's choice
+ * resolved against the owner's harness switch (ADR-258 D7). Re-resolves when
+ * another tab changes the choice or the owner changes the switch.
+ */
+export function useSelectedProvider(): string {
+  return useResolvedNewWorkHarness();
 }

@@ -47,11 +47,7 @@ BOOTSTRAP_PROGRAM = (
     'and hashlib.sha256(b).hexdigest()==h; sys.argv=[p,\'--execute\',r,q]; '
     'exec(compile(b,p,\'exec\'),{\'__name__\':\'__main__\',\'__file__\':p})'
 )
-EXPECTED_COMMAND = (
-    'sudo', '--', '/usr/bin/env', '-i', 'PATH=/usr/bin:/usr/sbin', 'LANG=C',
-    '/usr/bin/python3.13', '-I', '-S', '-B', '-c', BOOTSTRAP_PROGRAM,
-    str(HELPER), HELPER_SHA256, str(RUN), PACKAGE_SHA256,
-)
+PYTHON_CANDIDATE = '/usr/bin/python3'
 
 
 class IntegrityError(ValueError):
@@ -62,6 +58,29 @@ def require(value, code):
     """Reject an invariant using a bounded diagnostic code."""
     if not value:
         raise IntegrityError(code)
+
+
+def release_python(candidate=PYTHON_CANDIDATE):
+    """ADR-265 D2: the root-owned interpreter behind /usr/bin/python3, checked before it is named."""
+    real = os.path.realpath(candidate)
+    info = os.lstat(real)
+    require(real.startswith('/usr/') and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+            and info.st_uid == 0 and not info.st_mode & 0o022, 'python_untrusted')
+    parent = os.path.dirname(real)
+    while True:
+        folder = os.lstat(parent)
+        require(stat.S_ISDIR(folder.st_mode) and folder.st_uid == 0 and not folder.st_mode & 0o022,
+                'python_untrusted')
+        if parent == '/':
+            return real
+        parent = os.path.dirname(parent)
+
+
+def expected_command():
+    """The complete fixed command; its interpreter is this host's release Python."""
+    return ('sudo', '--', '/usr/bin/env', '-i', 'PATH=/usr/bin:/usr/sbin', 'LANG=C',
+            release_python(), '-I', '-S', '-B', '-c', BOOTSTRAP_PROGRAM,
+            str(HELPER), HELPER_SHA256, str(RUN), PACKAGE_SHA256)
 
 
 def _identity(metadata):
@@ -164,7 +183,7 @@ def verify_command():
         actual = tuple(shlex.split(read_pinned(COMMAND).decode('utf-8'), posix=True))
     except ValueError as error:
         raise IntegrityError('command_parse') from error
-    require(actual == EXPECTED_COMMAND, 'command_shape')
+    require(actual == expected_command(), 'command_shape')
 
 
 def verify():

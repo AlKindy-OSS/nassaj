@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import JSZip from 'jszip';
+import { copyTextToClipboard } from '../../../utils/clipboard';
 import { api } from '../../../utils/api';
 import {
   SECRET_FILE_ADMIN_ONLY,
@@ -27,6 +28,7 @@ export type DeleteConfirmation = {
 
 export type UseFileTreeOperationsOptions = {
   selectedProject: Project | null;
+  filtered?: boolean;
   onRefresh: () => void;
   showToast: (message: string, type: 'success' | 'error') => void;
 };
@@ -69,6 +71,7 @@ export type UseFileTreeOperationsResult = {
 
 export function useFileTreeOperations({
   selectedProject,
+  filtered = false,
   onRefresh,
   showToast,
 }: UseFileTreeOperationsOptions): UseFileTreeOperationsResult {
@@ -245,13 +248,9 @@ export function useFileTreeOperations({
   }, [selectedProject, newItemParent, newItemType, newItemName, validateFilename, showToast, t, onRefresh, handleCancelCreate]);
 
   // Copy path to clipboard
-  const handleCopyPath = useCallback((item: FileTreeNode) => {
-    navigator.clipboard.writeText(item.path).catch(() => {
-      // Clipboard API may fail in some contexts (e.g., non-HTTPS)
-      showToast(t('fileTree.toast.copyFailed', 'Failed to copy path'), 'error');
-      return;
-    });
-    showToast(t('fileTree.toast.pathCopied', 'Path copied to clipboard'), 'success');
+  const handleCopyPath = useCallback(async (item: FileTreeNode) => {
+    const copied = await copyTextToClipboard(item.path);
+    showToast(t(copied ? 'fileTree.toast.pathCopied' : 'fileTree.toast.copyFailed'), copied ? 'success' : 'error');
   }, [showToast, t]);
 
   const triggerBrowserDownload = useCallback((blob: Blob, fileName: string) => {
@@ -267,26 +266,6 @@ export function useFileTreeOperations({
 
     URL.revokeObjectURL(url);
   }, []);
-
-  // Download file or folder
-  const handleDownload = useCallback(async (item: FileTreeNode) => {
-    if (!selectedProject) return;
-
-    setOperationLoading(true);
-    try {
-      if (item.type === 'directory') {
-        // Download folder as ZIP
-        await downloadFolderAsZip(item);
-      } else {
-        // Download single file
-        await downloadSingleFile(item);
-      }
-    } catch (err) {
-      showToast((err as Error).message, 'error');
-    } finally {
-      setOperationLoading(false);
-    }
-  }, [selectedProject, showToast]);
 
   // Download a single file
   const downloadSingleFile = useCallback(async (item: FileTreeNode) => {
@@ -317,11 +296,17 @@ export function useFileTreeOperations({
     if (!selectedProject) return;
 
     const zip = new JSZip();
+    let included = 0;
+    let skipped = 0;
 
     // Recursively get all files in the folder
     const collectFiles = async (node: FileTreeNode, currentPath: string) => {
       const fullPath = currentPath ? `${currentPath}/${node.name}` : node.name;
 
+      if (node.protected || (node.type === 'directory' && !node.children)) {
+        skipped++;
+        return;
+      }
       if (node.type === 'file') {
         // B-1593: each secrets file in the folder asks; a declined one is left out.
         // B-1825: so is one kept for administrators (no dialog per file).
@@ -329,35 +314,50 @@ export function useFileTreeOperations({
           (confirmSecret) => api.readFileBlob(selectedProject.projectId, node.path, { confirmSecret }),
           { fileName: fullPath },
         );
-        if (response === SECRET_FILE_DECLINED || response === SECRET_FILE_ADMIN_ONLY) return;
-        if (!response.ok) {
-          throw new Error(`Failed to download "${node.name}" for ZIP export`);
+        if (response === SECRET_FILE_DECLINED || response === SECRET_FILE_ADMIN_ONLY || !response.ok) {
+          skipped++;
+          return;
         }
-
-        // Store raw bytes in the archive so binary files stay intact.
-        const fileBytes = await response.arrayBuffer();
-        zip.file(fullPath, fileBytes);
+        zip.file(fullPath, await response.arrayBuffer());
+        included++;
       } else if (node.type === 'directory' && node.children) {
-        // Recursively process children
+        if (!node.children.length) zip.folder(fullPath);
         for (const child of node.children) {
           await collectFiles(child, fullPath);
         }
       }
     };
 
-    // If the folder has children, process them
-    if (folder.children && folder.children.length > 0) {
-      for (const child of folder.children) {
-        await collectFiles(child, '');
-      }
-    }
+    if (!folder.children || folder.protected) skipped++;
+    else for (const child of folder.children) await collectFiles(child, '');
 
+    if (!included && (skipped || filtered)) {
+      showToast(t('fileTree.toast.noArchive'), 'error');
+      return;
+    }
     // Generate ZIP file
     const zipBlob = await zip.generateAsync({ type: 'blob' });
     triggerBrowserDownload(zipBlob, `${folder.name}.zip`);
 
-    showToast(t('fileTree.toast.folderDownloaded', 'Folder downloaded as ZIP'), 'success');
-  }, [selectedProject, showToast, t, triggerBrowserDownload]);
+    if (filtered || skipped) {
+      showToast(t('fileTree.toast.partialArchive', { included, skipped }), 'error');
+    } else {
+      showToast(t('fileTree.toast.archiveStarted', { included }), 'success');
+    }
+  }, [selectedProject, showToast, t, triggerBrowserDownload, filtered]);
+
+  const handleDownload = useCallback(async (item: FileTreeNode) => {
+    if (!selectedProject) return;
+    setOperationLoading(true);
+    try {
+      if (item.type === 'directory') await downloadFolderAsZip(item);
+      else await downloadSingleFile(item);
+    } catch {
+      showToast(t('fileTree.toast.downloadFailed'), 'error');
+    } finally {
+      setOperationLoading(false);
+    }
+  }, [selectedProject, showToast, t, downloadFolderAsZip, downloadSingleFile]);
 
   return {
     // Rename operations

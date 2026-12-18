@@ -8,7 +8,7 @@ import { resolveOverallPercent } from '../../hooks/declaredProgress';
 import type { RunProgress } from '../../hooks/useRunProgress';
 
 import PercentMeter, { formatPercent } from './PercentMeter';
-import { ACTION_KEYS, DEFAULT_ACTION_WORDS, localizeStatusText, stripTrailingEllipsis } from './runStatusText';
+import { activeRunLabel } from './runStatusText';
 import { RunStatusActions, RunStatusIdentityLabel, RunStatusSteerHint } from './RunStatusViewerActions';
 import SettledPlanStatus from './SettledPlanStatus';
 
@@ -41,7 +41,7 @@ type ClaudeStatusProps = {
    */
   progress?: RunProgress | null;
   /**
-   * When true, hide ONLY the rotating action word (the "Thinking…/Working…"
+   * When true, hide ONLY the activity label (the "Working…"
    * line and its animated dots). Everything else — the STOP button, ESC hint,
    * elapsed timer, task counter/bar and the spinner — stays exactly as is. Set
    * by ChatComposer when the AgentActivityStrip is shown above this row (the
@@ -337,17 +337,10 @@ export default function ClaudeStatus({
   if (!isLoading && !status && !runActiveOverride) return null;
 
   const isFrozenLoading = isLoading && frozen;
-  const actionWords = ACTION_KEYS.map((key, i) => t(key, { defaultValue: DEFAULT_ACTION_WORDS[i] }));
-  const liveText = status?.text
-    ? localizeStatusText(status.text, t)
-    : actionWords[Math.floor(elapsedTime / 3) % actionWords.length];
   const statusText = isFrozenLoading
     ? t('claudeStatus.frozen', { defaultValue: 'Paused (process frozen)' })
-    : stripTrailingEllipsis(liveText);
-  // Hide only the rotating action word (+ its dots) when the AgentActivityStrip
-  // above already conveys "working". The frozen "Paused" state is NOT a rotating
-  // word but a real status, so it is always kept so the user still sees the
-  // process is halted even while sub-agents are listed above.
+    : activeRunLabel(status?.text, t);
+  // Keep the real pause indication even while an activity strip is visible.
   const showActionWordLine = !suppressActionWord || isFrozenLoading;
 
   const providerLabel = t(PROVIDER_LABEL_KEYS[provider] || 'claudeStatus.providers.assistant', { defaultValue: 'Assistant' });

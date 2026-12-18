@@ -6,11 +6,11 @@
  *   - GET and PUT /tmpfs-policy and /storage-policy refuse admin and member (403)
  *     without writing, and succeed for the owner.
  *   - Owner writes still record their audit_log rows.
- * The storage PUT avoids retentionDays so the test never touches engine policy files.
+ * The retention test proves the engine settings stay untouched, under its own temporary HOME.
  */
 
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
@@ -119,4 +119,53 @@ test('owner reads and writes the storage policy and the write is audited', async
   assert.equal(put.body.imageMaxCount, 4);
   assert.equal(configValue('chat_image_max_mb'), '9');
   assertOwnerAudit('storage_policy_set', { imageMaxMb: 9, imageMaxCount: 4 });
+});
+
+test('ADR-259 D1: saving the retention days never writes the engine setting', async () => {
+  const priorHome = process.env.HOME;
+  const home = path.join(tmpDir, 'operator');
+  process.env.HOME = home;
+  try {
+    const source = path.join(home, '.claude', 'settings.json');
+    await mkdir(path.dirname(source), { recursive: true });
+    const previous = { theme: 'dark', cleanupPeriodDays: 3650 };
+    await writeFile(source, JSON.stringify(previous));
+    const saved = await call('PUT', '/api/system/storage-policy', { body: { retentionDays: 90 } });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.retentionDays, 90);
+    assert.equal(configValue('session_retention_days'), '90');
+    assert.deepEqual(JSON.parse(await readFile(source, 'utf8')), previous, 'the pinned engine value stays');
+    await assert.rejects(readFile(path.join(home, '.claude', 'managed-settings.json'), 'utf8'), 'no managed tier written');
+  } finally {
+    if (priorHome === undefined) delete process.env.HOME;
+    else process.env.HOME = priorHome;
+  }
+});
+
+test('B-2032: a corrupt stored retention value is flagged, and other limits still save', async () => {
+  const setRaw = getConnection().prepare(
+    'INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+  );
+  const previous = configValue('session_retention_days');
+  setRaw.run('session_retention_days', '3x');
+  try {
+    const read = await call('GET', '/api/system/storage-policy');
+    assert.equal(read.status, 200);
+    assert.equal(read.body.retentionDays, null);
+    assert.equal(read.body.retentionDaysInvalid, true);
+    assert.equal(typeof read.body.imageMaxMb, 'number');
+
+    const put = await call('PUT', '/api/system/storage-policy', { body: { imageMaxMb: 7 } });
+    assert.equal(put.status, 200);
+    assert.equal(put.body.imageMaxMb, 7);
+    assert.equal(put.body.retentionDays, null);
+    assert.equal(put.body.retentionDaysInvalid, true);
+    assert.equal(configValue('chat_image_max_mb'), '7');
+    assert.equal(configValue('session_retention_days'), '3x', 'the corrupt value stays for the owner to re-enter');
+  } finally {
+    if (previous === undefined) getConnection().prepare('DELETE FROM app_config WHERE key = ?').run('session_retention_days');
+    else setRaw.run('session_retention_days', previous);
+  }
+  const healthy = await call('GET', '/api/system/storage-policy');
+  assert.equal(healthy.body.retentionDaysInvalid, false);
 });

@@ -192,6 +192,8 @@ test('a first project session page prepends this user\'s old starred session and
       ['old-starred', 'newest', 'newer'],
       'an old favourite is present from the first page and another user\'s star does not leak',
     );
+    const kept = Object.fromEntries(firstPage.sessions.map((session) => [session.id, session.keptByStar]));
+    assert.deepEqual(kept, { 'old-starred': true, newest: false, newer: false }, 'B-2032: kept by any member\'s star');
     assert.equal(firstPage.sessionMeta.total, 5);
     assert.equal(firstPage.sessionMeta.hasMore, true);
 
@@ -202,6 +204,8 @@ test('a first project session page prepends this user\'s old starred session and
       offset: 3,
     });
     assert.deepEqual(secondPage.sessions.map((session) => session.id), ['middle', 'older']);
+    assert.equal(secondPage.sessions.find((session) => session.id === 'older')?.keptByStar, true);
+    assert.equal(secondPage.sessions.find((session) => session.id === 'older')?.starred, false);
     assert.equal(secondPage.sessionMeta.hasMore, false);
     assert.ok(
       !secondPage.sessions.some((session) => session.id === 'old-starred'),

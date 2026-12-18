@@ -886,12 +886,12 @@ export default function ProviderSkills({
                         style={{ unicodeBidi: 'isolate' }}
                         className="block break-all font-mono"
                       >
-                        {skill.command}
+                        {skill.command.trim() || skill.name}
                       </span>
                     )}
                     description={(
                       <span className="block space-y-1">
-                        <span className="block text-foreground">{skill.name}</span>
+                        {skill.command.trim() && <span className="block text-foreground">{skill.name}</span>}
                         {skill.disableModelInvocation === true && <span className="block text-xs text-foreground">{t('skillObservations.manualOnly', { ns: 'chat' })}</span>}
                         <span className="block">
                           {skill.description || t('skills.noDescription', {

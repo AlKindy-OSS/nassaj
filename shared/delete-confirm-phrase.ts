@@ -48,16 +48,37 @@ export function projectConfirmPhrase(displayName: string | null | undefined, pro
   return usable(normalized) ? normalized : projectId.slice(0, 8);
 }
 
+/** Arabic noun forms after a number: 1, 2, 3–10, 11–99, and a round hundred (100, 101, 102…). */
+type ArabicCountForms = Readonly<{ one: string; two: string; few: string; many: string; hundred: string }>;
+
+const AR_CONVERSATIONS: ArabicCountForms = {
+  one: 'محادثة واحدة', two: 'محادثتين', few: 'محادثات', many: 'محادثة', hundred: 'محادثة',
+};
+const AR_DAYS: ArabicCountForms = { one: 'يوم واحد', two: 'يومين', few: 'أيام', many: 'يوماً', hundred: 'يوم' };
+
+/**
+ * A counted Arabic noun with correct number agreement (B-2052): 1 and 2 carry no digit
+ * («محادثة واحدة», «محادثتين»); otherwise the last two digits pick the form (3–10 plural,
+ * 11–99 accusative singular with tanween, 0–2 after a hundred plain singular).
+ */
+function arabicCounted(count: number, forms: ArabicCountForms): string {
+  if (count === 1) return forms.one;
+  if (count === 2) return forms.two;
+  const tail = count % 100;
+  if (tail >= 3 && tail <= 10) return `${count} ${forms.few}`;
+  return `${count} ${tail >= 11 ? forms.many : forms.hundred}`;
+}
+
 /** Bulk sessions: the fixed phrase for N items, in each UI language (L-b: both accepted). */
 export function bulkDeletePhrases(count: number): { en: string; ar: string } {
-  return { en: `delete ${count} conversations`, ar: `احذف ${count} محادثة` };
+  return { en: `delete ${count} conversations`, ar: `احذف ${arabicCounted(count, AR_CONVERSATIONS)}` };
 }
 
 /** Settings retention run: the once-per-run phrase. */
 export function retentionRunPhrases(count: number, olderThanDays: number): { en: string; ar: string } {
   return {
     en: `delete ${count} conversations older than ${olderThanDays} days`,
-    ar: `احذف ${count} محادثة أقدم من ${olderThanDays} يوما`,
+    ar: `احذف ${arabicCounted(count, AR_CONVERSATIONS)} أقدم من ${arabicCounted(olderThanDays, AR_DAYS)}`,
   };
 }
 

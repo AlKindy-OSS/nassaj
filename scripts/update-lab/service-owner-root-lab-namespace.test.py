@@ -3,12 +3,15 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = ROOT / 'scripts/update-lab/service-owner-root-lab.py'
+# The interpreter running this suite (Debian python3.13, Fedora python3.15), not a fixed path.
+PYTHON = os.path.realpath(sys.executable)
 PRELUDE = """
 import ctypes, errno, importlib.util, json, os, subprocess, sys
 from pathlib import Path
@@ -35,12 +38,20 @@ for (const key of ['CapInh','CapPrm','CapEff','CapBnd','CapAmb'])
 assert.match(status, /^NoNewPrivs:\s+1$/m);
 assert.throws(() => fs.writeFileSync('/usr/rootlab-must-refuse', 'x'), {code:'EROFS'});
 fs.writeFileSync('/dev/null', 'safe fixture');
-console.log(JSON.stringify({pivot:true, oldRootDetached:true, nodeExec:true,
-    capabilitiesZero:true, noNewPrivileges:true, rootlessFixtureUid:process.getuid()}));
+assert.equal(fs.readFileSync('/lab/pm2-package/bin/pm2', 'utf8'), '// fixture pm2');
+assert.throws(() => fs.writeFileSync('/lab/pm2-package/bin/pm2', 'x'), {code:'EROFS'});
+console.log(JSON.stringify({pivot:true, oldRootDetached:true, nodeExec:true, execPath:process.execPath,
+    pm2ReadOnly:true, capabilitiesZero:true, noNewPrivileges:true, rootlessFixtureUid:process.getuid()}));
 """
 files = {}
-for name in ('harness', 'home', 'tmp', 'var-tmp'):
+for name in lab.FIXTURES:
     (root / name).mkdir(mode=0o700)
+pm2 = root / 'pm2-source'
+(pm2 / 'bin').mkdir(parents=True)
+(pm2 / 'bin' / 'pm2').write_text('// fixture pm2')
+# Any host Node under /usr runs this inert probe; trust of the release Node is not exercised here.
+node = os.path.realpath('/usr/bin/node')
+node_sha256 = hashlib.sha256(Path(node).read_bytes()).hexdigest()
 for name in ('service-owner-probe.mjs', 'capsule.mjs', 'idle.mjs'):
     data = (probe if name == 'service-owner-probe.mjs' else '// inert fixture').encode()
     (root / 'harness' / name).write_bytes(data)
@@ -48,7 +59,8 @@ for name in ('service-owner-probe.mjs', 'capsule.mjs', 'idle.mjs'):
     files[name] = hashlib.sha256(data).hexdigest()
 # Crucial: retain these FDs BEFORE execute creates its mount namespace.
 owned = [lab.open_directory(str(root))]
-owned += [lab.open_directory(str(root / name)) for name in ('harness','home','tmp','var-tmp')]
+owned += [lab.open_directory(str(root / name)) for name in lab.FIXTURES]
+owned.append(lab.open_directory(str(pm2)))
 inputs = [root, *root.iterdir(), *(root / 'harness').iterdir()]
 identities = {(path.stat().st_dev, path.stat().st_ino) for path in inputs}
 real_fstat = os.fstat
@@ -90,8 +102,26 @@ def rootless_drop(parent_fd):
     assert libc.capset(ctypes.byref(header), ctypes.byref(data)) == 0
     lab.bind_parent_death(parent_fd)
 lab.drop_authority = rootless_drop
+if sys.argv[3] == 'node-bytes-changed':
+    # A private copy of the inspected Node is bound over its /usr path in this namespace only; it is also
+    # reachable at /lab/node-copy, so its bytes change between inspection and the verify_node stage.
+    libc = ctypes.CDLL(None, use_errno=True)
+    assert libc.unshare(0x00020000) == 0
+    assert libc.mount(None, b'/', None, 0x4000 | 0x40000, None) == 0  # MS_REC | MS_PRIVATE
+    copy = root / 'node-copy'
+    copy.write_bytes(Path(node).read_bytes())
+    copy.chmod(0o755)
+    assert libc.mount(str(copy).encode(), node.encode(), None, 0x1000, None) == 0  # MS_BIND
+    assert hashlib.sha256(Path(node).read_bytes()).hexdigest() == node_sha256
+    real_stage = lab.stage
+    def stage(name):
+        if name == 'verify_node':
+            Path('/lab/node-copy').write_bytes(b'// changed after inspection')
+        real_stage(name)
+    lab.stage = stage
 try:
-    lab.execute({'run':str(root), 'files':files, 'timeoutSeconds':10}, owned)
+    lab.execute({'run':str(root), 'files':files, 'timeoutSeconds':10, 'node':node, 'nodeSha256':node_sha256,
+                 'pm2':str(pm2)}, owned)
 except BaseException as error:
     lab.report_failure(error)
     sys.exit(1)
@@ -110,7 +140,7 @@ class NamespaceTests(unittest.TestCase):
     def run_isolated(self, code, *arguments):
         """Run the actual helper in an outer user namespace, never host root."""
         return subprocess.run(['/usr/bin/unshare', '--user', '--map-root-user',
-                               '/usr/bin/python3.13', '-I', '-S', '-B', '-c',
+                               PYTHON, '-I', '-S', '-B', '-c',
                                PRELUDE + code, str(HELPER), *map(str, arguments)],
                               capture_output=True, text=True, timeout=20)
 
@@ -138,6 +168,8 @@ else:
             drop, executed = map(json.loads, result.stdout.splitlines())
             self.assertTrue(drop['oldDescriptorsClosed'])
             self.assertTrue(executed['nodeExec'])
+            self.assertEqual(executed['execPath'], os.path.realpath('/usr/bin/node'))
+            self.assertTrue(executed['pm2ReadOnly'])
             self.assertTrue(executed['capabilitiesZero'])
             self.assertEqual(executed['rootlessFixtureUid'], 0)
         self.assertEqual(Path('/proc/self/mountinfo').read_text(), before)
@@ -152,6 +184,18 @@ else:
                              ('drop_authority', 'PermissionError', 1))
             self.assertEqual(parent['exitCode'], 90)
             self.assertNotIn('nodeExec', result.stdout)
+
+    def test_node_bytes_changed_after_inspection_are_refused_at_verify_node(self):
+        before = Path('/proc/self/mountinfo').read_text()
+        with tempfile.TemporaryDirectory(prefix='rootlab-node-', dir=ROOT / '.artifacts') as run:
+            result = self.run_isolated(FULL_SETUP, run, 'node-bytes-changed')
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(result.stdout, '', 'neither drop nor exec may be reached')
+            child, parent = map(json.loads, result.stderr.splitlines())
+            self.assertEqual((child['role'], child['stage'], child.get('code')),
+                             ('namespace-owner', 'verify_node', 'root_lab_node_bytes'))
+            self.assertEqual(parent['exitCode'], 90)
+        self.assertEqual(Path('/proc/self/mountinfo').read_text(), before)
 
     def test_historical_pre_unshare_descriptor_reproduces_pivot_einval(self):
         with tempfile.TemporaryDirectory(prefix='rootlab-oldfd-', dir=ROOT / '.artifacts') as run:

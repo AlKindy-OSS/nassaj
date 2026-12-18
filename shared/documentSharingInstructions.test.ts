@@ -42,10 +42,11 @@ test('native instruction channels carry guidance without rewriting the user comm
   const channels = [
     ['../server/claude-sdk.js', /append: getRuntimeInstructions\(coordinationLevel\)/],
     // ADR-206: the Codex slot goes through the B = 0/1 helper, which still calls the facade;
-    // T-2107: the spawn hands it to composeCodexLaunchConfig (behaviour: codex-launch-config.instructions.test.ts).
+    // T-2107: the spawn hands it to composeCodexLaunchConfig (behaviour: codex-launch-config.instructions.test.ts);
+    // B-2038: one composed config feeds both Codex transports (SDK exec and App Server).
     [
       '../server/openai-codex.js',
-      /config: composeCodexLaunchConfig\(\{[^}]*developerInstructions: codexTurnDeveloperInstructions\(\s*options\?\.coordinationLevel, helpersDecision, getRuntimeInstructions,/,
+      /const codexRunConfig = composeCodexLaunchConfig\(\{[^}]*developerInstructions: codexTurnDeveloperInstructions\(\s*options\?\.coordinationLevel, helpersDecision, getRuntimeInstructions,[\s\S]*config: codexRunConfig,/,
     ],
     ['../server/modules/providers/shared/vendor/vendor-runtime.js', /getRuntimeInstructions\(options\?\.coordinationLevel\)/],
   ] as const;

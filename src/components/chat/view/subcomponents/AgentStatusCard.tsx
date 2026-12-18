@@ -40,7 +40,7 @@ import type { SessionAgentRow } from '../../hooks/useSessionAgents';
 import type { WorkflowUiDescriptor } from '../../../../stores/workflowStatus';
 
 import ClaudeStatus from './ClaudeStatus';
-import { ACTION_KEYS, DEFAULT_ACTION_WORDS, localizeStatusText, stripTrailingEllipsis } from './runStatusText';
+import { activeRunLabel } from './runStatusText';
 import { shortModelLabel } from './MessageModelBadge';
 import PercentMeter, { formatPercent } from './PercentMeter';
 import { RunStatusActions, RunStatusIdentityLabel, RunStatusSteerHint } from './RunStatusViewerActions';
@@ -676,9 +676,6 @@ function MergedCard({
 
   // ── القيم المشتقة ──────────────────────────────────────────────────────────
   const isFrozenLoading = isLoading && frozen;
-  const actionWords = ACTION_KEYS.map((key, i) =>
-    t(key, { defaultValue: DEFAULT_ACTION_WORDS[i] }),
-  );
   // Idle coordinator + rows on screen = the rows belong to a background workflow.
   // Cycling "Thinking…/Analyzing…" here would assert the assistant is working on
   // the user's turn when it is not; the label names what is actually running.
@@ -703,11 +700,7 @@ function MergedCard({
     ? t('claudeStatus.frozen', { defaultValue: 'Paused (process frozen)' })
     : backgroundOnly
       ? backgroundText()
-      : stripTrailingEllipsis(
-          status?.text
-            ? localizeStatusText(status.text, t)
-            : actionWords[Math.floor(elapsedTime / 3) % actionWords.length],
-        );
+      : activeRunLabel(status?.text, t);
 
   const providerLabel = t(
     PROVIDER_LABEL_KEYS[provider] || 'claudeStatus.providers.assistant',

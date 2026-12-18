@@ -132,6 +132,14 @@
     }
   },
   "fileTree": {
+    "toast": {
+      "copyFailed": "Could not copy the path. Copy it manually.",
+      "pathCopied": "Path copied.",
+      "archiveStarted": "Started downloading the listed files. Files included: {{included}}.",
+      "noArchive": "No archive created. No files are available in this view.",
+      "partialArchive": "Partial archive from the current view. Included files: {{included}}. Skipped entries: {{skipped}}. Other files may be missing.",
+      "downloadFailed": "Download failed. Try again."
+    },
     "loading": "Loading files...",
     "files": "Files",
     "simpleView": "Simple view",
@@ -1081,8 +1089,8 @@
       "description": "Configure your git identity to ensure proper attribution for commits.",
       "nameLabel": "Git name",
       "emailLabel": "Git email",
-      "nameHint": "Saved as `git config --global user.name`.",
-      "emailHint": "Saved as `git config --global user.email`."
+      "nameHint": "Name for Git commits made with your Nassaj account.",
+      "emailHint": "Email for Git commits made with your Nassaj account."
     }
   },
   "brand": {
@@ -1154,6 +1162,26 @@
     }
   },
   "git": {
+    "operations": {
+      "deleteTitle": "Delete untracked file",
+      "discardTitle": "Discard unstaged changes",
+      "delete": "Delete",
+      "discard": "Discard",
+      "deletePrompt": "Permanently delete “\u2068{{file}}\u2069”? This cannot be undone.",
+      "discardPrompt": "Restore “\u2068{{file}}\u2069” from the Git index? Unstaged edits will be lost. Staged changes may remain.",
+      "deleteFolderTitle": "Delete untracked folder",
+      "deleteFolderPrompt": "Permanently delete the folder “\u2068{{file}}\u2069” and everything inside it? This cannot be undone.",
+      "unstagePrompt": "Unstage the new file “\u2068{{file}}\u2069”? It stays on disk as an untracked file. If it also has unstaged edits, those edits are discarded instead.",
+      "restoreDeletedPrompt": "Restore the deleted file “\u2068{{file}}\u2069” from its last saved Git version?",
+      "folderHasIgnoredFiles": "This folder was not deleted because it contains files that Git ignores, such as .env or local databases, and they would be lost. Move or remove them yourself first.",
+      "pushFailed": "Push failed. Check your connection and permissions and try again.",
+      "publishFailed": "Could not publish the branch. Check your connection and permissions and try again.",
+      "discardFailed": "Could not discard changes. Refresh the list and check the file.",
+      "deleteFailed": "Could not delete the file. Refresh the list and check the file.",
+      "unverified": "Could not verify the file state. Refresh before retrying.",
+      "untracked": "The file is still present and untracked. Review the changes list.",
+      "remaining": "The file still has changes, which may be staged. Review the changes list."
+    },
     "common": {
       "cancel": "Cancel"
     },
@@ -1398,10 +1426,7 @@
       "DELETION_UNAVAILABLE": "Permanent delete is temporarily unavailable. Archiving still works.",
       "DELETE_CONFIRM_MISMATCH": "The text you typed did not match. Nothing was deleted.",
       "SESSION_BUSY": "This conversation is still running. Stop it first, then delete it.",
-      "OPENCODE_DELETE_RETRY": "The OpenCode conversation could not be removed right now. Nothing was deleted. Try again?",
-      "RETENTION_RUN_INVALID": "This deletion run expired. Nothing more was deleted; run it again.",
-      "RETENTION_RUN_EXHAUSTED": "This deletion run already deleted the number of conversations you confirmed.",
-      "RETENTION_NOT_OLD_ENOUGH": "Some conversations were kept because they are newer than the retention period."
+      "OPENCODE_DELETE_RETRY": "The OpenCode conversation could not be removed right now. Nothing was deleted. Try again?"
     }
   }
 }

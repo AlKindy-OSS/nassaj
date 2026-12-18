@@ -90,10 +90,18 @@ import { useServerErrorBanner } from '../hooks/useServerErrorBanner';
 // T-1822: إخطار مخزن الاستخدام المشترك عند انتهاء كل دور.
 import { notifyClaudeUsageTurnEnd } from '../../quick-settings-panel/hooks/useClaudeUsageShared';
 import { useInternalSessionChatCapability } from '../../../stores/serverCapabilitiesStore';
+import { harnessComposerMode } from '../utils/harnessComposerMode';
+import {
+  isHarnessSwitchedOff,
+  readMemberHarnessChoice,
+  resolveHarness,
+  useHarnessAvailabilitySnapshot,
+} from '../../../stores/harnessAvailabilityStore';
 
 import { buildTurnsMap } from './subcomponents/conversationCostFormat';
 import ChatMessagesPane from './subcomponents/ChatMessagesPane';
 import ChatComposer from './subcomponents/ChatComposer';
+import HarnessDisabledNotice from './subcomponents/HarnessDisabledNotice';
 import { resolveEffectiveEngine } from './subcomponents/engineGuard';
 import WsConnectionBadge from './subcomponents/WsConnectionBadge';
 import { withSteerPrefix } from '../utils/steerCommand';
@@ -313,7 +321,10 @@ function ChatInterface({
     );
 
     setProvider(fallback);
-    localStorage.setItem('selected-provider', fallback);
+    // ADR-258 D7: a choice the owner switched off is kept for when it returns.
+    if (!isHarnessSwitchedOff(readMemberHarnessChoice())) {
+      localStorage.setItem('selected-provider', fallback);
+    }
   }, [providerAuthStatus, provider, setProvider]);
 
   // Provider used for in-conversation display (message logos, status badge).
@@ -364,6 +375,7 @@ function ChatInterface({
     canAbortSession,
     setCanAbortSession,
     tokenBudget,
+    onCodexCompacted,
     setTokenBudget,
     visibleMessageCount,
     visibleMessages,
@@ -498,12 +510,18 @@ function ChatInterface({
     );
   }, [sessionActiveModelId]);
 
+  const { user: currentAuthUser } = useAuth();
+  const currentUserIdNum = typeof currentAuthUser?.id === 'number' ? currentAuthUser.id : null;
+  const dshOwnerId = selectedSession?.__provider === 'dsh' && selectedSession.id === sessionActiveModelId
+    && selectedSession.owner?.userId === currentUserIdNum && !sessionEngineStamp
+    ? currentUserIdNum : null;
   const {
+    dshSession,
     displayModel: sessionCurrentModel,
     setDisplayModel: setSessionCurrentModel,
     changed: sessionModelChanged,
     resetOverride: resetSessionModelOverride,
-  } = useSessionActiveModel(displayProvider, sessionActiveModelId, fallbackGlobalModel);
+  } = useSessionActiveModel(displayProvider, sessionActiveModelId, fallbackGlobalModel, dshOwnerId);
 
   // عكس النموذج الفعّال في المتجر الانعكاسي (نفس نمط المزوّد والمحرّك): مكوّنٌ
   // بعيد كالهيدر يحتاجه ليعرف مورّد الفوترة الحقيقي، بلا prop-drilling وبلا
@@ -572,6 +590,13 @@ function ChatInterface({
       if (!proceed) return { scope: 'session', model: previousModel };
     }
 
+    if (displayProvider === 'dsh') {
+      if (!dshSession || sid !== dshSession.sessionId || readSessionEngineProvider(sid)) {
+        throw new Error('DSH cloud session unavailable');
+      }
+      return dshSession.select(model, engine);
+    }
+
     // تحديث تفاؤلي: المستخدم يرى أثر نقرته فوراً
     setSessionCurrentModel(model);
 
@@ -632,7 +657,7 @@ function ChatInterface({
       throw e; // يُعيد الإغلاق الفوري في InlineModelSwitcher
     }
   }, [selectProviderModel, restampSessionEngine, t, displayProvider, currentSessionId, selectedSession?.id,
-      sessionCurrentModel, setSessionCurrentModel, selectClaudeEngineProvider,
+      sessionCurrentModel, setSessionCurrentModel, selectClaudeEngineProvider, dshSession,
       setEngineProvider, showContextFitNotice]);
 
   /**
@@ -641,20 +666,13 @@ function ChatInterface({
    */
   const handleClearSessionModel = useCallback(async (): Promise<{ model: string }> => {
     const sid = currentSessionId || selectedSession?.id || null;
-    if (!sid) {
-      return { model: sessionCurrentModel };
-    }
-    try {
-      const result = await clearSessionModel(displayProvider, sid);
-      // تحديث الحالة بلا جلب إضافي
-      resetSessionModelOverride(result.model);
-      return { model: result.model };
-    } catch {
-      // فشل DELETE → نُعيد النموذج الحالي ونترك الحالة كما هي
-      return { model: sessionCurrentModel };
-    }
-  }, [clearSessionModel, displayProvider, currentSessionId, selectedSession?.id,
-      sessionCurrentModel, resetSessionModelOverride]);
+    if (!sid) throw new Error('Missing session for model reset');
+    const result = await clearSessionModel(displayProvider, sid);
+    // DELETE is idempotent. Only a confirmed effective model can replace the pin.
+    if (!result.model?.trim()) throw new Error('Missing effective model after reset');
+    resetSessionModelOverride(result.model);
+    return { model: result.model };
+  }, [clearSessionModel, displayProvider, currentSessionId, selectedSession?.id, resetSessionModelOverride]);
 
   // Frozen-session indicator: pause the status spinner while the underlying
   // provider process is kill -STOP'd (state 'T'), instead of spinning forever.
@@ -694,7 +712,6 @@ function ChatInterface({
   // T-1903 (ADR-190): حالة التوجيه أثناء الدور — نفس فتحة latestMessage
   // المشتركة (steer-turn-state/steer-queued/steer-delivered/steer-rejected كلها
   // تحمل `type` صريحاً فتمرّ عبر useChatRealtimeHandlers دون أن يلتقطها).
-  const { user: currentAuthUser } = useAuth();
   const {
     turnState: steerTurnState,
     events: steerEvents,
@@ -730,7 +747,6 @@ function ChatInterface({
     return null;
   }, [chatMessages, isRunActiveForViewer]);
   const runStarterUserId = steerTurnState?.starterUserId ?? fallbackRunStarterUserId;
-  const currentUserIdNum = typeof currentAuthUser?.id === 'number' ? currentAuthUser.id : null;
   // ADR-173 P6: who holds a shared conversation, a refused stop, a creator-only provider.
   const {
     notice: sharedWritingNotice,
@@ -937,9 +953,11 @@ function ChatInterface({
     deepseekModel,
     glmModel,
     dshModel,
+    dshSession,
     isLoading,
     canAbortSession,
     tokenBudget,
+    onCodexCompacted,
     sendMessage,
     onBtwQuery: startBtwQuery,
     onSteerSend: handleSteerSend,
@@ -1109,8 +1127,7 @@ function ChatInterface({
     reconnectControllerRef.current = controller;
     const isCurrent = () => !controller.signal.aborted && reconnectSessionRef.current === selectedSession.id;
     try {
-      const providerVal = (localStorage.getItem('selected-provider') as LLMProvider) || 'claude';
-      const resolvedProvider = (selectedSession.__provider || providerVal) as LLMProvider;
+      const resolvedProvider = resolveHarness(selectedSession.__provider) as LLMProvider;
 
       // Step 1: re-register as mirror + trigger server-side RingBuffer replay
       // (seq > lastSeq). No-op when SESSION_REGISTRY_claude is off — REST merge
@@ -1404,6 +1421,15 @@ function ChatInterface({
     activitySourceAvailable,
   });
 
+  // ADR-258 D6: an old conversation of a harness the owner switched off stays
+  // readable; the composer gives way to a notice unless a turn is still live.
+  const harnessAvailability = useHarnessAvailabilitySnapshot();
+  const harnessComposer = harnessComposerMode({
+    sessionProvider: selectedSession?.__provider,
+    enabled: harnessAvailability.enabled,
+    runActive: isLoading || isRunActiveForViewer || pendingPermissionRequests.length > 0,
+  });
+
   // T-1821: زرّ موحَّد — يُظهَر حين المستخدم مرَّ للأعلى أو حين showManualRefresh أو historyError.
   // للحد الأدنى من السطور: يُحتسب showResync هنا لتمريره إلى ChatComposer.
   // ADR-229: a conversation of a removed tool can never be re-read, so the
@@ -1691,7 +1717,11 @@ function ChatInterface({
           />
         )}
 
-        <ChatComposer
+        {harnessComposer !== 'composer' && (
+          <HarnessDisabledNotice providerName={getProviderDisplayName(displayProvider)} />
+        )}
+
+        {harnessComposer !== 'notice' && <ChatComposer
           permissionViewerUserId={currentUserIdNum}
           permissionRunStarterUserId={runStarterUserId ?? null}
           resolveMemberName={resolveMemberName}
@@ -1813,13 +1843,13 @@ function ChatInterface({
           onDismissContextFitNotice={dismissContextFitNotice}
           sessionCurrentModel={sessionCurrentModel}
           providerModelCatalog={providerModelCatalog}
-          onChangeSessionModel={handleChangeSessionModel}
+          onChangeSessionModel={displayProvider === 'dsh' && !dshSession ? undefined : handleChangeSessionModel}
           sessionId={sessionActiveModelId}
           sessionStartedAt={selectedSession?.created_at ?? null}
           sessionActiveModelChanged={sessionModelChanged}
           onClearSessionModel={handleClearSessionModel}
           sessionEngineProvider={sessionEngineStamp}
-        />
+        />}
       </div>
 
 

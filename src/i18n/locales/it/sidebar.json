@@ -270,5 +270,12 @@
     "closedBadge": "Chiusa",
     "closedTitle": "Questa conversazione è chiusa",
     "closedAria": "Conversazione chiusa"
+  },
+  "retentionUnstar": {
+    "title": "Rimuovere dai preferiti?",
+    "message": "Questa conversazione ha più di {{days}} giorni. Senza il fissaggio, la pulizia automatica la eliminerà definitivamente.",
+    "messageNoDays": "Questa conversazione è più vecchia del periodo di conservazione. Senza il fissaggio, la pulizia automatica la eliminerà definitivamente.",
+    "confirm": "Rimuovi dai preferiti",
+    "cancel": "Mantieni nei preferiti"
   }
 }

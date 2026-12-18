@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import { authenticatedFetch } from '../../../utils/api';
 import { readSessionWorkspaceGeneration } from '../../../utils/sessionWorkspaceBinding';
@@ -49,6 +50,7 @@ export function useGitPanelController({
   activeView,
   onFileOpen,
 }: UseGitPanelControllerOptions): GitPanelController {
+  const { t } = useTranslation('common');
   const [gitStatus, setGitStatus] = useState<GitStatusResponse | null>(null);
   const [gitDiff, setGitDiff] = useState<GitDiffMap>({});
   const [isLoading, setIsLoading] = useState(false);
@@ -84,6 +86,10 @@ export function useGitPanelController({
   const missingWorkspaceBindingError = selectedSessionId && !workspaceGeneration
     ? 'This legacy session has no isolated workspace binding, so its Git state cannot be read or committed safely.'
     : null;
+
+  const workspaceKey = JSON.stringify([selectedProject?.projectId, selectedSessionId, workspaceGeneration]);
+  const currentWorkspace = useRef(workspaceKey);
+  useEffect(() => { currentWorkspace.current = workspaceKey; }, [workspaceKey]);
 
   const fetchFileDiff = useCallback(
     async (filePath: string, signal?: AbortSignal) => {
@@ -159,14 +165,14 @@ export function useGitPanelController({
 
       if (
         signal?.aborted ||
-        selectedProjectIdRef.current !== projectId
+        currentWorkspace.current !== workspaceKey
       ) {
         return;
       }
 
-      if (data.error) {
+      if (!response.ok || data.error) {
         console.error('Git status error:', data.error);
-        setGitStatus({ error: data.error, details: data.details });
+        setGitStatus({ error: data.error || t('git.operations.unverified'), details: data.details });
         setCurrentBranch('');
         return;
       }
@@ -178,13 +184,14 @@ export function useGitPanelController({
       changedFiles.forEach((filePath) => {
         void fetchFileDiff(filePath, signal);
       });
+      return data;
     } catch (error) {
       if (signal?.aborted || isAbortError(error)) {
         return;
       }
 
       if (
-        selectedProjectIdRef.current !== projectId
+        currentWorkspace.current !== workspaceKey
       ) {
         return;
       }
@@ -193,9 +200,9 @@ export function useGitPanelController({
       setGitStatus({ error: 'Git operation failed', details: String(error) });
       setCurrentBranch('');
     } finally {
-      setIsLoading(false);
+      if (currentWorkspace.current === workspaceKey) setIsLoading(false);
     }
-  }, [fetchFileDiff, missingWorkspaceBindingError, selectedProject, selectedSessionId, workspaceGeneration]);
+  }, [fetchFileDiff, missingWorkspaceBindingError, selectedProject, selectedSessionId, workspaceGeneration, workspaceKey, t]);
 
   const fetchBranches = useCallback(async () => {
     if (!selectedProject) {
@@ -409,6 +416,7 @@ export function useGitPanelController({
       return;
     }
 
+    clearOperationError();
     setIsPushing(true);
     try {
       const response = await fetchWithAuth('/api/git/push', {
@@ -420,25 +428,26 @@ export function useGitPanelController({
       });
 
       const data = await readJson<GitOperationResponse>(response);
-      if (data.success) {
+      if (response.ok && data.success) {
         void fetchGitStatus();
         void fetchRemoteStatus();
         return;
       }
 
-      setOperationError(data.error ?? 'Push failed');
-    } catch (error) {
-      setOperationError(error instanceof Error ? error.message : 'Push failed');
+      setOperationError(t('git.operations.pushFailed'));
+    } catch {
+      setOperationError(t('git.operations.pushFailed'));
     } finally {
       setIsPushing(false);
     }
-  }, [fetchGitStatus, fetchRemoteStatus, selectedProject]);
+  }, [fetchGitStatus, fetchRemoteStatus, selectedProject, clearOperationError, t]);
 
   const handlePublish = useCallback(async () => {
     if (!selectedProject) {
       return;
     }
 
+    clearOperationError();
     setIsPublishing(true);
     try {
       const response = await fetchWithAuth('/api/git/publish', {
@@ -451,79 +460,56 @@ export function useGitPanelController({
       });
 
       const data = await readJson<GitOperationResponse>(response);
-      if (data.success) {
+      if (response.ok && data.success) {
         void fetchGitStatus();
         void fetchRemoteStatus();
         return;
       }
 
-      console.error('Publish failed:', data.error);
-    } catch (error) {
-      console.error('Error publishing branch:', error);
+      setOperationError(t('git.operations.publishFailed'));
+    } catch {
+      setOperationError(t('git.operations.publishFailed'));
     } finally {
       setIsPublishing(false);
     }
-  }, [currentBranch, fetchGitStatus, fetchRemoteStatus, selectedProject]);
+  }, [currentBranch, fetchGitStatus, fetchRemoteStatus, selectedProject, clearOperationError, t]);
 
-  const discardChanges = useCallback(
-    async (filePath: string) => {
-      if (!selectedProject) {
+  const applyFileAction = useCallback(async (action: 'discard' | 'delete-untracked', file: string) => {
+    if (!selectedProject || currentWorkspace.current !== workspaceKey) return;
+    if (missingWorkspaceBindingError) {
+      setOperationError(missingWorkspaceBindingError);
+      return;
+    }
+    clearOperationError();
+    const binding = selectedSessionId ? { sessionId: selectedSessionId, generation: workspaceGeneration } : {};
+    const endpoint = selectedSessionId ? action + '-session-overlay' : action;
+    try {
+      const response = await fetchWithAuth('/api/git/' + endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: selectedProject.projectId, file, ...binding }),
+      });
+      const outcome = await readJson<GitOperationResponse>(response);
+      if (outcome.code === 'UNTRACKED_FOLDER_HAS_IGNORED_FILES') {
+        if (currentWorkspace.current === workspaceKey) setOperationError(t('git.operations.folderHasIgnoredFiles'));
         return;
       }
-
-      try {
-        const response = await fetchWithAuth('/api/git/discard', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            project: selectedProject.projectId,
-            file: filePath,
-          }),
-        });
-
-        const data = await readJson<GitOperationResponse>(response);
-        if (data.success) {
-          void fetchGitStatus();
-          return;
-        }
-
-        console.error('Discard failed:', data.error);
-      } catch (error) {
-        console.error('Error discarding changes:', error);
+      if (!response.ok || !outcome.success) throw new Error('Git operation refused');
+      if (currentWorkspace.current !== workspaceKey) return;
+      const status = await fetchGitStatus();
+      if (currentWorkspace.current !== workspaceKey) return;
+      if (!status || !status.branch) setOperationError(t('git.operations.unverified'));
+      else if (status.untracked?.includes(file)) setOperationError(t('git.operations.untracked'));
+      else if (getAllChangedFiles(status).includes(file)) setOperationError(t('git.operations.remaining'));
+    } catch {
+      if (currentWorkspace.current === workspaceKey) {
+        setOperationError(t(action === 'discard' ? 'git.operations.discardFailed' : 'git.operations.deleteFailed'));
       }
-    },
-    [fetchGitStatus, selectedProject],
-  );
+    }
+  }, [clearOperationError, fetchGitStatus, missingWorkspaceBindingError, selectedProject, selectedSessionId, t, workspaceGeneration, workspaceKey]);
 
-  const deleteUntrackedFile = useCallback(
-    async (filePath: string) => {
-      if (!selectedProject) {
-        return;
-      }
-
-      try {
-        const response = await fetchWithAuth('/api/git/delete-untracked', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            project: selectedProject.projectId,
-            file: filePath,
-          }),
-        });
-
-        const data = await readJson<GitOperationResponse>(response);
-        if (data.success) {
-          void fetchGitStatus();
-          return;
-        }
-
-        console.error('Delete failed:', data.error);
-      } catch (error) {
-        console.error('Error deleting untracked file:', error);
-      }
-    },
-    [fetchGitStatus, selectedProject],
-  );
+  const discardChanges = useCallback((file: string) => applyFileAction('discard', file), [applyFileAction]);
+  const deleteUntrackedFile = useCallback((file: string) => applyFileAction('delete-untracked', file), [applyFileAction]);
 
   const fetchRecentCommits = useCallback(async () => {
     if (!selectedProject) {

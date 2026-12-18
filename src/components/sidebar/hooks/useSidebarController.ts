@@ -3,6 +3,7 @@ import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 
 import { api } from '../../../utils/api';
+import { parseStarResult, parseUnstarWarning } from '../../../utils/retentionContract';
 import { usePaletteOps } from '../../../contexts/PaletteOpsContext';
 import type { Project, ProjectSession, LLMProvider } from '../../../types/app';
 import type {
@@ -169,6 +170,8 @@ export function useSidebarController({
   const [editingProject, setEditingProject] = useState<string | null>(null);
   const [showNewProject, setShowNewProject] = useState(false);
   const [editingName, setEditingName] = useState('');
+  const renameDraft = useRef({ editingProject, editingName });
+  useEffect(() => { renameDraft.current = { editingProject, editingName }; }, [editingProject, editingName]);
   const [initialSessionsLoaded, setInitialSessionsLoaded] = useState<Set<string>>(new Set());
   const [currentTime, setCurrentTime] = useState(new Date());
   const [projectSortOrder, setProjectSortOrder] = useState<ProjectSortOrder>('name');
@@ -685,6 +688,37 @@ export function useSidebarController({
     [optimisticStarBySessionId],
   );
 
+  // Sends one star request and returns the server's star state. ADR-259 D8: an
+  // unstar that would expose a conversation past the retention period is refused
+  // with 409 UNSTAR_WOULD_EXPIRE and the star is kept; the user is warned and
+  // either keeps it (cancel) or resends with `acknowledgeExpiry`.
+  const sendSessionStar = useCallback(
+    async (sessionId: string, projectName: string, starred: boolean): Promise<boolean> => {
+      let response = await api.starSession(sessionId, projectName, starred);
+      const warning = !starred && response.status === 409
+        ? parseUnstarWarning(response.status, await readJsonSafely(response))
+        : null;
+      if (warning) {
+        const confirmed = await confirmDialog({
+          title: t('retentionUnstar.title'),
+          message: warning.retentionDays === null
+            ? t('retentionUnstar.messageNoDays')
+            : t('retentionUnstar.message', { days: warning.retentionDays }),
+          confirmLabel: t('retentionUnstar.confirm'),
+          cancelLabel: t('retentionUnstar.cancel'),
+          tone: 'danger',
+        });
+        if (!confirmed) return true;
+        response = await api.starSession(sessionId, projectName, false, { acknowledgeExpiry: true });
+      }
+      if (!response.ok) {
+        throw new Error(`star request failed (${response.status})`);
+      }
+      return parseStarResult(await readJsonSafely(response)) ?? starred;
+    },
+    [t],
+  );
+
   // Toggle a session's per-user star. Flip optimistically (so the icon fills and
   // the row floats to the top immediately), call the idempotent endpoint, then
   // reconcile to the server's returned value. Errors roll the value back.
@@ -717,13 +751,7 @@ export function useSidebarController({
         while (sessionStarMutationsRef.current.get(sessionId) === mutation) {
           const requestedState = mutation.desired;
           try {
-            const response = await api.starSession(sessionId, projectName, requestedState);
-            if (!response.ok) {
-              throw new Error(`star request failed (${response.status})`);
-            }
-
-            const payload = (await response.json()) as { data?: { starred?: boolean } };
-            mutation.confirmed = Boolean(payload.data?.starred ?? requestedState);
+            mutation.confirmed = await sendSessionStar(sessionId, projectName, requestedState);
           } catch (error) {
             if (mutation.desired !== requestedState) {
               continue;
@@ -755,7 +783,7 @@ export function useSidebarController({
 
       void run();
     },
-    [resolveSessionStarState],
+    [resolveSessionStarState, sendSessionStar],
   );
 
   const isSessionStarred = useCallback(
@@ -1074,19 +1102,23 @@ export function useSidebarController({
     async (projectId: string) => {
       try {
         const response = await api.renameProject(projectId, editingName);
-        if (response.ok) {
-          await paletteOps.refreshProjects();
-        } else {
-          console.error('Failed to rename project');
+        if (!response.ok) {
+          void alertDialog(t('messages.updateProjectError'));
+          return;
         }
-      } catch (error) {
-        console.error('Error renaming project:', error);
-      } finally {
-        setEditingProject(null);
-        setEditingName('');
+      } catch {
+        void alertDialog(t('messages.updateProjectError'));
+        return;
+      }
+      const draft = renameDraft.current;
+      if (draft.editingProject === projectId && draft.editingName === editingName) cancelEditing();
+      try {
+        await paletteOps.refreshProjects();
+      } catch {
+        void alertDialog(t('messages.refreshError'));
       }
     },
-    [editingName, paletteOps],
+    [cancelEditing, editingName, paletteOps, t],
   );
 
   const showDeleteSessionConfirmation = useCallback(

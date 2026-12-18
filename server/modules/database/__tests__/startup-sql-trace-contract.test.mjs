@@ -335,6 +335,12 @@ const baseline = [
   {
     "phase": "security_startup_authorized",
     "method": "exec",
+    "sql": "CREATE TABLE IF NOT EXISTS run_liveness (\n  session_id TEXT NOT NULL,\n  provider TEXT NOT NULL,\n  boot_id TEXT NOT NULL,\n  cli_pid INTEGER NOT NULL,\n  cli_start_ticks TEXT NOT NULL,\n  run_tag TEXT,\n  starter_user_id INTEGER,\n  server_pid INTEGER NOT NULL,\n  server_start_ticks TEXT NOT NULL,\n  recorded_at INTEGER NOT NULL,\n  PRIMARY KEY (session_id, boot_id, cli_pid, cli_start_ticks)\n)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
     "sql": "CREATE TABLE IF NOT EXISTS sso_device_sessions (\n  refresh_sid TEXT PRIMARY KEY,\n  user_id INTEGER NOT NULL,\n  issuer TEXT NOT NULL,\n  login_hint TEXT,\n  owner_tier INTEGER NOT NULL DEFAULT 0 CHECK (owner_tier IN (0, 1)),\n  created_at INTEGER NOT NULL,\n  last_seen_at INTEGER NOT NULL,\n  last_recheck_at INTEGER NOT NULL,\n  privileged_until INTEGER,\n  prune_after INTEGER NOT NULL\n)",
     "shadow": null
   },
@@ -1133,6 +1139,12 @@ const baseline = [
   {
     "phase": "security_startup_authorized",
     "method": "run",
+    "sql": "UPDATE message_coordination_ingress SET delivery_status = 'unconfirmed'\n       WHERE delivery_kind = 'steer' AND delivery_status = 'queued'",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
     "sql": "DELETE FROM sso_test_results WHERE created_at <= ?",
     "shadow": null
   },
@@ -1140,6 +1152,12 @@ const baseline = [
     "phase": "security_startup_authorized",
     "method": "run",
     "sql": "DELETE FROM sso_apply_proofs WHERE created_at <= ?",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT INTO audit_log (user_id, action, metadata, ip_address, user_agent) VALUES (?, ?, ?, ?, ?)",
     "shadow": null
   },
   {
@@ -1198,7 +1216,9 @@ test('reviewed startup effects and explicit connection-local/read PRAGMAs pass',
   // ADR-242 A1: +1 run effect (the VACUUM INTO backup before the deferral rebuild).
   // T-2212: +1 run effect (the peer dispatcher's one-time held peer_holds retirement).
   // B-2005: +1 run effect (the B-2002 boot requeue of deferred_quota peer_messages rows).
-  assert.equal(assertStartupSqlTrace(rows).length,14);
+  // B-2053 (ADR-259 D1): +1 run effect (the boot engine pin's engine_retention_pin_restored audit).
+  // B-2038 P-1: +1 run effect (queued steer rows become unconfirmed at boot).
+  assert.equal(assertStartupSqlTrace(rows).length,16);
 });
 // ADR-242 moved the catch-up ahead of the scheduled-messages step; locate its probe by text.
 const probeAt=rows=>rows.findIndex(row=>row.sql==='PRAGMA table_info(scheduled_messages)');

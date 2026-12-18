@@ -159,8 +159,9 @@ async function literalLoaderFixture({ release = false, reject = false, fail = fa
         // keep their own directory depth instead of resolving outside this fixture root.
         const serverDirectory = path.join(root, 'server'); mkdirSync(serverDirectory);
         const libraryDirectory = path.join(root, 'scripts/lib'); mkdirSync(libraryDirectory, { recursive: true });
-        copyFileSync(new URL('../scripts/lib/local-reviewed-build-identity.mjs', import.meta.url),
-            path.join(libraryDirectory, 'local-reviewed-build-identity.mjs'));
+        for (const library of ['local-reviewed-build-identity.mjs', 'root-executable-attestation.mjs']) {
+            copyFileSync(new URL(`../scripts/lib/${library}`, import.meta.url), path.join(libraryDirectory, library));
+        }
         const entry = path.join(serverDirectory, release ? 'index.js' : 'bootstrap.js');
         copyFileSync(new URL('./bootstrap.js', import.meta.url), entry);
         mkdirSync(path.join(serverDirectory, 'utils'));

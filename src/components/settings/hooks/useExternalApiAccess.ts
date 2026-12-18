@@ -18,6 +18,7 @@ type ExternalApiState = {
 type ExternalApiResponse = Partial<ExternalApiState> & { error?: string };
 
 export function useExternalApiAccess() {
+  const [loadFailed, setLoadFailed] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [canManage, setCanManage] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -29,14 +30,15 @@ export function useExternalApiAccess() {
       setLoading(true);
       const response = await authenticatedFetch('/api/settings/external-api');
       const payload = await response.json() as ExternalApiResponse;
-      // Unreadable state is treated as OFF, matching the server's fail-closed
-      // read — the UI must never imply the surface is open when it is not.
-      setEnabled(payload.enabled === true);
-      setCanManage(payload.canManage === true);
-    } catch (fetchError) {
-      console.error('Error fetching programmatic access state:', fetchError);
-      setEnabled(false);
-      setCanManage(false);
+      if (!response.ok || typeof payload?.enabled !== 'boolean' || typeof payload.canManage !== 'boolean') {
+        throw new Error('Invalid access state');
+      }
+      setEnabled(payload.enabled);
+      setCanManage(payload.canManage);
+      setLoadFailed(false);
+      setError(null);
+    } catch {
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -52,15 +54,19 @@ export function useExternalApiAccess() {
       });
       const payload = await response.json() as ExternalApiResponse;
 
-      if (!response.ok) {
+      if (!response.ok && response.status < 500) {
         setError(payload.error || 'Failed to update programmatic access');
         return;
       }
 
-      setEnabled(payload.enabled === true);
-    } catch (saveError) {
-      console.error('Error updating programmatic access state:', saveError);
-      setError('Failed to update programmatic access');
+      if (!response.ok || payload?.enabled !== next) {
+        setLoadFailed(true);
+        return;
+      }
+      setEnabled(payload.enabled);
+    } catch {
+      // The server may have applied a change before the response was lost.
+      setLoadFailed(true);
     } finally {
       setSaving(false);
     }
@@ -70,5 +76,5 @@ export function useExternalApiAccess() {
     void fetchState();
   }, [fetchState]);
 
-  return { enabled, canManage, loading, saving, error, setExternalApiEnabled };
+  return { loadFailed, retry: fetchState, enabled, canManage, loading, saving, error, setExternalApiEnabled };
 }

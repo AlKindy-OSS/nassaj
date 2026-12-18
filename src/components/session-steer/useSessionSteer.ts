@@ -177,12 +177,15 @@ function dispatchSteer(
   resolve: (outcome: SteerSendOutcome) => void,
 ): void {
   const { clientMsgId } = request;
-  const fail = (code: 'timeout' | 'disconnected') => { pending.delete(clientMsgId); resolve({ ok: false, code }); };
+  const fail = (code: 'timeout' | 'disconnected' | 'attachments_too_long') => { pending.delete(clientMsgId); resolve({ ok: false, code }); };
   const attempt = (resent: boolean) => {
     const timer = setTimeout(() => onSilence(resent), SEND_TIMEOUT_MS);
     pending.set(clientMsgId, { resolve, timer, resent });
     const result = send(request);
-    if (result && result.ok === false) { clearTimeout(timer); fail('disconnected'); }
+    if (result && result.ok === false) {
+      clearTimeout(timer);
+      fail(result.reason === 'message_too_large' ? 'attachments_too_long' : 'disconnected');
+    }
   };
   const onSilence = (resent: boolean) => {
     if (resent || !reconnect) { fail('timeout'); return; }

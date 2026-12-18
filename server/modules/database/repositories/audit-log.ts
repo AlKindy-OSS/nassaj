@@ -34,6 +34,15 @@ export type AuditAction =
   | 'session_content_purged_after_absence'
   | 'session_rolled_back'
   | 'session_orphans_purged'
+  // ADR-259: the policy sweep (metadata as ADR-241 D7 plus retentionDays; retained like D7),
+  // a star that appeared mid-delete (R9), a starred row lost to a vanished transcript (D9),
+  // the owner's arm/disarm of the sweep and a restored engine pin. Counts and ids only.
+  | 'session_retention_expired'
+  | 'starred_during_delete'
+  | 'starred_session_transcript_lost'
+  | 'retention_sweep_armed'
+  | 'retention_sweep_disarmed'
+  | 'engine_retention_pin_restored'
   | 'project_manually_readded'
   | 'login_success'
   | 'login_failure'
@@ -382,6 +391,12 @@ export type AuditAction =
   // B-1390: an accepted scheduled turn ended in failure. Metadata carries the
   // bounded error code only, never message content.
   | 'scheduled_message_turn_failed'
+  // ADR-258 (T-2231): the owner's harness switch, STRICT in the transaction with the
+  // row. Metadata { from, to }: each the stored { disabled, defaultHarness, revision } or null.
+  | 'harness_availability_changed'
+  // B-2038 stage 3: the owner's Codex transport switch, STRICT in the transaction with the
+  // row. Metadata { from, to }: each 'app-server' | 'sdk' (from = the value in effect before).
+  | 'codex_transport_changed'
   | 'harness_update_started'
   | 'harness_update_succeeded'
   | 'harness_update_failed'

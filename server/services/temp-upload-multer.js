@@ -14,11 +14,13 @@
  * @param {number} opts.maxSizeBytes - per-file byte cap (limits.fileSize)
  * @param {number} opts.maxCount - max file count (limits.files)
  * @param {Function} opts.destination - multer diskStorage destination callback
+ * @param {Function} [opts.streamHandler] - multer streamHandler(req, busboy); defaults to req.pipe(busboy)
  * @returns {Promise<import('multer').Multer>}
  */
-export async function buildTempUploadMulter({ fileFilter, maxSizeBytes, maxCount, destination }) {
+export async function buildTempUploadMulter({ fileFilter, maxSizeBytes, maxCount, destination, streamHandler }) {
   const multer = (await import('multer')).default;
   return multer({
+    streamHandler,
     storage: multer.diskStorage({
       destination,
       filename: (_req, _file, cb) => {

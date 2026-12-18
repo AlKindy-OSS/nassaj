@@ -46,7 +46,7 @@ test('reload marks verified injections only, by ingress identity, never by text'
     const late = buildSteerWrapper('bob', 'after the tools')!;
     for (const [n, uuid, text, wrapped] of [[1, U1, 'mid-turn note', mid], [2, U2, 'after the tools', late]] as const) {
       assert.equal(messageCoordinationDb.insertSteer({ clientMsgId: `h-${n}`, userId: 2, provider: 'claude', sessionId: SID,
-        turnId: TURN, text, uuid, payloadSha256: claudeTextPayloadHash(wrapped)! }), true);
+        turnId: TURN, text, uuid, payloadSha256: claudeTextPayloadHash(wrapped)! }), 'inserted');
     }
     const lines = [
       { type: 'user', uuid: 'a1111111-2222-4333-8444-555555555555', sessionId: SID, message: { role: 'user', content: 'start' } },
@@ -117,7 +117,7 @@ test('B-1697: a reloaded steer with images carries store refs, never the path no
     const wrapped = buildSteerWrapper('bob', `see this\n\n[Images provided at the following paths:]\n1. ${absolute}`)!;
     assert.equal(messageCoordinationDb.insertSteer({ clientMsgId: 'img-1', userId: 2, provider: 'claude', sessionId: SID,
       turnId: TURN, text: 'see this', uuid: U1, payloadSha256: claudeTextPayloadHash(wrapped)!,
-      images: [{ bucket, name: 'image_0.png' }, { bucket: '../etc', name: 'passwd' }] }), true);
+      images: [{ bucket, name: 'image_0.png' }, { bucket: '../etc', name: 'passwd' }] }), 'inserted');
     const lines = [
       { type: 'user', uuid: 'a1111111-2222-4333-8444-555555555555', sessionId: SID, message: { role: 'user', content: 'start' } },
       { type: 'user', uuid: U1, sessionId: SID, message: { role: 'user', content: wrapped } },
@@ -159,7 +159,7 @@ test('a reloaded steer with files carries {name,size} refs as steerFiles, never 
     const wrapped = buildSteerWrapper('bob', `[Files provided at the following paths:]\n1. ${absolute}`)!;
     assert.equal(messageCoordinationDb.insertSteer({ clientMsgId: 'file-1', userId: 2, provider: 'claude', sessionId: SID,
       turnId: TURN, text: '', uuid: U1, payloadSha256: claudeTextPayloadHash(wrapped)!,
-      files: [{ name: 'report.pdf', size: 12 }, { name: '../etc/passwd', size: 1 }] }), true, 'a file-only steer row');
+      files: [{ name: 'report.pdf', size: 12 }, { name: '../etc/passwd', size: 1 }] }), 'inserted', 'a file-only steer row');
     const lines = [
       { type: 'user', uuid: 'a1111111-2222-4333-8444-555555555555', sessionId: SID, message: { role: 'user', content: 'start' } },
       { type: 'user', uuid: U1, sessionId: SID, message: { role: 'user', content: wrapped } },
@@ -195,7 +195,7 @@ test('B-1991: a steer queued at minute 0 and read by the CLI at minute 2 reloads
     db.prepare("INSERT INTO users (id, username, password_hash, role) VALUES (1, 'alice', 'h', 'user'), (2, 'bob', 'h', 'user')").run();
     const wrapped = buildSteerWrapper('bob', 'check the logs too')!;
     assert.equal(messageCoordinationDb.insertSteer({ clientMsgId: 'time-1', userId: 2, provider: 'claude', sessionId: SID,
-      turnId: TURN, text: 'check the logs too', uuid: U1, payloadSha256: claudeTextPayloadHash(wrapped)! }), true);
+      turnId: TURN, text: 'check the logs too', uuid: U1, payloadSha256: claudeTextPayloadHash(wrapped)! }), 'inserted');
     db.prepare("UPDATE message_coordination_ingress SET created_at = ? WHERE client_msg_id = 'time-1'").run(sentAt);
     const lines = [
       { type: 'user', uuid: 'a1111111-2222-4333-8444-555555555555', sessionId: SID, timestamp: '2026-12-14T09:59:00.000Z',

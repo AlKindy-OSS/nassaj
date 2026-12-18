@@ -63,6 +63,23 @@ test('an unavailable remote and an empty tag set fail closed with actionable cod
     ));
 });
 
+test('only lightweight release tags fail with a reason naming the tag and asking for an annotated one (B-1061)', async () => {
+    const discover = createGitTagReleaseDiscovery({
+        appRoot: '/opt/nassaj',
+        env: { NASSAJ_RELEASE_SOURCE: 'https://github.com/your-org/nassaj-dev' },
+        lsRemote: async () => ({ ok: true, stdout: `${sha('a')}\trefs/tags/v1.47.0.0\n${sha('b')}\trefs/tags/notes\n` }),
+    });
+    await assert.rejects(discover(), (error) => (
+        error.code === 'release_not_found'
+        && /annotated/.test(error.message)
+        && error.message.includes('v1.47.0.0')
+        && !error.message.includes('notes')
+    ));
+    const none = createGitTagReleaseDiscovery({ appRoot: '/opt/nassaj', lsRemote: async () => ({ ok: true, stdout: '' }) });
+    await assert.rejects(none(), (error) => error.code === 'release_not_found' && /annotated/.test(error.message)
+        && !/lightweight/.test(error.message));
+});
+
 test('an invalid update remote name is rejected at construction (T-1569)', () => {
     assert.throws(() => createGitTagReleaseDiscovery({ appRoot: '/opt/nassaj', remote: 'bad name; rm -rf' }),
         /invalid_update_remote/);

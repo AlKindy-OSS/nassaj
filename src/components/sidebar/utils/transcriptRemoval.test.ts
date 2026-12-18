@@ -100,17 +100,17 @@ describe('B-1610 transcript removal notices', () => {
     const outcome = summarizeBulkResults([
       { id: 'a', success: false, error: { code: 'SESSION_BUSY' } },
       { id: 'b', success: false, error: { code: 'SESSION_BUSY' } },
-      { id: 'c', success: false, error: { code: 'RETENTION_NOT_OLD_ENOUGH' } },
+      { id: 'c', success: false, error: { code: 'HARD_DELETE_REQUIRES_TRANSCRIPT' } },
       { id: 'd', success: false, error: { code: 'OPENCODE_DELETE_RETRY' } },
       { id: 'e', success: false, error: { code: 'SESSION_NOT_FOUND' } },
     ]);
     expect(outcome.retryableCount).toBe(1);
-    expect(outcome.codedFailures).toEqual({ SESSION_BUSY: 2, RETENTION_NOT_OLD_ENOUGH: 1 });
+    expect(outcome.codedFailures).toEqual({ SESSION_BUSY: 2, HARD_DELETE_REQUIRES_TRANSCRIPT: 1 });
     expect(bulkOutcomeNotices(t, outcome)).toEqual([
       'bulk.partialFailure:4',
       'messages.bulkTranscriptRetry:1',
       'hardDelete.errors.SESSION_BUSY',
-      'hardDelete.errors.RETENTION_NOT_OLD_ENOUGH',
+      'hardDelete.errors.HARD_DELETE_REQUIRES_TRANSCRIPT',
     ]);
   });
 

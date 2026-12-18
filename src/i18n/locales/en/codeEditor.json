@@ -14,6 +14,7 @@
     "showingChanges": "Showing changes"
   },
   "actions": {
+    "openFullFile": "Open full file",
     "download": "Download file",
     "save": "Save",
     "saving": "Saving...",
@@ -31,6 +32,7 @@
     "openInNewTab": "Open in new tab"
   },
   "footer": {
+    "readOnly": "Read-only comparison",
     "lines": "Lines:",
     "characters": "Characters:",
     "shortcuts": "Press Ctrl+S to save • Esc to close"

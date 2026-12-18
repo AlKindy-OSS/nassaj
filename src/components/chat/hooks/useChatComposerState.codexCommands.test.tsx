@@ -1,7 +1,7 @@
 /** B-614 — Codex built-ins announced by the server never become chat prompts. */
 
-import { act, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 let executeResponse: { ok: boolean; status?: number; body: unknown };
 let language = 'en';
@@ -11,6 +11,7 @@ type ExecuteHttpResponse = {
   status: number;
   json: () => Promise<unknown>;
 };
+let initialUsage: Promise<ExecuteHttpResponse> | undefined;
 let executeFetch: () => Promise<ExecuteHttpResponse>;
 
 function responseFrom(value: typeof executeResponse): ExecuteHttpResponse {
@@ -89,6 +90,10 @@ vi.mock('./useSlashCommands', async (importOriginal) => {
 vi.mock('../../../utils/api', () => ({
   authenticatedFetch: async (url: string, init?: RequestInit) => {
     apiCalls.push({ url, init });
+    if (url.includes('/token-usage?')) return initialUsage ?? responseFrom({ ok: true, body: reading(232555, 1) });
+    if (url.startsWith('/api/providers/sessions/')) {
+      return responseFrom({ ok: true, body: { messages: [], total: 0, hasMore: false, nextCursor: null } });
+    }
     return executeFetch();
   },
 }));
@@ -118,7 +123,11 @@ vi.mock('../utils/messageOutbox', async (importOriginal) => {
 
 
 import { clearOutbox, setOutboxUser, recordOutboxEntry, getOutboxSnapshot, markOutboxFailed, setOutboxBlobStore, MAX_OUTBOX_ENTRIES, type OutboxBlobStore } from '../utils/messageOutbox';
+import TokenUsageSummary from '../view/subcomponents/TokenUsageSummary';
+import { useSessionStore } from '../../../stores/useSessionStore';
 
+import { contextUsagePresentation } from './contextUsagePresentation';
+import { useChatSessionState } from './useChatSessionState';
 import { useChatComposerState } from './useChatComposerState';
 
 const fakeSubmitEvent = { preventDefault: () => {} } as any;
@@ -169,9 +178,135 @@ beforeEach(() => {
   localStorage.clear();
   setOutboxUser(1);
   apiCalls.length = 0;
+  initialUsage = undefined;
   executeResponse = { ok: true, body: {} };
   language = 'en';
   executeFetch = async () => responseFrom(executeResponse);
+});
+
+function reading(used: number, second: number, sessionId = 's1') {
+  return {
+    used, total: 258400, totalReported: true,
+    contextSnapshot: {
+      version: 1, provider: 'codex', sessionId, modelId: 'gpt-5',
+      usedTokens: used, windowTokens: 258400, usageKind: 'native_reported_context',
+      source: 'codex.token_count', observedAt: `2026-12-17T00:00:0${second}.000Z`,
+    },
+  };
+}
+
+function compactResult(tokenUsage: ReturnType<typeof reading> | null) {
+  return responseFrom({ ok: true, body: { type: 'builtin', action: 'compact', data: {
+    provider: 'codex', status: 'completed', message: 'Codex context compaction completed.', tokenUsage,
+    compactionCompletedAt: '2026-12-17T00:00:02.000Z',
+  } } });
+}
+
+async function startCompact() {
+  const props = {
+    selectedSession: { id: 's1', __provider: 'codex' },
+    selectedProject: { projectId: 'p1', name: 'p', path: '/p', fullPath: '/p' },
+    pendingViewSessionRef: { current: null }, ws: null, sendMessage: vi.fn(), resetStreamingState: vi.fn(),
+  };
+  const session = renderHook(() => useChatSessionState({ ...props, sessionStore: useSessionStore() } as any));
+  const used = () => contextUsagePresentation(session.result.current.tokenBudget, 'codex', props.selectedSession.id, 'gpt-5').used;
+  if (initialUsage) act(() => session.result.current.setTokenBudget(reading(232555, 1)));
+  await waitFor(() => expect(used()).toBe(232555));
+  const pending = deferred<ExecuteHttpResponse>();
+  executeFetch = () => pending.promise;
+  const composer = renderComposer('codex', {
+    tokenBudget: session.result.current.tokenBudget,
+    onCodexCompacted: session.result.current.onCodexCompacted,
+  });
+  act(() => composer.result.current.setInput('/compact'));
+  await act(async () => composer.result.current.handleSubmit(fakeSubmitEvent));
+  expect(used()).toBe(232555);
+  const finish = async (response: ExecuteHttpResponse) => {
+    await act(async () => { pending.resolve(response); await pending.promise; });
+    await waitFor(() => expect(composer.result.current.executingCommand).toBeNull());
+  };
+  return { session, composer, used, finish, props };
+}
+
+describe('Codex /compact context ring', () => {
+  afterEach(cleanup);
+
+  it('changes from 90% to 16% immediately and rejects delayed pre-compact usage', async () => {
+    const { session, used, finish } = await startCompact();
+    const ring = () => <TokenUsageSummary provider="codex" sessionId="s1" modelId="gpt-5" usage={session.result.current.tokenBudget} />;
+    const view = render(ring());
+    expect(view.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('90');
+    await finish(compactResult(reading(42485, 3)));
+    view.rerender(ring());
+    expect(view.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('16');
+    act(() => session.result.current.setTokenBudget(reading(232555, 1)));
+    expect(used()).toBe(42485);
+  });
+
+  it('clears the old reading while waiting for the next measurement', async () => {
+    const { session, used, finish } = await startCompact();
+    await finish(compactResult(null));
+    expect(used()).toBeNull();
+    act(() => session.result.current.setTokenBudget(reading(232555, 1)));
+    expect(used()).toBeNull();
+    act(() => session.result.current.setTokenBudget(reading(42485, 3)));
+    expect(used()).toBe(42485);
+  });
+
+  it.each([null, reading(42485, 3)])('retains a newer live measurement received before the command reply (%j)', async (reported) => {
+    const { session, used, finish } = await startCompact();
+    act(() => session.result.current.setTokenBudget(reading(45000, 4)));
+    await finish(compactResult(reported));
+    expect(used()).toBe(45000);
+  });
+
+  it('rejects pre-boundary readings recorded after the command started when no sample is returned', async () => {
+    const { session, used, finish } = await startCompact();
+    await finish(compactResult(null));
+    const delayed = reading(233000, 1);
+    delayed.contextSnapshot.observedAt = '2026-12-17T00:00:01.500Z';
+    act(() => session.result.current.setTokenBudget(delayed));
+    expect(used()).toBeNull();
+  });
+
+  it('accepts a verified post-boundary measurement recorded before command completion', async () => {
+    const { used, finish } = await startCompact();
+    const verified = reading(42485, 1);
+    verified.contextSnapshot.observedAt = '2026-12-17T00:00:01.800Z';
+    await finish(compactResult(verified));
+    expect(used()).toBe(42485);
+  });
+
+  it('cannot restore the old reading through a delayed initial lookup', async () => {
+    const lookup = deferred<ExecuteHttpResponse>();
+    initialUsage = lookup.promise;
+    const { used, finish } = await startCompact();
+    expect(apiCalls.some(({ url }) => url.includes('/token-usage?'))).toBe(true);
+    await finish(compactResult(null));
+    await act(async () => {
+      lookup.resolve(responseFrom({ ok: true, body: reading(232555, 1) }));
+      await lookup.promise;
+    });
+    expect(used()).toBeNull();
+  });
+
+  it('keeps the current reading when the server refuses compaction', async () => {
+    const { used, finish } = await startCompact();
+    await finish(responseFrom({ ok: false, status: 409, body: { message: 'Busy' } }));
+    expect(used()).toBe(232555);
+  });
+
+  it('keeps another session intact when the old command completes', async () => {
+    const { session, composer, props, used, finish } = await startCompact();
+    props.selectedSession = { id: 's2', __provider: 'codex' };
+    composer.props.selectedSession = props.selectedSession;
+    composer.props.currentSessionId = 's2';
+    await act(async () => { session.rerender(); composer.rerender(); });
+    act(() => session.result.current.setTokenBudget(reading(10000, 2, 's2')));
+    expect(used()).toBe(10000);
+    await finish(compactResult(reading(42485, 3)));
+    expect(used()).toBe(10000);
+  });
 });
 
 describe('Codex command execution', () => {
@@ -617,6 +752,23 @@ describe('B-894 original payload eligibility', () => {
     view.unmount();
   });
 
+  it.each(['claude', 'opencode', 'codex', 'deepseek'])('B-2018: %s advertises a frame check only for a command carrying images', async (provider) => {
+    const images = [{ data: 'data:image/png;base64,eA==' }];
+    executeResponse = { ok: true, body: { images } };
+    const view = renderComposer(provider);
+    act(() => {
+      view.result.current.setInput('اشرح الصورة');
+      view.result.current.setAttachedImages([new File(['x'], 'shot.png', { type: 'image/png' })]);
+    });
+    await act(async () => view.result.current.handleSubmit(fakeSubmitEvent));
+    const upload = apiCalls.find(call => call.url.endsWith('/upload-images'));
+    expect(upload).toBeDefined();
+    const carriesImages = provider !== 'deepseek';
+    expect(view.sent[0].options.images).toEqual(carriesImages ? images : undefined);
+    expect(new Headers(upload?.init?.headers).get('X-Nassaj-Image-Frame-Check')).toBe(carriesImages ? '1' : null);
+    view.unmount();
+  });
+
   it('B-1078: a claude image message mints a receipt with the real image count', async () => {
     executeResponse = { ok: true, body: { images: [{ data: 'AA==' }], files: [] } };
     const view = renderComposer('claude');
@@ -849,6 +1001,7 @@ describe('B-894 complete attachment retry guard', () => {
     await act(async () => view.result.current.retryOutboxEntry('complete-images'));
     expect(apiCalls).toHaveLength(1);
     expect((apiCalls[0].init?.body as FormData).getAll('images')).toEqual(originalImages);
+    expect(new Headers(apiCalls[0].init?.headers).get('X-Nassaj-Image-Frame-Check')).toBe('1');
     expect(view.sent).toHaveLength(1);
     expect(view.sent[0].options.images).toEqual(uploaded);
     // B-1078: a successful image retry on a receipt-provider now declares the folded

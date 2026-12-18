@@ -5,6 +5,7 @@ import { useGitSettings } from '../../../hooks/useGitSettings';
 import { useGithubCredentials } from '../../../hooks/useGithubCredentials';
 import { Button, Input } from '../../../../../shared/view/ui';
 import SettingsGroup from '../../SettingsGroup';
+import SettingsReadFailure from '../../SettingsReadFailure';
 import SettingsRow from '../../SettingsRow';
 import SettingsSection from '../../SettingsSection';
 import StatusBadge from '../../StatusBadge';
@@ -27,6 +28,8 @@ export default function GitSettingsTab() {
   const {
     githubCredentials,
     loading: githubLoading,
+    retry,
+    loadFailed,
     showNewGithubForm,
     setShowNewGithubForm,
     newGithubName,
@@ -128,6 +131,8 @@ export default function GitSettingsTab() {
         <p className="py-6 text-center text-[13px] leading-relaxed text-muted-foreground">
           {t('apiKeys.loading')}
         </p>
+      ) : loadFailed ? (
+        <SettingsReadFailure message={t('readFailure.github')} retry={retry} />
       ) : (
         <GithubCredentialsSection
           githubCredentials={githubCredentials}

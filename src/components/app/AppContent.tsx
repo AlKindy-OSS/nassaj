@@ -16,6 +16,7 @@ import { readSidebarSection } from '../sidebar/utils/utils';
 import type { SidebarSection, SidebarTerminalsProps } from '../sidebar/types/types';
 import { useWebSocket } from '../../contexts/WebSocketContext';
 import { PaletteOpsProvider, usePaletteOpsRegister } from '../../contexts/PaletteOpsContext';
+import { canOpenPush, useWebPush } from '../../hooks/useWebPush';
 import { useDeviceSettings } from '../../hooks/useDeviceSettings';
 import { useVersionCheck } from '../../hooks/useVersionCheck';
 import { useSessionProtection } from '../../hooks/useSessionProtection';
@@ -36,6 +37,10 @@ import { useAuth } from '../auth';
 import { useScheduledMessagesSummary } from '../scheduled-messages/hooks/useScheduledMessagesSummary';
 import { isScheduledMessagesCenterEnabled } from '../scheduled-messages/scheduledMessagesFeature';
 import ScheduledMessagesCenterRoute from '../scheduled-messages/view/ScheduledMessagesCenterRoute';
+import {
+  ingestHarnessAvailabilityFrame,
+  refreshHarnessAvailability,
+} from '../../stores/harnessAvailabilityStore';
 
 import BuildUpdateBanner from './BuildUpdateBanner';
 import ProjectAccessRevokedNotice from './ProjectAccessRevokedNotice';
@@ -95,6 +100,7 @@ function AppContentInner() {
   const { t, i18n } = useTranslation('common');
   const { isMobile } = useDeviceSettings({ trackPWA: false });
   const { user } = useAuth();
+  useWebPush(Boolean(user?.id), user?.id, true);
   // Success signal for an update that finished while its dialog was closed
   // (owner defect, a fleet node, 2026-09) — lives at the app shell, not the
   // Sidebar, because on mobile the Sidebar is an off-screen transformed
@@ -487,12 +493,14 @@ function AppContentInner() {
       return undefined;
     }
 
-    const handleServiceWorkerMessage = (event: MessageEvent) => {
+    let cancelled = false;
+    const handleServiceWorkerMessage = async (event: MessageEvent) => {
       const message = event.data;
       if (!message || message.type !== 'notification:navigate') {
         return;
       }
 
+      if (!user?.id || !await canOpenPush(message.binding, message.generation, user.id) || cancelled) return;
       if (typeof message.provider === 'string' && message.provider.trim()) {
         localStorage.setItem('selected-provider', message.provider);
       }
@@ -502,7 +510,7 @@ function AppContentInner() {
       void refreshProjectsSilently();
 
       if (typeof message.sessionId === 'string' && message.sessionId) {
-        navigate(`/session/${message.sessionId}`);
+        navigate(`/session/${encodeURIComponent(message.sessionId)}`);
         return;
       }
 
@@ -512,9 +520,23 @@ function AppContentInner() {
     navigator.serviceWorker.addEventListener('message', handleServiceWorkerMessage);
 
     return () => {
+      cancelled = true;
       navigator.serviceWorker.removeEventListener('message', handleServiceWorkerMessage);
     };
-  }, [navigate, refreshProjectsSilently, setActiveTab, setSidebarOpen]);
+  }, [navigate, refreshProjectsSilently, setActiveTab, setSidebarOpen, user?.id]);
+
+  // ADR-258 D9: the owner's harness switch. Read on every (re)connect, and on
+  // the `harness_availability_changed` broadcast straight off the socket — not
+  // through `latestMessage`, whose single slot a following frame can replace.
+  useEffect(() => {
+    if (isConnected) void refreshHarnessAvailability();
+  }, [isConnected]);
+  useEffect(() => {
+    if (!ws) return undefined;
+    const onFrame = (event: MessageEvent) => { ingestHarnessAvailabilityFrame(event.data); };
+    ws.addEventListener('message', onFrame);
+    return () => ws.removeEventListener('message', onFrame);
+  }, [ws, isConnected]);
 
   // Permission recovery: query pending permissions on WebSocket reconnect or session change
   useEffect(() => {

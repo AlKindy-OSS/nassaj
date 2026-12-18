@@ -232,7 +232,7 @@ const dedupeProviderSkills = (skills: ProviderSkill[]): ProviderSkill[] => {
     // Multiple physical Claude plugin folders can expose the same invocation.
     // The slash menu should show each executable command only once.
     const key = skill.command;
-    if (seenCommands.has(key)) {
+    if (typeof key !== 'string' || !key.trim() || seenCommands.has(key)) {
       return false;
     }
 

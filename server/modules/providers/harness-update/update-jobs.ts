@@ -69,7 +69,7 @@ export interface InternalJob extends HarnessUpdateJob {
   finishedAt: number | null;
   /** Keep the lease held after an unverifiable rollback. */
   retainLease: boolean;
-  /** Promise that settles when the job leaves a running state (for tests). */
+  /** Promise that settles after the job releases its lease or records a recovery hold. */
   done: Promise<void>;
   /** T-2062: 'install' jobs are fresh CLI installs; absent = update. */
   kind?: 'update' | 'install';
@@ -80,6 +80,14 @@ const jobs = new Map<string, InternalJob>();
 /** Test hook: clear the job store. */
 export function _resetHarnessJobs(): void {
   jobs.clear();
+}
+
+/** Wait for the existing manual pipeline, including lease settlement, without polling. */
+export async function waitForHarnessUpdateJob(jobId: string): Promise<HarnessUpdateJob | null> {
+  const job = jobs.get(jobId);
+  if (!job) return null;
+  await job.done;
+  return toPublic(job);
 }
 
 /** Test hook: resolves when the given job's async run has settled. */

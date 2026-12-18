@@ -1,9 +1,10 @@
 import type { ScheduledMessage } from '@/modules/database/index.js';
 
+import { HARNESS_DISABLED_CODE, harnessAvailabilityRefusal } from '../../../shared/harness-availability.contract.js';
 import { SESSION_EXCERPT_PERMANENT_REFUSAL_CODES } from '../../../shared/session-excerpt.contract.js';
 import { isDeferrableGateDenial, runOutsideWriterContext } from '../../services/update-writer-lease.js';
 
-import { UPDATE_MAINTENANCE_ACTIVE } from './scheduled-messages.service.js';
+import { ScheduledMessageError, UPDATE_MAINTENANCE_ACTIVE, scheduledTurnOptions } from './scheduled-messages.service.js';
 import type {
   ScheduledDispatchAcceptance, ScheduledDispatchResult, ScheduledTurnOutcome,
 } from './scheduled-messages.service.js';
@@ -44,8 +45,9 @@ export function verdictFromTerminal(terminal: TerminalFrame | null): ScheduledDi
     return { success: true, retryable: false };
   }
   const errorCode = typeof terminal.code === 'string' ? terminal.code : 'provider_failed';
-  // ADR-249: an excerpt refusal of the stored include list cannot be cured by retrying.
-  if (PERMANENT_EXCERPT_REFUSALS.has(errorCode)) return { success: false, retryable: false, errorCode };
+  // ADR-249: an excerpt refusal of the stored include list cannot be cured by retrying;
+  // ADR-258 C3: nor can a harness the owner turned off, although it was not started.
+  if (PERMANENT_DISPATCH_REFUSALS.has(errorCode)) return { success: false, retryable: false, errorCode };
   return {
     success: false,
     retryable: terminal.notStarted === true || terminal.sameClientMsgIdRetryable === true,
@@ -53,9 +55,21 @@ export function verdictFromTerminal(terminal: TerminalFrame | null): ScheduledDi
   };
 }
 
-const PERMANENT_EXCERPT_REFUSALS: ReadonlySet<string> = new Set(SESSION_EXCERPT_PERMANENT_REFUSAL_CODES);
+const PERMANENT_DISPATCH_REFUSALS: ReadonlySet<string> = new Set([
+  ...SESSION_EXCERPT_PERMANENT_REFUSAL_CODES, HARNESS_DISABLED_CODE,
+]);
 
-function turnPayload(message: ScheduledMessage, user: ActiveUser, projectPath: string) {
+/** Reject unsupported persisted choices before a writer or a provider lease is created. */
+function dispatchOptions(provider: string, message: ScheduledMessage) {
+  try {
+    return { ok: true as const, options: scheduledTurnOptions(provider, message.options).runtime };
+  } catch (error) {
+    if (!(error instanceof ScheduledMessageError)) throw error;
+    return { ok: false as const, code: error.code, retryable: harnessAvailabilityRefusal(error.code)?.retryable ?? false };
+  }
+}
+
+function turnPayload(message: ScheduledMessage, user: ActiveUser, projectPath: string, options: object) {
   const principal = {
     ...user,
     authenticationKind: 'internal_service',
@@ -66,7 +80,7 @@ function turnPayload(message: ScheduledMessage, user: ActiveUser, projectPath: s
     command: message.content,
     sessionId: message.sessionId,
     options: {
-      ...message.options,
+      ...options,
       sessionId: message.sessionId,
       cwd: projectPath,
       clientMsgId: `scheduled:${message.id}`,
@@ -150,7 +164,9 @@ export function createScheduledTurnDispatcher<W extends TurnWriter>(deps: Schedu
       return Promise.resolve({ success: false, retryable: false, errorCode: 'session_unavailable' });
     }
     const provider = session.provider;
-    const { principal, data } = turnPayload(message, user, session.project_path);
+    const resolved = dispatchOptions(provider, message);
+    if (!resolved.ok) return Promise.resolve({ success: false, retryable: resolved.retryable, errorCode: resolved.code });
+    const { principal, data } = turnPayload(message, user, session.project_path, resolved.options);
     let finishTurn!: (outcome: ScheduledTurnOutcome) => void;
     const completion = new Promise<ScheduledTurnOutcome>((settle) => { finishTurn = settle; });
     return new Promise((resolve, reject) => {

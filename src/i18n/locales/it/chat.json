@@ -290,7 +290,8 @@
     "scrollToBottom": "Scorri in basso",
     "scrollToBottomAndSync": "Vai in fondo e aggiorna",
     "dropFilesHere": "Trascina i file qui",
-    "nonClaudeAttachmentHint": "Gli allegati vengono utilizzati solo con Claude",
+    "imagesOnlyAttachmentHint": "Allega solo immagini; gli altri file non vengono inviati a questo agente",
+    "attachmentsUnsupportedHint": "Questo agente non riceve allegati",
     "voice": {
       "start": "Dettatura vocale",
       "stop": "Ferma la dettatura vocale",
@@ -346,6 +347,10 @@
     }
   },
   "scheduled": {
+    "permissionMode": {
+      "label": "Permission mode",
+      "unattendedWarning": "This message will run unattended in this mode and will not stop to ask for your approval."
+    },
     "open": "Programma questo messaggio",
     "title": "Programma messaggio",
     "editTitle": "Modifica messaggio programmato",
@@ -383,7 +388,8 @@
       "tooSoon": "Scegli un orario distante almeno un minuto.",
       "tooLate": "Puoi programmare fino a 30 giorni.",
       "save": "Impossibile salvare il messaggio programmato.",
-      "load": "Impossibile caricare i messaggi programmati."
+      "load": "Impossibile caricare i messaggi programmati.",
+      "unsupportedPermissionMode": "This agent doesn’t offer the chosen permission mode. Choose another mode from the message bar, then try again."
     }
   },
   "fileAttachment": {
@@ -757,5 +763,9 @@
   },
   "agyMessage": {
     "to": "Messaggio a {{name}}"
+  },
+  "harnessDisabled": {
+    "notice": "Il proprietario ha spento {{provider}} su questo server. Questa conversazione resta leggibile, ma non è possibile inviare nuovi messaggi.",
+    "next": "Per continuare, avvia una nuova conversazione con un altro agente."
   }
 }

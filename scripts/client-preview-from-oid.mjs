@@ -31,7 +31,7 @@ import { assertOidSourceSnapshot } from './server-preview-from-oid.mjs';
 import { assertNoNonterminalOidTransaction } from './oid-control-journal.mjs';
 import * as installedClientPublisher from './client-build-atomic.mjs';
 import { createClientAssetManifest, clientPublicationDigest } from './lib/client-publication-artifacts.mjs';
-import { runIsolatedClientBuild } from './lib/client-publication-isolation.mjs';
+import { clientTypecheckCommand, runIsolatedClientBuild } from './lib/client-publication-isolation.mjs';
 
 import { readBootstrapPublicationPacket, assertBootstrapPublicationContext,
     readBootstrapPublicationState, recordBootstrapPublicationState, assertBootstrapLoadedRuntime, inspectBootstrapServerAction } from './lib/node-update-publication-guard.mjs';
@@ -208,7 +208,8 @@ export async function buildClientPreviewFromOid(options, injected = {}) {
             mkdirSync(scratch, { mode: 0o700 });
             try {
                 await runIsolatedClientBuild({ sourceRoot: path.resolve(options.sourceRoot), dependenciesRoot: path.join(root, 'node_modules'), outputRoot: staging, scratchRoot: scratch,
-                    commands: [{ command: '/usr/bin/node', args: [path.join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '-p', path.join(options.sourceRoot, 'tsconfig.preview.json')] },
+                    nodeExecutable: options.nodeExecutable,
+                    commands: [clientTypecheckCommand(root, options.sourceRoot, options.nodeExecutable),
                         { ...vite, env: buildEnvironment }] });
             } finally { rmSync(scratch, { recursive: true, force: true }); }
         }

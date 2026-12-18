@@ -21,7 +21,8 @@ const checkpoint=stage=>{report.stage=stage;report.observedAt=new Date().toISOSt
 const sha=value=>createHash('sha256').update(value).digest('hex');
 const tick=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const command=(program,args)=>{const r=spawnSync(program,args,{cwd:app,env:process.env,encoding:'utf8',timeout:30000});if(r.status!==0)throw Error('lab_command_failed:'+path.basename(program)+':'+r.stderr);return r.stdout.trim();};
-const pm2=args=>command('/usr/bin/pm2',args);
+// ADR-265 D5: the release Node runs the PM2 package the lab binds read-only at <lab>/pm2-package.
+const pm2=args=>command(process.execPath,[path.join(lab,'pm2-package/bin/pm2'),...args]);
 const readDb=callback=>{const db=new DatabaseSync(process.env.DATABASE_PATH,{readOnly:true});try{return callback(db);}finally{db.close();}};
 async function waitHealth(oid,timeout=90000,observe=()=>{}) {
     const until=Date.now()+timeout;

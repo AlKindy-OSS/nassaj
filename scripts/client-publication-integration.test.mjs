@@ -14,6 +14,7 @@ import { prepareLocalUpdate, recordLocalPreparationFailure, cancelLocalUpdate } 
 import { retainClientPublicationConsumerBundle, verifyClientPublicationConsumerBundle, verifyRetainedClientPublicationConsumerBundle } from './client-publication-consumer-launcher.mjs';
 import { verifyAssetClosure } from './client-build-atomic.mjs';
 import { resolveClientBuildSandbox } from './lib/client-publication-isolation.mjs';
+import { verifiedReleaseNode } from './lib/release-host-profile.mjs';
 
 const PROJECT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const H = n => String(n).repeat(64);
@@ -295,10 +296,13 @@ test('production consumer refuses changed main, revoked policy and late full wai
 
 test('connected real publisher and capsule helpers carry B0/A1/A2/B1/C1 with SQLite preparation and rollback', t => {
     const v = fixture(t), hostNetwork = fs.readlinkSync('/proc/self/ns/net');
+    // ADR-265 A1.2: resolve and verify the release Node here, in the initial user namespace.
+    const releaseNode = verifiedReleaseNode();
     const result = spawnSync(resolveClientBuildSandbox(), ['--unshare-user', '--unshare-net', '--die-with-parent',
         '--ro-bind', '/', '/', '--bind', '/proc', '/proc', '--dev', '/dev', '--tmpfs', '/home', '--ro-bind', PROJECT, PROJECT,
         '--bind', v.root, v.root, '--', process.execPath,
-        path.join(PROJECT, 'scripts/fixtures/client-publication-connected-runner.mjs'), v.root, PROJECT, hostNetwork], {
+        path.join(PROJECT, 'scripts/fixtures/client-publication-connected-runner.mjs'), v.root, PROJECT, hostNetwork,
+        releaseNode.path, releaseNode.sha256], {
         cwd: v.root, encoding: 'utf8', timeout: 45000,
         env: { ...process.env, TMPDIR: v.root, NASSAJ_UPDATE_MODE: 'release' } });
     assert.equal(result.status, 0, result.stderr);

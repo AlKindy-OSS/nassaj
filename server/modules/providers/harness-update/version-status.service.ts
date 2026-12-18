@@ -172,12 +172,19 @@ async function readInstalledVersion(
 /**
  * ADR-227 / T-2098: the parsed installed version of one harness through the same
  * TTL cache as the status read (no latest-version probe, no network). Null when
- * the harness is unknown, unresolved or unreadable.
+ * the harness is unknown, unresolved or unreadable. Strict post-update health
+ * checks bypass the display cache and require a clean CLI exit.
  */
-export async function readInstalledHarnessVersion(idOrAlias: string): Promise<string | null> {
+export async function readInstalledHarnessVersion(
+  idOrAlias: string, opts: { strict?: boolean } = {},
+): Promise<string | null> {
   const descriptor = getHarnessDescriptor(idOrAlias);
   if (!descriptor) return null;
   try {
+    if (opts.strict) {
+      const run = testDeps?.runVersion ?? ((cmd, args) => defaultRunVersion(cmd, args, true));
+      return parseVersionOutput(await run(descriptor.resolveBinary(), descriptor.versionArgs));
+    }
     const raw = await readInstalledVersion(descriptor, testDeps?.runVersion ?? defaultRunVersion, testDeps?.now ?? Date.now);
     return parseVersionOutput(raw);
   } catch {
@@ -186,7 +193,7 @@ export async function readInstalledHarnessVersion(idOrAlias: string): Promise<st
 }
 
 /** Default installed-version reader: spawn with a hard timeout + kill. */
-function defaultRunVersion(cmd: string, args: string[]): Promise<string | null> {
+function defaultRunVersion(cmd: string, args: string[], strict = false): Promise<string | null> {
   return new Promise((resolve) => {
     if (!cmd) {
       resolve(null);
@@ -223,7 +230,7 @@ function defaultRunVersion(cmd: string, args: string[]): Promise<string | null> 
       out += b.toString();
     });
     child.on('error', () => done(null));
-    child.on('close', (code) => done(code === 0 || out.trim() !== '' ? out : null));
+    child.on('close', (code) => done(code === 0 || (!strict && out.trim() !== '') ? out : null));
   });
 }
 

@@ -469,8 +469,9 @@ export default function TokenUsageSummary({ usage, provider = '', modelId = null
     const unavailableLabel = t('contextRot.unavailable', {
       defaultValue: 'Context usage unavailable',
     });
-    const emptyLabel = isUnavailable ? unavailableLabel : t('contextRot.empty');
     const emptyLevel: RotLevel = alertLevel ?? (isUnavailable ? 'attention' : 'safe');
+    const emptyLabel = reading.awaitingMeasurement ? t('contextRot.awaitingMeasurement')
+      : isUnavailable ? unavailableLabel : t('contextRot.empty');
 
     const emptyLines = [
       ...alertLines,
@@ -493,7 +494,7 @@ export default function TokenUsageSummary({ usage, provider = '', modelId = null
           onClick={handleToggle}
         >
           <span className={`contents ${ringClass}`}>
-            <UsageRing ratio={0} level={emptyLevel} centerText={isUnavailable ? '?' : '—'} />
+            <UsageRing ratio={0} level={emptyLevel} centerText={reading.awaitingMeasurement ? '…' : isUnavailable ? '?' : '—'} />
           </span>
         </PromptInputButton>
         <AlertLiveRegion text={announcement} />

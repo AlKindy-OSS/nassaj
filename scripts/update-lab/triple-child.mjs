@@ -13,7 +13,8 @@ assert.equal(process.pid,1);assert.equal(process.env.PM2_HOME,path.join(process.
 const report={schema:'nassaj-triple-actual-rehearsal/v1',state:'running',bridge:meta.bridge,targetOid:meta.targetOid};
 const checkpoint=stage=>fs.writeFileSync(path.join(lab,'triple-checkpoint.json'),JSON.stringify({stage,observedAt:Date.now(),...report}),{mode:0o600});
 const tick=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-const pm2=args=>{const r=spawnSync('/usr/bin/pm2',args,{env:process.env,encoding:'utf8',timeout:30000});if(r.status!==0)throw Error('triple_pm2_failed:'+args[0]);return r.stdout;};
+// ADR-265 D5: the release Node runs the PM2 package the lab binds read-only at <lab>/pm2-package.
+const pm2=args=>{const r=spawnSync(process.execPath,[path.join(lab,'pm2-package/bin/pm2'),...args],{env:process.env,encoding:'utf8',timeout:30000});if(r.status!==0)throw Error('triple_pm2_failed:'+args[0]);return r.stdout;};
 const health=async(oid,timeout=90000,observeTerminal=()=>{})=>{const deadline=Date.now()+timeout;while(Date.now()<deadline){observeTerminal();try{const r=await fetch(`http://127.0.0.1:${meta.port}/health`,{signal:AbortSignal.timeout(1000)});if(r.ok){const body=await r.json();if(body.serverLoadedOid===oid&&body.normalAdmissionReady===true)return body;}}catch{}await tick(250);}throw Error('triple_health_timeout');};
 const sha=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 let consumer,seedCacheTimer;

@@ -81,7 +81,6 @@ const AGENT_KEYS: Record<string, string[]> = {
   settings: [
     'harnessVersion.title',
     'harnessVersion.noCli',
-    'harnessAutoUpdate.description',
     'claudeUsage.notApplicable',
     'mcpForm.scope.option.projectAll',
     'mcpForm.scope.option.userAll',

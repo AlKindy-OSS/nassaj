@@ -11,6 +11,7 @@ import {
   parseCanonicalGitHubUrl,
 } from '@/modules/projects/services/git-transport-security.service.js';
 import {
+  normalizeOverlayPath,
   readSessionSubmittedBlobs,
   requireBoundSessionWorkspace,
 } from '@/modules/session-workspaces/index.js';
@@ -44,6 +45,7 @@ import { dispatchCommittedPreview } from '../../scripts/preview-oid-dispatch.mjs
 import { createRateLimiter } from '../middleware/rate-limit.js';
 import { stampWriterEpoch } from '../shared/user-revocation-epoch.js';
 import { hardenGitArgs } from '../../shared/git-safety.js';
+import { resolveRequestedHarness } from '../modules/harness-availability/index.js';
 import {
   PROVIDER_REMOVED_CODE,
   PROVIDER_REMOVED_MESSAGE,
@@ -1933,9 +1935,12 @@ router.get('/commit-diff', async (req, res) => {
   }
 });
 
+/** The harnesses that can write a commit message. */
+const COMMIT_MESSAGE_PROVIDERS = Object.freeze(['claude']);
+
 // Generate commit message based on staged changes using AI
 router.post('/generate-commit-message', async (req, res) => {
-  const { project, files, provider = 'claude' } = req.body;
+  const { project, files } = req.body;
 
   if (!project || !files || files.length === 0) {
     return res.status(400).json({ error: 'Project id and files are required' });
@@ -1943,9 +1948,21 @@ router.post('/generate-commit-message', async (req, res) => {
 
   // Validate provider. T-1953: cursor is retired as a body and gets the typed
   // refusal; its branch in generateCommitMessageWithAI is unreachable until deleted.
-  if (isRetiredProvider(provider)) {
+  if (isRetiredProvider(req.body.provider)) {
     return res.status(400).json({ error: PROVIDER_REMOVED_MESSAGE, code: PROVIDER_REMOVED_CODE });
   }
+  // ADR-258 C4: the owner's harness switch, before any diff read or provider call. No
+  // provider means the node default this route can run (only Claude writes commit messages).
+  const resolvedProvider = resolveRequestedHarness(req.body.provider, COMMIT_MESSAGE_PROVIDERS);
+  if ('refusal' in resolvedProvider) {
+    const disabled = resolvedProvider.refusal.code === 'harness_disabled';
+    return res.status(disabled ? 409 : 503).json({
+      error: disabled ? 'This harness is turned off on this node.' : 'Harness availability cannot be read right now.',
+      code: resolvedProvider.refusal.code,
+      notStarted: true,
+    });
+  }
+  const { provider } = resolvedProvider;
   // T-2086/ADR-224: dsh v1 has no commit-message path; a classified refusal,
   // nothing is read or spawned.
   if (provider === 'dsh') {
@@ -1955,7 +1972,7 @@ router.post('/generate-commit-message', async (req, res) => {
       notStarted: true,
     });
   }
-  if (provider !== 'claude') {
+  if (!COMMIT_MESSAGE_PROVIDERS.includes(provider)) {
     return res.status(400).json({ error: 'provider must be "claude"' });
   }
   // ADR-152 A1 §3.5: the commit message is a Claude turn on the caller's
@@ -2614,114 +2631,125 @@ router.post('/publish', requireOwnerReleaseBroker, async (req, res) => {
   }
 });
 
-// Discard changes for a specific file
-router.post('/discard', async (req, res) => {
-  const { project, file } = req.body;
-  
-  if (!project || !file) {
-    return res.status(400).json({ error: 'Project id and file path are required' });
+/** Destructive actions use the same authority as an overlay submit, never a read-only binding. */
+function bindMutation(projectPath, coordinates, principalId) {
+  if (!coordinates) return null;
+  return requireBoundSessionWorkspace({
+    projectPath, ...coordinates, principalId,
+    access: overlaySubmitAccess(coordinates.sessionId, principalId),
+  });
+}
+
+/** Porcelain paths are repository-relative. Never recover a missing write target by basename. */
+async function resolveMutationTarget(projectPath, file, binding) {
+  const { ownedPath } = normalizeOverlayPath(file.replace(/\/$/, ''));
+  if (ownedPath !== file && ownedPath + '/' !== file) throw new Error('invalid overlay path');
+  if (binding && !await isProjectRepositoryRoot(binding.cwd)) throw new Error('session overlay not found');
+  const root = binding?.cwd ?? await getRepositoryRootPath(projectPath);
+  return assertResolvedFilePathInsideProject(binding?.cwd ?? projectPath, root, ownedPath, {
+    trustedOverlayRoot: Boolean(binding),
+  });
+}
+
+/** Revalidate the server-owned workspace and login immediately before the write. */
+function claimMutation(req, res, context) {
+  const { projectPath, binding, coordinates, target } = context;
+  if (binding) {
+    const fresh = bindMutation(projectPath, coordinates, req.user?.id);
+    if (fresh.cwd !== binding.cwd || fresh.overlayId !== binding.overlayId) throw new Error('stale overlay generation');
   }
+  assertResolvedFilePathInsideProject(
+    binding?.cwd ?? projectPath, target.repositoryRootPath, target.repositoryRelativeFilePath,
+    { trustedOverlayRoot: Boolean(binding) },
+  );
+  return claimCurrentIdentity(req, res);
+}
 
-  try {
-    const projectPath = await getActualProjectPath(project, req);
-    await validateGitRepository(projectPath);
-    const {
-      repositoryRootPath,
-      repositoryRelativeFilePath,
-    } = await resolveRepositoryFilePath(projectPath, file);
+/**
+ * Porcelain reports an untracked folder as `?? dir/` even when git-ignored files (.env, local
+ * databases) live beneath it; a recursive delete would silently destroy them (B-2030).
+ */
+async function untrackedFolderHasIgnoredFiles(cwd, file) {
+  const { stdout } = await spawnAsync(
+    'git', ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z', '--', file],
+    { cwd },
+  );
+  return stdout.length > 0;
+}
 
-    // Check file status to determine correct discard command
-    const { stdout: statusOutput } = await spawnAsync(
-      'git',
-      ['status', '--porcelain', '--', repositoryRelativeFilePath],
-      { cwd: repositoryRootPath },
-    );
+/** A staged deletion has no index entry to restore from, so restore it from HEAD (B-2030). */
+function discardArgs(status) {
+  if (status[0] === 'D') return ['restore', '--staged', '--worktree'];
+  return /[MD]/.test(status) ? ['restore'] : ['reset', 'HEAD'];
+}
 
-    if (!statusOutput.trim()) {
-      return res.status(400).json({ error: 'No changes to discard for this file' });
+/** Restore unstaged edits, unstage additions, or remove an exact untracked path. */
+async function mutateGitFile(req, res, context, deleteOnly) {
+  const { repositoryRootPath: cwd, repositoryRelativeFilePath: file } = context.target;
+  const { stdout } = await spawnAsync('git', ['status', '--porcelain', '-z', '--', file], { cwd });
+  const status = stdout.slice(0, 2);
+  if (!stdout || (deleteOnly && status !== '??')) {
+    return res.status(400).json({ error: deleteOnly ? 'File is not untracked' : 'No changes to discard for this file' });
+  }
+  if (status === '??') {
+    if (!deleteOnly) return res.status(409).json({ error: 'The file is now untracked' });
+    const filePath = path.join(cwd, file);
+    const stats = await fs.lstat(filePath);
+    // A directory pathspec may instead have matched individual files beneath it.
+    if (stats.isDirectory() !== req.body.file.endsWith('/') || stdout !== '?? ' + req.body.file + '\0') {
+      return res.status(409).json({ error: 'Untracked path changed' });
     }
+    if (stats.isDirectory() && await untrackedFolderHasIgnoredFiles(cwd, file)) {
+      return res.status(409).json({
+        error: 'Folder contains ignored files that would be lost',
+        code: 'UNTRACKED_FOLDER_HAS_IGNORED_FILES',
+      });
+    }
+    if (!claimMutation(req, res, context)) return;
+    if (stats.isDirectory()) await fs.rm(filePath, { recursive: true });
+    else await fs.unlink(filePath);
+  } else {
+    if (stdout !== status + ' ' + file + '\0' || !/[MAD]/.test(status)) {
+      return res.status(409).json({ error: 'File changed or unsupported change' });
+    }
+    if (!claimMutation(req, res, context)) return;
+    await spawnAsync('git', [...discardArgs(status), '--', file], { cwd });
+  }
+  return res.json({ success: true, message: 'Git file action completed' });
+}
 
-    const status = statusOutput.substring(0, 2);
-
-    if (!claimCurrentIdentity(req, res)) return;
-
-    if (status === '??') {
-      // Untracked file or directory - delete it
-      const filePath = path.join(repositoryRootPath, repositoryRelativeFilePath);
-      const stats = await fs.stat(filePath);
-      if (!claimCurrentIdentity(req, res)) return;
-
-      if (stats.isDirectory()) {
-        await fs.rm(filePath, { recursive: true, force: true });
-      } else {
-        await fs.unlink(filePath);
+function gitFileAction({ overlay, deleteOnly }) {
+  return async (req, res) => {
+    const { project, file } = req.body ?? {};
+    if (!project || typeof file !== 'string' || !file || req.query.sessionId !== undefined || req.query.generation !== undefined) {
+      return res.status(400).json({ error: 'Project, file and scope required in body' });
+    }
+    try {
+      const coordinates = readOverlayCoordinates(req.body);
+      if (Boolean(coordinates) !== overlay) return res.status(400).json({ error: 'Invalid workspace scope' });
+      const projectPath = await getActualProjectPath(project, req);
+      const binding = bindMutation(projectPath, coordinates, req.user?.id);
+      await validateGitRepository(binding?.cwd ?? projectPath);
+      const target = await resolveMutationTarget(projectPath, file, binding);
+      return await mutateGitFile(req, res, { projectPath, binding, coordinates, target }, deleteOnly);
+    } catch (error) {
+      const detail = String(error?.message);
+      if (/principal mismatch|session overlay not found|legacy session has no isolated workspace/.test(detail)) {
+        return res.status(404).json({ error: 'Session overlay not found' });
       }
-    } else if (status.includes('M') || status.includes('D')) {
-      // Modified or deleted file - restore from HEAD
-      await spawnAsync('git', ['restore', '--', repositoryRelativeFilePath], { cwd: repositoryRootPath });
-    } else if (status.includes('A')) {
-      // Added file - unstage it
-      await spawnAsync('git', ['reset', 'HEAD', '--', repositoryRelativeFilePath], { cwd: repositoryRootPath });
+      if (/stale overlay generation/.test(detail)) return res.status(409).json({ error: 'Stale session overlay' });
+      if (/must be supplied together|invalid overlay generation|invalid overlay path/i.test(detail)) {
+        return res.status(400).json({ error: 'Invalid workspace coordinates or path' });
+      }
+      return res.status(500).json({ error: toSafeGitFailureDetails(error, 'Git operation failed') });
     }
-    
-    res.json({ success: true, message: `Changes discarded for ${repositoryRelativeFilePath}` });
-  } catch (error) {
-    console.error('Git discard error:', error);
-    res.status(500).json({ error: toSafeGitFailureDetails(error, 'Git operation failed') });
-  }
-});
+  };
+}
 
-// Delete untracked file
-router.post('/delete-untracked', async (req, res) => {
-  const { project, file } = req.body;
-  
-  if (!project || !file) {
-    return res.status(400).json({ error: 'Project id and file path are required' });
-  }
-
-  try {
-    const projectPath = await getActualProjectPath(project, req);
-    await validateGitRepository(projectPath);
-    const {
-      repositoryRootPath,
-      repositoryRelativeFilePath,
-    } = await resolveRepositoryFilePath(projectPath, file);
-
-    // Check if file is actually untracked
-    const { stdout: statusOutput } = await spawnAsync(
-      'git',
-      ['status', '--porcelain', '--', repositoryRelativeFilePath],
-      { cwd: repositoryRootPath },
-    );
-    
-    if (!statusOutput.trim()) {
-      return res.status(400).json({ error: 'File is not untracked or does not exist' });
-    }
-
-    const status = statusOutput.substring(0, 2);
-    
-    if (status !== '??') {
-      return res.status(400).json({ error: 'File is not untracked. Use discard for tracked files.' });
-    }
-
-    // Delete the untracked file or directory
-    const filePath = path.join(repositoryRootPath, repositoryRelativeFilePath);
-    const stats = await fs.stat(filePath);
-
-    if (!claimCurrentIdentity(req, res)) return;
-
-    if (stats.isDirectory()) {
-      // Use rm with recursive option for directories
-      await fs.rm(filePath, { recursive: true, force: true });
-      res.json({ success: true, message: `Untracked directory ${repositoryRelativeFilePath} deleted successfully` });
-    } else {
-      await fs.unlink(filePath);
-      res.json({ success: true, message: `Untracked file ${repositoryRelativeFilePath} deleted successfully` });
-    }
-  } catch (error) {
-    console.error('Git delete untracked error:', error);
-    res.status(500).json({ error: toSafeGitFailureDetails(error, 'Git operation failed') });
-  }
-});
+// Dedicated routes keep a new client from sending an overlay action to a legacy root-only server.
+router.post('/discard', gitFileAction({ overlay: false, deleteOnly: false }));
+router.post('/delete-untracked', gitFileAction({ overlay: false, deleteOnly: true }));
+router.post('/discard-session-overlay', gitFileAction({ overlay: true, deleteOnly: false }));
+router.post('/delete-untracked-session-overlay', gitFileAction({ overlay: true, deleteOnly: true }));
 
 export default router;

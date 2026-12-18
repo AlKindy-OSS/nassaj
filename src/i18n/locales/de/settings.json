@@ -422,7 +422,9 @@
         "day7": "7 Tage",
         "day30": "30 Tage"
       }
-    }
+    },
+    "removalStarsExpire_one": "{{count}} Unterhaltung, die nur durch die Markierung dieses Mitglieds erhalten bleibt, ist älter als die Aufbewahrungsdauer und wird bei der nächsten automatischen Bereinigung gelöscht.",
+    "removalStarsExpire_other": "{{count}} Unterhaltungen, die nur durch Markierungen dieses Mitglieds erhalten bleiben, sind älter als die Aufbewahrungsdauer und werden bei der nächsten automatischen Bereinigung gelöscht."
   },
   "notifications": {
     "title": "Benachrichtigungen",
@@ -1286,6 +1288,49 @@
     "usageSource": {
       "own": "Kontingent deines Abonnements",
       "grant": "Kontingent des Abonnements von {{owner}}"
+    }
+  },
+  "harnessAvailability": {
+    "title": "Auf diesem Server verfügbare Agenten",
+    "description": "Wähle, mit welchen Agenten Mitglieder neue Arbeit starten können und welcher Agent neue Unterhaltungen standardmäßig verwendet. Ein ausgeschalteter Agent wird weder deinstalliert noch von Updates ausgenommen.",
+    "defaultLabel": "Standard-Agent für neue Unterhaltungen",
+    "defaultHelp": "Nur ein eingeschalteter Agent kann Standard sein.",
+    "isDefault": "Standard",
+    "toggleLabel": "{{name}} für neue Arbeit verfügbar",
+    "state": {
+      "on": "An: Mitglieder können damit neue Arbeit starten",
+      "off": "Aus: bleibt installiert und wird aktualisiert; alte Unterhaltungen bleiben lesbar"
+    },
+    "reasons": {
+      "last_enabled": "Mindestens ein Agent muss eingeschaltet bleiben.",
+      "default_disabled": "Das ist der Standard-Agent. Wähle zuerst einen anderen Standard und schalte ihn dann aus.",
+      "malformed": "Der Server hat diese Änderung nicht angenommen. Lade die Seite neu und versuche es erneut."
+    },
+    "errors": {
+      "conflict": "Jemand anderes hat diese Einstellung gerade geändert. Der aktuelle Stand wird jetzt angezeigt; prüfe ihn und versuche es erneut.",
+      "unavailable": "Der Server kann diese Einstellung gerade nicht lesen. Versuche es gleich noch einmal.",
+      "forbidden": "Nur der Eigentümer kann diese Einstellung ändern.",
+      "failed": "Die Änderung wurde nicht gespeichert. Prüfe die Verbindung und versuche es erneut.",
+      "readFailed": "Der neueste Stand konnte nicht geladen werden; angezeigt wird der zuletzt bekannte."
+    },
+    "confirmOff": {
+      "title": "{{name}} ausschalten?",
+      "refused": "Neue Unterhaltungen, Nebenfragen, Abzweigungen, Kollegen-Durchläufe, externe API-Läufe und Commit-Nachrichten mit diesem Agenten werden abgelehnt.",
+      "running": "Gerade laufende Durchläufe werden zu Ende geführt.",
+      "scheduled": "Geplante Nachrichten für diesen Agenten schlagen zu ihrem Zeitpunkt fehl.",
+      "features": "Funktionen, die von diesem Agenten abhängen, funktionieren nicht mehr (siehe unten).",
+      "history": "Seine Unterhaltungen bleiben sichtbar und lesbar.",
+      "installed": "Das Programm bleibt installiert und wird weiter mit den anderen aktualisiert.",
+      "notSandbox": "Das steuert, was Nassaj startet. Es hindert niemanden mit Shell-Zugang zum Server daran, das Programm auszuführen.",
+      "confirm": "Ausschalten",
+      "cancel": "Abbrechen"
+    },
+    "dependentsTitle": "Hängt von diesem Agenten ab",
+    "dependentsNone": "Keine andere Funktion hängt von diesem Agenten ab.",
+    "dependents": {
+      "engineRuns": "Modelle anderer Anbieter, die über den Engine-Wechsel dieses Agenten laufen.",
+      "glmCarrier": "GLM-Modelle, die über diesen Agenten laufen.",
+      "carrierModels": "Modelle anderer Anbieter, die in diesem Agenten gewählt werden, etwa OpenRouter oder lokale Modelle."
     }
   }
 }

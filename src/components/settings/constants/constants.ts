@@ -181,15 +181,11 @@ export const SETTINGS_MAIN_TABS: SettingsMainTabMeta[] = [
     icon: SlidersHorizontal,
     roles: COMMAND_BOARD_TAB_ROLES,
   },
-  // T-1866 (owner-approved IA option B): split out of `command-board`, which
-  // used to also carry storage/tmpfs/permission-fence sections plus a
-  // per-agent-page auto-update policy widget — none of those are
-  // command-board concerns. Placed after Command Board, before About.
   {
     id: 'system',
     label: 'System',
     labelKey: 'mainTabs.system',
-    keywords: 'system updates storage tmpfs permissions fences auto update',
+    keywords: 'system updates storage tmpfs permissions fences',
     icon: Cog,
     roles: SYSTEM_TAB_ROLES,
   },

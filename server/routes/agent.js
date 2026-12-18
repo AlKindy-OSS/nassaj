@@ -61,6 +61,7 @@ import { ResponseCollector } from './agent-response-collector.js';
 import { isForbiddenProjectRoot } from '../shared/secret-path-guard.js';
 import { admitCredentialTurn, credentialNotLinkedPayload } from '../services/isolation/credential-gate.js';
 import { auditRunRedactionWarning } from '../services/model-redaction/session-warning.js';
+import { resolveRequestedHarness } from '../modules/harness-availability/index.js';
 import { GIT_CLONE_ARGS, hardenGitArgs } from '../../shared/git-safety.js';
 
 const router = express.Router();
@@ -992,8 +993,11 @@ export async function applyCloneRetentionPolicy(
  *                          - Source for auto-generated branch names (if createBranch=true and no branchName)
  *                          - Fallback for PR title if no commits are made
  *
- * @param {string} provider - (Optional) AI provider to use. Options: 'claude' | 'cursor' | 'codex' | 'opencode'
- *                           Default: 'claude'
+ * @param {string} provider - (Optional) AI provider to use. Options: 'claude' | 'codex' | 'opencode' | 'glm'
+ *                           Default: the node default harness (ADR-258 D7) when this API can run it,
+ *                           else the first enabled harness it can run. A harness the owner turned
+ *                           off answers 409 `harness_disabled`; an unreadable setting 503
+ *                           `harness_availability_unavailable`; both before any clone or writer.
  *
  * @param {boolean} stream - (Optional) Enable Server-Sent Events (SSE) streaming for real-time updates.
  *                          Default: true
@@ -1110,9 +1114,11 @@ export async function applyCloneRetentionPolicy(
  * Input Validations (400 Bad Request):
  *   - Either githubUrl OR projectPath must be provided (not neither)
  *   - message must be non-empty string
- *   - provider must be 'claude', 'cursor', 'codex', or 'opencode'
+ *   - provider must be 'claude', 'codex', 'opencode', or 'glm'
  *   - createBranch/createPR requires githubUrl OR projectPath (not neither)
  *   - branchName must pass Git naming rules (if provided)
+ *
+ * Availability (ADR-258): 409 `harness_disabled`, 503 `harness_availability_unavailable`.
  *
  * Runtime Validations (500 Internal Server Error or specific error in response):
  *   - projectPath must exist (if used alone)
@@ -1308,8 +1314,21 @@ export function refuseAgentSessionResume(sessionId, userId) {
   return null;
 }
 
+/** The harnesses this REST surface can run (glm rides the OpenCode carrier). */
+const AGENT_API_PROVIDERS = Object.freeze(['claude', 'codex', 'opencode', 'glm']);
+
+/** ADR-258 C4: the 409/503 answer of an availability refusal (nothing was started). */
+function sendAvailabilityRefusal(res, refusal) {
+  const disabled = refusal.code === 'harness_disabled';
+  return res.status(disabled ? 409 : 503).json({
+    error: disabled ? 'This harness is turned off on this node.' : 'Harness availability cannot be read right now.',
+    code: refusal.code,
+    notStarted: true,
+  });
+}
+
 router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey, async (req, res) => {
-  const { githubUrl, projectPath, message, provider = 'claude', model, effort, githubToken, branchName, sessionId } = req.body;
+  const { githubUrl, projectPath, message, model, effort, githubToken, branchName, sessionId } = req.body;
 
   // Parse stream and cleanup as booleans (handle string "true"/"false" from curl)
   const stream = req.body.stream === undefined ? true : (req.body.stream === true || req.body.stream === 'true');
@@ -1335,10 +1354,14 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
   //
   // T-1953/ADR-229: retired bodies (cursor, kimi, qwen, hermes) get the same
   // typed refusal as the sockets, before any writer, clone or project registration.
-  if (isRetiredProvider(provider)) {
+  if (isRetiredProvider(req.body.provider)) {
     return res.status(400).json({ error: PROVIDER_REMOVED_MESSAGE, code: PROVIDER_REMOVED_CODE });
   }
-  if (!['claude', 'codex', 'opencode', 'glm'].includes(provider)) {
+  // ADR-258 C4: the owner's harness switch, before any writer, clone or registration.
+  const resolvedProvider = resolveRequestedHarness(req.body.provider, AGENT_API_PROVIDERS);
+  if ('refusal' in resolvedProvider) return sendAvailabilityRefusal(res, resolvedProvider.refusal);
+  const { provider } = resolvedProvider;
+  if (!AGENT_API_PROVIDERS.includes(provider)) {
     return res.status(400).json({ error: 'provider must be "claude", "codex", "opencode", or "glm"' });
   }
 

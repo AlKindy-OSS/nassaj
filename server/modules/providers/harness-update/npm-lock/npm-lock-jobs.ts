@@ -110,7 +110,7 @@ async function runNpmLockJob(
 async function startNpmLockJob(
   d: HarnessDescriptor,
   rt: SnapshotRuntime,
-  opts: { userId: number | null; trigger: UpdateTrigger },
+  opts: { userId: number | null; trigger: UpdateTrigger; installedOnly?: boolean },
   mutate: (ctx: NpmLockContext) => Promise<NpmLockSwitch>,
 ): Promise<HarnessUpdateJob> {
   const jobId = randomUUID();
@@ -133,6 +133,12 @@ async function startNpmLockJob(
   }
   const job = makeJob(jobId, d.id, opts.userId, opts.trigger, 'running', 'preflight', 5);
   job.fromVersion = currentVersion(activeNpmLockSource(), rt.home);
+  // Batch updates must never enter the first-install pipeline if the launcher
+  // disappeared while waiting for the live-session gate.
+  if (opts.installedOnly && !job.fromVersion) {
+    releaseHarnessLease(d.id, jobId);
+    throw new AppError('Harness not installed.', { code: 'HARNESS_NOT_INSTALLED', statusCode: 409 });
+  }
   storeJob(job, rt.now());
   rt.audit('harness_update_started', { provider: d.id, trigger: opts.trigger }, opts.userId);
   job.done = runNpmLockJob(rt, d, job, mutate).finally(() => {
@@ -145,7 +151,7 @@ async function startNpmLockJob(
 export function startNpmLockUpdate(
   d: HarnessDescriptor,
   rt: SnapshotRuntime,
-  opts: { userId: number | null; trigger: UpdateTrigger },
+  opts: { userId: number | null; trigger: UpdateTrigger; installedOnly?: boolean },
 ): Promise<HarnessUpdateJob> {
   // T-2091: after the first install, the update runs the staged, contract-checked pipeline.
   return startNpmLockJob(d, rt, opts, (ctx) => updateDshThroughPipeline(activeNpmLockSource(), ctx));

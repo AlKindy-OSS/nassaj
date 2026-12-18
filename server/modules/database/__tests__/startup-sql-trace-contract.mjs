@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 // ADR-212 (T-2035): login_throttle and revoked_token_sids (table + index each), the users probe
 // and the token_epoch ALTER.
 // ADR-213 (T-2037): the shell_oneshot_runs table + index (durable one-shot runId ledger).
+// B-213: the run_liveness table (durable run liveness ledger), right after the one-shot ledger.
 // ADR-H20 (S6): sso_device_sessions, sso_device_session_idp_sids and oidc_logout_jtis (table + index each).
 // ADR-219 S1 (T-2072): peer_messages (table + four indexes), peer_session_cost_totals, peer_agent_origin_hops, session_permission_modes.
 // ADR-219 P2 (T-2208): the session_permission_modes probe and the peer_parked_at ALTER (park after Stop).
@@ -51,6 +52,11 @@ import assert from 'node:assert/strict';
 // B-2005 (B-2002, d1370bdd2): right after that retirement, dispatcher start requeues every
 // `deferred_quota` peer_messages row once (queued, cause/next_attempt_at cleared, bound updated_at,
 // WHERE state = 'deferred_quota' only), still before the ADR-239 M1 mention sweep.
+// B-2053 (ADR-259 D1, f32a18c22): pinEngineRetentionAtBoot() runs before the first spawn and, when
+// it changes the operator's cleanupPeriodDays (the cold fixture has none), records one audit
+// engine_retention_pin_restored (prepared INSERT, metadata fileClass/oldValue/newValue only, no
+// personal data); it lands after the SSO proof pruning and before turn-supervisor recovery. No
+// isolated user dir exists in the fixture, so exactly one row; a pinned host records none.
 const reviewedEffects = [
   {
     "phase": "security_startup_authorized",
@@ -380,6 +386,12 @@ const reviewedEffects = [
     "phase": "security_startup_authorized",
     "method": "exec",
     "sql": "CREATE INDEX IF NOT EXISTS idx_shell_oneshot_runs_ended_at ON shell_oneshot_runs(ended_at)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE TABLE IF NOT EXISTS run_liveness (\n  session_id TEXT NOT NULL,\n  provider TEXT NOT NULL,\n  boot_id TEXT NOT NULL,\n  cli_pid INTEGER NOT NULL,\n  cli_start_ticks TEXT NOT NULL,\n  run_tag TEXT,\n  starter_user_id INTEGER,\n  server_pid INTEGER NOT NULL,\n  server_start_ticks TEXT NOT NULL,\n  recorded_at INTEGER NOT NULL,\n  PRIMARY KEY (session_id, boot_id, cli_pid, cli_start_ticks)\n)",
     "shadow": null
   },
   {
@@ -1183,6 +1195,12 @@ const reviewedEffects = [
   {
     "phase": "security_startup_authorized",
     "method": "run",
+    "sql": "UPDATE message_coordination_ingress SET delivery_status = 'unconfirmed' WHERE delivery_kind = 'steer' AND delivery_status = 'queued'",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
     "sql": "DELETE FROM sso_test_results WHERE created_at <= ?",
     "shadow": null
   },
@@ -1190,6 +1208,12 @@ const reviewedEffects = [
     "phase": "security_startup_authorized",
     "method": "run",
     "sql": "DELETE FROM sso_apply_proofs WHERE created_at <= ?",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT INTO audit_log (user_id, action, metadata, ip_address, user_agent) VALUES (?, ?, ?, ?, ?)",
     "shadow": null
   },
   {

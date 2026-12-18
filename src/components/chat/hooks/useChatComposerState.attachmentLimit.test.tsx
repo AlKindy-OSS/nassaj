@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const MB = 1024 * 1024;
 let policyMaxMb = 50;
-const dropzoneOptions: Array<{ maxSize?: number }> = [];
+const dropzoneOptions: Array<{ maxSize?: number; maxFiles?: number; onDrop?: (files: File[]) => void }> = [];
 
 const translation = {
   t: (key: string, options?: Record<string, unknown>) =>
@@ -23,7 +23,7 @@ vi.mock('../../auth/context/AuthContext', () => ({
   useAuth: () => ({ user: { id: 1, username: 'owner', role: 'owner' } }),
 }));
 vi.mock('react-dropzone', () => ({
-  useDropzone: (options: { maxSize?: number }) => {
+  useDropzone: (options: { maxSize?: number; maxFiles?: number; onDrop?: (files: File[]) => void }) => {
     dropzoneOptions.push(options);
     return { getRootProps: () => ({}), getInputProps: () => ({}), isDragActive: false, open: () => {} };
   },
@@ -62,6 +62,8 @@ vi.mock('../../../hooks/useAttachmentMaxMb', () => ({
 vi.mock('../../../utils/api', () => ({
   authenticatedFetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
 }));
+
+import { publishStoragePolicy, resetStoragePolicyForTests } from '../../../utils/storagePolicy';
 
 import { useChatComposerState } from './useChatComposerState';
 
@@ -102,6 +104,7 @@ function pdfOfSize(name: string, bytes: number): File {
 }
 
 beforeEach(() => {
+  resetStoragePolicyForTests();
   policyMaxMb = 50;
   dropzoneOptions.length = 0;
   localStorage.clear();
@@ -136,4 +139,58 @@ describe('composer attachment size limit follows the storage policy', () => {
     renderComposer();
     expect(dropzoneOptions.at(-1)?.maxSize).toBe(120 * MB);
   });
+});
+
+function image(name: string, bytes: number): File {
+  const file = new File(['x'], name, { type: 'image/png' });
+  Object.defineProperty(file, 'size', { value: bytes });
+  return file;
+}
+
+describe('owner image policy in a running composer', () => {
+  it('changes the image drop and paste size without raising the document limit', () => {
+    policyMaxMb = 1;
+    const view = renderComposer();
+    act(() => view.result.current.handleImageFiles([image('before.png', 5 * MB + 1)]));
+    expect(view.result.current.imageErrors.get('before.png')).toContain(':5');
+    act(() => publishStoragePolicy({ imageMaxMb: 25, imageMaxCount: 50 }));
+    expect(dropzoneOptions.at(-1)?.maxSize).toBe(25 * MB);
+    act(() => dropzoneOptions.at(-1)?.onDrop?.([image('exact.png', 25 * MB), pdfOfSize('doc.pdf', 2 * MB)]));
+    act(() => view.result.current.handlePaste({
+      clipboardData: { items: [{ type: 'image/png', getAsFile: () => image('overflow.png', 25 * MB + 1) }] },
+    } as never));
+    expect(view.result.current.attachedImages.map(f => f.name)).toEqual(['exact.png']);
+    expect(view.result.current.attachedFiles).toHaveLength(0);
+    expect(view.result.current.imageErrors.get('overflow.png')).toContain(':25');
+  });
+
+  it('keeps 15 images by default, then 50 after save, and reports the 51st', () => {
+    const view = renderComposer();
+    const batch = Array.from({ length: 51 }, (_, i) => image(i + '.png', 1));
+    act(() => view.result.current.handleImageFiles(batch.slice(0, 16)));
+    expect(view.result.current.attachedImages).toHaveLength(15);
+    act(() => publishStoragePolicy({ imageMaxCount: 50 }));
+    act(() => view.result.current.handleImageFiles(batch.slice(15)));
+    expect(view.result.current.attachedImages).toHaveLength(50);
+    expect(view.result.current.imageErrors.get('49.png')).toContain('tooManyImages');
+  });
+
+  it('refuses an over-budget batch before upload and preserves the draft', async () => {
+    const view = renderComposer();
+    act(() => publishStoragePolicy({ imageMaxTotalBytes: 2 * MB }));
+    act(() => view.result.current.handleImageFiles([image('one.png', MB), image('two.png', MB + 1)]));
+    await act(async () => { await view.result.current.handleSubmit({ preventDefault() {} } as never); });
+    expect(view.result.current.attachmentSendStatus).toMatchObject({
+      phase: 'failed', reason: 'composer.attachments.imageTotalTooLarge:2',
+    });
+    expect(view.result.current.attachedImages).toHaveLength(2);
+  });
+});
+
+it('keeps the existing draft if the owner lowers the count before the next selection', () => {
+  const view = renderComposer();
+  act(() => view.result.current.handleImageFiles([image('a.png', 1), image('b.png', 1)]));
+  act(() => publishStoragePolicy({ imageMaxCount: 1 }));
+  act(() => view.result.current.handleImageFiles([image('c.png', 1)]));
+  expect(view.result.current.attachedImages.map(f => f.name)).toEqual(['a.png', 'b.png']);
 });

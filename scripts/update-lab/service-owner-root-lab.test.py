@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -20,12 +21,31 @@ LAB = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(LAB)
 
 
+# The host's root-owned release Node at its canonical path; Debian's lives at /usr/bin/node.
+NODE = os.path.realpath('/usr/bin/node')
+
+
 class RootLabTests(unittest.TestCase):
     def setUp(self):
         self.run = Path(tempfile.mkdtemp(prefix='run-', dir=LAB.BASE))
         self.run.chmod(0o700)
-        for name in ('harness', 'home', 'tmp', 'var-tmp'):
+        for name in LAB.FIXTURES:
             (self.run / name).mkdir(mode=0o700)
+        self.pm2 = Path(tempfile.mkdtemp(prefix='pm2-', dir=LAB.BASE))
+        (self.pm2 / 'bin').mkdir(mode=0o755)
+        (self.pm2 / 'bin' / 'pm2').write_bytes(b'// fixture pm2')
+        (self.pm2 / 'package.json').write_bytes(b'{"name":"pm2"}')
+        for path, mode in ((self.pm2, 0o755), (self.pm2 / 'bin', 0o755), (self.pm2 / 'bin' / 'pm2', 0o644),
+                           (self.pm2 / 'package.json', 0o644)):
+            path.chmod(mode)
+        with open(NODE, 'rb') as stream:
+            node_sha256 = hashlib.sha256(stream.read()).hexdigest()
+        # The checkout's own ancestors are outside the test's control; PM2 ancestors are covered below.
+        real_ancestors = LAB.trusted_ancestors
+        pm2_ancestors = mock.patch.object(LAB, 'trusted_ancestors', side_effect=lambda value, owners:
+                                          value == str(self.pm2.parent) or real_ancestors(value, owners))
+        pm2_ancestors.start()
+        self.addCleanup(pm2_ancestors.stop)
         self.files = {}
         for name in ('service-owner-probe.mjs', 'capsule.mjs', 'idle.mjs'):
             data = ('// fixture ' + name).encode()
@@ -33,11 +53,13 @@ class RootLabTests(unittest.TestCase):
             (self.run / 'harness' / name).chmod(0o600)
             self.files[name] = hashlib.sha256(data).hexdigest()
         self.package = dict(schema='nassaj-service-owner-root-lab/v1', run=str(self.run), uid=1000,
-                            gid=1000, files=self.files, timeoutSeconds=90)
+                            gid=1000, files=self.files, timeoutSeconds=90, node=NODE,
+                            nodeSha256=node_sha256, pm2=str(self.pm2))
         self.write_package()
 
     def tearDown(self):
         shutil.rmtree(self.run)
+        shutil.rmtree(self.pm2)
 
     def write_package(self):
         data = json.dumps(self.package).encode()
@@ -73,6 +95,134 @@ class RootLabTests(unittest.TestCase):
             self.package = original
         with self.assertRaises(RuntimeError):
             LAB.inspect(LAB.PROJECT, self.digest)
+
+    def test_release_node_must_be_pinned_root_owned_and_under_usr(self):
+        self.assertEqual(self.inspect()['node'], NODE)
+        for change, reason in (({'nodeSha256': 'b' * 64}, 'node_bytes'), ({'node': '/opt/node'}, 'node_path'),
+                               ({'node': NODE + '/../node'}, 'node_path'), ({'nodeSha256': 'short'}, 'node_digest')):
+            original = self.package.copy()
+            self.package.update(change)
+            self.write_package()
+            with self.assertRaisesRegex(RuntimeError, reason):
+                self.inspect()
+            self.package = original
+        self.write_package()
+        real_fstat = os.fstat
+        node = os.stat(NODE)
+        def user_owned(fd):
+            # Matched by inode, not size: Fedora's node-22 is a small launcher linked to libnode.
+            info = real_fstat(fd)
+            if (info.st_dev, info.st_ino) == (node.st_dev, node.st_ino):
+                return os.stat_result((info.st_mode, info.st_ino, info.st_dev, info.st_nlink, 1000, *info[5:]))
+            return info
+        with mock.patch.object(LAB.os, 'fstat', side_effect=user_owned):
+            with self.assertRaisesRegex(RuntimeError, 'node_metadata'):
+                self.inspect()
+
+    def test_which_target_is_a_root_owned_regular_file_under_usr(self):
+        # The host's own which: a regular file on Fedora, the alternatives chain on Debian.
+        self.assertTrue(LAB.pinned_which(True).startswith('/usr/'))
+        regular = os.stat_result((0o100755, 1, 1, 1, 0, 0, 0, 0, 0, 0))
+        cases = (('/usr/bin/which', regular, None), ('/opt/which', regular, 'which_path'),
+                 ('/usr/bin/../../opt/which', regular, 'which_path'),
+                 ('/usr/bin/which', os.stat_result((0o100775, 1, 1, 1, 0, 0, 0, 0, 0, 0)), 'which_metadata'),
+                 ('/usr/bin/which', os.stat_result((0o100757, 1, 1, 1, 0, 0, 0, 0, 0, 0)), 'which_metadata'),
+                 ('/usr/bin/which', os.stat_result((0o040755, 1, 1, 1, 0, 0, 0, 0, 0, 0)), 'which_metadata'),
+                 ('/usr/bin/which', os.stat_result((0o100755, 1, 1, 1, 1000, 0, 0, 0, 0, 0)), 'which_metadata'))
+        for target, info, reason in cases:
+            with self.subTest(target=target, mode=oct(info.st_mode), uid=info.st_uid), \
+                    mock.patch.object(LAB.os.path, 'realpath', return_value=target), \
+                    mock.patch.object(LAB.os, 'lstat', return_value=info):
+                if reason is None:
+                    self.assertEqual(LAB.pinned_which(True), target)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, reason):
+                        LAB.pinned_which(True)
+        # In the namespace host root is unmapped, so ownership is checked at inspection only.
+        unmapped = os.stat_result((0o100755, 1, 1, 1, 65534, 65534, 0, 0, 0, 0))
+        with mock.patch.object(LAB.os.path, 'realpath', return_value='/usr/bin/which'), \
+                mock.patch.object(LAB.os, 'lstat', return_value=unmapped):
+            self.assertEqual(LAB.pinned_which(False), '/usr/bin/which')
+            with self.assertRaisesRegex(RuntimeError, 'which_metadata'):
+                LAB.pinned_which(True)
+
+    def test_debian_which_chain_must_end_at_the_inspected_debianutils_file(self):
+        links = {'/usr/bin/which': '/etc/alternatives/which',
+                 '/etc/alternatives/which': '/usr/bin/which.debianutils'}
+        with mock.patch.object(LAB.os.path, 'islink', side_effect=lambda value: value in links), \
+                mock.patch.object(LAB.os, 'readlink', side_effect=lambda value: links[value]):
+            self.assertTrue(LAB.debian_which_chain('/usr/bin/which.debianutils'))
+            # A chain whose real end is another qualifying file: the recreated link would name a file
+            # that was never inspected.
+            with self.assertRaisesRegex(RuntimeError, 'which_identity'):
+                LAB.debian_which_chain('/usr/bin/which.other')
+            for name, value in (('/usr/bin/which', '/usr/bin/which.other'),
+                                ('/etc/alternatives/which', '/usr/bin/which.other')):
+                saved = links[name]
+                links[name] = value
+                with self.subTest(link=name), self.assertRaisesRegex(RuntimeError, 'which_identity'):
+                    LAB.debian_which_chain('/usr/bin/which.debianutils')
+                links[name] = saved
+        with mock.patch.object(LAB.os.path, 'islink', return_value=False), \
+                mock.patch.object(LAB.os, 'readlink') as readlink:
+            self.assertFalse(LAB.debian_which_chain('/usr/bin/which'))
+            readlink.assert_not_called()
+
+    def test_inspection_refuses_an_untrusted_which(self):
+        with mock.patch.object(LAB, 'pinned_which', side_effect=RuntimeError('root_lab_which_metadata')) as pinned:
+            with self.assertRaisesRegex(RuntimeError, 'which_metadata'):
+                self.inspect()
+        pinned.assert_called_once_with(True)
+
+    def test_ancestors_must_be_owned_directories_without_group_or_other_write(self):
+        mock.patch.stopall()
+        tree = {'/': (0, 0o40755), '/a': (1000, 0o40755), '/a/b': (1000, 0o40755)}
+        def lstat(value):
+            uid, mode = tree[value]
+            return os.stat_result((mode, 1, 1, 1, uid, uid, 0, 0, 0, 0))
+        with mock.patch.object(LAB.os, 'lstat', side_effect=lstat):
+            self.assertTrue(LAB.trusted_ancestors('/a/b', (0, 1000)))
+            self.assertFalse(LAB.trusted_ancestors('/a/b', (0,)))
+            for value, mode in (('/a', 0o40775), ('/a', 0o40757), ('/a/b', 0o120777)):
+                saved = tree[value]
+                tree[value] = (1000, mode)
+                self.assertFalse(LAB.trusted_ancestors('/a/b', (0, 1000)), oct(mode))
+                tree[value] = saved
+
+    def test_pm2_package_follows_the_lab_rule(self):
+        package, descriptors = LAB.inspect(str(self.run), self.digest)
+        try:
+            self.assertEqual(len(descriptors), len(LAB.FIXTURES) + 2)
+            self.assertTrue(stat.S_ISREG(os.stat('bin/pm2', dir_fd=descriptors[-1]).st_mode))
+        finally:
+            for descriptor in descriptors:
+                os.close(descriptor)
+        for target, mode in (('bin/pm2', 0o664), ('bin', 0o775), ('package.json', 0o646), ('.', 0o757)):
+            path = self.pm2 / target
+            path.chmod(mode)
+            with self.assertRaisesRegex(RuntimeError, 'pm2_mode'):
+                self.inspect()
+            path.chmod(0o644 if path.is_file() else 0o755)
+        (self.pm2 / 'bin' / 'escape').symlink_to(self.run)
+        with self.assertRaisesRegex(RuntimeError, 'pm2_link'):
+            self.inspect()
+        (self.pm2 / 'bin' / 'escape').unlink()
+        # A namespace binds the package elsewhere: an absolute target is judged on the host path, so
+        # it is refused even when it names a file inside; a link to the package root is refused too.
+        for link, target in ((self.pm2 / 'bin' / 'absolute', self.pm2 / 'bin' / 'pm2'),
+                             (self.pm2 / 'bin' / 'root', '..'), (self.pm2 / 'self', '.'),
+                             (self.pm2 / 'bin' / 'detour', '../../' + self.pm2.name + '/bin/pm2')):
+            with self.subTest(link=link.name):
+                link.symlink_to(target)
+                with self.assertRaisesRegex(RuntimeError, 'pm2_link'):
+                    self.inspect()
+                link.unlink()
+        (self.pm2 / 'bin' / 'inside').symlink_to('pm2')
+        self.assertEqual(self.inspect()['pm2'], str(self.pm2))
+        (self.pm2 / 'bin' / 'pm2').unlink()
+        with self.assertRaises(OSError):
+            self.inspect()
+        self.assertEqual(len([name for name in os.listdir(self.run) if name == 'rootfs']), 0)
 
     def test_changed_bytes_hardlinks_and_symlinks_refused(self):
         target = self.run / 'harness' / 'idle.mjs'
@@ -125,7 +275,7 @@ class RootLabTests(unittest.TestCase):
             count = len(os.listdir('/proc/self/fd'))
             self.run.rename(replacement)
             self.run.mkdir(mode=0o700)
-            for name in ('harness', 'home', 'tmp', 'var-tmp'):
+            for name in LAB.FIXTURES:
                 (self.run / name).mkdir(mode=0o700)
             with self.assertRaisesRegex(RuntimeError, 'namespace_directory_rebound'):
                 LAB.namespace_directories(package, descriptors)

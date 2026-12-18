@@ -137,6 +137,7 @@ export type {
   PendingServerActionRow,
   PendingServerActionStatus,
 } from '@/modules/database/repositories/pending-server-actions.db.js';
+export { nativeSessionPredicateSql } from '@/modules/database/repositories/native-session.sql.js';
 export { participantsDb } from '@/modules/database/repositories/participants.db.js';
 export type { ParticipantRole, SessionParticipantRow } from '@/modules/database/repositories/participants.db.js';
 export { projectCostLedgerDb } from '@/modules/database/repositories/project-cost-ledger.db.js';
@@ -307,6 +308,8 @@ export type { SsoLinkedSettings } from '@/modules/database/repositories/sso-link
 export type { SsoDeviceSessionRow } from '@/modules/database/repositories/sso-device-sessions.db.js';
 export { shellOneShotRunsDb, SHELL_ONESHOT_RUN_RETENTION_MS } from '@/modules/database/repositories/shell-oneshot-runs.db.js';
 export type { ShellOneShotRunRow, ShellOneShotRunState } from '@/modules/database/repositories/shell-oneshot-runs.db.js';
+export { runLivenessDb } from '@/modules/database/repositories/run-liveness.db.js';
+export type { RunLivenessKey, RunLivenessRow } from '@/modules/database/repositories/run-liveness.db.js';
 export {
   PEER_PARKED_CAUSE, PEER_PARKED_CLOSED_CAUSE, PEER_PARKED_UNTIL, PEER_RELEASED_CAUSE, peerMessagesDb,
 } from '@/modules/database/repositories/peer-messages.db.js';

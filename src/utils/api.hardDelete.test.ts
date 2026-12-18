@@ -78,13 +78,62 @@ describe('hard delete requests', () => {
     expect(lastCall().url).toBe('/api/projects/p-1/delete-preview');
   });
 
-  it('starts a retention run with count, age and phrase in the body', async () => {
-    await api.startRetentionRun(5, 30, 'delete 5 conversations older than 30 days');
+  it('ADR-259 D9: the client retention-run token API is gone', () => {
+    expect((api as Record<string, unknown>).startRetentionRun).toBeUndefined();
+  });
+});
+
+describe('ADR-259 retention sweep requests', () => {
+  it('reads the sweep status with GET', async () => {
+    await api.retentionSweep();
     const { url, init } = lastCall();
-    expect(url).toBe('/api/providers/sessions/retention-run');
+    expect(url).toBe('/api/system/retention-sweep');
+    expect(init.method ?? 'GET').toBe('GET');
+  });
+
+  it('confirms with count, age, cutoff and phrase in the body', async () => {
+    const body = {
+      count: 12, olderThanDays: 365, cutoff: '2025-12-17T00:00:00.000Z',
+      confirm: 'delete 12 conversations older than 365 days',
+    };
+    await api.confirmRetentionSweep(body);
+    const { url, init } = lastCall();
+    expect(url).toBe('/api/system/retention-sweep/confirm');
     expect(init.method).toBe('POST');
-    expect(JSON.parse(String(init.body))).toEqual({
-      count: 5, olderThanDays: 30, confirm: 'delete 5 conversations older than 30 days',
+    expect(JSON.parse(String(init.body))).toEqual(body);
+  });
+
+  it('disarms with POST', async () => {
+    await api.disarmRetentionSweep();
+    const { url, init } = lastCall();
+    expect(url).toBe('/api/system/retention-sweep/disarm');
+    expect(init.method).toBe('POST');
+  });
+});
+
+describe('ADR-259 D8 star and member removal requests', () => {
+  it('unstar without acknowledgement keeps the old body', async () => {
+    await api.starSession('s-1', 'p-1', false);
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({ sessionId: 's-1', projectName: 'p-1', starred: false });
+  });
+
+  it('unstar with acknowledgement sends acknowledgeExpiry', async () => {
+    await api.starSession('s-1', 'p-1', false, { acknowledgeExpiry: true });
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({
+      sessionId: 's-1', projectName: 'p-1', starred: false, acknowledgeExpiry: true,
     });
+  });
+
+  it('reads the member removal preview', async () => {
+    await api.auth.userRemovalPreview(7);
+    expect(lastCall().url).toBe('/api/auth/users/7/removal-preview');
+  });
+
+  it('member delete sends acknowledgeStarExpiry only when asked', async () => {
+    await api.auth.deleteUser(7);
+    expect(lastCall().init.method).toBe('DELETE');
+    expect(lastCall().init.body).toBeUndefined();
+    await api.auth.deleteUser(7, { acknowledgeStarExpiry: true });
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({ acknowledgeStarExpiry: true });
   });
 });

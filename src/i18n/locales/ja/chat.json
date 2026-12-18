@@ -289,7 +289,8 @@
     "scrollToBottom": "一番下へスクロール",
     "scrollToBottomAndSync": "最新へ移動して更新",
     "dropFilesHere": "ここにファイルをドロップ",
-    "nonClaudeAttachmentHint": "添付ファイルはClaudeでのみ使用されます",
+    "imagesOnlyAttachmentHint": "画像のみ添付できます。その他のファイルはこのエージェントに送信されません",
+    "attachmentsUnsupportedHint": "このエージェントは添付ファイルを受け取りません",
     "voice": {
       "start": "音声入力",
       "stop": "音声入力を停止",
@@ -345,6 +346,10 @@
     }
   },
   "scheduled": {
+    "permissionMode": {
+      "label": "Permission mode",
+      "unattendedWarning": "This message will run unattended in this mode and will not stop to ask for your approval."
+    },
     "open": "このメッセージを予約",
     "title": "メッセージを予約",
     "editTitle": "予約メッセージを編集",
@@ -382,7 +387,8 @@
       "tooSoon": "1分以上先の時刻を選択してください。",
       "tooLate": "30日先まで予約できます。",
       "save": "予約メッセージを保存できませんでした。",
-      "load": "予約メッセージを読み込めませんでした。"
+      "load": "予約メッセージを読み込めませんでした。",
+      "unsupportedPermissionMode": "This agent doesn’t offer the chosen permission mode. Choose another mode from the message bar, then try again."
     }
   },
   "fileAttachment": {
@@ -754,5 +760,9 @@
   },
   "agyMessage": {
     "to": "{{name}} へのメッセージ"
+  },
+  "harnessDisabled": {
+    "notice": "オーナーがこのサーバーで {{provider}} をオフにしました。この会話は読めますが、新しいメッセージは送れません。",
+    "next": "続けるには、別のエージェントで新しい会話を始めてください。"
   }
 }

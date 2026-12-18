@@ -40,3 +40,20 @@ describe('noticeText: a wake-up dropped by a grant expiry (ADR-248, owner decisi
     }
   });
 });
+
+describe('noticeText: a background-task wait ended by a restart (B-1132)', () => {
+  it('translates the proven-idle close instead of showing the server text', () => {
+    expect(noticeText({ noticeCode: 'background_hold_closed', noticeReason: 'drain_proven_idle', content: 'server text' }, t))
+      .toBe('t:chatNotice.backgroundHoldClosed.drain_proven_idle');
+  });
+
+  it('shows the server text for a reason it does not know', () => {
+    expect(noticeText({ noticeCode: 'background_hold_closed', noticeReason: 'other', content: 'server text' }, t))
+      .toBe('server text');
+  });
+
+  it('has an English and an Arabic text', () => {
+    expect(en.chatNotice.backgroundHoldClosed.drain_proven_idle).toMatch(/restart/);
+    expect(ar.chatNotice.backgroundHoldClosed.drain_proven_idle).toMatch(/إعادة تشغيل/);
+  });
+});

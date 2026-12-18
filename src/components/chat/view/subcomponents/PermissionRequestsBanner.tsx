@@ -20,6 +20,8 @@ import {
 registerPermissionPanel('AskUserQuestion', AskUserQuestionPanel);
 
 interface PermissionRequestsBannerProps {
+  /** Omitted when the active session and local rule writer disagree. */
+  sessionProvider?: string;
   pendingPermissionRequests: PendingPermissionRequest[];
   /** Display state per requestId (see classifyPendingQuestions); absent = active. */
   pendingQuestionStates?: Map<string, PendingQuestionState>;
@@ -40,6 +42,7 @@ interface PermissionRequestsBannerProps {
 const isolate = (text: string) => `\u2068${text}\u2069`;
 
 export default function PermissionRequestsBanner({
+  sessionProvider,
   pendingPermissionRequests,
   pendingQuestionStates,
   handlePermissionDecision,
@@ -49,6 +52,9 @@ export default function PermissionRequestsBanner({
   resolveName,
 }: PermissionRequestsBannerProps) {
   const { t } = useTranslation('chat');
+  // Only Claude can persist rules. A legacy restored row may omit its provider.
+  const canRemember = (request: PendingPermissionRequest) =>
+    sessionProvider === 'claude' && (request.provider ?? sessionProvider) === 'claude';
   // Filter out plan tool requests — they are handled inline by PlanDisplay
   const filteredRequests = pendingPermissionRequests.filter(
     (r) => r.toolName !== 'ExitPlanMode' && r.toolName !== 'exit_plan_mode'
@@ -96,14 +102,16 @@ export default function PermissionRequestsBanner({
         }
 
         const rawInput = formatToolInputForDisplay(request.input);
-        const permissionEntry = buildClaudeToolPermissionEntry(request.toolName, rawInput);
-        const settings = getClaudeSettings();
-        const alreadyAllowed = permissionEntry ? settings.allowedTools.includes(permissionEntry) : false;
+        const permissionEntry = canRemember(request) ? buildClaudeToolPermissionEntry(request.toolName, rawInput) : null;
+        const alreadyAllowed = permissionEntry ? getClaudeSettings().allowedTools.includes(permissionEntry) : false;
         const rememberLabel = alreadyAllowed ? t('permissions.allowSaved') : t('permissions.allowAndRemember');
         const matchingRequestIds = permissionEntry
           ? pendingPermissionRequests
               .filter(
                 (item) =>
+                  canRemember(item) &&
+                  item.sessionId === request.sessionId &&
+                  permissionAnswerRole(item, viewerUserId, runStarterUserId) === 'starter' &&
                   buildClaudeToolPermissionEntry(item.toolName, formatToolInputForDisplay(item.input)) === permissionEntry,
               )
               .map((item) => item.requestId)
@@ -146,18 +154,19 @@ export default function PermissionRequestsBanner({
               >
                 {t('permissions.deny')}
               </ConfirmationAction>
-              <ConfirmationAction
-                variant="outline"
-                onClick={() => {
-                  if (permissionEntry && !alreadyAllowed) {
-                    handleGrantToolPermission({ entry: permissionEntry, toolName: request.toolName });
-                  }
-                  handlePermissionDecision(matchingRequestIds, { allow: true, rememberEntry: permissionEntry });
-                }}
-                disabled={!permissionEntry}
-              >
-                {rememberLabel}
-              </ConfirmationAction>
+              {permissionEntry && (
+                <ConfirmationAction
+                  variant="outline"
+                  onClick={() => {
+                    if (!alreadyAllowed) {
+                      handleGrantToolPermission({ entry: permissionEntry, toolName: request.toolName });
+                    }
+                    handlePermissionDecision(matchingRequestIds, { allow: true, rememberEntry: permissionEntry });
+                  }}
+                >
+                  {rememberLabel}
+                </ConfirmationAction>
+              )}
               <ConfirmationAction
                 variant="default"
                 onClick={() => handlePermissionDecision(request.requestId, { allow: true })}

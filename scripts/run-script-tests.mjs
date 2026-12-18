@@ -15,8 +15,10 @@
 // a checkout under /home/* must not turn the test HOME into a /home/* path, which tests
 // such as update-lab/bridge-rehearsal.test.mjs read as a real host home. Without that
 // variable (a direct run) the HOME goes into the case root. The per-file report
-// (scripts/lib/test-file-report.mjs) ends with a summary line.
-import { spawnSync } from 'node:child_process';
+// (scripts/lib/test-file-report.mjs) ends with a summary line. Each file has a deadline,
+// NASSAJ_TEST_FILE_TIMEOUT_MS (default 10 minutes, as run-isolated-node-tests.mjs): a file
+// past it is killed with its whole process group and counted failed (B-1440).
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,6 +32,13 @@ import { fileConcurrency, runSuiteFilesPooled } from './lib/test-file-pool.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Present in every checkout that has script tests; its absence means a wrong cwd.
 const SENTINEL = 'scripts/server-build-atomic.test.mjs';
+const DEFAULT_FILE_TIMEOUT_MS = 10 * 60 * 1000;
+
+/** The per-file deadline from NASSAJ_TEST_FILE_TIMEOUT_MS (a positive integer), else the default. */
+function fileTimeoutMs(env = process.env) {
+    const value = env.NASSAJ_TEST_FILE_TIMEOUT_MS;
+    return /^[1-9]\d*$/.test(value ?? '') ? Number(value) : DEFAULT_FILE_TIMEOUT_MS;
+}
 
 /** Split argv into the scratch root, the default-run extras and the requested files. */
 function parseArguments(argv) {
@@ -68,25 +77,52 @@ function prepareCase(root) {
         removeOwnedTree(caseRoot);
         if (homeRoot !== caseRoot) removeOwnedTree(homeRoot);
     };
-    return { env, cleanup };
+    return { env, cleanup, timeoutMs: fileTimeoutMs() };
 }
 
-/** Run one file in its own case; returns its exit status. */
-function runFile(file, index, total, scratchRoot) {
-    const { env, cleanup } = prepareCase(scratchRoot);
+/** Kill a detached child's whole process group (the file and anything it started). */
+function killGroup(child) {
+    try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
+}
+
+/**
+ * Run `file` in its own process group; past `timeoutMs` the group is killed.
+ * Resolves with { status, signal, timedOut }. A runner interrupt takes the group down too.
+ */
+function spawnBounded(file, env, timeoutMs) {
+    return new Promise((resolve) => {
+        const child = spawn(process.execPath, [file], { env, stdio: 'inherit', detached: true });
+        let timedOut = false;
+        const timer = setTimeout(() => { timedOut = true; killGroup(child); }, timeoutMs);
+        const onInterrupt = (signal) => { killGroup(child); process.exit(signal === 'SIGINT' ? 130 : 143); };
+        process.once('SIGINT', onInterrupt).once('SIGTERM', onInterrupt);
+        const settle = (status, signal) => {
+            clearTimeout(timer);
+            process.off('SIGINT', onInterrupt).off('SIGTERM', onInterrupt);
+            resolve({ status, signal, timedOut });
+        };
+        child.once('error', () => settle(1, null));
+        child.once('exit', settle);
+    });
+}
+
+/** Run one file in its own case; returns its exit status (null when killed). */
+async function runFile(file, index, total, scratchRoot) {
+    const { env, cleanup, timeoutMs } = prepareCase(scratchRoot);
     console.log(fileHeader('scripts', index + 1, total, file));
-    const result = spawnSync(process.execPath, [file], { env, stdio: 'inherit' });
+    const result = await spawnBounded(file, env, timeoutMs);
+    if (result.timedOut) console.error(`## test file ${file} exceeded ${timeoutMs}ms; its process group was killed`);
     console.log(fileExitLine(file, result.status ?? result.signal ?? 'unknown'));
     cleanup();
     return result.status;
 }
 
 /** Run every file one at a time; returns the number of failed files. */
-function runSerially(files, scratchRoot) {
+async function runSerially(files, scratchRoot) {
     let failed = 0;
     let worktree = worktreeStatus(process.cwd());
     for (const [index, file] of files.entries()) {
-        const status = runFile(file, index, files.length, scratchRoot);
+        const status = await runFile(file, index, files.length, scratchRoot);
         const check = checkAfterFile({ file, scratchRoot, cwd: process.cwd(), worktreeBefore: worktree,
             log: line => console.log(line) });
         worktree = check.worktree;
@@ -104,7 +140,7 @@ async function runAll(files, scratchRoot) {
     const run = width > 1
         ? await runSuiteFilesPooled({ scope: 'scripts', files, width, runRoot: scratchRoot, cwd: process.cwd(),
             prepare: (file, workerRoot) => ({ args: [file], ...prepareCase(workerRoot) }) })
-        : runSerially(files, scratchRoot);
+        : await runSerially(files, scratchRoot);
     const crash = spawnSync(process.execPath, [path.join(HERE, 'check-crash-artifacts.mjs')], { stdio: 'inherit' });
     const other = crash.status === 0 && run.other === 0 ? 0 : 1;
     console.log(runSummaryLine({ files: files.length, failed: run.failed, other }));

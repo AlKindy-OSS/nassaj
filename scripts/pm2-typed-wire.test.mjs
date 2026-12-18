@@ -41,7 +41,8 @@ async function wireFixture(t, mode) {
     for (const file of files) { const target = path.join(codecRoot, file); fixtureDirectory(path.dirname(target));
         const bytes = fs.readFileSync(path.resolve('scripts/vendor/pm2-codec', file)); fixtureFile(target, bytes); pins.push({ path: file, sha256: hash(bytes) }); }
     fixtureDirectory(path.join(root, 'scripts/lib'));
-    for (const name of ['pm2-readonly-observer.mjs', 'pm2-existing-transport.mjs', 'pm2-typed-mutation.mjs', 'release-runtime-forward-child-protocol.mjs'])
+    for (const name of ['pm2-readonly-observer.mjs', 'pm2-existing-transport.mjs', 'pm2-typed-mutation.mjs',
+        'release-runtime-forward-child-protocol.mjs', 'root-python-runtime.mjs'])
         fixtureCopy(path.resolve('scripts/lib', name), path.join(root, 'scripts/lib', name));
     const codecFile = path.join(codecRoot, 'amp-message/index.js'); const Message = createRequire(codecFile)(codecFile);
     // Kernel evidence is already a seam; loopback transport preserves actual codec/ACK checks in B899.

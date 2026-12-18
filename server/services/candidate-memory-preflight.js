@@ -5,6 +5,11 @@
  * VITE_NON_HEAP_OVERHEAD_MB of non-heap memory. On a host whose MemAvailable is
  * below that sum the kernel OOM killer may pick the live server instead of the
  * build, so the build is refused up front with a named, owner-readable reason.
+ *
+ * B-1949: NASSAJ_UPDATE_BUILD_MIN_MEM_MB (a positive integer, MiB) overrides
+ * the computed need, so an operator can relax a too-strict threshold on a node
+ * without a new release. An invalid value is ignored and reported; the default
+ * stays in force.
  */
 import fs from 'fs';
 
@@ -15,6 +20,24 @@ const MEM_AVAILABLE = /^MemAvailable:\s+(\d+)\s*kB\s*$/m;
 
 /** Bytes a candidate build needs free before it starts: the Vite heap limit plus its non-heap overhead. */
 export const CANDIDATE_BUILD_MEMORY_NEED_BYTES = (VITE_HEAP_LIMIT_MB + VITE_NON_HEAP_OVERHEAD_MB) * MIB;
+const NEED_OVERRIDE_ENV = 'NASSAJ_UPDATE_BUILD_MIN_MEM_MB';
+const POSITIVE_INTEGER = /^[1-9]\d*$/;
+
+/**
+ * The free-memory need in bytes: NASSAJ_UPDATE_BUILD_MIN_MEM_MB when it is a
+ * positive integer (MiB), else CANDIDATE_BUILD_MEMORY_NEED_BYTES.
+ * @param {Record<string, string|undefined>} [env]
+ * @param {(line: string) => void} [onOutput] receives a line when the override is invalid
+ * @returns {number}
+ */
+export function resolveCandidateBuildMemoryNeedBytes(env = process.env, onOutput = undefined) {
+    const raw = env[NEED_OVERRIDE_ENV];
+    if (raw === undefined || raw === '') return CANDIDATE_BUILD_MEMORY_NEED_BYTES;
+    const mib = POSITIVE_INTEGER.test(raw) ? Number(raw) : NaN;
+    if (Number.isSafeInteger(mib * MIB)) return mib * MIB;
+    onOutput?.(`memory pre-flight: ignoring invalid ${NEED_OVERRIDE_ENV} (expected a positive whole number of MiB)\n`);
+    return CANDIDATE_BUILD_MEMORY_NEED_BYTES;
+}
 
 /**
  * MemAvailable from /proc/meminfo in bytes, or null when it cannot be read.
@@ -45,18 +68,20 @@ function safeRead(readMemAvailable) {
 }
 
 /**
- * Refuse a candidate build when free memory is below CANDIDATE_BUILD_MEMORY_NEED_BYTES.
+ * Refuse a candidate build when free memory is below the need
+ * (resolveCandidateBuildMemoryNeedBytes).
  *
  * Fails OPEN on an unmeasurable host: the skip is reported through `onOutput`
  * and the build proceeds (its heap stays capped by VITE_HEAP_LIMIT_MB).
  * @param {() => number|null} readMemAvailable bytes, or null when unknown
  * @param {(line: string) => void} [onOutput] the job's live log
  * @param {(code: string, message: string, status: number, details: object) => Error} [createError]
+ * @param {Record<string, string|undefined>} [env] source of the NASSAJ_UPDATE_BUILD_MIN_MEM_MB override
  * @returns {{checked: boolean, availableBytes: number|null, requiredBytes: number}}
  * @throws {Error} code `candidate_memory_insufficient`, status 507, details with both byte counts
  */
-export function assertCandidateBuildMemory(readMemAvailable, onOutput = undefined, createError = defaultError) {
-    const requiredBytes = CANDIDATE_BUILD_MEMORY_NEED_BYTES;
+export function assertCandidateBuildMemory(readMemAvailable, onOutput = undefined, createError = defaultError, env = process.env) {
+    const requiredBytes = resolveCandidateBuildMemoryNeedBytes(env, onOutput);
     const availableBytes = safeRead(readMemAvailable);
     if (availableBytes === null) {
         onOutput?.('memory pre-flight skipped: MemAvailable could not be read; building without the check\n');

@@ -57,6 +57,20 @@ function readPinnedCode(file, runtimeRoot) {
     } finally { closeSync(fd); }
 }
 
+/**
+ * The rehearsal helper's 6th (Node path) and 7th (sha256) arguments (ADR-265 A1.1): a release caller
+ * passes the Node it verified outside any user namespace as `nodeExecutable` plus `nodeSha256`;
+ * omitted together, none are passed and the helper keeps its pre-S3 default Node. One alone is refused.
+ */
+export function rehearsalNodeArguments(options = {}) {
+    const { nodeExecutable, nodeSha256 } = options;
+    if (nodeExecutable === undefined && nodeSha256 === undefined) return [];
+    if (typeof nodeExecutable !== 'string' || !path.isAbsolute(nodeExecutable) || !HEX64.test(nodeSha256 || '')) {
+        throw new Error('database_migration_node_invalid');
+    }
+    return [nodeExecutable, nodeSha256];
+}
+
 /** Validate the database declaration that is sealed into a release manifest. */
 export function validateDatabaseReleaseContract(manifest, expectedReleaseIdentity, expectedStartupClosureSha256) {
     const contract = manifest?.databaseContract;
@@ -287,6 +301,7 @@ export function rehearseIsolatedRuntimeMigration(options) {
     if (!helperMetadata.isFile() || helperMetadata.isSymbolicLink() || (helperMetadata.mode & 0o111) === 0) {
         throw new Error('database_migration_isolation_helper_invalid');
     }
+    const nodeArguments = rehearsalNodeArguments(options);
     let output; let keyFd = null; let capabilityFd = null; let keyBytes = null; let credentialBefore = null;
     let stableRowsBefore = null; let apiKeysBefore = null;
     try {
@@ -326,7 +341,7 @@ export function rehearseIsolatedRuntimeMigration(options) {
             }
         } else if (options.providerSecretsKeyFile || options.secretCapabilityFile) throw new Error('database_migration_capability_incomplete');
         output = execFileSync('/usr/bin/unshare', ['--user', '--map-root-user', '--mount', '--net', '--fork', '--',
-            isolationHelper, runtimeRoot, databaseDirectory, entryReal, database, nodeModulesRoot], {
+            isolationHelper, runtimeRoot, databaseDirectory, entryReal, database, nodeModulesRoot, ...nodeArguments], {
             encoding: 'utf8', env: environment, stdio, timeout: 300_000 });
     } catch (error) {
         keyBytes?.fill(0);

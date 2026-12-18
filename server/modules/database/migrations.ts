@@ -8,6 +8,7 @@ import type { Database } from 'better-sqlite3';
 import { migrateUserHarnessFilesMode } from '@/modules/database/harness-files-mode.migration.js';
 import { migrateAuthTokenEpoch } from '@/modules/database/auth-token-epoch.migration.js';
 import { migrateShellOneShotRuns } from '@/modules/database/shell-oneshot-runs.migration.js';
+import { migrateRunLiveness } from '@/modules/database/run-liveness.migration.js';
 import { migrateSsoLinkedSessions } from '@/modules/database/sso-linked-sessions.migration.js';
 import { migratePermissionExecution } from '@/modules/database/permission-execution.migration.js';
 import { migrateApiKeyGenerationDecoupling } from '@/modules/database/api-key-generation-decoupling.migration.js';
@@ -3287,6 +3288,9 @@ export const runMigrations = (db: Database) => {
     // Durable one-shot runId ledger (ADR-213, T-2037). Idempotent, additive.
     migrateShellOneShotRuns(db);
 
+    // Durable run liveness ledger (B-213). Idempotent, additive.
+    migrateRunLiveness(db);
+
     // Linked SSO sign-in and sign-out tables (ADR-H20 S6). Idempotent, additive.
     migrateSsoLinkedSessions(db);
 
@@ -3339,7 +3343,9 @@ const AUDIT_LOG_RETENTION_DAYS = 90;
 /** ADR-241 D7, owner decision Q2 (default yes): text-free delete evidence outlives the 90-day prune. */
 export const RETAIN_DELETE_AUDIT = true;
 const DELETE_AUDIT_ACTIONS = ['session_permanently_deleted', 'project_permanently_deleted',
-  'session_content_purged_after_absence', 'session_rolled_back', 'session_orphans_purged'];
+  'session_content_purged_after_absence', 'session_rolled_back', 'session_orphans_purged',
+  // ADR-259 D3: policy deletes and the mid-delete star evidence are delete evidence too.
+  'session_retention_expired', 'starred_during_delete', 'starred_session_transcript_lost'];
 
 export const RETAINED_AUDIT_ACTIONS: readonly string[] = Object.freeze([
   'provider_sharing_retired',

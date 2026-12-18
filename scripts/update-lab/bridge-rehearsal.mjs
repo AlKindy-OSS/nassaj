@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {randomBytes,createHash} from 'node:crypto';
 import {hashOidPairTree} from '../oid-control-capsule.mjs';
 import {hashDependencyTreeV2} from '../lib/dependency-tree-identity-v2.mjs';
+import {LAB_PM2_MOUNT,assertSelfContainedPm2,labRuntime} from './lab-runtime.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const base=path.join(root,'.artifacts/t1772-bridge-rehearsal');
 
@@ -25,7 +26,7 @@ export function prepareBridgeWorkspace() {
     fs.mkdirSync(base,{recursive:true,mode:0o700});
     if(fs.realpathSync(base)!==base || Number(fs.statfsSync(base).type)===0x01021994)throw Error('bridge_scratch_unsafe');
     const lab=fs.mkdtempSync(path.join(base,'run-'));
-    for(const name of ['home/.pm2','empty','harness','app/node_modules','git-objects','pm2','tmp','data','workflows','logs','dev','var-tmp'])fs.mkdirSync(path.join(lab,name),{recursive:true,mode:0o700});
+    for(const name of ['home/.pm2','empty','harness','app/node_modules','git-objects','pm2',LAB_PM2_MOUNT,'tmp','data','workflows','logs','dev','var-tmp'])fs.mkdirSync(path.join(lab,name),{recursive:true,mode:0o700});
     for(const name of ['null','zero','random','urandom','full'])fs.writeFileSync(path.join(lab,'dev',name),'');
     fs.symlinkSync('/proc/self/fd',path.join(lab,'dev/fd'));
     fs.mkdirSync(path.join(lab,'home',path.relative(process.env.HOME,lab)),{recursive:true,mode:0o700});
@@ -44,7 +45,11 @@ export function publicRuntimeTooling() {
     return path.join(tooling,'usr');
 }
 
-/** Execute a fixed child under separate user/mount/net/PID namespaces, preserving HOME's value. */
+/**
+ * Execute a fixed child under separate user/mount/net/PID namespaces, preserving HOME's value. The
+ * release Node and the PM2 package are resolved here, in the initial namespace (ADR-265 A1.2/D5); the
+ * namespace receives the Node path with the sha256 of the bytes it will run, and binds PM2 read-only.
+ */
 export function runBridgeIsolated(lab,entry,{timeout=30000,privateDependencies=false,runtimeProfile='host-local'}={}) {
     if(!lab.startsWith(`${base}/run-`) || fs.realpathSync(lab)!==lab || !entry.startsWith(`${lab}/harness/`))throw Error('bridge_entry_unsafe');
     if(!['host-local','fleet-public-24.17-npm12'].includes(runtimeProfile) || (runtimeProfile!=='host-local'&&!privateDependencies))throw Error('bridge_runtime_profile_invalid');
@@ -54,8 +59,12 @@ export function runBridgeIsolated(lab,entry,{timeout=30000,privateDependencies=f
     if(runtimeProfile!=='host-local'&&!tooling)throw Error('bridge_public_runtime_unavailable');
     const runtimeIdentity=()=>({nodeSha256:createHash('sha256').update(fs.readFileSync(path.join(tooling,'bin/node'))).digest('hex'),npmTree:hashDependencyTreeV2(path.join(tooling,'lib/node_modules/npm'))});
     const pinnedRuntime=runtimeProfile==='host-local'?null:runtimeIdentity();
+    // The fleet profile runs the pinned public Node at the release Node's path inside the namespace.
+    const runtime=labRuntime(),nodeSha256=pinnedRuntime?pinnedRuntime.nodeSha256:runtime.node.sha256;
+    assertSelfContainedPm2(runtime.pm2);
     const result=spawnSync('/usr/bin/unshare',['--user',...(privateDependencies?['--map-current-user','--keep-caps']:['--map-root-user']),'--mount','--net','--pid','--fork','--kill-child=SIGKILL','--mount-proc',
-        path.join(root,'scripts/update-lab',privateDependencies?'triple-namespace.sh':'bridge-namespace.sh'),lab,process.env.HOME,path.join(root,'node_modules'),entry,gitObjectsRoot(),runtimeProfile,...(tooling?[tooling]:[])],
+        path.join(root,'scripts/update-lab',privateDependencies?'triple-namespace.sh':'bridge-namespace.sh'),lab,process.env.HOME,path.join(root,'node_modules'),entry,gitObjectsRoot(),
+        runtime.node.path,nodeSha256,runtime.pm2,...(privateDependencies?[runtimeProfile,tooling??'']:[])],
     {env:environment,encoding:'utf8',timeout,killSignal:'SIGKILL',maxBuffer:1024*1024});
     if(pinnedRuntime){
         if(JSON.stringify(runtimeIdentity())!==JSON.stringify(pinnedRuntime))throw Error('bridge_public_runtime_changed');
@@ -67,7 +76,7 @@ export function runBridgeIsolated(lab,entry,{timeout=30000,privateDependencies=f
 /** Probe writable boundaries and namespace identity before starting any laboratory application. */
 export function probeBridgeIsolation() {
     const lab=prepareBridgeWorkspace(),entry=path.join(lab,'harness/isolation-probe.mjs');
-    fs.writeFileSync(entry,`import fs from 'node:fs';import assert from 'node:assert/strict';\nconst lab=${JSON.stringify(lab)};\nassert.equal(process.env.HOME,${JSON.stringify(process.env.HOME)});\nfor(const file of ['/etc/nassaj-lab-write-test','/tmp/nassaj-lab-write-test','/run/nassaj-lab-write-test',lab+'/app/node_modules/.nassaj-lab-write-test',lab+'/git-objects/.nassaj-lab-write-test'])assert.throws(()=>fs.writeFileSync(file,'forbidden'), 'writable boundary: '+file);\nassert.equal(fs.existsSync(process.env.HOME+'/.pm2/dump.pm2'),false);\nfs.writeFileSync(lab+'/isolation-ok','verified');\nconsole.log(JSON.stringify({state:'isolated',pid:process.pid,pm2Home:process.env.PM2_HOME,homeValuePreserved:true}));\n`);
+    fs.writeFileSync(entry,`import fs from 'node:fs';import assert from 'node:assert/strict';\nconst lab=${JSON.stringify(lab)};\nassert.equal(process.env.HOME,${JSON.stringify(process.env.HOME)});\nfor(const file of ['/etc/nassaj-lab-write-test','/tmp/nassaj-lab-write-test','/run/nassaj-lab-write-test',lab+'/app/node_modules/.nassaj-lab-write-test',lab+'/git-objects/.nassaj-lab-write-test',lab+'/${LAB_PM2_MOUNT}/.nassaj-lab-write-test'])assert.throws(()=>fs.writeFileSync(file,'forbidden'), 'writable boundary: '+file);\nassert.equal(fs.existsSync(process.env.HOME+'/.pm2/dump.pm2'),false);\nfs.writeFileSync(lab+'/isolation-ok','verified');\nconsole.log(JSON.stringify({state:'isolated',pid:process.pid,pm2Home:process.env.PM2_HOME,homeValuePreserved:true}));\n`);
     const result=runBridgeIsolated(lab,entry);
     return {lab,status:result.status,signal:result.signal,stdout:result.stdout,stderr:result.stderr};
 }
@@ -170,7 +179,7 @@ export function prepareBridgeBaseline(baseline=captureBridgeBaseline(),{observed
     fs.writeFileSync(path.join(app,'.env'),Object.entries(env).map(([key,value])=>`${key}=${value}`).join('\n')+'\n',{mode:0o600});
     fs.writeFileSync(path.join(lab,'data/auth.db'),'',{mode:0o600});
     fs.writeFileSync(path.join(lab,'ecosystem.config.cjs'),'module.exports='+JSON.stringify({apps:[{name:meta.processName,script:'dist-server/server/index.js',cwd:app,
-        interpreter:process.execPath,instances:1,exec_mode:'fork',autorestart:false,treekill:false,kill_timeout:86400000,out_file:path.join(lab,'logs/old-out.log'),
+        interpreter:labRuntime().node.path,instances:1,exec_mode:'fork',autorestart:false,treekill:false,kill_timeout:86400000,out_file:path.join(lab,'logs/old-out.log'),
         error_file:path.join(lab,'logs/old-error.log'),env}]})+';\n',{mode:0o600});
     const entry=path.join(lab,'harness/bridge-baseline-child.mjs');
     fs.copyFileSync(path.join(root,'scripts/update-lab/bridge-baseline-child.mjs'),entry);

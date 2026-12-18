@@ -4,7 +4,7 @@
  *
  * RUNNER: vitest (`npm run test:client`) — jsdom.
  */
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import arChat from '../../../../i18n/locales/ar/chat.json';
@@ -82,4 +82,19 @@ describe('ترجمة حالة التشغيل في رأس شريط الوكلاء
   it('النص المجهول يمرّ بلا تغيير', () => {
     expect(headerText('Compacting context', 'ar')).toContain('Compacting context');
   });
+});
+
+it('keeps a neutral label through elapsed ticks without provider activity', () => {
+  vi.useFakeTimers();
+  try {
+    const { container } = render(
+      <AgentStatusCard provider="claude" status={{ text: '', can_interrupt: false }} isLoading agents={[runningAgent]} runStartedAt={null} progress={null} />,
+    );
+    const label = () => container.textContent?.includes('Working');
+    if (!label()) throw new Error('Expected a neutral initial activity label');
+    act(() => { vi.advanceTimersByTime(6_000); });
+    if (!label()) throw new Error('Elapsed time must not invent a different activity');
+  } finally {
+    vi.useRealTimers();
+  }
 });

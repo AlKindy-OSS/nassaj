@@ -74,7 +74,12 @@ const usageLog = vi.hoisted(() => ({
 }));
 vi.mock('../../../../../hooks/useGrantUsageLog', () => ({ useGrantUsageLog: () => usageLog }));
 
-import CredentialGrantsSection from './CredentialGrantsSection';
+import { useCredentialGrants } from '../../../../../hooks/useCredentialGrants';
+import Grants from './CredentialGrantsSection';
+
+function CredentialGrantsSection({ agent }: Pick<React.ComponentProps<typeof Grants>, 'agent'>) {
+  return <Grants agent={agent} grants={useCredentialGrants(true)} />;
+}
 
 afterEach(() => {
   cleanup();
@@ -203,5 +208,66 @@ describe('ADR-248 Decision 10 — the consent text follows the server switch', (
     overview.claudeGrantOwnDir = true;
     render(<CredentialGrantsSection agent="codex" />);
     assert.equal(screen.queryByText('credentialGrants.given.ownDirNote'), null);
+  });
+});
+
+const quotaApi = vi.hoisted(() => ({
+  claudeUsageOptions: vi.fn(),
+  providerQuotaOptions: vi.fn(),
+}));
+vi.mock('../../../../../../../utils/api', () => ({ api: { providers: quotaApi } }));
+
+describe('quota beside each received grant (T-2225)', () => {
+  const original = overview.received;
+  afterEach(() => {
+    overview.received = original;
+    quotaApi.claudeUsageOptions.mockReset();
+    quotaApi.providerQuotaOptions.mockReset();
+  });
+
+  it('matches Claude owners, ignoring personal usage and preserving stale zero', async () => {
+    overview.received = [...original, { ...original[0], ownerUserId: 3, ownerUsername: 'jalal', inUse: false }];
+    const usage = (weekly: number) => ({ weeklyAllModels: { utilization: weekly }, session: { utilization: 0 } });
+    quotaApi.claudeUsageOptions.mockResolvedValue(Response.json({ options: [
+      { source: { kind: 'own' }, availability: 'fresh', usage: usage(99) },
+      { source: { kind: 'grant', ownerUserId: 3 }, availability: 'stale', usage: usage(42) },
+      { source: { kind: 'grant', ownerUserId: 2 }, availability: 'fresh', usage: usage(18) },
+    ] }));
+    render(<CredentialGrantsSection agent="claude" />);
+    const text = await screen.findByText('W 42% - C 0%');
+    assert.equal(text.getAttribute('dir'), 'ltr');
+    assert.match(text.closest('label')!.textContent!, /jalal.*credentialGrants.switcher.stale/);
+    assert.match(screen.getByText('W 18% - C 0%').closest('label')!.textContent!, /Jazari/);
+    assert.equal(selectGrant.mock.calls.length, 0);
+  });
+
+  it('drops the previous provider’s numbers when the next request fails', async () => {
+    overview.received = [...original, { ...original[0], provider: 'codex' }];
+    quotaApi.claudeUsageOptions.mockResolvedValue(Response.json({ options: [
+      { source: { kind: 'grant', ownerUserId: 2 }, availability: 'fresh', usage: { session: { utilization: 9 } } },
+    ] }));
+    quotaApi.providerQuotaOptions.mockRejectedValue(new Error('offline'));
+    const { rerender } = render(<CredentialGrantsSection agent="claude" />);
+    await screen.findByText('W — - C 9%');
+    rerender(<CredentialGrantsSection agent="codex" />);
+    assert.ok(screen.getByText('W — - C —'));
+    assert.equal(screen.queryByText('W — - C 9%'), null);
+  });
+
+  it('Codex matches windows by duration and keeps unavailable grants selectable', async () => {
+    const provider = 'codex';
+    overview.received = [
+      { ...original[0], provider },
+      { ...original[0], provider, ownerUserId: 3, ownerUsername: 'jalal', inUse: false },
+    ];
+    quotaApi.providerQuotaOptions.mockResolvedValue(Response.json({ options: [
+      { ownerUserId: 3, windows: [{ windowSeconds: 604800, usedPercent: 38 }, { windowSeconds: 18000, usedPercent: 12 }] },
+    ] }));
+    render(<CredentialGrantsSection agent={provider} />);
+    const label = (await screen.findByText('W 38% - C 12%')).closest('label')!;
+    assert.match(label.textContent!, /jalal/);
+    assert.match(screen.getByText('W — - C —').closest('label')!.textContent!, /Jazari/);
+    fireEvent.click(label);
+    assert.deepEqual(selectGrant.mock.calls[0], [provider, 3]);
   });
 });

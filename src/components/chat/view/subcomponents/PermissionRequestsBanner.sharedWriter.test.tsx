@@ -29,6 +29,7 @@ const resolveName = (id: number | null) => (id === 1 ? 'ibrahim' : null);
 function renderFor(request: Partial<PendingPermissionRequest>, viewerUserId: number, decide = vi.fn()) {
   render(
     <PermissionRequestsBanner
+      sessionProvider="claude"
       pendingPermissionRequests={[{ requestId: 'r1', toolName: 'Write', input: { file_path: 'a.txt' }, ...request }]}
       handlePermissionDecision={decide}
       handleGrantToolPermission={vi.fn()}
@@ -87,5 +88,50 @@ describe('ordinary prompt answered by a non-starter', () => {
     const decide = renderFor({}, 2);
     fireEvent.click(screen.getByText('permissions.allowOnce'));
     expect(decide).toHaveBeenCalledWith('r1', { allow: true });
+  });
+});
+
+describe('permission persistence follows the actual provider', () => {
+  const base = { requestId: 'r1', toolName: 'Write', sessionId: 's' };
+  function mount(provider: string, requests: PendingPermissionRequest[]) {
+    const grant = vi.fn(() => ({ success: true }));
+    const decide = vi.fn();
+    render(<PermissionRequestsBanner
+      sessionProvider={provider}
+      pendingPermissionRequests={requests}
+      handlePermissionDecision={decide}
+      handleGrantToolPermission={grant}
+      viewerUserId={1}
+      runStarterUserId={1}
+    />);
+    return { grant, decide };
+  }
+
+  it.each(['opencode', 'dsh', 'codex'])('offers no persistent rule for a %s tool request', (provider) => {
+    const { grant, decide } = mount('claude', [{ ...base, provider }]);
+    expect(screen.queryByText('permissions.allowAndRemember')).toBeNull();
+    expect(screen.queryByText('permissions.allowRule')).toBeNull();
+    fireEvent.click(screen.getByText('permissions.allowOnce'));
+    expect(decide).toHaveBeenCalledWith('r1', { allow: true });
+    expect(grant).not.toHaveBeenCalled();
+  });
+
+  it.each(['opencode', 'dsh'])('does not infer Claude from an untagged restored %s tool request', (provider) => {
+    mount(provider, [base]);
+    expect(screen.queryByText('permissions.allowAndRemember')).toBeNull();
+    expect(screen.getByText('permissions.allowOnce')).toBeTruthy();
+  });
+
+  it('saves matching Claude requests only in this session and for this starter', () => {
+    const { grant, decide } = mount('claude', [
+      base,
+      { ...base, requestId: 'same', provider: 'claude' },
+      { ...base, requestId: 'other', provider: 'dsh' },
+      { ...base, requestId: 'different', sessionId: 'elsewhere' },
+      { ...base, requestId: 'peer', starterUserId: 2 },
+    ]);
+    fireEvent.click(screen.getAllByText('permissions.allowAndRemember')[0]);
+    expect(decide).toHaveBeenCalledWith(['r1', 'same'], { allow: true, rememberEntry: 'Write' });
+    expect(grant).toHaveBeenCalledOnce();
   });
 });

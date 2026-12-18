@@ -8,11 +8,16 @@
  * - selected-provider NOT reset when installed===true && auth===false
  * - no blanking during initial load
  */
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
 
 import { PROVIDER_UI_CAPABILITIES } from '../chat/constants/providerCapabilities';
 import type { ActiveBodyProvider } from '../../types/app';
 import { DISABLED_PROVIDERS } from '../../../shared/disabledProviders';
+import { OWNER_TOGGLEABLE_HARNESS_IDS } from '../../../shared/harness-availability.contract';
+import {
+  __resetHarnessAvailabilityStore,
+  applyHarnessAvailabilityResponse,
+} from '../../stores/harnessAvailabilityStore';
 
 import type { ProviderAuthStatus, ProviderAuthStatusMap } from './types';
 import { createInitialProviderAuthStatusMap } from './types';
@@ -261,5 +266,36 @@ describe('resolveFallbackProvider — auto-reset never lands on a dead end', () 
 
   it('falls back to claude when nothing qualifies', () => {
     expect(resolveFallbackProvider(REAL_ORDER, statusWithInstalled())).toBe('claude');
+  });
+});
+
+/**
+ * ADR-258 M1/M2 — the auto-reset target honours the owner's harness switch and
+ * never falls back to a fixed harness: with nothing qualifying it lands on the
+ * node default.
+ */
+describe('resolveFallbackProvider — owner harness switch (ADR-258)', () => {
+  const REAL_ORDER = Object.keys(PROVIDER_UI_CAPABILITIES) as ActiveBodyProvider[];
+  afterEach(() => __resetHarnessAvailabilityStore());
+
+  function onlyInstalled(...installed: ActiveBodyProvider[]): ProviderAuthStatusMap {
+    const map = createInitialProviderAuthStatusMap(false);
+    for (const provider of Object.keys(map) as ActiveBodyProvider[]) {
+      map[provider] = makeStatus({ installed: installed.includes(provider) });
+    }
+    return map;
+  }
+
+  it.each(OWNER_TOGGLEABLE_HARNESS_IDS)('never lands on %s while it is switched off', (off) => {
+    const enabled = OWNER_TOGGLEABLE_HARNESS_IDS.filter((id) => id !== off);
+    applyHarnessAvailabilityResponse({ enabled, default: enabled[0], revision: 1 });
+    const target = resolveFallbackProvider(REAL_ORDER, onlyInstalled(off as ActiveBodyProvider));
+    expect(target).not.toBe(off);
+    expect(target).toBe(enabled[0]);
+  });
+
+  it('lands on the node default when nothing qualifies', () => {
+    applyHarnessAvailabilityResponse({ enabled: ['codex', 'dsh'], default: 'dsh', revision: 2 });
+    expect(resolveFallbackProvider(REAL_ORDER, onlyInstalled())).toBe('dsh');
   });
 });

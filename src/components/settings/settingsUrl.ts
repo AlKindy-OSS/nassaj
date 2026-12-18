@@ -1,4 +1,5 @@
 import { isProviderGloballyDisabled } from '../../../shared/disabledProviders';
+import { isHarnessOffered } from '../../stores/harnessAvailabilityStore';
 
 import type { AgentCategory, AgentProvider, SettingsDeepLink, SettingsMainTab } from './types/types';
 
@@ -18,9 +19,12 @@ const AGENTS = new Set<AgentProvider>([
   'deepseek', 'dsh', 'glm', 'sakana',
 ]);
 
-/** A deep-linkable agent: known to the union AND not globally disabled. */
+/**
+ * A deep-linkable agent: known to the union, not globally disabled, and not
+ * turned off by the owner (ADR-258 A14) — such a link opens the agents list.
+ */
 function isAgentDeepLinkable(agent: string): agent is AgentProvider {
-  return AGENTS.has(agent as AgentProvider) && !isProviderGloballyDisabled(agent);
+  return AGENTS.has(agent as AgentProvider) && !isProviderGloballyDisabled(agent) && isHarnessOffered(agent);
 }
 
 const CATEGORIES = new Set<AgentCategory>([

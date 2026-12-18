@@ -7,6 +7,7 @@ import path from 'node:path';
 import crossSpawn from 'cross-spawn';
 import Database from 'better-sqlite3';
 
+import { sendExecutionLimits } from './services/execution-limits.js';
 import { withRuntimeInstructions as withCoordinationDirective } from './services/runtime-instructions.js';
 import { messageAuthorsDb, participantsDb, sessionsDb } from './modules/database/index.js';
 // Namespace import: a test that mocks the barrel without auditLogDb still links.
@@ -479,6 +480,14 @@ async function spawnOpenCode(command, options = {}, ws) {
     // ADR-226: the parity side of this turn (fd 3 broker, prompt release, tree kill), and
     // the tool-refusal codes already shown.
     let parityTurn = null;
+    // Either the broker handshake or session discovery may finish first.
+    let releasedMode = null;
+    const reportLimits = () => {
+      if (!releasedMode || !capturedSessionId) return;
+      sendExecutionLimits(ws, { sessionId: capturedSessionId, clientMsgId: options.clientMsgId },
+        { provider: 'opencode', mode: releasedMode });
+      releasedMode = null;
+    };
     const reportedParityCodes = new Set();
     // T-1906: the sender's Token Plan key on a qwen-plan run (else null).
     let qwenPlanKey = null;
@@ -592,6 +601,7 @@ async function spawnOpenCode(command, options = {}, ws) {
             ? { clientMsgId: options.clientMsgId }
             : {}),
         }));
+        reportLimits();
       }
     };
 
@@ -1038,7 +1048,12 @@ async function spawnOpenCode(command, options = {}, ws) {
       void parityTurn.released.then((outcome) => {
         // A child that died before its plugin loaded and already said why (a usage dump)
         // needs no second error.
-        if (outcome.ok || (outcome.code === OPENCODE_RUNTIME_CODES.notLoaded && lastProviderErrorCode)) return;
+        if (outcome.ok) {
+          releasedMode = permissionLaunch.claudeMode;
+          reportLimits();
+          return;
+        }
+        if (outcome.code === OPENCODE_RUNTIME_CODES.notLoaded && lastProviderErrorCode) return;
         lastProviderErrorCode = outcome.code;
         ws.send(createNormalizedMessage({
           kind: 'error', code: outcome.code, content: outcome.message,

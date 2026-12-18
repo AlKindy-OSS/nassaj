@@ -310,11 +310,27 @@ describe('mapPermissionModeToCodexOptions — sandbox ceiling (T-884)', () => {
     });
   });
 
-  it('default (and unknown) is workspace-write/untrusted with NO flag', () => {
-    for (const mode of ['default', undefined, 'nonsense'] as (string | undefined)[]) {
+  it('default (and an absent mode) is workspace-write/on-request with NO flag', () => {
+    for (const mode of ['default', undefined] as (string | undefined)[]) {
       const r = mapPermissionModeToCodexOptions(mode, {});
       assert.equal(r.sandboxMode, 'workspace-write');
       assert.equal(r.approvalPolicy, 'on-request');
+    }
+  });
+
+  // B-2043: a scheduled Codex `plan` used to fall to `default`, which is
+  // danger-full-access on a host with the parity flag. Plan and any unknown
+  // mode now refuse before launch, under either flag value.
+  it('refuses plan and unknown modes instead of running them as default (fail closed)', () => {
+    for (const env of [{}, { CODEX_ALLOW_FULL_ACCESS: 'true' }]) {
+      for (const mode of ['plan', 'auto', 'nonsense', 'coordinator', '', null]) {
+        assert.throws(
+          () => mapPermissionModeToCodexOptions(mode as string, env),
+          (error: { code?: string; message?: string }) => error.code === 'codex_permission_mode_unsupported'
+            && /CODEX_PERMISSION_MODE_UNSUPPORTED/u.test(String(error.message)),
+          `${JSON.stringify(mode)} with ${JSON.stringify(env)}`,
+        );
+      }
     }
   });
 });
@@ -341,7 +357,7 @@ describe('mapPermissionModeToCodexOptions — parity override (B-603)', () => {
   const ON = { CODEX_ALLOW_FULL_ACCESS: 'true' };
 
   it('every write-capable mode is unsandboxed when the flag is on', () => {
-    for (const mode of ['default', 'acceptEdits', 'bypassPermissions', undefined, 'nonsense'] as (string | undefined)[]) {
+    for (const mode of ['default', 'acceptEdits', 'bypassPermissions', undefined] as (string | undefined)[]) {
       assert.equal(
         mapPermissionModeToCodexOptions(mode, ON).sandboxMode,
         'danger-full-access',
@@ -581,7 +597,7 @@ describe('queryCodex live spawn — sandbox ceiling regression (T-884)', () => {
   it('B-1616: the default launch carries no thread-cap key on any launch path', async () => {
     const paths: Array<Record<string, unknown>> = [
       {}, { permissionMode: 'bypassPermissions' }, { permissionMode: 'acceptEdits' },
-      { permissionMode: 'plan' }, { sessionId: 'fake-thread-id', permissionMode: 'bypassPermissions' },
+      { permissionMode: 'default' }, { sessionId: 'fake-thread-id', permissionMode: 'bypassPermissions' },
     ];
     for (const options of paths) {
       await spawnAndCapture(options);
@@ -612,6 +628,17 @@ describe('queryCodex live spawn — sandbox ceiling regression (T-884)', () => {
         });
       }
     }
+  });
+
+  it('B-2043: a plan turn (e.g. a saved schedule) starts no Codex thread, even unsandboxed', async () => {
+    await withEnv({ CODEX_ALLOW_FULL_ACCESS: 'true' }, async () => {
+      const before = threadStarts.length;
+      await assert.rejects(
+        queryCodex('ping', { cwd: sandboxCwd, model: 'gpt-5-codex', permissionMode: 'plan' }, makeWs(permissionTestUser.id)),
+        (error: { code?: string }) => error.code === 'codex_permission_mode_unsupported',
+      );
+      assert.equal(threadStarts.length, before, 'plan must not launch as danger-full-access');
+    });
   });
 
   it('WS default (no permissionMode) → workspace-write, network OFF', async () => {

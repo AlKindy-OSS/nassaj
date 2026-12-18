@@ -127,6 +127,7 @@ function harness(overrides: Record<string, unknown> = {}) {
   const deps = {
     repository,
     getActiveUser: (userId: number) => ({ id: userId, role: 'user', authorization_generation: 1 }),
+    getSessionProvider: () => 'claude',
     sessionExists: (sessionId: string) => sessionId === 'session-1',
     canWriteSession: (sessionId: string, userId: number) => sessionId === 'session-1' && userId === 1,
     dispatch: async () => ({ success: true, retryable: false }),
@@ -230,7 +231,7 @@ test('creation enforces UTF-8 byte, time-window, option allowlist, enum, and ope
   expectCode(() => h.service.create(1, { ...valid, scheduledFor: new Date(NOW + MIN_SCHEDULE_DELAY_MS - 1).toISOString() }), 'scheduled_for_too_soon', 400);
   expectCode(() => h.service.create(1, { ...valid, scheduledFor: new Date(NOW + MAX_SCHEDULE_DELAY_MS + 1).toISOString() }), 'scheduled_for_too_far', 400);
   expectCode(() => normalizeScheduledOptions({ shell: 'rm', model: 'x' }), 'unsupported_option', 400);
-  expectCode(() => normalizeScheduledOptions({ permissionMode: 'bypassPermissions' }), 'invalid_permissionMode', 400);
+  expectCode(() => normalizeScheduledOptions({ permissionMode: 'yolo' }), 'invalid_permissionMode', 400);
 
   for (let index = h.rows.size; index < MAX_OPEN_SCHEDULED_PER_USER; index += 1) {
     h.rows.set(`quota-${index}`, row({ id: `quota-${index}` }));
@@ -774,4 +775,61 @@ test('ADR-243: with the flag on and no classifier wired, a person-addressed row 
   await h.service.tick();
   assert.equal(dispatches, 0);
   assert.equal(stale.lastErrorCode, 'notes_unavailable');
+});
+
+test('create and edit validate logical choices against the authorized session without trusting client hints', () => {
+  const valid = { sessionId: 'session-1', content: 'turn', scheduledFor: row().scheduledFor };
+  let provider = 'codex';
+  const { service } = harness({ getSessionProvider: () => provider });
+  const message = service.create(1, { ...valid, options: { effort: 'xhigh' } });
+  assert.deepEqual(message.options, { effort: 'xhigh' });
+  expectCode(() => service.create(1, { ...valid, options: { reasoningEffort: 'high' } }), 'unsupported_option', 400);
+  expectCode(() => service.update(1, message.id, { options: { effort: 'ultracode' } }), 'unsupported_effort', 400);
+  provider = 'claude';
+  assert.equal(service.update(1, message.id, { options: { effort: 'ultracode' } }).options.effort, 'ultracode');
+  provider = 'dsh';
+  expectCode(() => service.update(1, message.id, { options: { coordinationLevel: 'delegate' } }), 'unsupported_coordination', 400);
+  expectCode(() => service.create(1, { ...valid, options: { effort: 'medium' } }), 'unsupported_effort', 400);
+  assert.equal(service.create(1, valid).options.effort, undefined);
+  for (provider of ['unknown', 'cursor', 'glm', 'agy', 'deepseek']) {
+    expectCode(() => service.create(1, valid), 'unsupported_provider', 400);
+  }
+  const denied = harness({ getSessionProvider: () => assert.fail('before authorization'), canWriteSession: () => false });
+  expectCode(() => denied.service.create(1, valid), 'session_not_found', 404);
+});
+
+test('B-2017: reject stale retry and edit before changing the schedule, attempts or audit trail', () => {
+  const { rows, service, audits } = harness({ getSessionProvider: () => 'dsh' });
+  const message = row({ status: 'failed', attempts: 1, options: { coordinationLevel: 'delegate', effort: 'medium' } });
+  rows.set(message.id, message);
+  const original = structuredClone(message);
+  expectCode(() => service.update(1, message.id, {}), 'unsupported_coordination', 400);
+  expectCode(() => service.update(1, message.id, { content: 'change' }), 'unsupported_coordination', 400);
+  expectCode(() => service.update(1, message.id, { options: { coordinationLevel: 'direct', effort: 'medium' } }),
+    'unsupported_effort', 400);
+  assert.deepEqual(message, original);
+  assert.deepEqual(audits, []);
+  const options = { coordinationLevel: 'direct', effort: 'max', permissionMode: 'plan' };
+  const repaired = service.update(1, message.id, { content: 'change', scheduledFor: message.scheduledFor, options });
+  assert.deepEqual(repaired.options, options);
+  assert.equal(repaired.content, 'change');
+  assert.deepEqual(service.update(1, message.id, {}).options, options);
+});
+
+test('B-2017: unknown options stay private and cannot be implicitly resubmitted', () => {
+  const { rows, service } = harness();
+  for (const [options, code] of [
+    [{ unexpected: 'untrusted' }, 'unsupported_option'],
+    [{ effort: 'unknown' }, 'invalid_effort'],
+    [{ coordinationLevel: null }, 'invalid_coordinationLevel'],
+    [{ permissionMode: 'yolo' }, 'invalid_permissionMode'],
+  ] as const) {
+    const message = row({ options });
+    rows.set(message.id, message);
+    const [listed] = service.list(1, {}).messages;
+    assert.equal(listed.invalidOptions, true);
+    assert.deepEqual(listed.options, {});
+    expectCode(() => service.update(1, message.id, {}), code, 400);
+    assert.deepEqual(message.options, options);
+  }
 });

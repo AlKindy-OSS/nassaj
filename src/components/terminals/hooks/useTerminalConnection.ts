@@ -13,6 +13,9 @@ import {
 } from '../../shell/constants/constants';
 import { useTerminalTheme } from '../../shell/hooks/useTerminalTheme';
 import { enableXtermArabic, ensureXtermFocusStyles } from '../../shell/utils/terminalStyles';
+import i18n from '../../../i18n/config.js';
+import { alertDialog } from '../../../shared/dialogs/dialogService';
+import { pasteTerminalText } from '../utils/paste';
 import { copyTextToClipboard } from '../../../utils/clipboard';
 import { isIdentityRevocationClose } from '../../auth/accountIdentityBarrier';
 import { handleIdentityRevocation } from '../../auth/bearerRevocation';
@@ -140,7 +143,9 @@ export function useTerminalConnection({
       if (!selection) {
         return false;
       }
-      return copyTextToClipboard(selection);
+      const copied = await copyTextToClipboard(selection);
+      if (!copied) void alertDialog(i18n.t('terminals:copyFailed'));
+      return copied;
     };
 
     const handleTerminalCopy = (event: ClipboardEvent) => {
@@ -156,7 +161,7 @@ export function useTerminalConnection({
         event.clipboardData.setData('text/plain', selection);
         return;
       }
-      void copyTextToClipboard(selection);
+      void copySelection();
     };
 
     terminalContainerRef.current.addEventListener('copy', handleTerminalCopy);
@@ -181,14 +186,15 @@ export function useTerminalConnection({
       ) {
         event.preventDefault();
         event.stopPropagation();
-        if (canInputRef.current && typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
-          navigator.clipboard
-            .readText()
-            .then((text) => {
-              sendTerminalMessage(wsRef.current, { type: 'input', data: text });
-            })
-            .catch(() => {});
-        }
+        if (!canInputRef.current) return false;
+        const socket = wsRef.current;
+        void pasteTerminalText(navigator.clipboard?.readText?.bind(navigator.clipboard), (text) => {
+          if (!canInputRef.current || socket !== wsRef.current || socket?.readyState !== WebSocket.OPEN) return false;
+          sendTerminalMessage(socket, { type: 'input', data: text });
+          return true;
+        }).then(sent => {
+          if (!sent && terminalRef.current === term) void alertDialog(i18n.t('terminals:pasteFailed'));
+        });
         return false;
       }
 

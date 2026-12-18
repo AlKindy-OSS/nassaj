@@ -80,6 +80,34 @@ export function selectLatestAnnotatedReleaseTag(stdout) {
 }
 
 /**
+ * Names of canonical four-part release tags in ls-remote output that have no
+ * peeled line, i.e. lightweight tags discovery will not use (B-1061).
+ */
+export function listLightweightReleaseTags(stdout) {
+    const direct = new Set();
+    const peeled = new Set();
+    for (const line of String(stdout).split('\n')) {
+        const match = /^[a-f0-9]{40}\trefs\/tags\/(v(\S+?))(\^\{\})?$/.exec(line.trim());
+        if (!match || !isNassajReleaseVersion(match[2])) continue;
+        (match[3] ? peeled : direct).add(match[1]);
+    }
+    return [...direct].filter(name => !peeled.has(name));
+}
+
+/** The release_not_found message: releases need annotated tags; name any lightweight ones seen. */
+function releaseNotFoundMessage(source, stdout) {
+    const lightweight = listLightweightReleaseTags(stdout);
+    const found = lightweight.length
+        ? `Found only lightweight tag(s) ${lightweight.slice(0, 5).join(', ')}; re-create them as annotated tags `
+            + '(git tag -a). '
+        : '';
+    return `No governed release tag is published in the configured release source (${source.identity}). `
+        + 'A release tag must be an annotated four-part tag (vA.B.C.D). '
+        + found
+        + 'Set NASSAJ_RELEASE_SOURCE to the repository that owns the releases, or update manually.';
+}
+
+/**
  * git-checkout-v2 release discovery (ADR-141, T-1569). Discovers the latest
  * annotated four-part tag from the configured update remote with `git ls-remote`
  * — working on a private source through the node's own git credentials and on a
@@ -109,9 +137,7 @@ export function createGitTagReleaseDiscovery({
         }
         const latest = selectLatestAnnotatedReleaseTag(result.stdout || '');
         if (!latest) {
-            throw new ReleaseDiscoveryError('release_not_found',
-                `No governed release tag is published in the configured release source (${source.identity}). `
-                + 'Set NASSAJ_RELEASE_SOURCE to the repository that owns the releases, or update manually.', 404);
+            throw new ReleaseDiscoveryError('release_not_found', releaseNotFoundMessage(source, result.stdout || ''), 404);
         }
         const tagName = `v${latest.version}`;
         const release = {

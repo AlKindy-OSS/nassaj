@@ -237,7 +237,9 @@ test('B975 only the measured conntrack zero-flow result is idempotent, never a p
 });
 
 test('B975 pinned execution handles empty conntrack only at the explicit deletion boundary', () => {
-    const binary = '/usr/bin/dash', digest = sha(fs.readFileSync(binary));
+    // The host's real root-owned shell: dash on Debian, bash on Fedora (which ships no dash).
+    const binary = fs.realpathSync('/bin/sh'), digest = sha(fs.readFileSync(binary));
+    assert.equal(fs.statSync(binary).uid, 0);
     const zero = ['-c', "printf '%s\\n' 'conntrack v1.4.8 (conntrack-tools): 0 flow entries have been deleted.' >&2; exit 1"];
     const options = {allowEmptyConntrackDeletion:true};
     const deps = {verifyPinnedExecutable(){}}; // Only root metadata is simulated; real retained-FD execution and digest remain.

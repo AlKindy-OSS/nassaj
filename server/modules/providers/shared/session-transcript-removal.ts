@@ -7,7 +7,9 @@ import { isStrictlyUnder } from './contained-file.js';
 import { descriptorPath, listPinnedDirectory, openPinned, PinnedOpenError, type PinnedHandle, type PinnedRefusal } from './pinned-fd.js';
 import {
   createArtifactContext, removeArtifactsOf, type ArtifactContext, type ArtifactOutcome, type ArtifactPass,
+  type ChildUnlink,
 } from './session-artifact-removal.js';
+import type { FileTimes } from './retention-policy.js';
 import { parkedOriginalOf } from './session-transcript-park.js';
 import {
   confiningRootOf, isTranscriptHandle, openRecordedTranscript, type RecordedTranscriptRow, type SessionTranscriptHandle,
@@ -52,6 +54,12 @@ import { recordVerifiedPark } from './transcript-park-ledger.js';
  * removal (the transcript stays, so a retry re-binds them); a security
  * refusal keeps that file only.
  *
+ * B-2061: a retention re-check ({@link RemovalCheck}) runs before EVERY park of
+ * the `before` pass, derived files included, not only before the transcript's.
+ * Its refusal stops the walk there (every later unlink of the walk refuses
+ * too, even one reached past a catch inside the walk) and the whole removal
+ * throws it, so the row, the transcript and the files not yet reached stay.
+ *
  * B-1612 N2: a retry after `parked_left` finds the file under its park name
  * (either form, session-transcript-park.ts) when its original name is gone;
  * exactly one parked file bound to the session (by name and header, pinned)
@@ -78,6 +86,13 @@ export type RemovalPurpose = Extract<TranscriptPurpose, 'project-delete' | 'sess
 export type RemovalRefusal = TranscriptRefusal | 'swapped' | 'unlink_failed' | 'parked_left' | 'unwritable';
 
 export type TranscriptRemoval = { removed: true } | { removed: false; reason: RemovalRefusal };
+
+/**
+ * A re-check run on the admitted, pinned transcript just before an irreversible step
+ * (ADR-259 D3). It receives the file's current times (null when they cannot be read)
+ * and throws to keep everything; the throw propagates to the caller unchanged.
+ */
+export type RemovalCheck = (file: FileTimes | null) => void;
 
 /** Reasons that need no warning: there was nothing to remove. */
 const QUIET = new Set<RemovalRefusal>(['missing', 'no_transcript']);
@@ -132,6 +147,16 @@ async function pinDirectoryIn(directory: string, root: string | undefined): Prom
   }
 }
 
+/** Current times of the pinned transcript; null when they cannot be read (never older than proven). */
+async function pinnedTimes(transcript: SessionTranscriptHandle): Promise<FileTimes | null> {
+  try {
+    const stat = await transcript.fd.stat();
+    return { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs };
+  } catch {
+    return null;
+  }
+}
+
 /** Pinned parent directory of the admitted transcript, inside its root; or the refusal. */
 function pinParentHandle(transcript: SessionTranscriptHandle): Promise<PinnedHandle | RemovalRefusal> {
   return pinDirectoryIn(path.dirname(transcript.realpath), transcript.root);
@@ -175,10 +200,13 @@ function parkName(): string {
  * or when the unlink fails — restore it. Never follows a link: rename, link
  * and unlink act on the entry itself.
  */
-async function unlinkThroughDir(dirFd: number, name: string, pinned: BigIntStats): Promise<RemovalRefusal | null> {
+async function unlinkThroughDir(
+  dirFd: number, name: string, pinned: BigIntStats, beforePark?: () => void,
+): Promise<RemovalRefusal | null> {
   const base = path.join(PROC_FD_DIR, String(dirFd));
   const original = path.join(base, name);
   if (!isAdmittedFile(await lstatOrNull(original), pinned)) return 'swapped';
+  beforePark?.();
   const parked = path.join(base, parkName());
   try {
     await fsp.rename(original, parked);
@@ -205,12 +233,38 @@ async function ledgerPark(dirFd: number, name: string, moved: BigIntStats): Prom
   if (dir) await recordVerifiedPark(dir, name, moved);
 }
 
+/**
+ * B-2061: the unlink of the artifact walk. With a guard, each derived file is
+ * re-checked on the transcript's current times right before its park, exactly
+ * like the transcript; after one refusal every later call throws it again
+ * without touching the directory.
+ */
+function guardedUnlink(transcript: SessionTranscriptHandle, guard?: RemovalCheck): ChildUnlink {
+  if (!guard) return unlinkThroughDir;
+  let refused: { error: unknown } | null = null;
+  const check = (times: FileTimes | null) => {
+    if (refused) throw refused.error;
+    try {
+      guard(times);
+    } catch (error) {
+      refused = { error };
+      throw error;
+    }
+  };
+  return async (dirFd, name, pinned) => {
+    if (refused) throw refused.error;
+    const times = await pinnedTimes(transcript);
+    return unlinkThroughDir(dirFd, name, pinned, () => check(times));
+  };
+}
+
 /** One artifact pass over the pinned parent `dir` of the admitted transcript. */
 function artifactPass(
   transcript: SessionTranscriptHandle, dir: PinnedHandle, pass: ArtifactPass, context: ArtifactContext,
+  guard?: RemovalCheck,
 ): Promise<ArtifactOutcome> {
   const parent = { handle: dir.handle, realpath: path.dirname(transcript.realpath), stat: dir.stat };
-  return removeArtifactsOf(transcript, parent, pass, unlinkThroughDir,
+  return removeArtifactsOf(transcript, parent, pass, guardedUnlink(transcript, guard),
     (reason) => isRetryableRefusal(reason as RemovalRefusal), context);
 }
 
@@ -237,14 +291,19 @@ function reportArtifacts(row: RecordedTranscriptRow, purpose: RemovalPurpose, ou
  */
 async function removeAdmitted(
   row: RecordedTranscriptRow, purpose: RemovalPurpose, transcript: SessionTranscriptHandle, context: RemovalContext,
+  checkRetention?: RemovalCheck,
 ): Promise<RemovalRefusal | null> {
   const dir = await pinParentHandle(transcript);
   if (typeof dir === 'string') return dir;
   try {
-    const before = await artifactPass(transcript, dir, 'before', context);
+    if (checkRetention) checkRetention(await pinnedTimes(transcript));
+    const before = await artifactPass(transcript, dir, 'before', context, checkRetention);
     reportArtifacts(row, purpose, before);
     if (before.retry !== null) return before.retry as RemovalRefusal;
-    const refused = await unlinkThroughDir(dir.handle.fd, path.basename(transcript.realpath), transcript.stat);
+    const times = checkRetention ? await pinnedTimes(transcript) : null;
+    const beforePark = checkRetention && (() => checkRetention(times));
+    const refused = await unlinkThroughDir(dir.handle.fd, path.basename(transcript.realpath), transcript.stat, beforePark);
+    // The transcript is gone: the delete is committed, so the after pass is not re-checked.
     if (refused === null) await artifactPass(transcript, dir, 'after', context);
     return refused;
   } finally {
@@ -406,13 +465,21 @@ async function admitOrRecover(
  */
 export async function removeSessionTranscript(
   row: RecordedTranscriptRow, purpose: RemovalPurpose, context: RemovalContext = createRemovalContext(),
+  checkRetention?: RemovalCheck,
 ): Promise<TranscriptRemoval> {
   const opened = await admitOrRecover(row, purpose);
   if (!('fd' in opened)) return skip(row, purpose, opened.reason);
+  let refusal: unknown;
+  const guard = checkRetention && ((file: FileTimes | null) => {
+    try { checkRetention(file); } catch (error) { refusal = error; throw error; }
+  });
   try {
-    const refused = await removeAdmitted(row, purpose, opened, context);
+    const refused = await removeAdmitted(row, purpose, opened, context, guard);
+    // B-2061: the artifact walk catches a mid-walk refusal as a kept file; it still refuses the removal.
+    if (refusal) throw refusal;
     return refused === null ? { removed: true } : skip(row, purpose, refused);
-  } catch {
+  } catch (error) {
+    if (refusal && error === refusal) throw error;
     return skip(row, purpose, 'io_error');
   } finally {
     await opened.fd.close().catch(() => undefined);

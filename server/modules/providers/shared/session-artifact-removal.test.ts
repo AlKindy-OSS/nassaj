@@ -132,8 +132,18 @@ async function withPatchedUnlink<T>(patch: (target: string) => boolean, run: () 
   }
 }
 
+/** Every regular file under `dir`, relative path -> content. */
+function filesUnder(dir: string): Map<string, string> {
+  const entries = fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+  return new Map(entries.map((entry) => {
+    const file = path.join(entry.parentPath, entry.name);
+    return [path.relative(dir, file), fs.readFileSync(file, 'utf8')];
+  }));
+}
+
 test('Claude: a retryable child failure keeps the transcript (the row stays) and a retry removes all', async () => {
   const { id, transcript, sessionDir } = claudeSession('-claude-retry');
+  const before = filesUnder(sessionDir);
   let failures = 1;
   // The first parked unlink is a child's: derived files go before the transcript.
   const first = await withPatchedUnlink((target) => target.includes('nassaj-removing') && failures-- > 0,
@@ -141,7 +151,10 @@ test('Claude: a retryable child failure keeps the transcript (the row stays) and
   assert.equal(first.removed, false);
   assert.equal(!first.removed && isRetryableRefusal(first.reason), true, 'retryable, so the row is kept');
   assert.equal(exists(transcript), true, 'the transcript stays to bind the retry');
-  assert.equal(fs.readFileSync(path.join(sessionDir, 'subagents', 'agent-a1.jsonl'), 'utf8'), claudeLine(id), 'put back');
+  // Which derived file fails first follows directory order, which the filesystem decides.
+  const kept = [...filesUnder(sessionDir)];
+  assert.equal(kept.length, 1, `exactly the failed derived file stays: ${kept.map(([name]) => name).join(', ')}`);
+  assert.equal(kept[0][1], before.get(kept[0][0]), 'put back with its original content');
   assert.deepEqual(await remove(id, 'claude', transcript), { removed: true });
   assert.equal(exists(sessionDir), false);
 });

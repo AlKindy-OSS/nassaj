@@ -1,0 +1,828 @@
+{
+ "claude": {
+  "capabilities": {
+   "id": "claude",
+   "displayName": "Claude",
+   "effort": {
+    "supported": true
+   },
+   "tokenCounter": {
+    "supported": true
+   },
+   "command": {
+    "supportsImages": true,
+    "supportsFiles": true
+   },
+   "permissions": {
+    "modes": [
+     "default",
+     "auto",
+     "acceptEdits",
+     "bypassPermissions",
+     "plan"
+    ]
+   },
+   "quota": {
+    "isClaudeAccount": true,
+    "surface": "claude-windows"
+   },
+   "posture": {
+    "supported": true
+   },
+   "sideChannel": {
+    "supported": true,
+    "supportsFork": true
+   },
+   "messageFork": {
+    "supported": true
+   },
+   "credentialSwitch": {
+    "supported": true
+   },
+   "agentMode": {
+    "supported": false
+   },
+   "coordinationLevel": {
+    "supported": true,
+    "enforcement": "mechanical"
+   },
+   "modelSwitch": {
+    "supported": true
+   },
+   "progress": {
+    "plan": "live",
+    "subagents": "live"
+   }
+  },
+  "progress": {
+   "plan": "live",
+   "subagents": "live"
+  },
+  "sharedWriting": "supported"
+ },
+ "opencode": {
+  "capabilities": {
+   "id": "opencode",
+   "displayName": "OpenCode",
+   "effort": {
+    "supported": false
+   },
+   "tokenCounter": {
+    "supported": true
+   },
+   "command": {
+    "supportsImages": true,
+    "supportsFiles": true
+   },
+   "permissions": {
+    "modes": [
+     "default",
+     "auto",
+     "acceptEdits",
+     "bypassPermissions",
+     "plan"
+    ]
+   },
+   "quota": {
+    "isClaudeAccount": false,
+    "surface": "cycle"
+   },
+   "posture": {
+    "supported": true
+   },
+   "sideChannel": {
+    "supported": false
+   },
+   "agentMode": {
+    "supported": false
+   },
+   "coordinationLevel": {
+    "supported": true,
+    "enforcement": "textual"
+   },
+   "modelSwitch": {
+    "supported": true
+   },
+   "progress": {
+    "plan": "live",
+    "subagents": "turn"
+   }
+  },
+  "progress": {
+   "plan": "live",
+   "subagents": "turn"
+  },
+  "sharedWriting": "creator_only"
+ },
+ "codex": {
+  "capabilities": {
+   "id": "codex",
+   "displayName": "Codex",
+   "effort": {
+    "supported": true,
+    "modes": [
+     "none",
+     "low",
+     "medium",
+     "high",
+     "xhigh"
+    ]
+   },
+   "tokenCounter": {
+    "supported": true
+   },
+   "command": {
+    "supportsImages": true,
+    "supportsFiles": false
+   },
+   "permissions": {
+    "modes": [
+     "default",
+     "acceptEdits",
+     "bypassPermissions"
+    ]
+   },
+   "quota": {
+    "isClaudeAccount": false,
+    "surface": "provider-windows"
+   },
+   "posture": {
+    "supported": true
+   },
+   "sideChannel": {
+    "supported": true,
+    "supportsFork": false
+   },
+   "messageFork": {
+    "supported": true
+   },
+   "agentMode": {
+    "supported": false
+   },
+   "coordinationLevel": {
+    "supported": true,
+    "enforcement": "textual"
+   },
+   "modelSwitch": {
+    "supported": true
+   },
+   "progress": {
+    "plan": "live",
+    "subagents": "live"
+   }
+  },
+  "progress": {
+   "plan": "live",
+   "subagents": "live"
+  },
+  "sharedWriting": "creator_only"
+ },
+ "antigravity": {
+  "capabilities": {
+   "id": "antigravity",
+   "displayName": "Antigravity (agy)",
+   "effort": {
+    "supported": false
+   },
+   "tokenCounter": {
+    "supported": false
+   },
+   "command": {
+    "supportsImages": false,
+    "supportsFiles": false
+   },
+   "permissions": {
+    "modes": [
+     "default",
+     "acceptEdits",
+     "bypassPermissions",
+     "plan"
+    ]
+   },
+   "quota": {
+    "isClaudeAccount": false,
+    "surface": "cycle"
+   },
+   "posture": {
+    "supported": true
+   },
+   "sideChannel": {
+    "supported": false
+   },
+   "agentMode": {
+    "supported": false
+   },
+   "coordinationLevel": {
+    "supported": true,
+    "enforcement": "textual"
+   },
+   "modelSwitch": {
+    "supported": true
+   },
+   "progress": {
+    "plan": "turn",
+    "subagents": "turn"
+   }
+  },
+  "progress": {
+   "plan": "turn",
+   "subagents": "turn"
+  },
+  "sharedWriting": "creator_only"
+ },
+ "cursor": {
+  "capabilities": {
+   "id": "cursor",
+   "displayName": "Cursor",
+   "effort": {
+    "supported": false
+   },
+   "tokenCounter": {
+    "supported": false
+   },
+   "command": {
+    "supportsImages": false,
+    "supportsFiles": false
+   },
+   "permissions": {
+    "modes": [
+     "default"
+    ]
+   },
+   "quota": {
+    "isClaudeAccount": false,
+    "surface": "none"
+   },
+   "posture": {
+    "supported": false
+   },
+   "sideChannel": {
+    "supported": false
+   },
+   "agentMode": {
+    "supported": false
+   },
+   "coordinationLevel": {
+    "supported": false,
+    "enforcement": "none"
+   },
+   "modelSwitch": {
+    "supported": false
+   },
+   "progress": {
+    "plan": "none",
+    "subagents": "none"
+   }
+  },
+  "progress": {
+   "plan": "none",
+   "subagents": "none"
+  },
+  "sharedWriting": "unknown"
+ },
+ "dsh": {
+  "capabilities": {
+   "id": "dsh",
+   "displayName": "DeepSeek Harness",
+   "effort": {
+    "supported": true,
+    "modes": [
+     "none",
+     "low",
+     "high",
+     "max"
+    ]
+   },
+   "tokenCounter": {
+    "supported": false
+   },
+   "command": {
+    "supportsImages": false,
+    "supportsFiles": false
+   },
+   "permissions": {
+    "modes": [
+     "default",
+     "auto",
+     "acceptEdits",
+     "bypassPermissions",
+     "plan"
+    ]
+   },
+   "quota": {
+    "isClaudeAccount": false,
+    "surface": "none"
+   },
+   "posture": {
+    "supported": true
+   },
+   "sideChannel": {
+    "supported": false
+   },
+   "agentMode": {
+    "supported": false
+   },
+   "coordinationLevel": {
+    "supported": true,
+    "enforcement": "textual"
+   },
+   "modelSwitch": {
+    "supported": false
+   },
+   "progress": {
+    "plan": "none",
+    "subagents": "none"
+   }
+  },
+  "progress": {
+   "plan": "none",
+   "subagents": "none"
+  },
+  "sharedWriting": "creator_only"
+ },
+ "glm": {
+  "capabilities": {
+   "id": "glm",
+   "displayName": "GLM",
+   "effort": {
+    "supported": false
+   },
+   "tokenCounter": {
+    "supported": false
+   },
+   "command": {
+    "supportsImages": false,
+    "supportsFiles": false
+   },
+   "permissions": {
+    "modes": [
+     "default",
+     "acceptEdits",
+     "bypassPermissions",
+     "plan"
+    ]
+   },
+   "quota": {
+    "isClaudeAccount": false,
+    "surface": "provider-windows"
+   },
+   "posture": {
+    "supported": false
+   },
+   "sideChannel": {
+    "supported": false
+   },
+   "agentMode": {
+    "supported": true,
+    "flag": "NASSAJ_OPENCODE_CARRIER"
+   },
+   "coordinationLevel": {
+    "supported": true,
+    "enforcement": "textual"
+   },
+   "modelSwitch": {
+    "supported": true
+   },
+   "progress": {
+    "plan": "none",
+    "subagents": "none"
+   }
+  },
+  "progress": {
+   "plan": "none",
+   "subagents": "none"
+  },
+  "sharedWriting": "unknown"
+ },
+ "deepseek": {
+  "capabilities": {
+   "id": "deepseek",
+   "displayName": "DeepSeek",
+   "effort": {
+    "supported": false
+   },
+   "tokenCounter": {
+    "supported": false
+   },
+   "command": {
+    "supportsImages": false,
+    "supportsFiles": false
+   },
+   "permissions": {
+    "modes": [
+     "default",
+     "acceptEdits",
+     "bypassPermissions",
+     "plan"
+    ]
+   },
+   "quota": {
+    "isClaudeAccount": false,
+    "surface": "cycle"
+   },
+   "posture": {
+    "supported": false
+   },
+   "sideChannel": {
+    "supported": false
+   },
+   "agentMode": {
+    "supported": false
+   },
+   "coordinationLevel": {
+    "supported": true,
+    "enforcement": "textual"
+   },
+   "modelSwitch": {
+    "supported": true
+   },
+   "progress": {
+    "plan": "none",
+    "subagents": "none"
+   }
+  },
+  "progress": {
+   "plan": "none",
+   "subagents": "none"
+  },
+  "sharedWriting": "unknown"
+ },
+ "sakana": {
+  "capabilities": {
+   "id": "sakana",
+   "displayName": "Sakana",
+   "effort": {
+    "supported": false
+   },
+   "tokenCounter": {
+    "supported": false
+   },
+   "command": {
+    "supportsImages": false,
+    "supportsFiles": false
+   },
+   "permissions": {
+    "modes": [
+     "default",
+     "acceptEdits",
+     "bypassPermissions",
+     "plan"
+    ]
+   },
+   "quota": {
+    "isClaudeAccount": false,
+    "surface": "none"
+   },
+   "posture": {
+    "supported": false
+   },
+   "sideChannel": {
+    "supported": false
+   },
+   "agentMode": {
+    "supported": false
+   },
+   "coordinationLevel": {
+    "supported": false,
+    "enforcement": "none"
+   },
+   "modelSwitch": {
+    "supported": false
+   },
+   "progress": {
+    "plan": "none",
+    "subagents": "none"
+   }
+  },
+  "progress": {
+   "plan": "none",
+   "subagents": "none"
+  },
+  "sharedWriting": "unknown"
+ },
+ "agy": {
+  "capabilities": {
+   "id": "agy",
+   "displayName": "Agy",
+   "effort": {
+    "supported": false
+   },
+   "tokenCounter": {
+    "supported": false
+   },
+   "command": {
+    "supportsImages": false,
+    "supportsFiles": false
+   },
+   "permissions": {
+    "modes": [
+     "default"
+    ]
+   },
+   "quota": {
+    "isClaudeAccount": false,
+    "surface": "none"
+   },
+   "posture": {
+    "supported": false
+   },
+   "sideChannel": {
+    "supported": false
+   },
+   "agentMode": {
+    "supported": false
+   },
+   "coordinationLevel": {
+    "supported": false,
+    "enforcement": "none"
+   },
+   "modelSwitch": {
+    "supported": false
+   },
+   "progress": {
+    "plan": "none",
+    "subagents": "none"
+   }
+  },
+  "progress": {
+   "plan": "none",
+   "subagents": "none"
+  },
+  "sharedWriting": "unknown"
+ },
+ "hermes": {
+  "capabilities": {
+   "id": "hermes",
+   "displayName": "Hermes",
+   "effort": {
+    "supported": false
+   },
+   "tokenCounter": {
+    "supported": false
+   },
+   "command": {
+    "supportsImages": false,
+    "supportsFiles": false
+   },
+   "permissions": {
+    "modes": [
+     "default"
+    ]
+   },
+   "quota": {
+    "isClaudeAccount": false,
+    "surface": "none"
+   },
+   "posture": {
+    "supported": false
+   },
+   "sideChannel": {
+    "supported": false
+   },
+   "agentMode": {
+    "supported": false
+   },
+   "coordinationLevel": {
+    "supported": false,
+    "enforcement": "none"
+   },
+   "modelSwitch": {
+    "supported": false
+   },
+   "progress": {
+    "plan": "none",
+    "subagents": "none"
+   }
+  },
+  "progress": {
+   "plan": "none",
+   "subagents": "none"
+  },
+  "sharedWriting": "unknown"
+ },
+ "kimi": {
+  "capabilities": {
+   "id": "kimi",
+   "displayName": "Kimi",
+   "effort": {
+    "supported": false
+   },
+   "tokenCounter": {
+    "supported": false
+   },
+   "command": {
+    "supportsImages": false,
+    "supportsFiles": false
+   },
+   "permissions": {
+    "modes": [
+     "default"
+    ]
+   },
+   "quota": {
+    "isClaudeAccount": false,
+    "surface": "none"
+   },
+   "posture": {
+    "supported": false
+   },
+   "sideChannel": {
+    "supported": false
+   },
+   "agentMode": {
+    "supported": false
+   },
+   "coordinationLevel": {
+    "supported": false,
+    "enforcement": "none"
+   },
+   "modelSwitch": {
+    "supported": false
+   },
+   "progress": {
+    "plan": "none",
+    "subagents": "none"
+   }
+  },
+  "progress": {
+   "plan": "none",
+   "subagents": "none"
+  },
+  "sharedWriting": "unknown"
+ },
+ "future-body": {
+  "capabilities": {
+   "id": "future-body",
+   "displayName": "Future-body",
+   "effort": {
+    "supported": false
+   },
+   "tokenCounter": {
+    "supported": false
+   },
+   "command": {
+    "supportsImages": false,
+    "supportsFiles": false
+   },
+   "permissions": {
+    "modes": [
+     "default"
+    ]
+   },
+   "quota": {
+    "isClaudeAccount": false,
+    "surface": "none"
+   },
+   "posture": {
+    "supported": false
+   },
+   "sideChannel": {
+    "supported": false
+   },
+   "agentMode": {
+    "supported": false
+   },
+   "coordinationLevel": {
+    "supported": false,
+    "enforcement": "none"
+   },
+   "modelSwitch": {
+    "supported": false
+   },
+   "progress": {
+    "plan": "none",
+    "subagents": "none"
+   }
+  },
+  "progress": {
+   "plan": "none",
+   "subagents": "none"
+  },
+  "sharedWriting": "unknown"
+ },
+ "toString": {
+  "progress": {
+   "plan": "none",
+   "subagents": "none"
+  },
+  "sharedWriting": "unknown"
+ },
+ "<empty>": {
+  "capabilities": {
+   "id": "claude",
+   "displayName": "Claude",
+   "effort": {
+    "supported": true
+   },
+   "tokenCounter": {
+    "supported": true
+   },
+   "command": {
+    "supportsImages": true,
+    "supportsFiles": true
+   },
+   "permissions": {
+    "modes": [
+     "default",
+     "auto",
+     "acceptEdits",
+     "bypassPermissions",
+     "plan"
+    ]
+   },
+   "quota": {
+    "isClaudeAccount": true,
+    "surface": "claude-windows"
+   },
+   "posture": {
+    "supported": true
+   },
+   "sideChannel": {
+    "supported": true,
+    "supportsFork": true
+   },
+   "messageFork": {
+    "supported": true
+   },
+   "credentialSwitch": {
+    "supported": true
+   },
+   "agentMode": {
+    "supported": false
+   },
+   "coordinationLevel": {
+    "supported": true,
+    "enforcement": "mechanical"
+   },
+   "modelSwitch": {
+    "supported": true
+   },
+   "progress": {
+    "plan": "live",
+    "subagents": "live"
+   }
+  },
+  "progress": {
+   "plan": "none",
+   "subagents": "none"
+  },
+  "sharedWriting": "unknown"
+ },
+ "<null>": {
+  "capabilities": {
+   "id": "claude",
+   "displayName": "Claude",
+   "effort": {
+    "supported": true
+   },
+   "tokenCounter": {
+    "supported": true
+   },
+   "command": {
+    "supportsImages": true,
+    "supportsFiles": true
+   },
+   "permissions": {
+    "modes": [
+     "default",
+     "auto",
+     "acceptEdits",
+     "bypassPermissions",
+     "plan"
+    ]
+   },
+   "quota": {
+    "isClaudeAccount": true,
+    "surface": "claude-windows"
+   },
+   "posture": {
+    "supported": true
+   },
+   "sideChannel": {
+    "supported": true,
+    "supportsFork": true
+   },
+   "messageFork": {
+    "supported": true
+   },
+   "credentialSwitch": {
+    "supported": true
+   },
+   "agentMode": {
+    "supported": false
+   },
+   "coordinationLevel": {
+    "supported": true,
+    "enforcement": "mechanical"
+   },
+   "modelSwitch": {
+    "supported": true
+   },
+   "progress": {
+    "plan": "live",
+    "subagents": "live"
+   }
+  },
+  "sharedWriting": "unknown"
+ }
+}

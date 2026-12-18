@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { api } from '../../../utils/api';
+import {
+  parseMemberRemovalRefusal, parseRemovalPreview, readContractRefusal,
+} from '../../../utils/retentionContract';
 
 export type ManagedUserRole = 'owner' | 'admin' | 'user';
 export type ManagedUserStatus = 'active' | 'disabled';
@@ -31,6 +34,13 @@ export type CreatedInvite = {
 };
 
 type MutationResult = { success: true } | { success: false; error: string };
+/**
+ * `code`: the server's refusal code, e.g. `MEMBER_STARS_WOULD_EXPIRE` (ADR-259 D8), whose
+ * `keptOnlyByStar` is the count to show before asking again (null for other refusals).
+ */
+export type DeleteUserResult =
+  | { success: true }
+  | { success: false; error: string; code: string | null; keptOnlyByStar: number | null };
 
 export type SsoLinkFailure = 'wrong_password' | 'rate_limited' | 'forbidden' | 'not_found' | 'failed' | 'network';
 export type SsoLinkResult = { success: true } | { success: false; reason: SsoLinkFailure };
@@ -60,6 +70,18 @@ async function readError(response: Response, fallback: string): Promise<string> 
   }
 }
 
+/** A refused delete in either error shape, with the 409's star count when it sent one. */
+async function readRefusal(response: Response, fallback: string): Promise<DeleteUserResult> {
+  const body: unknown = await Promise.resolve().then(() => response.json()).catch(() => null);
+  const { code, message } = readContractRefusal(response.status, body);
+  return {
+    success: false,
+    error: message || fallback,
+    code,
+    keptOnlyByStar: parseMemberRemovalRefusal(response.status, body),
+  };
+}
+
 /**
  * Data + mutations for the Users admin tab (C-UI-2 / C-UI-3).
  *
@@ -70,35 +92,21 @@ async function readError(response: Response, fallback: string): Promise<string> 
 export function useUsersAdmin(enabled: boolean) {
   const [users, setUsers] = useState<ManagedUser[]>([]);
   const [invites, setInvites] = useState<ManagedInvite[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(enabled);
+  const [loadError, setLoadError] = useState(false);
+  const [invitesError, setInvitesError] = useState(false);
 
   const refresh = useCallback(async () => {
     setIsLoading(true);
-    setLoadError(null);
-    try {
-      const [usersRes, invitesRes] = await Promise.all([
-        api.auth.listUsers(),
-        api.auth.listInvites(),
-      ]);
-
-      if (usersRes.ok) {
-        const payload = (await usersRes.json()) as { users?: ManagedUser[] };
-        setUsers(payload.users ?? []);
-      } else {
-        setLoadError(await readError(usersRes, 'Failed to load users'));
-      }
-
-      if (invitesRes.ok) {
-        const payload = (await invitesRes.json()) as { invites?: ManagedInvite[] };
-        setInvites(payload.invites ?? []);
-      }
-    } catch (error) {
-      console.error('Failed to load users/invites:', error);
-      setLoadError('Failed to load users');
-    } finally {
-      setIsLoading(false);
-    }
+    const [usersResult, invitesResult] = await Promise.allSettled([
+      readList<ManagedUser>(() => api.auth.listUsers(), 'users'),
+      readList<ManagedInvite>(() => api.auth.listInvites(), 'invites'),
+    ]);
+    if (usersResult.status === 'fulfilled') setUsers(usersResult.value);
+    if (invitesResult.status === 'fulfilled') setInvites(invitesResult.value);
+    setLoadError(usersResult.status === 'rejected');
+    setInvitesError(invitesResult.status === 'rejected');
+    setIsLoading(false);
   }, []);
 
   useEffect(() => {
@@ -199,21 +207,36 @@ export function useUsersAdmin(enabled: boolean) {
     [refresh],
   );
 
+  // ADR-259 D8: `acknowledgeStarExpiry` says the owner saw `removalPreview`'s count;
+  // without it the server refuses with 409 MEMBER_STARS_WOULD_EXPIRE.
   const deleteUser = useCallback(
-    async (id: number): Promise<MutationResult> => {
+    async (id: number, options: { acknowledgeStarExpiry: boolean } = { acknowledgeStarExpiry: false }):
+      Promise<DeleteUserResult> => {
       try {
-        const res = await api.auth.deleteUser(id);
+        const res = await api.auth.deleteUser(id, options);
         if (!res.ok) {
-          return { success: false, error: await readError(res, 'Failed to delete user') };
+          return readRefusal(res, 'Failed to delete user');
         }
         await refresh();
         return { success: true };
       } catch {
-        return { success: false, error: 'Network error' };
+        return { success: false, error: 'Network error', code: null, keptOnlyByStar: null };
       }
     },
     [refresh],
   );
+
+  // ADR-259 D8: conversations only this member's stars keep that are already past
+  // the retention period. Null when the count cannot be read.
+  const removalPreview = useCallback(async (id: number): Promise<number | null> => {
+    try {
+      const res = await api.auth.userRemovalPreview(id);
+      if (!res.ok) return null;
+      return parseRemovalPreview(await res.json());
+    } catch {
+      return null;
+    }
+  }, []);
 
   // SSO identity links (B-728, B-1410). No list endpoint exists, so the tab
   // cannot show who is linked. Only removal is offered: linking an account is
@@ -241,6 +264,7 @@ export function useUsersAdmin(enabled: boolean) {
     invites,
     isLoading,
     loadError,
+    invitesError,
     refresh,
     updateRole,
     updateStatus,
@@ -248,7 +272,17 @@ export function useUsersAdmin(enabled: boolean) {
     revokeInvite,
     resetPassword,
     deleteUser,
+    removalPreview,
     unlinkSsoIdentity,
     unlinkOwnSsoIdentity,
   };
+}
+
+/** Reject malformed replies so a failed read cannot replace the prior list. */
+async function readList<T>(request: () => Promise<Response>, key: string): Promise<T[]> {
+  const response = await request();
+  if (!response.ok) throw new Error('List request failed');
+  const payload = await response.json();
+  if (!Array.isArray(payload?.[key])) throw new Error('Invalid list');
+  return payload[key];
 }

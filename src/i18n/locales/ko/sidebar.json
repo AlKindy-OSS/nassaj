@@ -270,5 +270,12 @@
     "closedBadge": "닫힘",
     "closedTitle": "이 대화는 닫혔습니다",
     "closedAria": "닫힌 대화"
+  },
+  "retentionUnstar": {
+    "title": "즐겨찾기를 해제할까요?",
+    "message": "이 대화는 {{days}}일보다 오래되었습니다. 고정을 해제하면 자동 정리 때 영구적으로 삭제됩니다.",
+    "messageNoDays": "이 대화는 보관 기간이 지났습니다. 고정을 해제하면 자동 정리 때 영구적으로 삭제됩니다.",
+    "confirm": "즐겨찾기 해제",
+    "cancel": "즐겨찾기 유지"
   }
 }

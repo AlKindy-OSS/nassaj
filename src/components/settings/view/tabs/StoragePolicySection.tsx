@@ -4,33 +4,37 @@
  * لماذا الثلاثة معاً: في ذهن المالك سؤالٌ واحد — «كم أحتفظ، وبأي حجم؟». وفصلُ
  * عمر المحادثة عن حدود صورها يجعل نصف الجواب في شاشة ونصفه في أخرى.
  *
- * **يطبّق فعلاً، بخلاف قسم tmpfs الذي يعلوه.** عمر المحادثة يُكتب في
- * `cleanupPeriodDays` بطبقة حاكمية Claude، فيكنس المحرّك نصوصه بنفسه ويزيل
- * watcher نسّاج صفوفها — لا كانس موازٍ. لذلك التغيير هنا **يُتلف بيانات لاحقاً**،
- * وهذا ما تقوله البطاقة التحذيرية صراحةً بدل نصّ محايد.
+ * **الحذف التلقائي لنسّاج وحده، وبالقاعدة نفسها لكل الأدوات (ADR-259).** المدّة
+ * تُحفظ في `app_config` ولا تُكتب في إعداد أي محرّك؛ الخادم يكنس مرة يومياً ما
+ * تجاوزها، ويستثني ما نجّمه أي عضو. يحلّ هذا محلّ قاعدة «لا كانس موازٍ» في
+ * ADR-100 ومحلّ زرّ «التنفيذ الآن» الذي كان يسرد المحادثات ويحذفها من المتصفح.
  *
- * القياس الذي أنشأ هذا القسم (2026-08-04): `cleanupPeriodDays` لم يكن مضبوطاً
- * في أي طبقة، فكان السائد افتراض المحرّك (30 يوماً) لا الستّين التي ظنّها المالك
- * سارية. احتفاظٌ يعيش في الذاكرة وحدها ليس سياسة.
+ * **لا حذف قبل كلمة المالك (D4).** يعرض القسم ما كان سيُحذف الآن مفصّلاً حسب
+ * الأداة، وما يُستثنى ولماذا، ولا يبدأ الحذف إلا بعد عبارةٍ مكتوبة مربوطة بالعدد
+ * والمدّة. تقصير المدّة أو تجاوز حدّ الأمان يعيدان طلب التأكيد.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, HardDrive, Loader2, Trash2 } from 'lucide-react';
+import { AlertTriangle, HardDrive, Loader2, ShieldCheck, Trash2 } from 'lucide-react';
 
-import { api } from '../../../../utils/api';
 import {
   ATTACHMENT_MAX_MB_LIMIT,
   DEFAULT_ATTACHMENT_MAX_MB,
+  RetentionSweepRefused,
+  confirmRetentionSweep,
+  disarmRetentionSweep,
+  fetchRetentionSweep,
   fetchStoragePolicy,
   publishStoragePolicy,
   saveStoragePolicy,
+  type CountsByProvider,
+  type RetentionSweepStatus,
   type StoragePolicy,
 } from '../../../../utils/storagePolicy';
-import { SESSION_BUCKET_KEYS } from '../../../../../shared/sessionBuckets';
-import type { Project, ProjectSession } from '../../../../types/app';
 import { cn } from '../../../../lib/utils';
-import { summarizeBulkResults } from '../../../sidebar/utils/transcriptRemoval';
+import { Button } from '../../../../shared/view/ui';
 import SettingsCard from '../SettingsCard';
 import SettingsGroup from '../SettingsGroup';
 import SettingsRow from '../SettingsRow';
@@ -55,6 +59,21 @@ const IMAGE_MB_BOUNDS = { min: 1, max: 25 };
 const IMAGE_COUNT_BOUNDS = { min: 1, max: 50 };
 /** حجم الملف المرفق الواحد؛ يطابق `STORAGE_POLICY_BOUNDS.attachmentMaxMb` في الخادم. */
 const ATTACHMENT_MB_BOUNDS = { min: 1, max: ATTACHMENT_MAX_MB_LIMIT };
+
+/** أسماء الأدوات أعلامٌ لا تُترجم؛ معرّفٌ مجهول يُعرض كما هو. */
+const HARNESS_LABEL: Record<string, string> = {
+  claude: 'Claude', cursor: 'Cursor', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode',
+  qwen: 'Qwen', kimi: 'Kimi', deepseek: 'DeepSeek', glm: 'GLM', hermes: 'Hermes', sakana: 'Sakana',
+  dsh: 'DeepSeek Harness',
+};
+
+/** أسباب الاستثناء بترتيب العرض؛ المنجَّمة أولاً لأنها وعد المالك. */
+const KEPT_REASONS = ['starred', 'busy', 'scheduled', 'badDate'] as const;
+
+/** رموزٌ معناها «العدد الذي رأيتَه لم يعد صالحاً»: يُعاد العرض ولا يُحذف شيء. */
+const STALE_PREVIEW_CODES = new Set(['RETENTION_PREVIEW_CHANGED', 'INVALID_RETENTION_CUTOFF']);
+
+const MODE_TONE = { dry_run: 'warning', armed: 'success', held: 'warning' } as const;
 
 type BoundedNumberInputProps = {
   value: number;
@@ -109,75 +128,229 @@ function BoundedNumberInput({ value, min, max, label, unit, disabled, onCommit }
   );
 }
 
-/** محادثات تجاوز آخر نشاطها المدّة، والمنجَّمة منها مستثناة لأن النجمة تصويتٌ بالإبقاء. */
-async function findExpiredSessions(retentionDays: number): Promise<{ expired: string[]; skippedStarred: number }> {
-  const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
-  const projectsRes = await api.projects();
-  if (!projectsRes.ok) throw new Error(String(projectsRes.status));
-  const projects = (await projectsRes.json()) as Project[];
-  const expired: string[] = [];
-  let skippedStarred = 0;
-  for (const project of projects) {
-    for (const session of await listAllProjectSessions(project.projectId)) {
-      const last = Date.parse(session.lastActivity ?? '');
-      if (!Number.isFinite(last) || last >= cutoff) continue;
-      if (session.isStarred) skippedStarred += 1;
-      else expired.push(session.id);
-    }
-  }
-  return { expired, skippedStarred };
+/** Non-zero entries, largest first, so the busiest tool is read first. */
+function nonZero(counts: CountsByProvider | undefined): Array<[string, number]> {
+  return Object.entries(counts ?? {})
+    .filter(([, count]) => typeof count === 'number' && count > 0)
+    .sort((a, b) => b[1] - a[1]);
 }
 
-/** رفضٌ من الخادم يحمل رمزه، فتُعرض للمستخدم رسالته المحلية لا رسالة عامة. */
-class DeleteRefused extends Error {
-  constructor(readonly code: string | null, status: number) {
-    super(String(status));
+type CountListProps = { title: string; hint?: string; entries: Array<[string, string, number]> };
+
+/** A titled list of `label → count`; renders nothing when every count is zero. */
+function CountList({ title, hint, entries }: CountListProps) {
+  if (entries.length === 0) return null;
+  return (
+    <div className="space-y-1">
+      <p className="text-[13px] font-medium leading-relaxed text-foreground">{title}</p>
+      {hint && <p className="text-[13px] leading-relaxed text-muted-foreground">{hint}</p>}
+      {/* عرضٌ محدود: الاسم ورقمه متجاوران لا على طرفَي لوحٍ عريض. */}
+      <ul aria-label={title} className="max-w-sm space-y-0.5">
+        {entries.map(([key, label, count]) => (
+          <li key={key} className="flex items-baseline justify-between gap-4 text-[13px] leading-relaxed">
+            <span className="text-foreground">{label}</span>
+            <span className="tabular-nums text-muted-foreground">{count}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+const harnessEntries = (counts: CountsByProvider | undefined): Array<[string, string, number]> =>
+  nonZero(counts).map(([id, count]) => [id, HARNESS_LABEL[id] ?? id, count]);
+
+type SweepPreviewProps = { t: TFunction; preview: NonNullable<RetentionSweepStatus['preview']>; days: number };
+
+/** What a run would delete now, by tool, and what it keeps and why (counts only). */
+function SweepPreview({ t, preview, days }: SweepPreviewProps) {
+  const kept: Array<[string, string, number]> = KEPT_REASONS
+    .map((reason): [string, string, number] => [reason, t(`retentionSweep.kept.${reason}`), preview.skipped?.[reason] ?? 0])
+    .filter(([, , count]) => count > 0);
+  return (
+    <div className="space-y-3">
+      <p className="text-[13px] leading-relaxed text-foreground">
+        {t('retentionSweep.preview', { count: preview.total, days })}
+      </p>
+      <CountList title={t('retentionSweep.byProvider')} entries={harnessEntries(preview.byProvider)} />
+      <CountList title={t('retentionSweep.keptTitle')} entries={kept} />
+      <CountList
+        title={t('retentionSweep.storeBlocked')}
+        hint={t('retentionSweep.storeBlockedHint')}
+        entries={harnessEntries(preview.storeBlockedByProvider)}
+      />
+      <CountList
+        title={t('retentionSweep.noStore')}
+        hint={t('retentionSweep.noStoreHint')}
+        entries={harnessEntries(preview.noStoreByProvider)}
+      />
+      <CountList
+        title={t('retentionSweep.notListed')}
+        hint={t('retentionSweep.notListedHint')}
+        entries={harnessEntries(preview.notListedByProvider)}
+      />
+    </div>
+  );
+}
+
+/** One line for the last run; a run held by the cap names that instead of counts. */
+function lastRunLine(t: TFunction, run: NonNullable<RetentionSweepStatus['lastRun']>, language: string | undefined) {
+  const time = Date.parse(run.at);
+  const at = Number.isFinite(time)
+    ? new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' }).format(time)
+    : run.at;
+  // Each outcome says what happened: a dry run or a held run deleted nothing on purpose.
+  switch (run.outcome) {
+    case 'dry_run': return t('retentionSweep.lastRun.dry_run', { at, count: run.eligible });
+    case 'held_cap': return t('retentionSweep.lastRun.held_cap', { at });
+    case 'policy_invalid': return t('retentionSweep.lastRun.policy_invalid', { at });
+    case 'stopped': return t('retentionSweep.lastRun.stopped', { at, deleted: run.deleted, failed: run.failed });
+    default: return t('retentionSweep.lastRun.done', {
+      at, deleted: run.deleted, skippedFreshFile: run.skippedFreshFile, failed: run.failed,
+    });
   }
+}
+
+type SweepPanelProps = {
+  t: TFunction;
+  language: string | undefined;
+  status: RetentionSweepStatus;
+  busy: boolean;
+  notice: string | null;
+  onConfirm: () => void;
+  onDisarm: () => void;
+};
+
+/** The server sweep: state, dry-run preview, the one-time typed go, and the stop switch. */
+function RetentionSweepPanel({ t, language, status, busy, notice, onConfirm, onDisarm }: SweepPanelProps) {
+  const { mode, holdReason, preview, retentionDays, lastRun, enginePin } = status;
+  const canConfirm = mode !== 'armed' && holdReason !== 'policy_invalid'
+    && preview !== null && retentionDays !== null && Boolean(status.cutoff);
+  const total = preview?.total ?? 0;
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <StatusBadge tone={MODE_TONE[mode] ?? 'warning'}>{t(`retentionSweep.mode.${mode}`)}</StatusBadge>
+        {busy && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-hidden="true" />}
+      </div>
+      {holdReason && (
+        <p className="text-[13px] leading-relaxed text-foreground">
+          {t(`retentionSweep.hold.${holdReason}`, holdReason === 'cap_exceeded' ? { cap: status.cap } : undefined)}
+        </p>
+      )}
+      {preview && retentionDays !== null && <SweepPreview t={t} preview={preview} days={retentionDays} />}
+      {lastRun && (
+        <p className="text-[13px] leading-relaxed text-muted-foreground">{lastRunLine(t, lastRun, language)}</p>
+      )}
+      {enginePin && !enginePin.ok && (
+        <p className="flex items-start gap-2 text-[13px] leading-relaxed text-warning">
+          <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" aria-hidden="true" />
+          <span>{t('retentionSweep.enginePinFailed', enginePin.userFiles)}</span>
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        {canConfirm && (
+          <Button variant="destructive" size="sm" onClick={onConfirm} disabled={busy}>
+            <Trash2 aria-hidden="true" />
+            {total > 0 ? t('retentionSweep.confirmButton', { count: total }) : t('retentionSweep.armButton')}
+          </Button>
+        )}
+        {/* Held (cap or invalid period) may still be armed underneath: the stop switch stays. */}
+        {mode !== 'dry_run' && (
+          <Button variant="outline" size="sm" onClick={onDisarm} disabled={busy}>
+            <ShieldCheck aria-hidden="true" />
+            {t('retentionSweep.disarmButton')}
+          </Button>
+        )}
+      </div>
+      {notice && (
+        <p className="text-[13px] leading-relaxed text-muted-foreground" role="status">{notice}</p>
+      )}
+    </div>
+  );
+}
+
+/** Maps a refused sweep request to the message the owner acts on. */
+function sweepErrorMessage(t: TFunction, err: unknown): string {
+  const code = err instanceof RetentionSweepRefused ? err.code : null;
+  if (code && STALE_PREVIEW_CODES.has(code)) return t('retentionSweep.previewChanged');
+  if (code === 'RETENTION_POLICY_UNAVAILABLE') return t('storagePolicy.retentionInvalid');
+  if (err instanceof RetentionSweepRefused && err.status === 403) return t('storagePolicy.saveForbidden');
+  return hardDeleteErrorMessage(t, code) ?? t('retentionSweep.actionFailed');
 }
 
 /**
- * B-1880 / ADR-241 D10: تأكيدٌ مكتوب واحد لكل تشغيل («delete N conversations
- * older than D days») يُصدر رمز تشغيل قصير العمر مربوطاً بالمستخدم وN وD، ثم
- * تُرسل كل دفعة (100) بـ `retention:<runToken>` عبر المسار الجماعي الحيّ.
+ * Asks for the typed phrase bound to the shown N and D; null when cancelled or
+ * when the status has no preview to confirm. The server re-checks both at `cutoff`.
  */
-async function startRetentionRun(count: number, days: number, confirm: string): Promise<string> {
-  const res = await api.startRetentionRun(count, days, confirm);
-  const body = (await res.json().catch(() => null)) as { data?: { runToken?: unknown }; error?: { code?: unknown } } | null;
-  const token = body?.data?.runToken;
-  if (!res.ok || typeof token !== 'string') {
-    throw new DeleteRefused(typeof body?.error?.code === 'string' ? body.error.code : null, res.status);
-  }
-  return token;
+async function askForGo(t: TFunction, language: string | undefined, status: RetentionSweepStatus) {
+  const { preview, retentionDays: days, cutoff } = status;
+  if (!preview || typeof days !== 'number' || !cutoff) return null;
+  const count = preview.total;
+  const typed = await typedConfirmDialog({
+    title: t('retentionSweep.confirmTitle'),
+    message: t('retentionSweep.confirmMessage', { count, days }),
+    phrase: phraseForLanguage(retentionRunPhrases(count, days), language),
+    counts: { sessions: count, teamMessages: 0, peerMessages: 0, scheduled: 0 },
+    confirmLabel: t('hardDelete.confirm', { ns: 'common' }),
+  });
+  return typed === null ? null : { count, olderThanDays: days, cutoff, confirm: typed };
 }
 
-/** يحذف الدفعات برمز التشغيل ويعدّ الناجح منها وحده (B-1610: 200 قد يحمل إخفاقات فردية). */
-async function deleteWithRunToken(ids: string[], runToken: string): Promise<number> {
-  let deleted = 0;
-  for (let i = 0; i < ids.length; i += BULK_CHUNK) {
-    const chunk = ids.slice(i, i + BULK_CHUNK);
-    const res = await api.bulkSessions(chunk, 'delete_permanently', `retention:${runToken}`);
-    if (!res.ok) throw new Error(String(res.status));
-    const body = (await res.json().catch(() => null)) as { data?: { results?: unknown } } | null;
-    deleted += chunk.length - summarizeBulkResults(body?.data?.results).failedIds.length;
-  }
-  return deleted;
-}
+/** The sweep's state and its two owner actions; reloads after every request. */
+function useRetentionSweep(t: TFunction, language: string | undefined, setError: (message: string | null) => void) {
+  const [sweep, setSweep] = useState<RetentionSweepStatus | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
-/** يجمع كل جلسات المشروع عبر الصفحات، من كل دلاء المزوّدات. */
-async function listAllProjectSessions(projectId: string): Promise<ProjectSession[]> {
-  const out: ProjectSession[] = [];
-  for (let offset = 0; ; offset += PAGE_SIZE) {
-    const res = await api.projectSessions(projectId, { limit: PAGE_SIZE, offset });
-    if (!res.ok) throw new Error(String(res.status));
-    const page = (await res.json()) as Partial<Record<string, ProjectSession[]>> & { sessionMeta?: { hasMore?: boolean } };
-    for (const key of SESSION_BUCKET_KEYS) out.push(...(page[key] ?? []));
-    if (!page.sessionMeta?.hasMore) return out;
-  }
-}
+  const reload = useCallback(async () => {
+    try {
+      setSweep(await fetchRetentionSweep());
+      setLoadFailed(false);
+    } catch {
+      setSweep(null);
+      setLoadFailed(true);
+    }
+  }, []);
 
-const PAGE_SIZE = 100;
-/** سقف المسار الجماعي الحيّ (`/api/providers/sessions/bulk`). */
-const BULK_CHUNK = 100;
+  const run = async (action: () => Promise<string | null>) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const message = await action();
+      if (message === null) return;
+      setError(null);
+      setNotice(message);
+    } catch (err) {
+      setError(sweepErrorMessage(t, err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirm = () => run(async () => {
+    const request = sweep ? await askForGo(t, language, sweep) : null;
+    if (request === null) return null;
+    try {
+      await confirmRetentionSweep(request);
+    } finally {
+      await reload();
+    }
+    return t('retentionSweep.started');
+  });
+
+  const disarm = () => run(async () => {
+    try {
+      await disarmRetentionSweep();
+    } finally {
+      await reload();
+    }
+    return t('retentionSweep.disarmed');
+  });
+
+  return { sweep, loadFailed, busy, notice, reload, confirm, disarm };
+}
 
 export default function StoragePolicySection() {
   const { t, i18n } = useTranslation('settings');
@@ -187,16 +360,18 @@ export default function StoragePolicySection() {
   const [error, setError] = useState<string | null>(null);
   /** مسودّة حقل الأيام؛ تُحفظ عند مغادرة الحقل أو Enter لا مع كل ضغطة. */
   const [retentionDraft, setRetentionDraft] = useState('');
-  const [purging, setPurging] = useState(false);
-  const [purgeResult, setPurgeResult] = useState<{ deleted: number; skippedStarred: number } | null>(null);
+  const retentionSave = useRef<Promise<StoragePolicy | null> | null>(null);
+  const sweep = useRetentionSweep(t, i18n?.language, setError);
+  const reloadSweep = sweep.reload;
 
   const load = useCallback(async () => {
     try {
       const next = await fetchStoragePolicy();
       publishStoragePolicy(next);
       setPolicy(next);
-      setRetentionDraft(String(next.retentionDays));
-      setError(null);
+      setRetentionDraft(next.retentionDays === null ? '' : String(next.retentionDays));
+      // B-2032: a corrupt stored period is shown as missing, never as a number.
+      setError(next.retentionDaysInvalid ? t('storagePolicy.retentionInvalid') : null);
     } catch {
       setError(t('storagePolicy.loadFailed'));
     } finally {
@@ -206,15 +381,21 @@ export default function StoragePolicySection() {
 
   useEffect(() => {
     void load();
-  }, [load]);
+    void reloadSweep();
+  }, [load, reloadSweep]);
 
   const save = async (patch: Partial<Record<keyof StoragePolicy, number>>) => {
     setSaving(true);
     try {
       const next = await saveStoragePolicy(patch);
+      if (patch.retentionDays !== undefined && patch.retentionDays !== next.retentionDays) {
+        throw new Error('Retention mismatch');
+      }
       setPolicy(next);
-      setRetentionDraft(String(next.retentionDays));
-      setError(null);
+      setError(next.retentionDaysInvalid ? t('storagePolicy.retentionInvalid') : null);
+      // A new period changes what the sweep would delete and may ask for a new go.
+      if (patch.retentionDays !== undefined) await reloadSweep();
+      return next;
     } catch (err) {
       // سبب الفشل يغيّر ما يفعله المستخدم: صلاحية ناقصة ≠ عطل خادم.
       const forbidden = err instanceof Error && err.message === '403';
@@ -223,57 +404,30 @@ export default function StoragePolicySection() {
           ? t('storagePolicy.saveForbidden')
           : t('storagePolicy.saveFailed'),
       );
+      return null;
     } finally {
       setSaving(false);
     }
   };
 
-  /** يحفظ مسودّة الأيام ثم يطبّق السياسة السارية فوراً بعد تأكيدٍ مكتوب بالعدد والمدّة. */
-  const saveAndPurge = async () => {
-    commitRetention();
-    const days = policy?.retentionDays ?? 30;
-    setPurging(true);
-    setPurgeResult(null);
-    try {
-      const { expired, skippedStarred } = await findExpiredSessions(days);
-      if (expired.length === 0) {
-        setPurgeResult({ deleted: 0, skippedStarred });
-        setError(null);
-        return;
-      }
-      const confirm = await typedConfirmDialog({
-        title: t('storagePolicy.purgeConfirmTitle'),
-        message: t('storagePolicy.purgeConfirm', { count: expired.length, days }),
-        phrase: phraseForLanguage(retentionRunPhrases(expired.length, days), i18n?.language),
-        counts: { sessions: expired.length, teamMessages: 0, peerMessages: 0, scheduled: 0 },
-        confirmLabel: t('hardDelete.confirm', { ns: 'common' }),
-      });
-      if (confirm === null) return;
-      const runToken = await startRetentionRun(expired.length, days, confirm);
-      setPurgeResult({ deleted: await deleteWithRunToken(expired, runToken), skippedStarred });
-      setError(null);
-    } catch (err) {
-      const refusal = err instanceof DeleteRefused ? hardDeleteErrorMessage(t, err.code) : null;
-      const forbidden = err instanceof Error && err.message === '403';
-      setError(refusal ?? (forbidden ? t('storagePolicy.saveForbidden') : t('storagePolicy.purgeFailed')));
-    } finally {
-      setPurging(false);
-    }
-  };
-
-  /** يقصّ القيمة إلى المدى المسموح ويحفظها إن تغيّرت، وإلا يعيد المسودّة للقيمة المحفوظة. */
-  const commitRetention = () => {
-    const current = policy?.retentionDays ?? 30;
-    const parsed = Number.parseInt(retentionDraft, 10);
-    if (!Number.isFinite(parsed)) {
-      setRetentionDraft(String(current));
+  /** Shares a pending blur write, and refuses an invalid duration without saving. */
+  const commitRetention = async () => {
+    if (retentionSave.current) return;
+    const days = Number(retentionDraft);
+    if (!policy || !Number.isInteger(days) || days < RETENTION_MIN_DAYS || days > RETENTION_MAX_DAYS) {
+      setError(t('storagePolicy.invalidDays'));
       return;
     }
-    const clamped = Math.min(RETENTION_MAX_DAYS, Math.max(RETENTION_MIN_DAYS, parsed));
-    setRetentionDraft(String(clamped));
-    if (clamped !== current) void save({ retentionDays: clamped });
+    if (days === policy.retentionDays) return;
+    retentionSave.current = save({ retentionDays: days });
+    try {
+      await retentionSave.current;
+    } finally {
+      retentionSave.current = null;
+    }
   };
 
+  const inputsDisabled = saving || sweep.busy || !policy;
 
   return (
     <SettingsSection
@@ -304,8 +458,8 @@ export default function StoragePolicySection() {
             </SettingsCard>
           )}
 
-          {/* التحذير قبل المنتقي لا بعده: القيمة تُطبَّق فور النقر، والحذف الذي
-              تسبّبه لا رجعة فيه — فيُقرأ الأثر قبل أن يُصنع. */}
+          {/* التحذير قبل الحقل لا بعده: الحذف الذي تسمح به المدّة لا رجعة فيه،
+              فيُقرأ الأثر قبل أن يُصنع. */}
           <SettingsCard tone="warning">
             <p className="flex items-start gap-2 text-[13px] leading-relaxed text-foreground">
               <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0 text-warning" aria-hidden="true" />
@@ -328,36 +482,36 @@ export default function StoragePolicySection() {
                 step={1}
                 value={retentionDraft}
                 onChange={(event) => setRetentionDraft(event.target.value)}
-                onBlur={commitRetention}
+                onBlur={() => void commitRetention()}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') event.currentTarget.blur();
                 }}
                 aria-label={t('storagePolicy.retentionLabel')}
-                disabled={saving}
+                disabled={inputsDisabled}
                 className={cn(SELECT_CLASS, 'sm:w-56')}
               />
             </SettingsRow>
 
             <SettingsRow
-              label={t('storagePolicy.purgeLabel')}
-              description={t('storagePolicy.purgeHint')}
+              stacked
+              label={t('retentionSweep.label')}
+              description={t('retentionSweep.hint')}
             >
-              <div className="flex flex-col gap-2 sm:items-end">
-                <button
-                  type="button"
-                  onClick={() => void saveAndPurge()}
-                  disabled={saving || purging || !policy}
-                  className="inline-flex touch-manipulation items-center justify-center gap-2 rounded-md border border-destructive/40 bg-background px-3 py-2 text-sm text-danger hover:bg-destructive/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 sm:w-56"
-                >
-                  {purging ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Trash2 className="h-4 w-4" aria-hidden="true" />}
-                  {t('storagePolicy.purgeButton')}
-                </button>
-                {purgeResult && (
-                  <p className="text-[13px] text-muted-foreground" role="status">
-                    {t('storagePolicy.purgeResult', purgeResult)}
-                  </p>
-                )}
-              </div>
+              {sweep.sweep ? (
+                <RetentionSweepPanel
+                  t={t}
+                  language={i18n?.language}
+                  status={sweep.sweep}
+                  busy={sweep.busy || saving}
+                  notice={sweep.notice}
+                  onConfirm={() => void sweep.confirm()}
+                  onDisarm={() => void sweep.disarm()}
+                />
+              ) : sweep.loadFailed ? (
+                <p className="text-[13px] leading-relaxed text-danger">{t('retentionSweep.loadFailed')}</p>
+              ) : (
+                <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-hidden="true" />
+              )}
             </SettingsRow>
 
             <SettingsRow
@@ -368,7 +522,7 @@ export default function StoragePolicySection() {
                 {...IMAGE_MB_BOUNDS}
                 label={t('storagePolicy.imageMbLabel')}
                 unit={t('storagePolicy.imageMbUnit')}
-                disabled={saving}
+                disabled={inputsDisabled}
                 onCommit={(imageMaxMb) => void save({ imageMaxMb })}
               />
             </SettingsRow>
@@ -382,7 +536,7 @@ export default function StoragePolicySection() {
                 {...IMAGE_COUNT_BOUNDS}
                 label={t('storagePolicy.imageCountLabel')}
                 unit={t('storagePolicy.imageCountUnit')}
-                disabled={saving}
+                disabled={inputsDisabled}
                 onCommit={(imageMaxCount) => void save({ imageMaxCount })}
               />
             </SettingsRow>
@@ -396,7 +550,7 @@ export default function StoragePolicySection() {
                 {...ATTACHMENT_MB_BOUNDS}
                 label={t('storagePolicy.attachmentMbLabel')}
                 unit={t('storagePolicy.attachmentMbUnit')}
-                disabled={saving}
+                disabled={inputsDisabled}
                 onCommit={(attachmentMaxMb) => void save({ attachmentMaxMb })}
               />
             </SettingsRow>

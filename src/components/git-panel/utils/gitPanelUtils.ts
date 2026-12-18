@@ -25,6 +25,28 @@ export function getStatusBadgeClass(status: FileStatusCode): string {
   return FILE_STATUS_BADGE_CLASSES[status] || FILE_STATUS_BADGE_CLASSES.U;
 }
 
+export type FileActionDescription = {
+  type: 'delete' | 'discard';
+  folder: boolean;
+  /** Key under `git.operations` for the confirmation text. */
+  promptKey: 'deletePrompt' | 'deleteFolderPrompt' | 'unstagePrompt' | 'restoreDeletedPrompt' | 'discardPrompt';
+};
+
+/**
+ * Pick the confirmation wording that matches what the server will actually do (B-2030):
+ * untracked paths are deleted (folders named as folders), additions are unstaged, deletions
+ * are restored, and edits are reverted to the index.
+ */
+export function describeFileAction(filePath: string, status: FileStatusCode): FileActionDescription {
+  if (status === 'U') {
+    const folder = filePath.endsWith('/');
+    return { type: 'delete', folder, promptKey: folder ? 'deleteFolderPrompt' : 'deletePrompt' };
+  }
+  if (status === 'A') return { type: 'discard', folder: false, promptKey: 'unstagePrompt' };
+  if (status === 'D') return { type: 'discard', folder: false, promptKey: 'restoreDeletedPrompt' };
+  return { type: 'discard', folder: false, promptKey: 'discardPrompt' };
+}
+
 // ---------------------------------------------------------------------------
 // Parse `git show` output to extract per-file change info
 // ---------------------------------------------------------------------------

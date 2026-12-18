@@ -15,6 +15,7 @@ import {
   CODEX_SDK_EXEC_FLAGS,
   CODEX_SDK_RESUME_FLAGS,
   CODEX_SDK_UNUSED_EXEC_FLAGS,
+  CODEX_TURN_RPC_METHODS,
   codexFlagProbeArgv,
   codexRuntimeCacheKey,
   codexRuntimeIncompatibleMessage,
@@ -70,7 +71,8 @@ function fakeRun(overrides = {}) {
   return { run, calls };
 }
 
-function writeSchema(args, methods = ['initialize', 'thread/fork', 'turn/start', 'turn/interrupt']) {
+function writeSchema(args, methods = ['initialize', 'thread/fork', 'turn/start', 'turn/interrupt',
+  'hooks/list', 'remoteControl/status/read', 'thread/start', 'thread/resume', 'turn/steer']) {
   const out = args.at(-1);
   fs.mkdirSync(out, { recursive: true });
   const enumOf = list => ({ oneOf: list.map(item => ({ properties: { method: { enum: [item] } } })) });
@@ -134,7 +136,7 @@ test('a compatible release: every probe runs and the fixture is removed', async 
   assert.deepEqual(verdict.checks, {
     flags: 'verified', config: 'verified',
     enforcement: 'residual: primitive enforced, exec mapping unproven', approvalPolicy: 'residual',
-    forkSchema: 'verified',
+    forkSchema: 'verified', appServerTurn: 'verified',
   });
   const env = calls[0].options.env;
   assert.equal(env.TMPDIR, undefined, 'the /var/tmp fixture must not become a writable root');
@@ -246,6 +248,21 @@ test('fork schema sanity is informational and names missing methods', async () =
   const unreadable = fakeRun({ schema: () => ok() });
   const empty = await evaluateCodexRuntime(identity, { run: unreadable.run, probeRoot: PROBE_ROOT });
   assert.equal(empty.checks.forkSchema, 'failed: schema output unreadable');
+});
+
+test('B-2038: the App Server turn check is informational, names missing methods, and covers what the transport sends', async () => {
+  const forkOnly = fakeRun({ schema: args => writeSchema(args, ['initialize', 'thread/fork', 'turn/start', 'turn/interrupt']) });
+  const verdict = await evaluateCodexRuntime(identity, { run: forkOnly.run, probeRoot: PROBE_ROOT });
+  assert.equal(verdict.compatible, true, 'a release without it still runs Codex (on the SDK transport)');
+  assert.equal(verdict.checks.forkSchema, 'verified');
+  assert.equal(verdict.checks.appServerTurn, 'failed: schema lacks hooks/list, remoteControl/status/read, thread/start, thread/resume, turn/steer');
+  const broken = fakeRun({ schema: () => fail('Error: nope') });
+  assert.equal((await evaluateCodexRuntime(identity, { run: broken.run, probeRoot: PROBE_ROOT })).checks.appServerTurn,
+    'failed: schema generation failed (nope)');
+  const { CODEX_APP_SERVER_RUN_METHODS } = await import('../modules/providers/list/codex/codex-app-server-rpc.js');
+  assert.deepEqual([...CODEX_TURN_RPC_METHODS].sort(),
+    CODEX_APP_SERVER_RUN_METHODS.filter(method => method !== 'configRequirements/read').sort(),
+    'every method the transport must send is checked (configRequirements/read only explains a refusal)');
 });
 
 test('cache key = tree + SDK source + resolver + probe plan', async () => {

@@ -9,7 +9,7 @@
  * live 2026-10-16 rollout; ids keep the live shapes), and compare valid Codex
  * answers with the pre-fix full-file algorithm, kept verbatim below.
  *
- * Scratch lives under /var/tmp — never /tmp, which is tmpfs on this host.
+ * Scratch lives under the isolated runner's TMPDIR or /var/tmp — never /tmp, which is tmpfs on this host.
  */
 
 import assert from 'node:assert/strict';
@@ -47,7 +47,7 @@ let codexHome = '';
 let previousCodexHome: string | undefined;
 
 before(async () => {
-  scratch = await fsp.realpath(await fsp.mkdtemp('/var/tmp/b1643-token-usage-'));
+  scratch = await fsp.realpath(await fsp.mkdtemp(path.join(process.env.TMPDIR || '/var/tmp', 'b1643-token-usage-')));
   codexHome = path.join(scratch, 'codex');
   previousCodexHome = process.env.CODEX_HOME;
   process.env.CODEX_HOME = codexHome;
@@ -283,7 +283,25 @@ test('own-project Codex session: identical body to the pre-fix reader (last toke
 test('Codex compaction after the last token_count voids the window, as before', async () => {
   const observed = await assertCodexParity([turnContext('gpt-6-luna'), tokenCount(23705), compacted()]);
   assert.deepEqual(observed.result.body, { used: null, total: null, contextSnapshot: null, cacheSnapshot: null });
-  await assertCodexParity([turnContext('gpt-6-luna'), tokenCount(23705), compacted(), tokenCount(5000)]);
+  await assertCodexParity([turnContext('gpt-6-luna'), tokenCount(23705), compacted(),
+    { ...tokenCount(5000), timestamp: '2026-10-16T07:30:00.015Z' }]);
+});
+
+test('B-2027: a compaction entry without a timestamp keeps later counts on an ordinary read', async () => {
+  const untimed = { type: 'compacted', payload: { message: '' } };
+  const observed = await assertCodexParity([turnContext('gpt-6-luna'), tokenCount(23705), untimed, tokenCount(5000)]);
+  assert.equal((observed.result.body as Record<string, any>).used, 5000);
+});
+
+test('Codex delayed usage cannot revive pre-compaction occupancy or replace a fresh count', async () => {
+  const file = await writeRollout(CODEX_ID, [turnContext('fixture'), compacted(), tokenCount(232555)]);
+  const { deps } = depsFor([codexRow(CODEX_ID, file)]);
+  assert.equal((await ask(deps, CODEX_ID)).body.used, null);
+  await writeRollout(CODEX_ID, [
+    turnContext('fixture'), compacted(), { ...tokenCount(42485), timestamp: '2026-10-16T07:30:00.015Z' },
+    { ...tokenCount(9999), timestamp: '2026-10-16T07:30:00.002Z' },
+  ]);
+  assert.equal((await ask(deps, CODEX_ID)).body.used, 42485);
 });
 
 test('Codex model switch resets the window and relabels the next count, as before', async () => {

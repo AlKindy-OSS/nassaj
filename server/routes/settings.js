@@ -14,7 +14,7 @@ import { createNotificationEvent, notifyUserIfEnabled } from '../services/notifi
 import { sanitizeSvg } from '../services/svg-sanitizer.js';
 import { detectImageExt, IMAGE_MIME_TO_EXT } from '../services/image-signature.js';
 import { BRANDING_TITLE_KEY, BRANDING_SPLASH_HIDE_TITLE_KEY } from '../services/branding-config.js';
-import { isExternalApiEnabled, setExternalApiEnabled } from '../services/external-api-config.js';
+import { readExternalApiEnabled, setExternalApiEnabled } from '../services/external-api-config.js';
 import { getApiKeySsoWindowSettings, updateApiKeySsoWindow } from '../services/api-key-sso-window-config.js';
 
 import { requireApiKeyMintStepUp } from './api-key-step-up.js';
@@ -421,11 +421,11 @@ router.delete('/branding/logo', requireRole('owner'), async (req, res) => {
 router.get('/external-api', async (req, res) => {
   try {
     res.json({
-      enabled: isExternalApiEnabled(),
+      enabled: readExternalApiEnabled(),
       canManage: req.user?.role === 'owner',
     });
-  } catch (error) {
-    console.error('Error reading external API state:', error);
+  } catch {
+    console.error('Error reading external API state');
     res.status(500).json({ error: 'Failed to read programmatic access state' });
   }
 });
@@ -451,8 +451,8 @@ router.put('/external-api', requireRole('owner'), async (req, res) => {
     });
 
     res.json({ success: true, enabled });
-  } catch (error) {
-    console.error('Error updating external API state:', error);
+  } catch {
+    console.error('Error updating external API state');
     res.status(500).json({ error: 'Failed to update programmatic access state' });
   }
 });
@@ -748,10 +748,12 @@ router.get('/notification-preferences', async (req, res) => {
 
 router.put('/notification-preferences', async (req, res) => {
   try {
-    const preferences = notificationPreferencesDb.updatePreferences(req.user.id, req.body || {});
+    if (!claimCurrentIdentity(req, res)) return;
+    const preferences = notificationPreferencesDb.patchPreferences(req.user.id, req.body);
     res.json({ success: true, preferences });
   } catch (error) {
-    console.error('Error saving notification preferences:', error);
+    if (error instanceof TypeError) return res.status(400).json({ error: 'Invalid notification preferences' });
+    console.error('Error saving notification preferences');
     res.status(500).json({ error: 'Failed to save notification preferences' });
   }
 });
@@ -804,26 +806,56 @@ router.get('/push/vapid-public-key', async (req, res) => {
   }
 });
 
-router.post('/push/subscribe', async (req, res) => {
+/** Push endpoints are capability URLs. Never log or echo them. */
+function validPushEndpoint(endpoint) {
+  if (typeof endpoint !== 'string' || endpoint.length > 4096 || !URL.canParse(endpoint)) return false;
+  const url = new URL(endpoint);
+  return url.protocol === 'https:' && !url.username && !url.password && !url.hash && endpoint.trim() === endpoint;
+}
+
+function validPushKeys(keys) {
+  return typeof keys?.p256dh === 'string' && typeof keys.auth === 'string'
+    && /^[A-Za-z0-9_-]{87}=?$/.test(keys.p256dh) && Buffer.from(keys.p256dh, 'base64url')[0] === 4
+    && /^[A-Za-z0-9_-]{22}(?:==)?$/.test(keys.auth);
+}
+
+// Include keys for a verified binding. Legacy endpoint-only status never returns one.
+// curl -X POST -H 'Content-Type: application/json' -d @device.json "$BASE/api/settings/push/status"
+// curl -X POST -H 'Content-Type: application/json' -d '{"endpoint":"https://push.example/device"}' "$BASE/api/settings/push/status"
+function pushDeviceRoute(operation) {
+  return (req, res) => {
+    if (!claimCurrentIdentity(req, res)) return;
+    const { endpoint, keys, expectedAccountId } = req.body ?? {};
+    const verifyKeys = operation === 'subscribe' || keys !== undefined;
+    if (!validPushEndpoint(endpoint) || (verifyKeys && !validPushKeys(keys))) {
+      return res.status(400).json({ error: 'Invalid push subscription' });
+    }
+    const userId = req.user.id;
+    if (expectedAccountId !== undefined) {
+      if (!Number.isSafeInteger(expectedAccountId) || expectedAccountId <= 0) {
+        return res.status(400).json({ error: 'Invalid push account' });
+      }
+      if (expectedAccountId !== userId) return res.status(409).json({ error: 'Push account changed' });
+    }
+    try {
+      const device = keys && { endpoint, keys_p256dh: keys.p256dh, keys_auth: keys.auth };
+      const state = operation === 'subscribe' ? pushSubscriptionsDb.enableDevice(userId, endpoint, keys)
+        : operation === 'unsubscribe' ? pushSubscriptionsDb.disableDevice(userId, endpoint, device)
+          : pushSubscriptionsDb.getDeviceState(userId, endpoint, keys);
+      if (operation === 'unsubscribe' && state.subscribed) {
+        return res.status(409).json({ error: 'Push subscription changed' });
+      }
+      res.set('Cache-Control', 'no-store').json({ success: true, ...(keys && { accountId: userId }), ...state });
+    } catch {
+      return res.status(500).json({ error: 'Push subscription operation failed' });
+    }
+    if (operation === 'subscribe') confirmPushSubscription(userId);
+  };
+}
+
+/** A delivery error cannot change the outcome of a committed subscription. */
+function confirmPushSubscription(userId) {
   try {
-    const { endpoint, keys } = req.body;
-    if (!endpoint || !keys?.p256dh || !keys?.auth) {
-      return res.status(400).json({ error: 'Missing subscription fields' });
-    }
-    pushSubscriptionsDb.saveSubscription(req.user.id, endpoint, keys.p256dh, keys.auth);
-
-    // Enable webPush in preferences so the confirmation goes through the full pipeline
-    const currentPrefs = notificationPreferencesDb.getPreferences(req.user.id);
-    if (!currentPrefs?.channels?.webPush) {
-      notificationPreferencesDb.updatePreferences(req.user.id, {
-        ...currentPrefs,
-        channels: { ...currentPrefs?.channels, webPush: true },
-      });
-    }
-
-    res.json({ success: true });
-
-    // Send a confirmation push through the full notification pipeline
     const event = createNotificationEvent({
       provider: 'system',
       kind: 'info',
@@ -831,44 +863,14 @@ router.post('/push/subscribe', async (req, res) => {
       meta: { message: 'Push notifications are now enabled!' },
       severity: 'info'
     });
-    notifyUserIfEnabled({ userId: req.user.id, event });
-  } catch (error) {
-    console.error('Error saving push subscription:', error);
-    res.status(500).json({ error: 'Failed to save push subscription' });
+    notifyUserIfEnabled({ userId, event });
+  } catch {
+    console.error('Push confirmation failed');
   }
-});
+}
 
-router.post('/push/unsubscribe', async (req, res) => {
-  try {
-    const { endpoint } = req.body;
-    if (!endpoint) {
-      return res.status(400).json({ error: 'Missing endpoint' });
-    }
-    // B-146: only unsubscribe an endpoint the caller actually owns. The
-    // repository deletes purely by endpoint, so without this ownership gate any
-    // authenticated user could delete another user's subscription by its
-    // endpoint (IDOR). Scope the delete to the caller's own subscription set.
-    const ownsEndpoint = pushSubscriptionsDb
-      .getSubscriptions(req.user.id)
-      .some((sub) => sub.endpoint === endpoint);
-    if (ownsEndpoint) {
-      pushSubscriptionsDb.removeSubscription(endpoint);
-    }
-
-    // Disable webPush in preferences to match subscription state
-    const currentPrefs = notificationPreferencesDb.getPreferences(req.user.id);
-    if (currentPrefs?.channels?.webPush) {
-      notificationPreferencesDb.updatePreferences(req.user.id, {
-        ...currentPrefs,
-        channels: { ...currentPrefs.channels, webPush: false },
-      });
-    }
-
-    res.json({ success: true });
-  } catch (error) {
-    console.error('Error removing push subscription:', error);
-    res.status(500).json({ error: 'Failed to remove push subscription' });
-  }
-});
+router.post('/push/status', pushDeviceRoute('status'));
+router.post('/push/subscribe', pushDeviceRoute('subscribe'));
+router.post('/push/unsubscribe', pushDeviceRoute('unsubscribe'));
 
 export default router;

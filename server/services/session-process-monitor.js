@@ -49,6 +49,10 @@ import {
     markRunEnded,
     markRunStarted,
 } from '../modules/websocket/services/session-outcome.service.js';
+import {
+    recordRunEnd,
+    recordRunStart,
+} from '../modules/providers/services/run-liveness-ledger.service.js';
 import { createNormalizedMessage } from '../shared/utils.js';
 import { abortIfProjectAccessLost, abortIfWriterRevoked } from '../shared/user-revocation-epoch.js';
 import { unwrapWriter } from '../shared/writer-target.js';
@@ -75,7 +79,7 @@ const POLL_INTERVAL_MS = 5000;
  */
 const DEAD_PID_MISSES_BEFORE_UNREGISTER = 2;
 
-/** sessionId → { provider, writer, pid, runTag, lastState, statMisses } */
+/** sessionId → { provider, writer, pid, runTag, lastState, statMisses, ledgerKey, ledgerTried } */
 const runs = new Map();
 
 let pollTimer = null;
@@ -144,6 +148,83 @@ function broadcastState(sessionId, run, processState) {
     }
 }
 
+/** Internal users.id of the run's starter (innermost writer, JWT-sourced), or null. */
+function starterUserIdOf(run) {
+    const raw = unwrapWriter(run.writer)?.userId;
+    const id = Number(raw);
+    return raw !== null && raw !== undefined && raw !== '' && Number.isSafeInteger(id) ? id : null;
+}
+
+/**
+ * B-213 (review M3): records the live CLI in the durable run ledger, once per pid. The
+ * ledger fails open; this guard also keeps a throwing ledger out of the poll loop and
+ * stops a failed record from being retried every 5 s.
+ */
+function recordRunInLedger(sessionId, run) {
+    if (run.ledgerTried) return;
+    run.ledgerTried = true;
+    try {
+        run.ledgerKey = recordRunStart({
+            sessionId,
+            provider: run.provider,
+            cliPid: run.pid,
+            runTag: run.runTag ?? null,
+            starterUserId: starterUserIdOf(run),
+        });
+    } catch (error) {
+        console.warn(`[process-monitor] run ledger record failed for ${sessionId}:`, error?.message || error);
+    }
+    if (run.ledgerKey) notifyLedgerRecorded(sessionId, run);
+}
+
+/** B-1132: listeners told once when a run's ledger row is first written. */
+const ledgerRecordedListeners = new Set();
+
+function notifyLedgerRecorded(sessionId, run) {
+    for (const listener of ledgerRecordedListeners) {
+        try {
+            listener({ sessionId, runTag: run.runTag ?? null, key: run.ledgerKey });
+        } catch (error) {
+            console.warn('[process-monitor] ledger listener failed:', error?.message || error);
+        }
+    }
+}
+
+/**
+ * B-1132: subscribes to the first write of each run's ledger row (the moment the CLI pid
+ * is resolved). Returns the unsubscribe function.
+ * @param {(event: { sessionId: string, runTag: string|null, key: object }) => void} listener
+ */
+function onRunLedgerRecorded(listener) {
+    ledgerRecordedListeners.add(listener);
+    return () => ledgerRecordedListeners.delete(listener);
+}
+
+/**
+ * B-1132: the exact ledger key of the session's run whose tag is `runTag`, or null (no
+ * row yet, another run, or no tag). Never another run's row.
+ * @param {string} sessionId
+ * @param {string} runTag
+ */
+function getRunLedgerKey(sessionId, runTag) {
+    const run = runs.get(sessionId);
+    if (!run || !runTag || run.runTag !== runTag) return null;
+    return run.ledgerKey ?? null;
+}
+
+/** B-213: deletes exactly the ledger row this run recorded (never throws). */
+function endRunInLedger(run) {
+    const key = run.ledgerKey;
+    run.ledgerKey = null;
+    run.ledgerTried = false;
+    if (!key) return;
+    try {
+        recordRunEnd(key);
+    } catch (error) {
+        console.warn('[process-monitor] run ledger delete failed:', error?.message || error);
+    }
+}
+
 function pollOnce() {
     if (runs.size === 0) {
         stopPolling();
@@ -191,6 +272,7 @@ function pollOnce() {
             continue;
         }
         run.statMisses = 0;
+        recordRunInLedger(sessionId, run);
 
         // T→frozen is the EXISTING mirror-fanned indicator semantic and is left
         // exactly as-is (ADR-053 "لا تُمَسّ"). Z/X (zombie/dead) exclusion for
@@ -269,6 +351,8 @@ function registerSessionProcess(sessionId, { provider, writer, pid = null, runTa
 
     if (existing) {
         existing.writer = writer;
+        // B-213: a new pid is a new CLI; its predecessor's ledger row ends here.
+        if (pid && existing.pid && pid !== existing.pid) endRunInLedger(existing);
         if (pid) existing.pid = pid;
         if (runTag) existing.runTag = runTag;
         if (projectPath) existing.projectPath = projectPath;
@@ -297,6 +381,8 @@ function unregisterSessionProcess(sessionId) {
     const run = runs.get(sessionId);
     if (!run) return;
     runs.delete(sessionId);
+    // B-213: the run ended through this process, so it is no longer a candidate orphan.
+    endRunInLedger(run);
     // Live presence (B-MU-UX-PRESENCE): the user is no longer active on this
     // session. Read the userId from the run's writer (JWT-sourced).
     presenceRunStopped({ userId: run.writer?.userId ?? null, sessionId });
@@ -386,6 +472,8 @@ function isProviderRunOwnershipCurrent(ownedRun, writer, rawWs) {
 export {
     registerSessionProcess,
     unregisterSessionProcess,
+    getRunLedgerKey,
+    onRunLedgerRecorded,
     hasActiveRunForProviders,
     getProviderRunsOwnedByWriter,
     getProviderRunsOwnedByUser,

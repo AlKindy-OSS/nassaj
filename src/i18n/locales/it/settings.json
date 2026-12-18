@@ -422,7 +422,9 @@
         "day7": "7 giorni",
         "day30": "30 giorni"
       }
-    }
+    },
+    "removalStarsExpire_one": "{{count}} conversazione tenuta solo dal preferito di questo membro ha superato il periodo di conservazione e verrà eliminata alla prossima pulizia automatica.",
+    "removalStarsExpire_other": "{{count}} conversazioni tenute solo dai preferiti di questo membro hanno superato il periodo di conservazione e verranno eliminate alla prossima pulizia automatica."
   },
   "notifications": {
     "title": "Notifiche",
@@ -1286,6 +1288,49 @@
     "usageSource": {
       "own": "Quota del tuo abbonamento",
       "grant": "Quota dell'abbonamento di {{owner}}"
+    }
+  },
+  "harnessAvailability": {
+    "title": "Agenti disponibili su questo server",
+    "description": "Scegli con quali agenti i membri possono avviare nuovo lavoro e quale usano per impostazione predefinita le nuove conversazioni. Spegnere un agente non lo disinstalla né ne ferma gli aggiornamenti.",
+    "defaultLabel": "Agente predefinito per le nuove conversazioni",
+    "defaultHelp": "Solo un agente acceso può essere quello predefinito.",
+    "isDefault": "Predefinito",
+    "toggleLabel": "{{name}} disponibile per nuovo lavoro",
+    "state": {
+      "on": "Acceso: i membri possono avviare nuovo lavoro con esso",
+      "off": "Spento: resta installato e aggiornato; le vecchie conversazioni restano leggibili"
+    },
+    "reasons": {
+      "last_enabled": "Almeno un agente deve restare acceso.",
+      "default_disabled": "Questo è l'agente predefinito. Scegli prima un altro predefinito, poi spegnilo.",
+      "malformed": "Il server non ha accettato questa modifica. Ricarica la pagina e riprova."
+    },
+    "errors": {
+      "conflict": "Qualcun altro ha appena cambiato questa impostazione. Ora è mostrato lo stato attuale; controllalo e riprova.",
+      "unavailable": "Il server non riesce a leggere questa impostazione in questo momento. Riprova tra poco.",
+      "forbidden": "Solo il proprietario può cambiare questa impostazione.",
+      "failed": "La modifica non è stata salvata. Controlla la connessione e riprova.",
+      "readFailed": "Impossibile caricare lo stato più recente; è mostrato l'ultimo noto."
+    },
+    "confirmOff": {
+      "title": "Spegnere {{name}}?",
+      "refused": "Nuove conversazioni, domande laterali, diramazioni, turni tra colleghi, esecuzioni dall’API esterna e messaggi di commit su questo agente verranno rifiutati.",
+      "running": "I turni in corso ora verranno completati.",
+      "scheduled": "I messaggi programmati per questo agente falliranno al loro orario.",
+      "features": "Le funzioni che dipendono da questo agente smettono di funzionare (elencate sotto).",
+      "history": "Le sue conversazioni restano elencate e leggibili.",
+      "installed": "Il programma resta installato e continua a essere aggiornato con gli altri.",
+      "notSandbox": "Questo controlla ciò che Nassaj avvia. Non impedisce a chi ha accesso alla shell del server di eseguire il programma.",
+      "confirm": "Spegni",
+      "cancel": "Annulla"
+    },
+    "dependentsTitle": "Dipende da questo agente",
+    "dependentsNone": "Nessun’altra funzione dipende da questo agente.",
+    "dependents": {
+      "engineRuns": "Modelli di altri fornitori che girano tramite il selettore di motore di questo agente.",
+      "glmCarrier": "Modelli GLM, che girano tramite questo agente.",
+      "carrierModels": "Modelli di altri fornitori scelti dentro questo agente, come OpenRouter o i modelli locali."
     }
   }
 }

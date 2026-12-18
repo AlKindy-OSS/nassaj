@@ -1,3 +1,7 @@
+import { useState } from 'react';
+import { useOptionalAuth } from '../../../../../auth/context/AuthContext';
+import { notifyClaudeCredentialChanged } from '../../../../../quick-settings-panel/hooks/useClaudeUsageShared';
+import { agentToGrantProvider, useCredentialGrants } from '../../../../hooks/useCredentialGrants';
 import type { ActiveBodyProvider } from '../../../../../../types/app';
 import type { AgentCategoryContentSectionProps } from '../types';
 import type { McpProject } from '../../../../../mcp/types';
@@ -31,9 +35,9 @@ export default function AgentCategoryContentSection({
   onCodexPermissionModeChange,
   onRefreshAuthStatus,
   projects,
-  onOpenSystemTab,
 }: AgentCategoryContentSectionProps) {
   // ADR-203: one harness-files state for the section and the list it scopes.
+  const userId = useOptionalAuth()?.user?.id;
   const harnessFiles = useHarnessFiles(selectedCategory === 'skills');
   // Coming-soon providers: no categories, no tabs — show
   // the coming-soon panel in place of the entire category content tree.
@@ -75,40 +79,18 @@ export default function AgentCategoryContentSection({
         يُشارَك (sakana، qwen) فلا تُنتج فجوةً فارغة.
       */}
       {selectedCategory === 'account' && (
-        <div className="space-y-8">
-          {selectedAgent === 'claude' ? (
-            <ClaudeConnectionSection
-              authStatus={agentContextById.claude.authStatus}
-              onLogin={agentContextById.claude.onLogin}
-              onRefreshAuthStatus={onRefreshAuthStatus}
-            />
-          ) : selectedAgent === 'antigravity' ? (
-            <AgyConnectionSection
-              authStatus={agentContextById.antigravity.authStatus}
-              onLogin={agentContextById.antigravity.onLogin}
-            />
-          ) : (
-            <AccountContent
-              agent={selectedAgent}
-              // `selectedAgent` here never names a retired body (T-1953): the
-              // two branches above already peel off claude/antigravity, and
-              // `visibleSettingsAgents()` never carries cursor/hermes/qwen/kimi.
-              authStatus={agentContextById[selectedAgent as ActiveBodyProvider].authStatus}
-              onLogin={agentContextById[selectedAgent as ActiveBodyProvider].onLogin}
-              onRefreshAuthStatus={onRefreshAuthStatus}
-            />
-          )}
-
-          <AgentUsageSection agent={selectedAgent} />
-
-          <CredentialGrantsSection agent={selectedAgent} />
-        </div>
+        <AccountTab
+          key={JSON.stringify([selectedAgent, userId])}
+          selectedAgent={selectedAgent}
+          agentContextById={agentContextById}
+          onRefreshAuthStatus={onRefreshAuthStatus}
+        />
       )}
 
       {/* تحديث أداة الوكيل: تبويبٌ قائم بذاته لكل وكيل، في موضعٍ ثابت آخر الشريط
           (كان قسماً رابعاً مكدَّساً أسفل تبويب الحساب). */}
       {selectedCategory === 'update' && (
-        <HarnessVersionSection agent={selectedAgent} onOpenSystemTab={onOpenSystemTab} />
+        <HarnessVersionSection agent={selectedAgent} />
       )}
 
       {/*
@@ -214,6 +196,61 @@ export default function AgentCategoryContentSection({
           />
         </div>
       )}
+    </div>
+  );
+}
+
+function AccountTab({ selectedAgent, agentContextById, onRefreshAuthStatus }: Pick<
+  AgentCategoryContentSectionProps, 'selectedAgent' | 'agentContextById' | 'onRefreshAuthStatus'
+>) {
+  const user = useOptionalAuth()?.user;
+  const provider = agentToGrantProvider(selectedAgent);
+  const grants = useCredentialGrants(Boolean(provider && user));
+  const [connectionKey, setConnectionKey] = useState(0);
+  const selection = provider && grants.overview.selections?.[provider];
+  const grant = grants.overview.received.find(row =>
+    row.provider === provider && (selection ? !selection.lost && selection.ownerUserId === row.ownerUserId : row.inUse));
+  // Claude shares its store with the header. Keep its subscription alive during invalidation.
+  const accountKey = selectedAgent === 'claude' ? selectedAgent : connectionKey;
+
+  function onSelected() {
+    if (selectedAgent === 'claude') notifyClaudeCredentialChanged();
+    setConnectionKey(key => key + 1);
+    onRefreshAuthStatus?.();
+  }
+
+  return (
+    <div className="space-y-8">
+      {selectedAgent === 'claude' ? (
+        <ClaudeConnectionSection
+          key={connectionKey}
+          authStatus={agentContextById.claude.authStatus}
+          onLogin={agentContextById.claude.onLogin}
+          onRefreshAuthStatus={onRefreshAuthStatus}
+        />
+      ) : selectedAgent === 'antigravity' ? (
+        <AgyConnectionSection
+          key={connectionKey}
+          authStatus={agentContextById.antigravity.authStatus}
+          onLogin={agentContextById.antigravity.onLogin}
+        />
+      ) : (
+        <AccountContent
+          key={connectionKey}
+          agent={selectedAgent}
+          // `selectedAgent` here never names a retired body (T-1953): the
+          // two branches above already peel off claude/antigravity, and
+          // `visibleSettingsAgents()` never carries cursor/hermes/qwen/kimi.
+          authStatus={agentContextById[selectedAgent as ActiveBodyProvider].authStatus}
+          onLogin={agentContextById[selectedAgent as ActiveBodyProvider].onLogin}
+          onRefreshAuthStatus={onRefreshAuthStatus}
+        />
+      )}
+
+      <AgentUsageSection key={accountKey} agent={selectedAgent} grant={grant}
+        resolving={grants.loading} unavailable={!!grants.error && !grants.receivedOverview} />
+
+      <CredentialGrantsSection agent={selectedAgent} grants={grants} onSelected={onSelected} />
     </div>
   );
 }

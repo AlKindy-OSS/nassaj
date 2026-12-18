@@ -49,7 +49,34 @@ function normalizeNotificationPreferences(value: unknown): NotificationPreferenc
   };
 }
 
+/** Accept partial device-independent toggles and tolerate webPush from older clients. */
+function validatePatch(input: unknown): void {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('Invalid preferences');
+  for (const [group, values] of Object.entries(input)) {
+    if ((group !== 'channels' && group !== 'events') || !values || typeof values !== 'object' || Array.isArray(values)) {
+      throw new TypeError('Invalid preference group');
+    }
+    for (const [key, value] of Object.entries(values)) {
+      if (!Object.hasOwn(DEFAULT_NOTIFICATION_PREFERENCES[group], key) || typeof value !== 'boolean') {
+        throw new TypeError('Invalid preference');
+      }
+    }
+  }
+}
+
 export const notificationPreferencesDb = {
+  /** Preserve other devices' changes and keep webPush owned by the subscription routes. */
+  patchPreferences(userId: number, patch: { channels?: object; events?: object }): NotificationPreferences {
+    validatePatch(patch);
+    return getConnection().transaction(() => {
+      const current = notificationPreferencesDb.getPreferences(userId);
+      return notificationPreferencesDb.updatePreferences(userId, {
+        channels: { ...current.channels, ...patch.channels, webPush: current.channels.webPush },
+        events: { ...current.events, ...patch.events },
+      });
+    }).immediate();
+  },
+
   /** Returns the normalized preferences for a user, creating defaults on first read. */
   getNotificationPreferences(userId: number): NotificationPreferences {
     const db = getConnection();

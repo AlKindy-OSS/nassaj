@@ -29,12 +29,15 @@ export function packetRecorderAvailable(): boolean {
 
 /**
  * Runs `inner` (argv) inside a namespace that routes everything to lo, with the
- * recorder on. `root` holds the recorder's output files.
+ * recorder on. `root` holds the recorder's output files. Its own mount namespace
+ * hides the systemd-resolved and nscd sockets: a lookup over a Unix socket would
+ * leave the namespace without a packet on lo, so resolution falls back to DNS.
  */
 export function recordInNetns(root: string, tag: string, inner: string[]): { attempts: Attempt[]; stdout: string; status: number | null } {
   const out = path.join(root, `attempts-${tag}.json`);
   const ready = path.join(root, `ready-${tag}`);
   const script = [
+    'for d in /run/systemd/resolve /run/nscd; do [ -d "$d" ] && { mount -t tmpfs none "$d" || exit 97; }; done',
     'ip link set lo up',
     'ip route add local 0.0.0.0/0 dev lo table local',
     'ip -6 route add local ::/0 dev lo table local',
@@ -43,7 +46,7 @@ export function recordInNetns(root: string, tag: string, inner: string[]): { att
     'shift 3; "$@"; rc=$?',
     'sleep 0.3; kill -TERM $rec; wait $rec; exit $rc',
   ].join('\n');
-  const result = spawnSync('unshare', ['-rn', 'sh', '-c', script, RECORDER, out, ready, 'x', ...inner], {
+  const result = spawnSync('unshare', ['-rnm', 'sh', '-c', script, RECORDER, out, ready, 'x', ...inner], {
     encoding: 'utf8', timeout: 120_000,
   });
   assert.ok(fs.existsSync(out), `recorder wrote nothing in ${tag}: ${result.stderr?.slice(0, 300)}`);

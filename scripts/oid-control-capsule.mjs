@@ -263,8 +263,8 @@ import {
   unlinkSync,
   writeFileSync
 } from "node:fs";
-import path12 from "node:path";
-import * as fs13 from "node:fs";
+import path13 from "node:path";
+import * as fs15 from "node:fs";
 import { hostname } from "node:os";
 import { getBuiltinModule } from "node:process";
 
@@ -576,16 +576,16 @@ function hashDependencyTreeV2(directory, options = {}) {
 
 // scripts/lib/pm2-service-owner.mjs
 var import_amp_message = __toESM(require_amp_message(), 1);
-import fs6 from "node:fs";
-import path5 from "node:path";
+import fs7 from "node:fs";
+import path6 from "node:path";
 import { createHash as createHash5, randomBytes as randomBytes2 } from "node:crypto";
 
 // scripts/lib/pm2-existing-transport.mjs
-import fs5 from "node:fs";
-import path4 from "node:path";
+import fs6 from "node:fs";
+import path5 from "node:path";
 import net from "node:net";
 import { createHash as createHash4, randomBytes } from "node:crypto";
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync as execFileSync2, spawn } from "node:child_process";
 import { performance } from "node:perf_hooks";
 
 // scripts/lib/release-runtime-forward-child-protocol.mjs
@@ -621,6 +621,74 @@ function inspectForwardChildIdentity(pid, read = (file) => fs4.readFileSync(file
   };
 }
 
+// scripts/lib/root-python-runtime.mjs
+import { execFileSync } from "node:child_process";
+import fs5 from "node:fs";
+import path4 from "node:path";
+var PYTHON_CANDIDATE = "/usr/bin/python3";
+var ROOT_RUN_ENV = Object.freeze({ PATH: "/usr/bin:/bin", LC_ALL: "C" });
+var SEARCH_PATH_SOURCE = "import json,sys\nprint(json.dumps(sys.path))";
+function runPythonSearchPath(file) {
+  return JSON.parse(execFileSync(
+    file,
+    ["-I", "-S", "-B", "-c", SEARCH_PATH_SOURCE],
+    { env: ROOT_RUN_ENV, encoding: "utf8", timeout: 5e3, maxBuffer: 4096 }
+  ));
+}
+var PRODUCTION_DEPS = Object.freeze({
+  lstat: (file) => fs5.lstatSync(file),
+  realpath: (file) => fs5.realpathSync(file),
+  runPython: runPythonSearchPath
+});
+var writableByOthers = (stat) => (stat.mode & 18) !== 0;
+function rootAncestorsTrusted(file, deps = PRODUCTION_DEPS) {
+  for (let parent = path4.dirname(file); ; parent = path4.dirname(parent)) {
+    const stat = deps.lstat(parent);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== 0 || writableByOthers(stat)) return false;
+    if (parent === path4.dirname(parent)) return true;
+  }
+}
+function rootFileReason(file, deps = PRODUCTION_DEPS) {
+  const stat = deps.lstat(file);
+  if (stat.isSymbolicLink()) return "symlink";
+  if (!stat.isFile()) return "type";
+  if (stat.nlink !== 1) return "nlink";
+  if (stat.uid !== 0) return "owner";
+  if (writableByOthers(stat)) return "mode";
+  const real = deps.realpath(file);
+  if (!real.startsWith("/usr/")) return "prefix";
+  if (real !== file) return "realpath";
+  return rootAncestorsTrusted(file, deps) ? null : "ancestor";
+}
+function pathExists(file, deps = PRODUCTION_DEPS) {
+  try {
+    deps.lstat(file);
+    return true;
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+function validSearchPath(searchPath) {
+  if (!Array.isArray(searchPath) || searchPath.length !== 3) return false;
+  const [zip, stdlib, dynload] = searchPath;
+  return [zip, stdlib].every((entry) => typeof entry === "string" && entry.startsWith("/usr/") && path4.normalize(entry) === entry) && zip.endsWith(".zip") && dynload === `${stdlib}/lib-dynload`;
+}
+function discoverRootPython({ candidate = PYTHON_CANDIDATE, ...overrides } = {}) {
+  const deps = { ...PRODUCTION_DEPS, ...overrides };
+  if (!pathExists(candidate, deps)) throw Error("release_python_unavailable");
+  const real = deps.realpath(candidate);
+  const reason = real.startsWith("/usr/") ? rootFileReason(real, deps) : "prefix";
+  if (reason) throw Error(`release_python_untrusted:${real}:${reason}`);
+  const searchPath = deps.runPython(real);
+  if (!validSearchPath(searchPath)) throw Error("release_python_search_path");
+  const [zip, stdlib, dynload] = searchPath;
+  if (pathExists(zip, deps)) throw Error("release_python_zip_present");
+  const stat = deps.lstat(stdlib);
+  if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== 0 || writableByOthers(stat) || !rootAncestorsTrusted(stdlib, deps)) throw Error("release_python_stdlib");
+  return Object.freeze({ path: real, stdlib, zip, searchPath: Object.freeze([zip, stdlib, dynload]) });
+}
+
 // scripts/lib/pm2-existing-transport.mjs
 var CAP = 1024 * 1024;
 var HEX = /^[a-f0-9]{64}$/;
@@ -639,24 +707,24 @@ function remaining(deadline) {
 }
 function pinPm2RuntimeFile(file, expected, ownerUid, deadline, cap = CAP, allowEmpty = false) {
   remaining(deadline);
-  check(path4.isAbsolute(file) && fs5.realpathSync(file) === file, "pin_path");
-  for (let parent = path4.dirname(file); ; parent = path4.dirname(parent)) {
-    const stat = fs5.lstatSync(parent);
+  check(path5.isAbsolute(file) && fs6.realpathSync(file) === file, "pin_path");
+  for (let parent = path5.dirname(file); ; parent = path5.dirname(parent)) {
+    const stat = fs6.lstatSync(parent);
     check(stat.isDirectory() && !stat.isSymbolicLink() && [0, ownerUid].includes(stat.uid) && !(stat.mode & 18), "pin_ancestor");
-    if (parent === path4.dirname(parent)) break;
+    if (parent === path5.dirname(parent)) break;
   }
-  const before = fs5.lstatSync(file);
+  const before = fs6.lstatSync(file);
   check(before.isFile() && before.uid === ownerUid && !(before.mode & 18) && (before.size > 0 || allowEmpty) && before.size <= cap && HEX.test(expected || ""), "pin_metadata");
-  const fd = fs5.openSync(file, fs5.constants.O_RDONLY | fs5.constants.O_NOFOLLOW);
+  const fd = fs6.openSync(file, fs6.constants.O_RDONLY | fs6.constants.O_NOFOLLOW);
   try {
-    const opened = fs5.fstatSync(fd);
+    const opened = fs6.fstatSync(fd);
     check(["dev", "ino", "mode", "uid", "size"].every((key) => before[key] === opened[key]), "pin_race");
-    const bytes = fs5.readFileSync(fd);
+    const bytes = fs6.readFileSync(fd);
     check(hash(bytes) === expected, "pin_digest");
     remaining(deadline);
     return bytes;
   } finally {
-    fs5.closeSync(fd);
+    fs6.closeSync(fd);
   }
 }
 function validatedPm2FrameLength(bytes) {
@@ -676,14 +744,14 @@ function validatedPm2FrameLength(bytes) {
   return offset;
 }
 function socketInode(pid, fd) {
-  const value = fs5.readlinkSync(`/proc/${pid}/fd/${fd}`).match(/^socket:\[([0-9]+)\]$/);
+  const value = fs6.readlinkSync(`/proc/${pid}/fd/${fd}`).match(/^socket:\[([0-9]+)\]$/);
   check(value, "socket_fd");
   return value[1];
 }
 function processSockets(pid) {
-  return fs5.readdirSync(`/proc/${pid}/fd`).flatMap((fd) => {
+  return fs6.readdirSync(`/proc/${pid}/fd`).flatMap((fd) => {
     try {
-      const value = fs5.readlinkSync(`/proc/${pid}/fd/${fd}`).match(/^socket:\[([0-9]+)\]$/);
+      const value = fs6.readlinkSync(`/proc/${pid}/fd/${fd}`).match(/^socket:\[([0-9]+)\]$/);
       return value ? [value[1]] : [];
     } catch (error) {
       if (error.code === "ENOENT") return [];
@@ -697,12 +765,12 @@ function kernelSnapshot(settings, deadline) {
   const identity2 = settings.socketIdentity;
   const daemon = inspectForwardChildIdentity(expected.pid);
   check(daemon.startTicks === expected.startTicks && daemon.bootId === expected.bootId && daemon.uids.every((uid) => uid === expected.uid), "daemon_identity");
-  check(hash(fs5.readFileSync(`/proc/${daemon.pid}/exe`)) === expected.exeSha256, "daemon_executable");
-  const info = fs5.lstatSync(settings.socketPath, { bigint: true });
-  check(info.isSocket() && !info.isSymbolicLink() && fs5.realpathSync(settings.socketPath) === settings.socketPath && String(info.dev) === identity2.device && String(info.ino) === identity2.inode && Number(info.uid) === identity2.uid, "socket_identity");
-  const namespace = fs5.readlinkSync(`/proc/${daemon.pid}/ns/net`);
-  check(namespace === identity2.networkNamespace && fs5.readlinkSync("/proc/self/ns/net") === namespace, "socket_namespace");
-  const listeners = fs5.readFileSync(`/proc/${daemon.pid}/net/unix`, "utf8").split("\n").slice(1).map((line) => line.trim().split(/\s+/)).filter((parts) => parts.length === 8 && parts[7] === settings.socketPath && parts[3] === "00010000" && parts[4] === "0001");
+  check(hash(fs6.readFileSync(`/proc/${daemon.pid}/exe`)) === expected.exeSha256, "daemon_executable");
+  const info = fs6.lstatSync(settings.socketPath, { bigint: true });
+  check(info.isSocket() && !info.isSymbolicLink() && fs6.realpathSync(settings.socketPath) === settings.socketPath && String(info.dev) === identity2.device && String(info.ino) === identity2.inode && Number(info.uid) === identity2.uid, "socket_identity");
+  const namespace = fs6.readlinkSync(`/proc/${daemon.pid}/ns/net`);
+  check(namespace === identity2.networkNamespace && fs6.readlinkSync("/proc/self/ns/net") === namespace, "socket_namespace");
+  const listeners = fs6.readFileSync(`/proc/${daemon.pid}/net/unix`, "utf8").split("\n").slice(1).map((line) => line.trim().split(/\s+/)).filter((parts) => parts.length === 8 && parts[7] === settings.socketPath && parts[3] === "00010000" && parts[4] === "0001");
   check(listeners.length === 1 && listeners[0][6] === identity2.listenerInode && processSockets(daemon.pid).includes(identity2.listenerInode), "listener_owner");
   const again = inspectForwardChildIdentity(expected.pid);
   check(again.startTicks === daemon.startTicks && again.bootId === daemon.bootId && again.uids.every((uid) => uid === expected.uid), "daemon_changed");
@@ -721,8 +789,14 @@ function verifyPm2ConnectedPeer(output, clientInode, daemonSockets) {
   check(peer.length === 1 && peer[0].peer === clientInode, "peer_ambiguous");
   return local[0].peer;
 }
-var PYTHON_PATH = "/usr/bin/python3.13";
-var PYTHON_STDLIB = "/usr/lib/python3.13";
+var discoveredPython = null;
+function python() {
+  try {
+    return discoveredPython ||= discoverRootPython();
+  } catch (error) {
+    throw unknown(`python_discovery:${error.message}`);
+  }
+}
 var PYTHON_ENV = { PATH: "/usr/bin:/bin", LC_ALL: "C" };
 var PYTHON_IMPORTS = "import json,socket,struct,os,sys\n";
 var PYTHON_MAPS = 'sorted({line.split(maxsplit=5)[5].strip() for line in open("/proc/self/maps") if len(line.split(maxsplit=5))==6 and line.split(maxsplit=5)[5].startswith("/")})';
@@ -736,9 +810,9 @@ finally:
 `;
 function rootRuntimeFile(file, deadline) {
   remaining(deadline);
-  const real = fs5.realpathSync(file), before = fs5.lstatSync(real);
+  const real = fs6.realpathSync(file), before = fs6.lstatSync(real);
   check(before.isFile() && before.uid === 0 && !(before.mode & 18) && before.size <= 128 * CAP, "python_runtime_file");
-  const bytes = fs5.readFileSync(real);
+  const bytes = fs6.readFileSync(real);
   const sha2562 = hash(bytes);
   pinPm2RuntimeFile(real, sha2562, 0, deadline, 128 * CAP, true);
   return { path: file, realpath: real, sha256: sha2562 };
@@ -747,10 +821,10 @@ function pythonStandardLibraryDigest(deadline) {
   const entries = [];
   function visit(directory) {
     remaining(deadline);
-    const st = fs5.lstatSync(directory);
+    const st = fs6.lstatSync(directory);
     check(st.isDirectory() && st.uid === 0 && !(st.mode & 18), "python_runtime_directory");
-    for (const name of fs5.readdirSync(directory).sort()) {
-      const file = path4.join(directory, name), stat = fs5.lstatSync(file);
+    for (const name of fs6.readdirSync(directory).sort()) {
+      const file = path5.join(directory, name), stat = fs6.lstatSync(file);
       check(stat.uid === 0 && (stat.isSymbolicLink() || !(stat.mode & 18)), "python_runtime_metadata");
       if (stat.isDirectory()) {
         entries.push({ path: file, type: "directory" });
@@ -758,32 +832,29 @@ function pythonStandardLibraryDigest(deadline) {
       } else if (stat.isSymbolicLink()) entries.push({
         path: file,
         type: "link",
-        target: fs5.readlinkSync(file),
-        resolved: fs5.existsSync(file) ? rootRuntimeFile(file, deadline) : null
+        target: fs6.readlinkSync(file),
+        resolved: fs6.existsSync(file) ? rootRuntimeFile(file, deadline) : null
       });
       else entries.push(rootRuntimeFile(file, deadline));
     }
   }
-  visit(PYTHON_STDLIB);
+  visit(python().stdlib);
   return hash(canonicalForwardValue(entries));
 }
 function pythonRuntimeInventory(maps, searchPath, deadline) {
-  check(canonicalForwardValue(searchPath) === canonicalForwardValue([
-    "/usr/lib/python313.zip",
-    PYTHON_STDLIB,
-    path4.join(PYTHON_STDLIB, "lib-dynload")
-  ]), "python_search_path");
-  check(Array.isArray(maps) && maps.length > 1 && maps.length <= 64 && maps.includes(PYTHON_PATH) && maps.some((file) => /\/ld-linux[^/]*\.so(?:\.[0-9]+)*$/.test(file)), "python_runtime_maps");
-  for (const file of ["/usr/lib/python313.zip", "/etc/ld.so.preload"]) {
+  const { path: interpreter, zip, searchPath: expected } = python();
+  check(canonicalForwardValue(searchPath) === canonicalForwardValue(expected), "python_search_path");
+  check(Array.isArray(maps) && maps.length > 1 && maps.length <= 64 && maps.includes(interpreter) && maps.some((file) => /\/ld-linux[^/]*\.so(?:\.[0-9]+)*$/.test(file)), "python_runtime_maps");
+  for (const file of [zip, "/etc/ld.so.preload"]) {
     try {
-      fs5.lstatSync(file);
+      fs6.lstatSync(file);
       throw unknown("python_runtime_unexpected_search");
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
   }
   const files2 = [.../* @__PURE__ */ new Set([...maps, "/etc/ld.so.cache"])].sort().map((file) => {
-    check(typeof file === "string" && path4.isAbsolute(file) && !file.includes(".."), "python_runtime_path");
+    check(typeof file === "string" && path5.isAbsolute(file) && !file.includes(".."), "python_runtime_path");
     return rootRuntimeFile(file, deadline);
   });
   return {
@@ -797,25 +868,25 @@ function pythonRuntimeInventory(maps, searchPath, deadline) {
 }
 function capturePm2PeerCredentialReader() {
   const deadline = performance.now() + 5e3;
-  const interpreter = rootRuntimeFile(PYTHON_PATH, deadline);
+  const file = python().path, interpreter = rootRuntimeFile(file, deadline);
   const source = PYTHON_IMPORTS + `print(json.dumps({"maps":${PYTHON_MAPS},"searchPath":sys.path}))`;
-  const value = JSON.parse(execFileSync(PYTHON_PATH, ["-I", "-S", "-B", "-c", source], {
+  const value = JSON.parse(execFileSync2(file, ["-I", "-S", "-B", "-c", source], {
     env: PYTHON_ENV,
     encoding: "utf8",
     timeout: remaining(deadline),
     maxBuffer: 4096
   }));
   return {
-    path: PYTHON_PATH,
+    path: file,
     sha256: interpreter.sha256,
     runtime: pythonRuntimeInventory(value.maps, value.searchPath, deadline)
   };
 }
 function verifyPythonRuntime(reader, deadline) {
-  check(reader?.path === PYTHON_PATH && reader.runtime?.schema === "nassaj-pm2-python-runtime/v1", "peer_credentials_reader");
+  check(reader?.path === python().path && reader.runtime?.schema === "nassaj-pm2-python-runtime/v1", "peer_credentials_reader");
   pinPm2RuntimeFile(reader.path, reader.sha256, 0, deadline, 32 * CAP);
-  const current = pythonRuntimeInventory(reader.runtime.maps, reader.runtime.searchPath, deadline);
-  check(canonicalForwardValue(current) === canonicalForwardValue(reader.runtime), "python_runtime_changed");
+  const current2 = pythonRuntimeInventory(reader.runtime.maps, reader.runtime.searchPath, deadline);
+  check(canonicalForwardValue(current2) === canonicalForwardValue(reader.runtime), "python_runtime_changed");
 }
 function credentialProbe(reader, fd, deadline) {
   return new Promise((resolve, reject2) => {
@@ -916,7 +987,7 @@ async function runExistingPm2Observation(settings, deps = {}, mutation = null) {
   let socket;
   let timer;
   try {
-    check(path4.isAbsolute(settings.socketPath || "") && settings.socketPath.length < 104 && !/\s/.test(settings.socketPath), "socket_path");
+    check(path5.isAbsolute(settings.socketPath || "") && settings.socketPath.length < 104 && !/\s/.test(settings.socketPath), "socket_path");
     const Message2 = deps.Message;
     check(typeof Message2 === "function", "codec_missing");
     const inspect = deps.kernelSnapshot || kernelSnapshot;
@@ -1066,19 +1137,19 @@ var TELEMETRY = /* @__PURE__ */ new Set([
 ]);
 var CHANGING_ENV = /* @__PURE__ */ new Set(["NASSAJ_UPDATE_MODE", "NASSAJ_PREVIEW_TRANSACTION_NONCE", "NASSAJ_PREVIEW_BOOT_NONCE"]);
 function captureServiceOwnerObserver(pm2Home, runtime) {
-  check2(path5.isAbsolute(pm2Home) && fs6.realpathSync(pm2Home) === pm2Home, "home");
-  const pid = Number(fs6.readFileSync(path5.join(pm2Home, "pm2.pid"), "utf8").trim());
+  check2(path6.isAbsolute(pm2Home) && fs7.realpathSync(pm2Home) === pm2Home, "home");
+  const pid = Number(fs7.readFileSync(path6.join(pm2Home, "pm2.pid"), "utf8").trim());
   const daemon = inspectForwardChildIdentity(pid);
   check2(daemon.uids.every((uid) => uid === process.getuid()) && process.getuid() > 0, "uid");
-  const command = fs6.readFileSync(`/proc/${pid}/cmdline`).toString().replaceAll("\0", " ").trim();
+  const command = fs7.readFileSync(`/proc/${pid}/cmdline`).toString().replaceAll("\0", " ").trim();
   check2(/^PM2 v[0-9.]+: God Daemon /.test(command) && command.endsWith(`(${pm2Home})`), "daemon");
   if (runtime) {
     const app = inspectForwardChildIdentity(runtime.pid);
     check2(app.parentPid === pid && app.startTicks === runtime.startTicks && app.bootId === daemon.bootId, "parent");
   }
-  const socketPath = path5.join(pm2Home, "rpc.sock"), stat = fs6.lstatSync(socketPath, { bigint: true });
-  check2(stat.isSocket() && Number(stat.uid) === process.getuid() && fs6.realpathSync(socketPath) === socketPath, "socket");
-  const rows = fs6.readFileSync(`/proc/${pid}/net/unix`, "utf8").split("\n").map((line) => line.trim().split(/\s+/)).filter((row) => row.length === 8 && row[7] === socketPath && row[3] === "00010000" && row[4] === "0001");
+  const socketPath = path6.join(pm2Home, "rpc.sock"), stat = fs7.lstatSync(socketPath, { bigint: true });
+  check2(stat.isSocket() && Number(stat.uid) === process.getuid() && fs7.realpathSync(socketPath) === socketPath, "socket");
+  const rows = fs7.readFileSync(`/proc/${pid}/net/unix`, "utf8").split("\n").map((line) => line.trim().split(/\s+/)).filter((row) => row.length === 8 && row[7] === socketPath && row[3] === "00010000" && row[4] === "0001");
   check2(rows.length === 1, "socket_ambiguous");
   return {
     socketPath,
@@ -1087,16 +1158,16 @@ function captureServiceOwnerObserver(pm2Home, runtime) {
       startTicks: daemon.startTicks,
       bootId: daemon.bootId,
       uid: process.getuid(),
-      exeSha256: hash2(fs6.readFileSync(`/proc/${pid}/exe`))
+      exeSha256: hash2(fs7.readFileSync(`/proc/${pid}/exe`))
     },
     socketIdentity: {
       device: String(stat.dev),
       inode: String(stat.ino),
       uid: Number(stat.uid),
       listenerInode: rows[0][6],
-      networkNamespace: fs6.readlinkSync(`/proc/${pid}/ns/net`)
+      networkNamespace: fs7.readlinkSync(`/proc/${pid}/ns/net`)
     },
-    ss: { path: "/usr/bin/ss", sha256: hash2(fs6.readFileSync("/usr/bin/ss")) },
+    ss: { path: "/usr/bin/ss", sha256: hash2(fs7.readFileSync("/usr/bin/ss")) },
     peerCredentialReader: capturePm2PeerCredentialReader()
   };
 }
@@ -1222,8 +1293,8 @@ function reconcileUpdateGenerations({ generationNames, generations, direction, d
 }
 
 // scripts/lib/oid-dependency-candidate.mjs
-import fs7 from "node:fs";
-import path6 from "node:path";
+import fs8 from "node:fs";
+import path7 from "node:path";
 import { createHash as createHash6 } from "node:crypto";
 var HASH3 = /^[a-f0-9]{64}$/;
 var digest2 = (bytes) => createHash6("sha256").update(bytes).digest("hex");
@@ -1242,21 +1313,21 @@ function computeDependencyContractV2(fields) {
 }
 function verifyOidDependencyCandidate(root, target) {
   if (!HASH3.test(target.nodeModulesTreeSha256 || "") || !HASH3.test(target.dependencyContractSha256 || "")) fail5("local_update_invalid_dependency_identity");
-  const parent = path6.join(root, ".nassaj-local-preview", "dependency-candidates");
-  const evidenceParent = path6.join(root, ".nassaj-local-preview", "dependency-evidence");
-  for (const directory of [root, path6.dirname(parent), parent, evidenceParent]) {
-    const stat = fs7.lstatSync(directory);
-    if (!stat.isDirectory() || fs7.realpathSync(directory) !== path6.resolve(directory) || stat.uid !== process.getuid?.() || stat.mode & 18) fail5("local_update_unsafe_dependency_store");
+  const parent = path7.join(root, ".nassaj-local-preview", "dependency-candidates");
+  const evidenceParent = path7.join(root, ".nassaj-local-preview", "dependency-evidence");
+  for (const directory of [root, path7.dirname(parent), parent, evidenceParent]) {
+    const stat = fs8.lstatSync(directory);
+    if (!stat.isDirectory() || fs8.realpathSync(directory) !== path7.resolve(directory) || stat.uid !== process.getuid?.() || stat.mode & 18) fail5("local_update_unsafe_dependency_store");
   }
-  const tree = hashDependencyTreeV2(path6.join(parent, target.nodeModulesTreeSha256), { requireSealed: true });
-  const fd = fs7.openSync(path6.join(evidenceParent, `${target.dependencyContractSha256}.json`), fs7.constants.O_RDONLY | fs7.constants.O_NOFOLLOW | fs7.constants.O_NONBLOCK);
+  const tree = hashDependencyTreeV2(path7.join(parent, target.nodeModulesTreeSha256), { requireSealed: true });
+  const fd = fs8.openSync(path7.join(evidenceParent, `${target.dependencyContractSha256}.json`), fs8.constants.O_RDONLY | fs8.constants.O_NOFOLLOW | fs8.constants.O_NONBLOCK);
   let evidence;
   try {
-    const stat = fs7.fstatSync(fd);
+    const stat = fs8.fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || (stat.mode & 511) !== 384) fail5("local_update_unsafe_dependency_evidence");
-    evidence = JSON.parse(fs7.readFileSync(fd));
+    evidence = JSON.parse(fs8.readFileSync(fd));
   } finally {
-    fs7.closeSync(fd);
+    fs8.closeSync(fd);
   }
   if (evidence.schema !== "nassaj-oid-dependency-candidate/v2" || tree.sha256 !== target.nodeModulesTreeSha256 || canonicalTripleJson(evidence.tree) !== canonicalTripleJson(tree) || digest2(canonicalTripleJson(evidence.installPolicy)) !== target.installPolicySha256 || computeDependencyContractV2(evidence) !== target.dependencyContractSha256) fail5("local_update_dependency_candidate_changed");
   const proof = evidence.nativeProbe;
@@ -1268,8 +1339,8 @@ function verifyOidDependencyCandidate(root, target) {
 }
 
 // scripts/lib/local-source-bootstrap-ticket.mjs
-import fs8 from "node:fs";
-import path7 from "node:path";
+import fs9 from "node:fs";
+import path8 from "node:path";
 import { createHash as createHash7, randomBytes as randomBytes3 } from "node:crypto";
 var HASH4 = /^[a-f0-9]{64}$/;
 var OID2 = /^[a-f0-9]{40}$/;
@@ -1288,17 +1359,17 @@ function hashes(value, names) {
   for (const name of names) check3(HASH4.test(value[name] || ""), "digest");
 }
 function bootstrapClock() {
-  const uptime = fs8.readFileSync("/proc/uptime", "utf8").match(/^([0-9]+)\.([0-9]{2}) /);
+  const uptime = fs9.readFileSync("/proc/uptime", "utf8").match(/^([0-9]+)\.([0-9]{2}) /);
   check3(uptime, "clock_unknown");
   const milliseconds = Number(uptime[1]) * 1e3 + Number(uptime[2]) * 10;
   check3(Number.isSafeInteger(milliseconds), "clock_unknown");
-  return { bootId: fs8.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(), milliseconds };
+  return { bootId: fs9.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(), milliseconds };
 }
 function validateMaterial(material) {
   keys(material, MATERIAL);
   const { installation: install, event, approval, previous, supervisor, database, mode, baseline, executor } = material;
   keys(install, ["root", "commonGit", "hostname", "serviceUid"]);
-  check3([install.root, install.commonGit].every((value) => typeof value === "string" && path7.isAbsolute(value) && path7.resolve(value) === value) && typeof install.hostname === "string" && install.hostname.length > 0 && Number.isSafeInteger(install.serviceUid) && install.serviceUid >= 0, "installation");
+  check3([install.root, install.commonGit].every((value) => typeof value === "string" && path8.isAbsolute(value) && path8.resolve(value) === value) && typeof install.hostname === "string" && install.hostname.length > 0 && Number.isSafeInteger(install.serviceUid) && install.serviceUid >= 0, "installation");
   keys(event, ["sequence", "group", "oid", "targetDigest", "manifestSha256"]);
   check3(Number.isSafeInteger(event.sequence) && event.sequence > 0 && event.group === `event-${String(event.sequence).padStart(16, "0")}` && OID2.test(event.oid || ""), "event");
   hashes(event, ["targetDigest", "manifestSha256"]);
@@ -1322,7 +1393,7 @@ function validateMaterial(material) {
   check3(supervisor.pid === previous.ppid && /^[1-9][0-9]*$/.test(supervisor.startTicks || ""), "supervisor");
   hashes(supervisor, ["observerSha256", "slotSha256", "environmentSha256", "dumpSha256"]);
   keys(database, ["path", "dev", "ino"]);
-  check3(typeof database.path === "string" && path7.isAbsolute(database.path) && path7.resolve(database.path) === database.path && ["dev", "ino"].every((key) => typeof database[key] === "string" && /^[0-9]+$/.test(database[key])), "database");
+  check3(typeof database.path === "string" && path8.isAbsolute(database.path) && path8.resolve(database.path) === database.path && ["dev", "ino"].every((key) => typeof database[key] === "string" && /^[0-9]+$/.test(database[key])), "database");
   keys(mode, ["original", "proposed", "originalEnvSha256", "proposalEnvSha256"]);
   check3(mode.original === "release" && mode.proposed === "local-main", "mode");
   hashes(mode, ["originalEnvSha256", "proposalEnvSha256"]);
@@ -1342,19 +1413,19 @@ function verifyBootstrapTicket(ticket, expected, clock = bootstrapClock()) {
 }
 function checkedClaimDirectory(ticket) {
   const root = ticket.material.installation.commonGit;
-  const directory = path7.join(root, "nassaj-oid-recovery", ticket.material.executor.transactionNonce);
-  for (const file of [root, path7.dirname(directory), directory]) {
-    const stat = fs8.lstatSync(file);
-    check3(stat.isDirectory() && !stat.isSymbolicLink() && fs8.realpathSync(file) === file && stat.uid === process.getuid() && !(stat.mode & 18), "claim_directory");
+  const directory = path8.join(root, "nassaj-oid-recovery", ticket.material.executor.transactionNonce);
+  for (const file of [root, path8.dirname(directory), directory]) {
+    const stat = fs9.lstatSync(file);
+    check3(stat.isDirectory() && !stat.isSymbolicLink() && fs9.realpathSync(file) === file && stat.uid === process.getuid() && !(stat.mode & 18), "claim_directory");
   }
   return directory;
 }
 function consumeBootstrapTicket(ticket, expected, executorOwner, clock = bootstrapClock()) {
   const ticketSha256 = verifyBootstrapTicket(ticket, expected, clock);
   check3(executorOwner?.pid === process.pid && executorOwner.bootId === clock.bootId && /^[1-9][0-9]*$/.test(executorOwner.startTime || ""), "claim_owner");
-  const processStat = fs8.readFileSync(`/proc/${process.pid}/stat`, "utf8");
+  const processStat = fs9.readFileSync(`/proc/${process.pid}/stat`, "utf8");
   check3(processStat.slice(processStat.lastIndexOf(")") + 2).trim().split(/\s+/)[19] === executorOwner.startTime && expected.installation.serviceUid === process.getuid(), "claim_owner");
-  const directory = checkedClaimDirectory(ticket), basename = `bootstrap-claim-${ticket.nonce}.json`, file = path7.join(directory, basename);
+  const directory = checkedClaimDirectory(ticket), basename = `bootstrap-claim-${ticket.nonce}.json`, file = path8.join(directory, basename);
   const claim = {
     schema: "nassaj-local-main-bootstrap-claim/v1",
     state: "claimed_pre_effect",
@@ -1368,26 +1439,26 @@ function consumeBootstrapTicket(ticket, expected, executorOwner, clock = bootstr
   };
   const bytes = Buffer.from(`${canonicalTripleJson(claim)}
 `);
-  const parent = fs8.openSync(directory, fs8.constants.O_RDONLY | fs8.constants.O_DIRECTORY | fs8.constants.O_NOFOLLOW);
+  const parent = fs9.openSync(directory, fs9.constants.O_RDONLY | fs9.constants.O_DIRECTORY | fs9.constants.O_NOFOLLOW);
   try {
-    const held = fs8.fstatSync(parent), named = fs8.lstatSync(checkedClaimDirectory(ticket));
+    const held = fs9.fstatSync(parent), named = fs9.lstatSync(checkedClaimDirectory(ticket));
     check3(held.dev === named.dev && held.ino === named.ino, "claim_directory");
-    const fd = fs8.openSync(
+    const fd = fs9.openSync(
       `/proc/self/fd/${parent}/${basename}`,
-      fs8.constants.O_WRONLY | fs8.constants.O_CREAT | fs8.constants.O_EXCL | fs8.constants.O_NOFOLLOW,
+      fs9.constants.O_WRONLY | fs9.constants.O_CREAT | fs9.constants.O_EXCL | fs9.constants.O_NOFOLLOW,
       384
     );
     try {
-      fs8.writeFileSync(fd, bytes);
-      fs8.fsyncSync(fd);
+      fs9.writeFileSync(fd, bytes);
+      fs9.fsyncSync(fd);
     } finally {
-      fs8.closeSync(fd);
+      fs9.closeSync(fd);
     }
-    fs8.fsyncSync(parent);
-    const after = fs8.lstatSync(checkedClaimDirectory(ticket));
+    fs9.fsyncSync(parent);
+    const after = fs9.lstatSync(checkedClaimDirectory(ticket));
     check3(held.dev === after.dev && held.ino === after.ino, "claim_directory");
   } finally {
-    fs8.closeSync(parent);
+    fs9.closeSync(parent);
   }
   return { file, sha256: sha(bytes), claim };
 }
@@ -1485,17 +1556,17 @@ function validateBootstrapApprovalChain(ticket, review, receipt, principal, cloc
   };
 }
 function readBootstrapPrivateFile(file) {
-  check3(typeof file === "string" && path7.isAbsolute(file) && fs8.realpathSync(file) === file, "file_path");
-  const named = fs8.lstatSync(file);
-  const fd = fs8.openSync(file, fs8.constants.O_RDONLY | fs8.constants.O_NOFOLLOW | fs8.constants.O_NONBLOCK);
+  check3(typeof file === "string" && path8.isAbsolute(file) && fs9.realpathSync(file) === file, "file_path");
+  const named = fs9.lstatSync(file);
+  const fd = fs9.openSync(file, fs9.constants.O_RDONLY | fs9.constants.O_NOFOLLOW | fs9.constants.O_NONBLOCK);
   try {
-    const before = fs8.fstatSync(fd);
+    const before = fs9.fstatSync(fd);
     check3(before.isFile() && before.nlink === 1 && before.uid === process.getuid() && (before.mode & 511) === 384 && before.size <= 4 * 1024 * 1024 && before.dev === named.dev && before.ino === named.ino, "file_metadata");
-    const bytes = fs8.readFileSync(fd), after = fs8.fstatSync(fd), current = fs8.lstatSync(file);
-    check3(before.size === after.size && before.ctimeMs === after.ctimeMs && current.dev === before.dev && current.ino === before.ino && current.ctimeMs === before.ctimeMs, "file_changed");
+    const bytes = fs9.readFileSync(fd), after = fs9.fstatSync(fd), current2 = fs9.lstatSync(file);
+    check3(before.size === after.size && before.ctimeMs === after.ctimeMs && current2.dev === before.dev && current2.ino === before.ino && current2.ctimeMs === before.ctimeMs, "file_changed");
     return bytes;
   } finally {
-    fs8.closeSync(fd);
+    fs9.closeSync(fd);
   }
 }
 function readBootstrapPinnedFile(file, expectedSha256) {
@@ -1575,7 +1646,7 @@ function previousReturnObserved(value, initial, final, databaseIdentity) {
   ]);
   for (const database of [value.databaseBefore, value.databaseAfter]) {
     keys(database, ["path", "dev", "ino"]);
-    check3(path7.isAbsolute(database.path) && ["dev", "ino"].every((key) => /^[0-9]+$/.test(database[key])), "rehearsal_database");
+    check3(path8.isAbsolute(database.path) && ["dev", "ino"].every((key) => /^[0-9]+$/.test(database[key])), "rehearsal_database");
   }
   check3(value.gateClosed === true && value.newWriterStatus === 503 && value.targetStartRequests === 0 && value.databaseRestores === 0 && canonicalTripleJson(value.databaseBefore) === canonicalTripleJson(value.databaseAfter) && canonicalTripleJson(value.databaseBefore) === canonicalTripleJson(databaseIdentity) && HASH4.test(value.usersBeforeSha256 || "") && value.usersBeforeSha256 === value.usersAfterSha256 && (initial.pid !== final.pid || initial.startTicks !== final.startTicks), "rehearsal_previous_return");
   const child = value.childReceipt;
@@ -1658,7 +1729,7 @@ function verifyRehearsalTrace(entry, evidence, used, previous) {
 }
 function verifyRehearsalExecution(entry, execution) {
   keys(execution, ["schema", "case", "command", "exitCode", "signal", "injectedPhase"]);
-  check3(execution.schema === "nassaj-bootstrap-execution-observation/v1" && execution.case === entry.name && execution.injectedPhase === entry.injectedPhase && Array.isArray(execution.command) && execution.command.length >= 2 && execution.command.length <= 32 && execution.command.every((value) => typeof value === "string" && value.length > 0 && value.length <= 1024 && !/[\0\r\n]/.test(value)) && path7.isAbsolute(execution.command[0]), "rehearsal_command");
+  check3(execution.schema === "nassaj-bootstrap-execution-observation/v1" && execution.case === entry.name && execution.injectedPhase === entry.injectedPhase && Array.isArray(execution.command) && execution.command.length >= 2 && execution.command.length <= 32 && execution.command.every((value) => typeof value === "string" && value.length > 0 && value.length <= 1024 && !/[\0\r\n]/.test(value)) && path8.isAbsolute(execution.command[0]), "rehearsal_command");
   if (entry.name.startsWith("crash_after_")) {
     check3(execution.exitCode === null && execution.signal === "SIGKILL", "rehearsal_crash_exit");
   } else check3(execution.exitCode === 0 && execution.signal === null, "rehearsal_command_exit");
@@ -1694,7 +1765,7 @@ function verifyBootstrapRehearsalObservations(report, qualification, evidence) {
   check3(evidence.has(report.appDataGuard.evidencePath), "appdata_evidence");
   const boundary = JSON.parse(evidence.get(report.appDataGuard.evidencePath));
   const appDataGuard = verifyBootstrapAppDataBoundary(boundary, qualification);
-  const metadata2 = fs8.lstatSync(boundary.databasePath);
+  const metadata2 = fs9.lstatSync(boundary.databasePath);
   const databaseIdentity = { path: boundary.databasePath, dev: String(metadata2.dev), ino: String(metadata2.ino) };
   const used = /* @__PURE__ */ new Set([report.appDataGuard.evidencePath]);
   for (const item of report.cases) {
@@ -1729,12 +1800,12 @@ function verifyBootstrapHarnessClosure(evidence, expected, used) {
 }
 function verifyBootstrapAppDataBoundary(boundary, qualification) {
   keys(boundary, ["schema", "directory", "dev", "ino", "databasePath", "purpose"]);
-  check3(boundary.schema === "nassaj-bootstrap-appdata-boundary/v1" && boundary.purpose === "exclusive-application-data" && path7.isAbsolute(boundary.directory) && path7.isAbsolute(boundary.databasePath) && path7.dirname(boundary.databasePath) === boundary.directory && boundary.directory !== "/" && !["/home", "/var", "/var/lib", "/tmp", "/var/tmp"].includes(boundary.directory), "appdata_boundary");
+  check3(boundary.schema === "nassaj-bootstrap-appdata-boundary/v1" && boundary.purpose === "exclusive-application-data" && path8.isAbsolute(boundary.directory) && path8.isAbsolute(boundary.databasePath) && path8.dirname(boundary.databasePath) === boundary.directory && boundary.directory !== "/" && !["/home", "/var", "/var/lib", "/tmp", "/var/tmp"].includes(boundary.directory), "appdata_boundary");
   for (const protectedPath of [qualification.installation.root, qualification.installation.commonGit]) {
     check3(protectedPath !== boundary.directory && !protectedPath.startsWith(`${boundary.directory}/`), "appdata_shared_directory");
   }
-  const metadata2 = fs8.lstatSync(boundary.directory), database = fs8.lstatSync(boundary.databasePath);
-  check3(metadata2.isDirectory() && !metadata2.isSymbolicLink() && fs8.realpathSync(boundary.directory) === boundary.directory && metadata2.uid === qualification.installation.serviceUid && (metadata2.mode & 511) === 448 && String(metadata2.dev) === boundary.dev && String(metadata2.ino) === boundary.ino && database.isFile() && !database.isSymbolicLink() && fs8.realpathSync(boundary.databasePath) === boundary.databasePath && database.uid === metadata2.uid && database.nlink === 1 && (database.mode & 511) === 384, "appdata_identity");
+  const metadata2 = fs9.lstatSync(boundary.directory), database = fs9.lstatSync(boundary.databasePath);
+  check3(metadata2.isDirectory() && !metadata2.isSymbolicLink() && fs9.realpathSync(boundary.directory) === boundary.directory && metadata2.uid === qualification.installation.serviceUid && (metadata2.mode & 511) === 448 && String(metadata2.dev) === boundary.dev && String(metadata2.ino) === boundary.ino && database.isFile() && !database.isSymbolicLink() && fs9.realpathSync(boundary.databasePath) === boundary.databasePath && database.uid === metadata2.uid && database.nlink === 1 && (database.mode & 511) === 384, "appdata_identity");
   return {
     directory: boundary.directory,
     dev: boundary.dev,
@@ -1753,12 +1824,12 @@ function readQualificationEvidenceIndex(directory, index) {
     check3(typeof item.path === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$/.test(item.path) && !files2.has(item.path) && !["qualification.json", "report.json", "evidence-index.json", "qa-review.json"].includes(item.path) && Number.isSafeInteger(item.size) && item.size > 0 && item.size <= 4 * 1024 * 1024, "evidence_entry");
     total += item.size;
     check3(total <= 16 * 1024 * 1024, "evidence_limit");
-    const bytes = readBootstrapPinnedFile(path7.join(directory, item.path), item.sha256);
+    const bytes = readBootstrapPinnedFile(path8.join(directory, item.path), item.sha256);
     check3(bytes.length === item.size, "evidence_size");
     files2.set(item.path, bytes);
   }
   const expected = [...files2.keys(), "qualification.json", "report.json", "evidence-index.json", "qa-review.json"].sort();
-  check3(canonicalTripleJson(fs8.readdirSync(directory).sort()) === canonicalTripleJson(expected), "evidence_unlisted");
+  check3(canonicalTripleJson(fs9.readdirSync(directory).sort()) === canonicalTripleJson(expected), "evidence_unlisted");
   return files2;
 }
 function inspectBootstrapQualification({
@@ -1770,13 +1841,13 @@ function inspectBootstrapQualification({
   qualificationReference
 }) {
   keys(qualificationReference, ["directory", "sha256"]);
-  const directory = qualificationReference.directory, metadata2 = fs8.lstatSync(directory);
-  check3(path7.isAbsolute(directory) && fs8.realpathSync(directory) === directory && metadata2.isDirectory() && !metadata2.isSymbolicLink() && metadata2.uid === process.getuid() && (metadata2.mode & 511) === 448, "evidence_directory");
-  const qualificationBytes = readBootstrapPinnedFile(path7.join(directory, "qualification.json"), qualificationReference.sha256);
+  const directory = qualificationReference.directory, metadata2 = fs9.lstatSync(directory);
+  check3(path8.isAbsolute(directory) && fs9.realpathSync(directory) === directory && metadata2.isDirectory() && !metadata2.isSymbolicLink() && metadata2.uid === process.getuid() && (metadata2.mode & 511) === 448, "evidence_directory");
+  const qualificationBytes = readBootstrapPinnedFile(path8.join(directory, "qualification.json"), qualificationReference.sha256);
   const qualification = JSON.parse(qualificationBytes);
   const material = validateBootstrapQualificationMaterial(qualification, { installation, previous: actualPrevious }, liveManifest);
   check3(material.qualificationSha256 === qualificationReference.sha256 && qualification.rehearsal.executorClosureSha256 === executorCodeClosureSha256 && qualification.rehearsal.verifierClosureSha256 === verifierClosureSha256, "qualification_closure");
-  const read = (name, digest3) => JSON.parse(readBootstrapPinnedFile(path7.join(directory, name), digest3));
+  const read = (name, digest3) => JSON.parse(readBootstrapPinnedFile(path8.join(directory, name), digest3));
   const report = read("report.json", qualification.rehearsal.reportSha256);
   const index = read("evidence-index.json", qualification.rehearsal.evidenceIndexSha256);
   const evidence = readQualificationEvidenceIndex(directory, index);
@@ -1816,14 +1887,163 @@ function verifyBootstrapIndependentReview(review, qualification) {
   check3(["harness", "conversationId", "transcriptRef"].every((key) => typeof review.source[key] === "string" && review.source[key].length > 0) && HASH4.test(review.source.messageSha256 || ""), "qualification_review_source");
 }
 
-// scripts/lib/client-publication-journal.mjs
+// scripts/lib/release-host-profile.mjs
+import { execFileSync as execFileSync3 } from "node:child_process";
 import fs10 from "node:fs";
-import path9 from "node:path";
+import os from "node:os";
+var RELEASE_NODE_MAJOR = 24;
+var NODE_CANDIDATES = Object.freeze(["/usr/local/lib/nassaj-node/bin/node", "/usr/bin/node"]);
+var NAMESPACE_NODE = "/usr/bin/node";
+var IDENTITY_UID_MAP = "0 0 4294967295";
+var same = (file) => Object.freeze({ namespacePath: file, hostPath: file });
+var freezeLayout = (layout) => Object.freeze({ ...layout, os: Object.freeze(layout.os) });
+var DEBIAN_LIBS = [
+  "libdl.so.2",
+  "libstdc++.so.6",
+  "libm.so.6",
+  "libgcc_s.so.1",
+  "libpthread.so.0",
+  "libc.so.6",
+  "ld-linux-x86-64.so.2",
+  "libacl.so.1",
+  "libselinux.so.1",
+  "libresolv.so.2",
+  "libutil.so.1",
+  "librt.so.1",
+  "libpcre2-8.so.0"
+];
+var FEDORA_LIBS = [
+  "libc.so.6",
+  "libdl.so.2",
+  "libm.so.6",
+  "libpthread.so.0",
+  "libstdc++.so.6",
+  "libgcc_s.so.1",
+  "libacl.so.1",
+  "libselinux.so.1",
+  "libpcre2-8.so.0",
+  "libtinfo.so.6",
+  "libresolv.so.2",
+  "libutil.so.1",
+  "librt.so.1"
+];
+var HOST_LAYOUTS = Object.freeze({
+  "debian-x86_64": freezeLayout({
+    libraryDirectory: "/lib/x86_64-linux-gnu",
+    shell: "/bin/sh",
+    pythonCandidate: "/usr/bin/python3",
+    os: [
+      "/usr/bin/env",
+      "/usr/bin/tar",
+      "/usr/bin/gzip",
+      "/bin/sh",
+      "/lib64/ld-linux-x86-64.so.2",
+      ...DEBIAN_LIBS.map((name) => `/lib/x86_64-linux-gnu/${name}`)
+    ].map(same)
+  }),
+  "fedora-x86_64": freezeLayout({
+    libraryDirectory: "/usr/lib64",
+    shell: "/bin/sh",
+    pythonCandidate: "/usr/bin/python3",
+    os: [
+      same("/usr/bin/env"),
+      same("/usr/bin/tar"),
+      same("/usr/bin/gzip"),
+      Object.freeze({ namespacePath: "/bin/sh", hostPath: "/usr/bin/bash" }),
+      same("/lib64/ld-linux-x86-64.so.2"),
+      ...FEDORA_LIBS.map((name) => same(`/lib64/${name}`))
+    ]
+  })
+});
+var PRODUCTION_DEPS2 = Object.freeze({
+  arch: () => os.machine(),
+  readOsRelease() {
+    for (const file of ["/etc/os-release", "/usr/lib/os-release"]) {
+      try {
+        return fs10.readFileSync(file, "utf8");
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+    }
+    return "";
+  },
+  readUidMap: () => fs10.readFileSync("/proc/self/uid_map", "utf8"),
+  lstat: (file) => fs10.lstatSync(file),
+  realpath: (file) => fs10.realpathSync(file),
+  runPython: runPythonSearchPath,
+  nodeVersion: (file) => execFileSync3(file, ["--version"], { env: ROOT_RUN_ENV, encoding: "utf8", timeout: 5e3, maxBuffer: 256 }).trim()
+});
+function osReleaseIds(text) {
+  const value = (key) => (text.match(new RegExp(`^${key}=(.*)$`, "m"))?.[1] ?? "").trim().replace(/^(["'])(.*)\1$/, "$2");
+  return [value("ID"), ...value("ID_LIKE").split(/\s+/)].filter(Boolean);
+}
+function selectLayout(deps) {
+  const ids = osReleaseIds(deps.readOsRelease()), arch = deps.arch();
+  const key = ids.map((id) => `${id}-${arch}`).find((candidate) => Object.hasOwn(HOST_LAYOUTS, candidate));
+  if (!key) throw Error(`release_host_profile_unsupported:${ids[0] || "unknown"}-${arch}`);
+  return key;
+}
+function discoverNode(deps) {
+  for (const candidate of NODE_CANDIDATES) {
+    if (!pathExists(candidate, deps)) continue;
+    const reason = rootFileReason(candidate, deps) ?? (Number(/^v(\d+)\./.exec(deps.nodeVersion(candidate))?.[1]) === RELEASE_NODE_MAJOR ? null : "major");
+    if (reason) throw Error(`release_node_untrusted:${candidate}:${reason}`);
+    return candidate;
+  }
+  throw Error("release_node_unavailable");
+}
+function discoverPython(layout, deps) {
+  return discoverRootPython({ candidate: layout.pythonCandidate, lstat: deps.lstat, realpath: deps.realpath, runPython: deps.runPython });
+}
+function once(compute) {
+  let state = null;
+  return () => {
+    state ||= (() => {
+      try {
+        return { value: compute() };
+      } catch (error) {
+        return { error };
+      }
+    })();
+    if (state.error) throw state.error;
+    return state.value;
+  };
+}
+function createReleaseHostProfile(deps = {}) {
+  const resolved = { ...PRODUCTION_DEPS2, ...deps };
+  if (resolved.readUidMap().trim().split(/\s+/).join(" ") !== IDENTITY_UID_MAP) throw Error("release_host_profile_user_namespace");
+  const key = selectLayout(resolved), layout = HOST_LAYOUTS[key];
+  const node = once(() => discoverNode(resolved));
+  const python2 = once(() => discoverPython(layout, resolved));
+  const osPaths = once(() => Object.freeze([Object.freeze({ namespacePath: NAMESPACE_NODE, hostPath: node() }), ...layout.os]));
+  return Object.freeze({
+    key,
+    layout,
+    get node() {
+      return node();
+    },
+    get python() {
+      return python2();
+    },
+    get osPaths() {
+      return osPaths();
+    }
+  });
+}
+var current = null;
+function releaseHostProfile() {
+  current ||= createReleaseHostProfile();
+  return current;
+}
+
+// scripts/lib/client-publication-journal.mjs
+import fs12 from "node:fs";
+import path10 from "node:path";
 import { spawnSync as spawnSync2 } from "node:child_process";
 
 // scripts/lib/client-publication-artifacts.mjs
-import fs9, { existsSync, readFileSync, readdirSync, realpathSync as realpathSync2 } from "node:fs";
-import path8 from "node:path";
+import fs11, { existsSync, readFileSync, readdirSync, realpathSync as realpathSync2 } from "node:fs";
+import path9 from "node:path";
 import { createHash as createHash8 } from "node:crypto";
 var CLIENT_ASSET_MANIFEST = "CLIENT_ASSET_MANIFEST.json";
 var CLIENT_ASSET_SCHEMA = "nassaj-client-assets/v1";
@@ -1840,15 +2060,15 @@ function clientPublicationDigest(value) {
   return createHash8("sha256").update(Buffer.isBuffer(value) || typeof value === "string" ? value : clientPublicationCanonical(value)).digest("hex");
 }
 function readClientPublicationFile(file, maximum = MAX_BYTES) {
-  const before = fs9.lstatSync(file);
+  const before = fs11.lstatSync(file);
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size > maximum) throw new Error("client_publication_file_unsafe");
-  const fd = fs9.openSync(file, fs9.constants.O_RDONLY | fs9.constants.O_NOFOLLOW | fs9.constants.O_NONBLOCK);
+  const fd = fs11.openSync(file, fs11.constants.O_RDONLY | fs11.constants.O_NOFOLLOW | fs11.constants.O_NONBLOCK);
   try {
-    const opened = fs9.fstatSync(fd), bytes = fs9.readFileSync(fd), after = fs9.fstatSync(fd);
+    const opened = fs11.fstatSync(fd), bytes = fs11.readFileSync(fd), after = fs11.fstatSync(fd);
     if (before.dev !== opened.dev || before.ino !== opened.ino || opened.ctimeMs !== after.ctimeMs || opened.size !== after.size || bytes.length !== after.size) throw new Error("client_publication_file_changed");
     return bytes;
   } finally {
-    fs9.closeSync(fd);
+    fs11.closeSync(fd);
   }
 }
 function assertClientAssetPath(value) {
@@ -1856,20 +2076,20 @@ function assertClientAssetPath(value) {
   return value;
 }
 function inspectClientPublicationTree(directory, options = {}) {
-  const root = path8.resolve(directory), base = fs9.lstatSync(root);
-  if (!base.isDirectory() || fs9.realpathSync(root) !== root) throw new Error("client_publication_directory_unsafe");
+  const root = path9.resolve(directory), base = fs11.lstatSync(root);
+  if (!base.isDirectory() || fs11.realpathSync(root) !== root) throw new Error("client_publication_directory_unsafe");
   const maximumBytes = options.maximumBytes ?? MAX_BYTES, maximumFiles = options.maximumFiles ?? 5e4;
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || !Number.isSafeInteger(maximumFiles) || maximumFiles < 1) throw new Error("client_publication_budget_invalid");
   const entries = [], pending = [""];
   let totalBytes = 0, visited = 0;
   while (pending.length) {
-    const relative2 = pending.pop(), current = path8.join(root, relative2);
-    const stream = fs9.opendirSync(current);
+    const relative2 = pending.pop(), current2 = path9.join(root, relative2);
+    const stream = fs11.opendirSync(current2);
     try {
       for (let entry; (entry = stream.readSync()) !== null; ) {
         if (++visited > maximumFiles) throw new Error("client_publication_capacity_exceeded");
         const name = entry.name;
-        const next = relative2 ? `${relative2}/${name}` : name, file = path8.join(root, next), stat = fs9.lstatSync(file);
+        const next = relative2 ? `${relative2}/${name}` : name, file = path9.join(root, next), stat = fs11.lstatSync(file);
         assertClientAssetPath(next);
         if (stat.dev !== base.dev || stat.isSymbolicLink()) throw new Error("client_publication_tree_alias");
         if (stat.isDirectory()) {
@@ -1926,7 +2146,7 @@ function manifestChangedError(manifestEntries, inventoryEntries) {
   return error;
 }
 function validateClientAssetManifest(directory, expected = {}, verifyClosure) {
-  const bytes = readClientPublicationFile(path8.join(directory, CLIENT_ASSET_MANIFEST), 16 * 1024 ** 2), manifest = JSON.parse(bytes);
+  const bytes = readClientPublicationFile(path9.join(directory, CLIENT_ASSET_MANIFEST), 16 * 1024 ** 2), manifest = JSON.parse(bytes);
   if (manifest.schema !== CLIENT_ASSET_SCHEMA || !HEX64.test(manifest.generationId || "") || !HEX64.test(manifest.buildId || "") || !HEX40.test(manifest.sourceOid || "") || !Array.isArray(manifest.entries)) throw new Error("client_asset_manifest_invalid");
   for (const key of ["generationId", "sourceOid", "buildId"]) if (expected[key] !== void 0 && manifest[key] !== expected[key]) throw new Error("client_asset_manifest_identity_mismatch");
   const inventory = inspectClientPublicationTree(directory);
@@ -1965,17 +2185,17 @@ var FIELDS = [
 function controlDirectory(root) {
   const run = spawnSync2("/usr/bin/git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: root, encoding: "utf8" });
   if (run.status !== 0) throw new Error("client_publication_git_control_unavailable");
-  const directory = run.stdout.trim(), stat = fs10.lstatSync(directory);
-  if (!path9.isAbsolute(directory) || !stat.isDirectory() || fs10.realpathSync(directory) !== directory) throw new Error("client_publication_git_control_unsafe");
+  const directory = run.stdout.trim(), stat = fs12.lstatSync(directory);
+  if (!path10.isAbsolute(directory) || !stat.isDirectory() || fs12.realpathSync(directory) !== directory) throw new Error("client_publication_git_control_unsafe");
   return directory;
 }
 function files(root, value) {
   const directory = controlDirectory(root);
   return {
     directory,
-    journal: path9.join(directory, `nassaj-oid-control-transaction-${value.sequence}-${value.transactionNonce}.json`),
-    intent: path9.join(directory, `nassaj-oid-client-intent-${value.transactionNonce}.json`),
-    receipt: path9.join(directory, `nassaj-oid-client-receipt-${value.transactionNonce}.json`)
+    journal: path10.join(directory, `nassaj-oid-control-transaction-${value.sequence}-${value.transactionNonce}.json`),
+    intent: path10.join(directory, `nassaj-oid-client-intent-${value.transactionNonce}.json`),
+    receipt: path10.join(directory, `nassaj-oid-client-receipt-${value.transactionNonce}.json`)
   };
 }
 function identity(value) {
@@ -1996,13 +2216,13 @@ function intentFields(value) {
   return Object.fromEntries(FIELDS.map((key) => [key, value[key]]));
 }
 function checkedRecord(file) {
-  const stat = fs10.lstatSync(file);
+  const stat = fs12.lstatSync(file);
   if (stat.uid !== process.getuid() || (stat.mode & 511) !== 384) throw new Error("client_publication_record_permissions");
   return JSON.parse(readClientPublicationFile(file, 256 * 1024));
 }
 function validateClientPublicationJournal(root, entry) {
   const value = entry?.value ?? entry, intent = intentFields(value), paths = files(root, value);
-  if (!STATES.includes(value.state) || value.intentDigest !== clientPublicationDigest(intent) || entry?.file && path9.resolve(entry.file) !== paths.journal) throw new Error("client_publication_journal_invalid");
+  if (!STATES.includes(value.state) || value.intentDigest !== clientPublicationDigest(intent) || entry?.file && path10.resolve(entry.file) !== paths.journal) throw new Error("client_publication_journal_invalid");
   const pinnedIntent = checkedRecord(paths.intent);
   if (clientPublicationCanonical(pinnedIntent) !== clientPublicationCanonical(intent)) throw new Error("client_publication_intent_changed");
   if (!["served", "rolled_back", "cancelled"].includes(value.state)) {
@@ -2018,16 +2238,16 @@ function validateClientPublicationJournal(root, entry) {
 
 // scripts/lib/client-publication-lineage.mjs
 function advanceClientServingLineageRecord(ledger, input) {
-  const current = ledger.clientPublicationServing ?? null;
+  const current2 = ledger.clientPublicationServing ?? null;
   const hash3 = (value) => /^[a-f0-9]{64}$/.test(value || "");
   if (!hash3(input.receiptDigest) || !hash3(input.generationId) || !hash3(input.baseReceiptDigest) || !hash3(input.assetManifestDigest) || !hash3(input.buildId)) throw new Error("client_serving_identity_invalid");
-  if ((current?.receiptDigest ?? null) !== input.expectedReceiptDigest) throw new Error("client_serving_lineage_conflict");
+  if ((current2?.receiptDigest ?? null) !== input.expectedReceiptDigest) throw new Error("client_serving_lineage_conflict");
   const now = input.now ?? (/* @__PURE__ */ new Date()).toISOString();
   const generations = { ...ledger.clientPublicationGenerations || {} };
-  if (current && current.generationId !== input.generationId) {
-    const previous = generations[current.generationId];
+  if (current2 && current2.generationId !== input.generationId) {
+    const previous = generations[current2.generationId];
     if (!previous?.serving) throw new Error("client_serving_epoch_invalid");
-    generations[current.generationId] = { ...previous, serving: false, retiredAt: now };
+    generations[current2.generationId] = { ...previous, serving: false, retiredAt: now };
   }
   const prior = generations[input.generationId];
   const renewed = !prior?.serving;
@@ -2055,20 +2275,20 @@ function advanceClientServingLineageRecord(ledger, input) {
 }
 
 // scripts/lib/client-publication-archive.mjs
-import fs11 from "node:fs";
-import path10 from "node:path";
+import fs13 from "node:fs";
+import path11 from "node:path";
 var MAX_ASSETS = 1024 ** 3;
 var CLIENT_PUBLICATION_RESERVE_BYTES = 16 * 1024 ** 3;
 function mkdirReal(directory) {
-  fs11.mkdirSync(directory, { recursive: true, mode: 448 });
-  if (fs11.realpathSync(directory) !== directory || !fs11.lstatSync(directory).isDirectory()) throw new Error("client_publication_parent_unsafe");
+  fs13.mkdirSync(directory, { recursive: true, mode: 448 });
+  if (fs13.realpathSync(directory) !== directory || !fs13.lstatSync(directory).isDirectory()) throw new Error("client_publication_parent_unsafe");
 }
 function syncDirectory(directory) {
-  const fd = fs11.openSync(directory, "r");
+  const fd = fs13.openSync(directory, "r");
   try {
-    fs11.fsyncSync(fd);
+    fs13.fsyncSync(fd);
   } finally {
-    fs11.closeSync(fd);
+    fs13.closeSync(fd);
   }
 }
 var ARCHIVE_GENERATIONS = ".nassaj-local-preview/client-assets/generations";
@@ -2076,7 +2296,7 @@ var HEX643 = /^[a-f0-9]{64}$/;
 function manifestAssets(generation) {
   let manifest;
   try {
-    manifest = JSON.parse(readClientPublicationFile(path10.join(generation, CLIENT_ASSET_MANIFEST), 16 * 1024 ** 2));
+    manifest = JSON.parse(readClientPublicationFile(path11.join(generation, CLIENT_ASSET_MANIFEST), 16 * 1024 ** 2));
   } catch {
     return null;
   }
@@ -2087,21 +2307,21 @@ function manifestAssets(generation) {
 function lstatAssets(target, key) {
   const assets = [], pending = [[target, key]];
   while (pending.length) {
-    const [current, name] = pending.pop(), stat = fs11.lstatSync(current);
+    const [current2, name] = pending.pop(), stat = fs13.lstatSync(current2);
     if (!stat.isDirectory()) {
       assets.push([`lstat:${name}`, stat.size]);
       continue;
     }
-    for (const child of fs11.readdirSync(current)) pending.push([path10.join(current, child), `${name}/${child}`]);
+    for (const child of fs13.readdirSync(current2)) pending.push([path11.join(current2, child), `${name}/${child}`]);
   }
   return assets;
 }
 function retainedAssetBytes(archive) {
-  if (!fs11.existsSync(archive)) return 0;
+  if (!fs13.existsSync(archive)) return 0;
   const unique = /* @__PURE__ */ new Map();
-  for (const entry of fs11.readdirSync(archive)) {
-    const generation = path10.join(archive, entry);
-    const listed = fs11.lstatSync(generation).isDirectory() ? manifestAssets(generation) : null;
+  for (const entry of fs13.readdirSync(archive)) {
+    const generation = path11.join(archive, entry);
+    const listed = fs13.lstatSync(generation).isDirectory() ? manifestAssets(generation) : null;
     for (const [key, size] of listed ?? lstatAssets(generation, entry)) unique.set(key, size);
   }
   return [...unique.values()].reduce((sum, value) => sum + value, 0);
@@ -2110,67 +2330,67 @@ function assertClientPublicationCapacity(root, incomingBytes = 0, options = {}) 
   const reserveBytes = options.reserveBytes ?? CLIENT_PUBLICATION_RESERVE_BYTES;
   if (!Number.isSafeInteger(reserveBytes) || reserveBytes < 2 * 1024 ** 3) throw new Error("client_publication_reserve_invalid");
   if (!Number.isSafeInteger(incomingBytes) || incomingBytes < 0 || incomingBytes > MAX_ASSETS) throw new Error("client_publication_capacity_exceeded");
-  const bytes = retainedAssetBytes(path10.join(root, ARCHIVE_GENERATIONS));
-  const disk = (options.statfs ?? fs11.statfsSync)(root);
+  const bytes = retainedAssetBytes(path11.join(root, ARCHIVE_GENERATIONS));
+  const disk = (options.statfs ?? fs13.statfsSync)(root);
   if (bytes + incomingBytes > MAX_ASSETS || disk.bavail * disk.bsize < reserveBytes + 3 * incomingBytes) throw new Error("client_publication_capacity_exceeded");
   return { uniqueAssetBytes: bytes, incomingBytes, reserveBytes };
 }
 function prepareClientPublicationAssets(root, candidate, expected, verifyClosure, options = {}) {
   const verified = validateClientAssetManifest(candidate, expected, verifyClosure);
-  const parent = path10.join(root, ARCHIVE_GENERATIONS), destination = path10.join(parent, verified.manifest.generationId);
+  const parent = path11.join(root, ARCHIVE_GENERATIONS), destination = path11.join(parent, verified.manifest.generationId);
   mkdirReal(parent);
-  if (fs11.existsSync(destination)) {
+  if (fs13.existsSync(destination)) {
     validateClientAssetManifest(destination, expected, verifyClosure);
     return destination;
   }
   assertClientPublicationCapacity(root, verified.totalBytes, options);
-  const staging = path10.join(parent, `.${verified.manifest.generationId}-${process.pid}`);
-  if (fs11.existsSync(staging)) throw new Error("client_publication_asset_preparation_unresolved");
-  fs11.cpSync(candidate, staging, { recursive: true, dereference: false, errorOnExist: true, force: false });
+  const staging = path11.join(parent, `.${verified.manifest.generationId}-${process.pid}`);
+  if (fs13.existsSync(staging)) throw new Error("client_publication_asset_preparation_unresolved");
+  fs13.cpSync(candidate, staging, { recursive: true, dereference: false, errorOnExist: true, force: false });
   validateClientAssetManifest(staging, expected, verifyClosure);
   for (const entry of [...verified.entries, { path: "CLIENT_ASSET_MANIFEST.json" }]) {
-    const fd = fs11.openSync(path10.join(staging, entry.path), "r");
+    const fd = fs13.openSync(path11.join(staging, entry.path), "r");
     try {
-      fs11.fsyncSync(fd);
+      fs13.fsyncSync(fd);
     } finally {
-      fs11.closeSync(fd);
+      fs13.closeSync(fd);
     }
   }
   syncDirectory(staging);
-  fs11.renameSync(staging, destination);
+  fs13.renameSync(staging, destination);
   syncDirectory(parent);
   return destination;
 }
 
 // scripts/lib/client-publication-baseline.mjs
-import fs12 from "node:fs";
-import path11 from "node:path";
+import fs14 from "node:fs";
+import path12 from "node:path";
 import { randomUUID as randomUUID2 } from "node:crypto";
 import { spawnSync as spawnSync3 } from "node:child_process";
 var CLIENT_PUBLICATION_CAPABILITY = "nassaj-dev-client-publication/v1";
 var CLIENT_PUBLICATION_RUNTIME_FILE = "nassaj-client-publication-runtime-v1.json";
 function write(file, value, replace = false) {
-  const target = replace ? `${file}.${randomUUID2()}.tmp` : file, fd = fs12.openSync(target, "wx", 384);
+  const target = replace ? `${file}.${randomUUID2()}.tmp` : file, fd = fs14.openSync(target, "wx", 384);
   try {
-    fs12.writeFileSync(fd, `${clientPublicationCanonical(value)}
+    fs14.writeFileSync(fd, `${clientPublicationCanonical(value)}
 `);
-    fs12.fsyncSync(fd);
+    fs14.fsyncSync(fd);
   } finally {
-    fs12.closeSync(fd);
+    fs14.closeSync(fd);
   }
-  if (replace) fs12.renameSync(target, file);
-  const parent = fs12.openSync(path11.dirname(file), "r");
+  if (replace) fs14.renameSync(target, file);
+  const parent = fs14.openSync(path12.dirname(file), "r");
   try {
-    fs12.fsyncSync(parent);
+    fs14.fsyncSync(parent);
   } finally {
-    fs12.closeSync(parent);
+    fs14.closeSync(parent);
   }
 }
 function commonDirectory(root) {
   const result = spawnSync3("/usr/bin/git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: root, encoding: "utf8" });
   if (result.status !== 0) throw new Error("client_baseline_git_unavailable");
   const directory = result.stdout.trim();
-  if (fs12.realpathSync(directory) !== directory || fs12.realpathSync(root) !== root) throw new Error("client_baseline_root_unsafe");
+  if (fs14.realpathSync(directory) !== directory || fs14.realpathSync(root) !== root) throw new Error("client_baseline_root_unsafe");
   return directory;
 }
 function readJson(file) {
@@ -2180,7 +2400,7 @@ function qualifyClientPublicationRollback(directories) {
   if (!Array.isArray(directories) || !directories.length) return false;
   return directories.every((directory) => {
     try {
-      const manifest = readJson(path11.join(directory, "OID_CONTROL_MANIFEST.json"));
+      const manifest = readJson(path12.join(directory, "OID_CONTROL_MANIFEST.json"));
       return manifest.capabilities?.clientPublicationV1 === CLIENT_PUBLICATION_CAPABILITY;
     } catch {
       return false;
@@ -2188,13 +2408,13 @@ function qualifyClientPublicationRollback(directories) {
   });
 }
 function recordFullClientPublicationBaseline(root, fullReceipt, options) {
-  const git2 = commonDirectory(root), manifestFile = path11.join(root, "dist-server/OID_CONTROL_MANIFEST.json");
+  const git2 = commonDirectory(root), manifestFile = path12.join(root, "dist-server/OID_CONTROL_MANIFEST.json");
   const manifestBytes = readClientPublicationFile(manifestFile), manifest = JSON.parse(manifestBytes);
   if (manifest.capabilities?.clientPublicationV1 !== CLIENT_PUBLICATION_CAPABILITY) return null;
-  const proofFile = path11.join(git2, `nassaj-oid-pair-serving-${fullReceipt.transactionNonce}.json`);
+  const proofFile = path12.join(git2, `nassaj-oid-pair-serving-${fullReceipt.transactionNonce}.json`);
   const proofBytes = readClientPublicationFile(proofFile), stored = JSON.parse(proofBytes);
   if (clientPublicationCanonical(stored) !== clientPublicationCanonical(fullReceipt) || stored.outcome !== "served" || stored.serverBuildId !== manifest.serverBuildId || !/^[a-f0-9]{40}$/.test(manifest.oid || "") || !/^[a-f0-9]{64}$/.test(stored.nodeModulesTreeSha256 || "") || !/^[a-f0-9]{64}$/.test(manifest.updateRuntimeBuildId || "")) throw new Error("client_baseline_full_receipt_invalid");
-  const processStat = fs12.readFileSync(`/proc/${stored.pid}/stat`, "utf8");
+  const processStat = fs14.readFileSync(`/proc/${stored.pid}/stat`, "utf8");
   if (processStat.slice(processStat.lastIndexOf(")") + 2).split(/\s+/)[19] !== stored.startTime) throw new Error("client_baseline_loaded_process_changed");
   const baseReceiptDigest = clientPublicationDigest(proofBytes), serverIdentity = {
     sourceOid: manifest.oid,
@@ -2204,21 +2424,21 @@ function recordFullClientPublicationBaseline(root, fullReceipt, options) {
     controlManifestDigest: clientPublicationDigest(manifestBytes),
     baseReceiptDigest
   };
-  const runtimeFile = path11.join(git2, CLIENT_PUBLICATION_RUNTIME_FILE);
+  const runtimeFile = path12.join(git2, CLIENT_PUBLICATION_RUNTIME_FILE);
   let prior = null;
   try {
     prior = readJson(runtimeFile);
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
-  const lineageFile = path11.join(git2, "nassaj-client-publication-serving-v1.json");
+  const lineageFile = path12.join(git2, "nassaj-client-publication-serving-v1.json");
   let previousServing = null;
   try {
     previousServing = readJson(lineageFile);
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
-  const baselineFile = path11.join(git2, `nassaj-client-publication-baseline-${baseReceiptDigest}.json`);
+  const baselineFile = path12.join(git2, `nassaj-client-publication-baseline-${baseReceiptDigest}.json`);
   let saved = null;
   try {
     saved = readJson(baselineFile);
@@ -2235,7 +2455,7 @@ function recordFullClientPublicationBaseline(root, fullReceipt, options) {
     options.afterWrite?.("lineage");
     return saved.binding;
   }
-  const sealed = validateClientAssetManifest(path11.join(root, "dist"), { sourceOid: manifest.oid, buildId: stored.clientBuildId }, options.verifyClosure);
+  const sealed = validateClientAssetManifest(path12.join(root, "dist"), { sourceOid: manifest.oid, buildId: stored.clientBuildId }, options.verifyClosure);
   const capabilities = Object.fromEntries(["executor", "state", "static"].map((key) => [key, CLIENT_PUBLICATION_CAPABILITY]));
   if (qualifyClientPublicationRollback(options.rollbackDirectories)) capabilities.rollback = CLIENT_PUBLICATION_CAPABILITY;
   const binding = {
@@ -2286,13 +2506,13 @@ function captureClientPublicationBaseline(root, previous) {
   const git2 = commonDirectory(root);
   let binding;
   try {
-    binding = readJson(path11.join(git2, CLIENT_PUBLICATION_RUNTIME_FILE));
+    binding = readJson(path12.join(git2, CLIENT_PUBLICATION_RUNTIME_FILE));
   } catch (error) {
     if (error.code === "ENOENT") return null;
     throw error;
   }
-  const serving = readJson(path11.join(git2, "nassaj-client-publication-serving-v1.json"));
-  const proof = readClientPublicationFile(path11.join(git2, `nassaj-oid-pair-serving-${binding.fullReceipt?.transactionNonce}.json`));
+  const serving = readJson(path12.join(git2, "nassaj-client-publication-serving-v1.json"));
+  const proof = readClientPublicationFile(path12.join(git2, `nassaj-oid-pair-serving-${binding.fullReceipt?.transactionNonce}.json`));
   if (clientPublicationDigest(proof) !== binding.baseReceiptDigest || serving.baseReceiptDigest !== binding.baseReceiptDigest || binding.serverIdentity.buildId !== previous.serverBuildId || binding.installedControlDigest !== previous.controlManifestSha256 || serving.buildId !== previous.clientBuildId || serving.sourceOid !== previous.clientOid || binding.dependencyIdentity !== previous.nodeModulesTreeSha256) throw new Error("client_rollback_capture_changed");
   if (binding.serverIdentity.pid !== previous.runtime.pid || binding.serverIdentity.startTime !== previous.runtime.startTime) throw new Error("client_rollback_capture_process_changed");
   validateCapturedServing(root, serving);
@@ -2302,10 +2522,10 @@ function captureClientPublicationBaseline(root, previous) {
 function validateCapturedServing(root, serving) {
   const git2 = commonDirectory(root);
   if (serving.kind === "full") {
-    const bytes = readClientPublicationFile(path11.join(git2, `nassaj-client-publication-baseline-${serving.baseReceiptDigest}.json`));
+    const bytes = readClientPublicationFile(path12.join(git2, `nassaj-client-publication-baseline-${serving.baseReceiptDigest}.json`));
     if (clientPublicationDigest(bytes) !== serving.receiptDigest || Object.entries(JSON.parse(bytes).lineage).some(([key, value]) => serving[key] !== value)) throw new Error("client_rollback_capture_lineage_changed");
   } else if (serving.kind === "client") {
-    const file = path11.join(git2, `nassaj-oid-control-transaction-${serving.sequence}-${serving.transactionNonce}.json`);
+    const file = path12.join(git2, `nassaj-oid-control-transaction-${serving.sequence}-${serving.transactionNonce}.json`);
     const checked = validateClientPublicationJournal(root, { file, value: readJson(file) });
     const selected = checked.receipt?.outcome === "served" ? checked.intent.targetClientIdentity : checked.intent.previousClientIdentity;
     if (!checked.terminal || checked.receiptDigest !== serving.receiptDigest || ["sourceOid", "buildId", "assetManifestDigest"].some((key) => serving[key] !== selected[key])) throw new Error("client_rollback_capture_lineage_changed");
@@ -2318,21 +2538,21 @@ function recordClientPublicationRollbackBaseline(root, transaction, options) {
   validateCapturedServing(root, snapshot.serving);
   if (clientPublicationDigest(captured) !== snapshotDigest) throw new Error("client_rollback_snapshot_changed");
   if (transaction.state !== "pair_rolled_back" || transaction.pair.databaseState !== "PRE_CANDIDATE" || !options.validateTerminal(root, transaction)) throw new Error("client_rollback_terminal_unverified");
-  const git2 = commonDirectory(root), receiptFile = path11.join(git2, `nassaj-oid-pair-receipt-${transaction.transactionNonce}.json`);
+  const git2 = commonDirectory(root), receiptFile = path12.join(git2, `nassaj-oid-pair-receipt-${transaction.transactionNonce}.json`);
   const receiptBytes = readClientPublicationFile(receiptFile), receipt = JSON.parse(receiptBytes);
   if (clientPublicationDigest(receiptBytes) !== transaction.pair.receiptSha256 || receipt.outcome !== "rolled_back" || !Number.isSafeInteger(receipt.pid) || receipt.pid < 1 || !/^\d+$/.test(receipt.startTime || "") || receipt.serverBuildId !== previous.serverBuildId || receipt.clientBuildId !== previous.clientBuildId || receipt.nodeModulesTreeSha256 !== previous.nodeModulesTreeSha256) throw new Error("client_rollback_receipt_changed");
-  const stat = fs12.readFileSync(`/proc/${receipt.pid}/stat`, "utf8");
+  const stat = fs14.readFileSync(`/proc/${receipt.pid}/stat`, "utf8");
   if (stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/)[19] !== receipt.startTime) throw new Error("client_rollback_process_changed");
-  const manifestBytes = readClientPublicationFile(path11.join(root, "dist-server/OID_CONTROL_MANIFEST.json"));
+  const manifestBytes = readClientPublicationFile(path12.join(root, "dist-server/OID_CONTROL_MANIFEST.json"));
   if (clientPublicationDigest(manifestBytes) !== snapshot.binding.installedControlDigest || clientPublicationDigest(manifestBytes) !== previous.controlManifestSha256) throw new Error("client_rollback_control_changed");
-  const original = readClientPublicationFile(path11.join(git2, `nassaj-oid-pair-serving-${snapshot.binding.fullReceipt.transactionNonce}.json`));
+  const original = readClientPublicationFile(path12.join(git2, `nassaj-oid-pair-serving-${snapshot.binding.fullReceipt.transactionNonce}.json`));
   if (clientPublicationDigest(original) !== snapshot.binding.baseReceiptDigest || snapshot.serving.baseReceiptDigest !== snapshot.binding.baseReceiptDigest) throw new Error("client_rollback_original_baseline_changed");
-  const immutable = readJson(path11.join(git2, `nassaj-client-publication-baseline-${snapshot.binding.baseReceiptDigest}.json`));
+  const immutable = readJson(path12.join(git2, `nassaj-client-publication-baseline-${snapshot.binding.baseReceiptDigest}.json`));
   const originalBinding = { ...snapshot.binding };
   delete originalBinding.processReceipt;
   originalBinding.serverIdentity = { ...originalBinding.serverIdentity, pid: immutable.binding.serverIdentity.pid, startTime: immutable.binding.serverIdentity.startTime };
   if (clientPublicationCanonical(originalBinding) !== clientPublicationCanonical(immutable.binding)) throw new Error("client_rollback_snapshot_binding_changed");
-  const journalFile = path11.join(git2, `nassaj-oid-control-transaction-${transaction.sequence}-${transaction.transactionNonce}.json`);
+  const journalFile = path12.join(git2, `nassaj-oid-control-transaction-${transaction.sequence}-${transaction.transactionNonce}.json`);
   const journalBytes = readClientPublicationFile(journalFile);
   if (clientPublicationCanonical(JSON.parse(journalBytes)) !== clientPublicationCanonical(transaction)) throw new Error("client_rollback_journal_changed");
   if (receipt.serverOid !== snapshot.binding.baselineOid || receipt.clientBuildIdServed !== previous.clientBuildId || receipt.oidNodeModulesTreeSha256 !== previous.nodeModulesTreeSha256 || receipt.oidPairTargetDigest !== transaction.pair.targetDigest) throw new Error("client_rollback_http_proof_missing");
@@ -2344,33 +2564,33 @@ function recordClientPublicationRollbackBaseline(root, transaction, options) {
     journalDigest: clientPublicationDigest(journalBytes)
   };
   const binding = { ...snapshot.binding, serverIdentity: { ...snapshot.binding.serverIdentity, pid: receipt.pid, startTime: receipt.startTime }, processReceipt };
-  const current = readJson(path11.join(git2, CLIENT_PUBLICATION_RUNTIME_FILE));
-  const serving = readJson(path11.join(git2, "nassaj-client-publication-serving-v1.json"));
-  if (clientPublicationCanonical(current) === clientPublicationCanonical(binding) && serving.baseReceiptDigest === binding.baseReceiptDigest) {
-    const prior = readJson(path11.join(git2, `nassaj-client-publication-rollback-baseline-${transaction.transactionNonce}.json`));
+  const current2 = readJson(path12.join(git2, CLIENT_PUBLICATION_RUNTIME_FILE));
+  const serving = readJson(path12.join(git2, "nassaj-client-publication-serving-v1.json"));
+  if (clientPublicationCanonical(current2) === clientPublicationCanonical(binding) && serving.baseReceiptDigest === binding.baseReceiptDigest) {
+    const prior = readJson(path12.join(git2, `nassaj-client-publication-rollback-baseline-${transaction.transactionNonce}.json`));
     if (clientPublicationCanonical(prior.binding) !== clientPublicationCanonical(binding) || clientPublicationCanonical(prior.serving) !== clientPublicationCanonical(snapshot.serving)) throw new Error("client_rollback_qualification_changed");
     validateCapturedServing(root, serving);
-    return current;
+    return current2;
   }
   if (receipt.http?.schema !== "nassaj-client-http-serving/v1" || receipt.http.files?.length !== 2 || ["index.html", "version.json"].some((name) => {
     const entry = receipt.http.files.find((item) => item.path === name);
-    return entry?.status !== 200 || entry.sha256 !== clientPublicationDigest(readClientPublicationFile(path11.join(root, "dist", name)));
+    return entry?.status !== 200 || entry.sha256 !== clientPublicationDigest(readClientPublicationFile(path12.join(root, "dist", name)));
   })) throw new Error("client_rollback_http_bytes_changed");
-  const sealed = validateClientAssetManifest(path11.join(root, "dist"), { sourceOid: previous.clientOid, buildId: previous.clientBuildId }, options.verifyClosure);
+  const sealed = validateClientAssetManifest(path12.join(root, "dist"), { sourceOid: previous.clientOid, buildId: previous.clientBuildId }, options.verifyClosure);
   if (sealed.manifestDigest !== snapshot.serving.assetManifestDigest) throw new Error("client_rollback_client_changed");
   const qualification = { schema: "nassaj-client-publication-rollback-baseline/v1", binding, serving: snapshot.serving };
-  const file = path11.join(git2, `nassaj-client-publication-rollback-baseline-${transaction.transactionNonce}.json`);
+  const file = path12.join(git2, `nassaj-client-publication-rollback-baseline-${transaction.transactionNonce}.json`);
   try {
     write(file, qualification);
   } catch (error) {
     if (error.code !== "EEXIST" || clientPublicationCanonical(readJson(file)) !== clientPublicationCanonical(qualification)) throw error;
   }
   options.afterWrite?.("rollback");
-  if (clientPublicationCanonical(current) !== clientPublicationCanonical(snapshot.binding) && clientPublicationCanonical(current) !== clientPublicationCanonical(binding)) throw new Error("client_rollback_runtime_cas_conflict");
+  if (clientPublicationCanonical(current2) !== clientPublicationCanonical(snapshot.binding) && clientPublicationCanonical(current2) !== clientPublicationCanonical(binding)) throw new Error("client_rollback_runtime_cas_conflict");
   if (serving.receiptDigest !== snapshot.serving.receiptDigest) throw new Error("client_rollback_lineage_cas_conflict");
-  write(path11.join(git2, CLIENT_PUBLICATION_RUNTIME_FILE), binding, true);
+  write(path12.join(git2, CLIENT_PUBLICATION_RUNTIME_FILE), binding, true);
   options.afterWrite?.("runtime");
-  write(path11.join(git2, "nassaj-client-publication-serving-v1.json"), snapshot.serving, true);
+  write(path12.join(git2, "nassaj-client-publication-serving-v1.json"), snapshot.serving, true);
   options.afterWrite?.("lineage");
   return binding;
 }
@@ -2387,10 +2607,10 @@ function readFd(fd, max = 4 * 1024 * 1024) {
   return bytes;
 }
 function canonicalRoot(value, label) {
-  if (typeof value !== "string" || !path12.isAbsolute(value)) throw new Error(`${label}_not_absolute`);
+  if (typeof value !== "string" || !path13.isAbsolute(value)) throw new Error(`${label}_not_absolute`);
   const metadata2 = lstatSync2(value);
   if (!metadata2.isDirectory() || metadata2.isSymbolicLink()) throw new Error(`${label}_unsafe`);
-  const resolved = path12.resolve(value);
+  const resolved = path13.resolve(value);
   if (resolved !== value) throw new Error(`${label}_not_canonical`);
   return resolved;
 }
@@ -2405,7 +2625,7 @@ function durable(file, value) {
     closeSync(fd);
   }
   renameSync(temp, file);
-  const directory = openSync(path12.dirname(file), "r");
+  const directory = openSync(path13.dirname(file), "r");
   try {
     fsyncSync(directory);
   } finally {
@@ -2427,7 +2647,7 @@ function durableCreate(file, value) {
   } finally {
     unlinkSync(temp);
   }
-  fsyncDir(path12.dirname(file));
+  fsyncDir(path13.dirname(file));
 }
 function bootstrapAbortReceipt(claimSha256, transactionNonce, recordedAt = Date.now()) {
   return {
@@ -2479,13 +2699,13 @@ function dispositionArtifactHash(root) {
   const rows = [];
   function visit(directory) {
     for (const name of readdirSync2(directory).sort((a, b) => a.localeCompare(b))) {
-      const file = path12.join(directory, name);
+      const file = path13.join(directory, name);
       const metadata2 = lstatSync2(file);
       if (metadata2.isSymbolicLink()) throw new Error("disposition_artifact_symlink");
       if (metadata2.isDirectory()) visit(file);
       else {
         const bytes = pinnedFile(file, "disposition_artifact").bytes;
-        rows.push([path12.relative(root, file), `file:${metadata2.mode & 511}:${bytes.length}`, sha2(bytes)]);
+        rows.push([path13.relative(root, file), `file:${metadata2.mode & 511}:${bytes.length}`, sha2(bytes)]);
       }
     }
   }
@@ -2495,7 +2715,7 @@ function dispositionArtifactHash(root) {
   return hash3.digest("hex");
 }
 function assertDispositionLock(root) {
-  const file = path12.join(gitControlRoot(root), "nassaj-preview-event-mutation.lock");
+  const file = path13.join(gitControlRoot(root), "nassaj-preview-event-mutation.lock");
   const metadata2 = lstatSync2(file);
   if (!metadata2.isFile() || metadata2.isSymbolicLink()) throw new Error("disposition_lock_unsafe");
   const locks = readFileSync2("/proc/locks", "utf8").split("\n");
@@ -2540,10 +2760,10 @@ function assertIntendedSuccessor(packet, context) {
   }
 }
 function originalDispositionJournal(root, packet) {
-  const file = path12.join(gitControlRoot(root), `nassaj-oid-control-transaction-${packet.original.sequence}-${packet.original.transactionNonce}.json`);
+  const file = path13.join(gitControlRoot(root), `nassaj-oid-control-transaction-${packet.original.sequence}-${packet.original.transactionNonce}.json`);
   const bytes = pinnedFile(file, "disposition_original", { sha256: packet.original.sha256, mode: 384, maxSize: 128 * 1024 }).bytes;
   const value = JSON.parse(bytes);
-  if (value.schema !== "nassaj-oid-control-transaction/v1" || value.state !== "manual_recovery_required" || value.reason !== "previous_attestation_failed" || value.transactionNonce !== packet.original.transactionNonce || value.sequence !== packet.original.sequence || value.group !== packet.original.group || value.actionId !== packet.original.actionId || value.previousOid !== packet.previous.oid || value.previousBuildId !== packet.previous.buildId || value.livePath !== path12.join(root, "dist-server") || packet.successor.sequence <= value.sequence) throw new Error("disposition_original_invalid");
+  if (value.schema !== "nassaj-oid-control-transaction/v1" || value.state !== "manual_recovery_required" || value.reason !== "previous_attestation_failed" || value.transactionNonce !== packet.original.transactionNonce || value.sequence !== packet.original.sequence || value.group !== packet.original.group || value.actionId !== packet.original.actionId || value.previousOid !== packet.previous.oid || value.previousBuildId !== packet.previous.buildId || value.livePath !== path13.join(root, "dist-server") || packet.successor.sequence <= value.sequence) throw new Error("disposition_original_invalid");
   return { file, value };
 }
 function dispositionProcess(previous) {
@@ -2593,15 +2813,15 @@ function observeDispositionHealth(packet) {
 function verifyDispositionRestoration(root, packet) {
   const original = originalDispositionJournal(root, packet);
   const previous = packet.previous;
-  if (previous.entry !== path12.join(root, "dist-server", previous.entryRelative || "server/index.js")) throw new Error("disposition_entry_invalid");
+  if (previous.entry !== path13.join(root, "dist-server", previous.entryRelative || "server/index.js")) throw new Error("disposition_entry_invalid");
   const before = dispositionProcess(previous);
-  if (dispositionArtifactHash(path12.join(root, "dist-server")) !== previous.serverTreeSha256 || dispositionArtifactHash(path12.join(root, "dist")) !== previous.clientTreeSha256) throw new Error("disposition_artifact_changed");
-  const restored = provenance(path12.join(root, "dist-server"));
+  if (dispositionArtifactHash(path13.join(root, "dist-server")) !== previous.serverTreeSha256 || dispositionArtifactHash(path13.join(root, "dist")) !== previous.clientTreeSha256) throw new Error("disposition_artifact_changed");
+  const restored = provenance(path13.join(root, "dist-server"));
   if (restored.commit !== previous.oid || restored.buildId !== previous.buildId) throw new Error("disposition_provenance_changed");
   const healthProof = observeDispositionHealth(packet);
   dispositionProcess(previous);
-  const candidateRoot = path12.join(root, ".nassaj-local-preview/server-candidates", packet.successor.buildId);
-  const manifest = pinnedJson(path12.join(candidateRoot, "OID_CONTROL_MANIFEST.json"), "disposition_candidate", { sha256: packet.successor.controlManifestSha256 });
+  const candidateRoot = path13.join(root, ".nassaj-local-preview/server-candidates", packet.successor.buildId);
+  const manifest = pinnedJson(path13.join(candidateRoot, "OID_CONTROL_MANIFEST.json"), "disposition_candidate", { sha256: packet.successor.controlManifestSha256 });
   const candidate = provenance(candidateRoot);
   if (candidate.commit !== packet.successor.oid || candidate.buildId !== packet.successor.buildId || manifest.oid !== packet.successor.oid || manifest.serverBuildId !== packet.successor.buildId) throw new Error("disposition_candidate_changed");
   return { original, process: before, health: healthProof };
@@ -2611,7 +2831,7 @@ function createOidManualDisposition(root, context) {
   const packet = readDispositionPacket(root, context);
   assertIntendedSuccessor(packet, context);
   const proof = verifyDispositionRestoration(root, packet);
-  const file = path12.join(gitControlRoot(root), `nassaj-oid-control-disposition-${packet.original.transactionNonce}.json`);
+  const file = path13.join(gitControlRoot(root), `nassaj-oid-control-disposition-${packet.original.transactionNonce}.json`);
   const value = {
     schema: DISPOSITION_SCHEMA,
     packetSha256: context.packetSha256,
@@ -2637,7 +2857,7 @@ function validateOidManualDisposition(root, transaction, context, journals) {
   assertIntendedSuccessor(packet, context);
   const original = originalDispositionJournal(root, packet);
   if (original.file !== transaction.file) return null;
-  const receiptFile = path12.join(gitControlRoot(root), `nassaj-oid-control-disposition-${packet.original.transactionNonce}.json`);
+  const receiptFile = path13.join(gitControlRoot(root), `nassaj-oid-control-disposition-${packet.original.transactionNonce}.json`);
   const bytes = pinnedFile(receiptFile, "disposition_receipt", { mode: 384, maxSize: 128 * 1024 }).bytes;
   const receipt = JSON.parse(bytes);
   if (receipt.schema !== DISPOSITION_SCHEMA || receipt.packetSha256 !== context.packetSha256 || JSON.stringify(receipt.original) !== JSON.stringify(packet.original) || !sameSuccessor(receipt.successor, packet.successor) || JSON.stringify(receipt.previous) !== JSON.stringify(packet.previous)) throw new Error("disposition_receipt_mismatch");
@@ -2655,7 +2875,7 @@ function validateCompletedDisposition(root, transaction, journals) {
   if (old.reason !== "previous_attestation_failed" || !HEX644.test(old.transactionNonce || "")) return null;
   const children = journals.filter(({ value }) => value.disposition?.originalTransactionNonce === old.transactionNonce);
   if (children.length !== 1 || !TERMINAL.has(children[0].value.state)) return null;
-  const bytes = pinnedFile(path12.join(gitControlRoot(root), `nassaj-oid-control-disposition-${old.transactionNonce}.json`), "disposition_receipt", { mode: 384, maxSize: 128 * 1024 }).bytes;
+  const bytes = pinnedFile(path13.join(gitControlRoot(root), `nassaj-oid-control-disposition-${old.transactionNonce}.json`), "disposition_receipt", { mode: 384, maxSize: 128 * 1024 }).bytes;
   const receipt = JSON.parse(bytes);
   const child = children[0].value;
   const oldSha = sha2(pinnedFile(transaction.file, "disposition_original", { mode: 384 }).bytes);
@@ -2670,7 +2890,7 @@ function resolveDispositionLink(root, context, request) {
     throw new Error("disposition_request_plan_mismatch");
   }
   originalDispositionJournal(root, packet);
-  const receiptFile = path12.join(gitControlRoot(root), `nassaj-oid-control-disposition-${packet.original.transactionNonce}.json`);
+  const receiptFile = path13.join(gitControlRoot(root), `nassaj-oid-control-disposition-${packet.original.transactionNonce}.json`);
   const bytes = pinnedFile(receiptFile, "disposition_receipt", { mode: 384, maxSize: 128 * 1024 }).bytes;
   const receipt = JSON.parse(bytes);
   if (receipt.schema !== DISPOSITION_SCHEMA || receipt.packetSha256 !== context.packetSha256 || JSON.stringify(receipt.original) !== JSON.stringify(packet.original) || !sameSuccessor(receipt.successor, packet.successor)) throw new Error("disposition_receipt_mismatch");
@@ -2686,24 +2906,24 @@ function git(repoRoot, args) {
   return String(result.stdout || "").trim();
 }
 function gitControlRoot(repoRoot) {
-  const entry = lstatSync2(path12.join(repoRoot, ".git"));
+  const entry = lstatSync2(path13.join(repoRoot, ".git"));
   if (entry.isSymbolicLink() || !entry.isDirectory() && !entry.isFile()) throw new Error("git_control_entry_unsafe");
   const result = spawnSync4("/usr/bin/git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
     cwd: repoRoot,
     encoding: "utf8"
   });
-  if (result.status !== 0 || !path12.isAbsolute(String(result.stdout || "").trim())) throw new Error("git_control_common_dir_unresolved");
+  if (result.status !== 0 || !path13.isAbsolute(String(result.stdout || "").trim())) throw new Error("git_control_common_dir_unresolved");
   const reported = String(result.stdout).trim();
   const metadata2 = lstatSync2(reported);
   if (!metadata2.isDirectory() || metadata2.isSymbolicLink()) throw new Error("git_control_common_dir_unsafe");
   const resolved = realpathSync3(reported);
-  if (resolved !== path12.resolve(reported)) throw new Error("git_control_common_dir_redirected");
+  if (resolved !== path13.resolve(reported)) throw new Error("git_control_common_dir_redirected");
   return resolved;
 }
 function directDirectory(parent, requested, label) {
   const parentBefore = statSync(parent);
   const requestedMetadata = lstatSync2(requested);
-  if (!requestedMetadata.isDirectory() || requestedMetadata.isSymbolicLink() || path12.dirname(requested) !== parent) throw new Error(`${label}_unsafe`);
+  if (!requestedMetadata.isDirectory() || requestedMetadata.isSymbolicLink() || path13.dirname(requested) !== parent) throw new Error(`${label}_unsafe`);
   const resolved = realpathSync3(requested);
   const after = lstatSync2(requested);
   const parentAfter = statSync(parent);
@@ -2714,13 +2934,13 @@ function directDirectory(parent, requested, label) {
 }
 function exactControlState(repoRoot, options = {}) {
   const gitRoot = gitControlRoot(repoRoot);
-  const request = pinnedJson(path12.join(gitRoot, "nassaj-preview-oid-control-request-v1.json"), "control_request");
+  const request = pinnedJson(path13.join(gitRoot, "nassaj-preview-oid-control-request-v1.json"), "control_request");
   if (request.schemaVersion !== 1 || request.action !== "promote-and-safe-restart" || !Number.isSafeInteger(request.sequence) || request.sequence < 1 || !HEX403.test(request.oid || "") || !HEX644.test(request.buildId || "") || !HEX644.test(request.controlManifestSha256 || "") || request.snapshotOid !== request.oid || request.group !== `event-${String(request.sequence).padStart(16, "0")}`) {
     throw new Error("control_request_identity_invalid");
   }
   const sequence = String(request.sequence).padStart(16, "0");
-  const event = pinnedJson(path12.join(gitRoot, `nassaj-preview-oid-event-control-${sequence}.json`), "event_control");
-  const consumer = pinnedJson(path12.join(gitRoot, "nassaj-preview-oid-consumer-v1.json"), "consumer_state");
+  const event = pinnedJson(path13.join(gitRoot, `nassaj-preview-oid-event-control-${sequence}.json`), "event_control");
+  const consumer = pinnedJson(path13.join(gitRoot, "nassaj-preview-oid-consumer-v1.json"), "consumer_state");
   if (event.schema !== "nassaj-oid-control-event/v1" || event.sequence !== request.sequence || event.oid !== request.oid || event.snapshotOid !== request.oid || event.buildId !== request.buildId || event.controlManifestSha256 !== request.controlManifestSha256 || consumer.server?.sequence !== request.sequence || consumer.server?.oid !== request.oid || consumer.server?.buildId !== request.buildId || consumer.server?.phase !== "awaiting_owner" || consumer.server?.controlManifestSha256 !== request.controlManifestSha256) {
     throw new Error("control_state_mismatch");
   }
@@ -2731,12 +2951,12 @@ function exactControlState(repoRoot, options = {}) {
   if (!newest || Number(newest[1]) !== request.sequence || newest[2] !== request.oid || !general || general[2] !== request.oid || git(repoRoot, ["rev-parse", `refs/nassaj/previews/v1/groups/${request.group}/desired`]) !== request.oid || git(repoRoot, ["rev-parse", `refs/nassaj/previews/v1/groups/${request.group}/server/desired`]) !== request.oid || git(repoRoot, ["rev-parse", `refs/nassaj/previews/v1/groups/${request.group}/server/candidate`]) !== request.oid) {
     throw new Error("control_refs_superseded");
   }
-  const snapshotParent = path12.join(repoRoot, ".nassaj-local-preview", "oid-snapshots");
-  const snapshot = directDirectory(snapshotParent, path12.join(snapshotParent, request.oid), "snapshot");
-  const candidateParent = path12.join(repoRoot, ".nassaj-local-preview", "server-candidates");
-  const requestedArtifact = options.artifactRoot || path12.join(candidateParent, request.buildId);
-  const artifactRoot = requestedArtifact === path12.join(repoRoot, "dist-server") ? canonicalRoot(requestedArtifact, "promoted_candidate") : directDirectory(candidateParent, requestedArtifact, "candidate");
-  const manifest = pinnedJson(path12.join(artifactRoot, "OID_CONTROL_MANIFEST.json"), "candidate_manifest", {
+  const snapshotParent = path13.join(repoRoot, ".nassaj-local-preview", "oid-snapshots");
+  const snapshot = directDirectory(snapshotParent, path13.join(snapshotParent, request.oid), "snapshot");
+  const candidateParent = path13.join(repoRoot, ".nassaj-local-preview", "server-candidates");
+  const requestedArtifact = options.artifactRoot || path13.join(candidateParent, request.buildId);
+  const artifactRoot = requestedArtifact === path13.join(repoRoot, "dist-server") ? canonicalRoot(requestedArtifact, "promoted_candidate") : directDirectory(candidateParent, requestedArtifact, "candidate");
+  const manifest = pinnedJson(path13.join(artifactRoot, "OID_CONTROL_MANIFEST.json"), "candidate_manifest", {
     sha256: request.controlManifestSha256,
     mode: 292
   });
@@ -2747,15 +2967,15 @@ function exactControlState(repoRoot, options = {}) {
   if (candidate.commit !== request.oid || candidate.baseCommit !== request.oid || candidate.buildId !== request.buildId || candidate.dirty !== false) {
     throw new Error("candidate_identity_mismatch");
   }
-  const inputs = pinnedJson(path12.join(artifactRoot, "SERVER_INPUT_MANIFEST.json"), "server_input_manifest");
+  const inputs = pinnedJson(path13.join(artifactRoot, "SERVER_INPUT_MANIFEST.json"), "server_input_manifest");
   if (inputs.schemaVersion !== 2 || inputs.buildId !== request.buildId || !Array.isArray(inputs.inputs)) {
     throw new Error("server_input_manifest_identity_mismatch");
   }
   for (const input of inputs.inputs) {
-    if (typeof input.path !== "string" || path12.isAbsolute(input.path) || input.path.includes("..") || !HEX644.test(input.sha256 || "") || !Number.isInteger(input.mode)) {
+    if (typeof input.path !== "string" || path13.isAbsolute(input.path) || input.path.includes("..") || !HEX644.test(input.sha256 || "") || !Number.isInteger(input.mode)) {
       throw new Error("server_input_manifest_entry_invalid");
     }
-    pinnedFile(path12.join(snapshot, input.path), "snapshot_input", {
+    pinnedFile(path13.join(snapshot, input.path), "snapshot_input", {
       sha256: input.sha256,
       mode: input.mode & 511
     });
@@ -2771,7 +2991,7 @@ function fsyncDir(directory) {
   }
 }
 function provenance(directory) {
-  const file = path12.join(directory, "BUILD_PROVENANCE.json");
+  const file = path13.join(directory, "BUILD_PROVENANCE.json");
   const metadata2 = lstatSync2(file);
   if (!metadata2.isFile() || metadata2.isSymbolicLink()) throw new Error("provenance_unsafe");
   return JSON.parse(readFileSync2(file, "utf8"));
@@ -3014,8 +3234,8 @@ async function health(expected, attempts = 90) {
 function activeTransactions(repoRoot) {
   const gitRoot = gitControlRoot(repoRoot);
   return readdirSync2(gitRoot).filter((name) => name.startsWith("nassaj-oid-control-transaction-") && name.endsWith(".json")).map((name) => ({
-    file: path12.join(gitRoot, name),
-    value: pinnedJson(path12.join(gitRoot, name), "transaction_journal")
+    file: path13.join(gitRoot, name),
+    value: pinnedJson(path13.join(gitRoot, name), "transaction_journal")
   })).filter((entry) => {
     if (entry.value.kind === "client-publication" || entry.value.schema === CLIENT_PUBLICATION_JOURNAL_SCHEMA) return !validateClientPublicationJournal(repoRoot, entry).terminal;
     return ["pair_served", "pair_rolled_back"].includes(entry.value.state) ? !validateOidPairTerminal(repoRoot, entry) : !TERMINAL.has(entry.value.state);
@@ -3025,7 +3245,7 @@ async function rollbackAndAttest({ artifactRoot, liveRoot, journalFile, base, re
   durable(journalFile, { ...base, state: "rollback_prepared", rollbackPreparedAt: (/* @__PURE__ */ new Date()).toISOString() });
   if (!alreadyRestored) {
     await exchange(artifactRoot, liveRoot);
-    fsyncDir(path12.dirname(liveRoot));
+    fsyncDir(path13.dirname(liveRoot));
   }
   const restored = provenance(liveRoot);
   if (restored.commit !== base.previousOid || restored.buildId !== base.previousBuildId) {
@@ -3074,7 +3294,7 @@ async function rollbackAndAttest({ artifactRoot, liveRoot, journalFile, base, re
 async function resumeActiveTransaction(repoRoot, liveRoot, record, safeBytes, active) {
   const { file: journalFile, value: base } = active;
   const artifactRoot = directDirectory(
-    path12.join(repoRoot, ".nassaj-local-preview", "server-candidates"),
+    path13.join(repoRoot, ".nassaj-local-preview", "server-candidates"),
     base.candidatePath,
     "resume_candidate"
   );
@@ -3154,7 +3374,7 @@ async function main() {
   const safeBytes = readFd(3);
   const repoRoot = canonicalRoot(record.repoRoot, "repo_root");
   const liveRoot = canonicalRoot(record.liveRoot, "live_root");
-  if (liveRoot !== path12.join(repoRoot, "dist-server") || !HEX644.test(record.transactionNonce || "") || !HEX644.test(record.safeRestartSha256 || "") || sha2(safeBytes) !== record.safeRestartSha256 || record.capsuleModeAbi !== "nassaj-capsule-roots/v1") {
+  if (liveRoot !== path13.join(repoRoot, "dist-server") || !HEX644.test(record.transactionNonce || "") || !HEX644.test(record.safeRestartSha256 || "") || sha2(safeBytes) !== record.safeRestartSha256 || record.capsuleModeAbi !== "nassaj-capsule-roots/v1") {
     throw new Error("capsule_record_identity_invalid");
   }
   if (record.actionId && !HEX644.test(record.expectedBuildId || "")) {
@@ -3165,7 +3385,7 @@ async function main() {
     return;
   }
   const gitRoot = gitControlRoot(repoRoot);
-  const lock = lstatSync2(path12.join(gitRoot, "nassaj-preview-event-mutation.lock"));
+  const lock = lstatSync2(path13.join(gitRoot, "nassaj-preview-event-mutation.lock"));
   if (!lock.isFile() || lock.isSymbolicLink() || String(lock.dev) !== record.lockIdentity?.dev || String(lock.ino) !== record.lockIdentity?.ino) throw new Error("event_lock_identity_mismatch");
   const active = activeTransactions(repoRoot);
   if (active.length > 1) throw new Error("multiple_oid_control_transactions_in_progress");
@@ -3193,7 +3413,7 @@ async function main() {
   const previous = provenance(liveRoot);
   const nonce = record.transactionNonce;
   const disposition = record.disposition ? resolveDispositionLink(repoRoot, record.disposition, request) : null;
-  const journalFile = path12.join(gitRoot, `nassaj-oid-control-transaction-${request.sequence}-${nonce}.json`);
+  const journalFile = path13.join(gitRoot, `nassaj-oid-control-transaction-${request.sequence}-${nonce}.json`);
   const base = {
     schema: "nassaj-oid-control-transaction/v1",
     sequence: request.sequence,
@@ -3236,7 +3456,7 @@ async function main() {
   if (rechecked.request.sequence !== request.sequence || rechecked.request.oid !== request.oid || rechecked.request.buildId !== request.buildId || rechecked.request.controlManifestSha256 !== request.controlManifestSha256 || rechecked.artifactRoot !== artifactRoot) throw new Error("control_changed_before_exchange");
   durable(journalFile, { ...base, state: "prepared" });
   await exchange(artifactRoot, liveRoot);
-  fsyncDir(path12.dirname(liveRoot));
+  fsyncDir(path13.dirname(liveRoot));
   const promoted = provenance(liveRoot);
   if (promoted.commit !== request.oid || promoted.buildId !== request.buildId) throw new Error("post_exchange_identity_mismatch");
   durable(journalFile, { ...base, state: "exchanged" });
@@ -3249,7 +3469,7 @@ async function main() {
   if ([3, 6].includes(gate2.status)) {
     durable(journalFile, { ...base, state: "rollback_prepared", gate: gate2.status });
     await exchange(artifactRoot, liveRoot);
-    fsyncDir(path12.dirname(liveRoot));
+    fsyncDir(path13.dirname(liveRoot));
     durable(journalFile, { ...base, state: "restart_deferred_restored", gate: gate2.status });
     return;
   }
@@ -3277,7 +3497,7 @@ async function main() {
   if ([3, 6].includes(restart.status)) {
     durable(journalFile, { ...base, state: "rollback_prepared", gate: restart.status, bootNonce });
     await exchange(artifactRoot, liveRoot);
-    fsyncDir(path12.dirname(liveRoot));
+    fsyncDir(path13.dirname(liveRoot));
     durable(journalFile, { ...base, state: "restart_deferred_restored", gate: restart.status, bootNonce });
     return;
   }
@@ -3328,15 +3548,15 @@ function pairChecksum(value) {
 }
 function pairPaths(root) {
   const gitRoot = gitControlRoot(root);
-  const controlRoot = path12.join(gitRoot, "nassaj-source-update");
+  const controlRoot = path13.join(gitRoot, "nassaj-source-update");
   canonicalRoot(controlRoot, "pair_maintenance_root");
   return {
     root,
     gitRoot,
     controlRoot,
-    journal: path12.join(controlRoot, "journal.json"),
-    admission: path12.join(controlRoot, "admission.lock"),
-    activity: path12.join(controlRoot, "activity.lock")
+    journal: path13.join(controlRoot, "journal.json"),
+    admission: path13.join(controlRoot, "admission.lock"),
+    activity: path13.join(controlRoot, "activity.lock")
   };
 }
 function pairReadMaintenance(paths) {
@@ -3345,9 +3565,9 @@ function pairReadMaintenance(paths) {
   return value;
 }
 function pairWriteMaintenance(paths, before, patch) {
-  const current = pairReadMaintenance(paths);
-  if (current.sequence !== before.sequence || current.checksum !== before.checksum) throw new Error("oid_pair_maintenance_cas");
-  const next = { ...current, ...patch, sequence: current.sequence + 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+  const current2 = pairReadMaintenance(paths);
+  if (current2.sequence !== before.sequence || current2.checksum !== before.checksum) throw new Error("oid_pair_maintenance_cas");
+  const next = { ...current2, ...patch, sequence: current2.sequence + 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
   next.checksum = pairChecksum(next);
   durable(paths.journal, next);
   return next;
@@ -3371,7 +3591,7 @@ function pairJournal(paths, identity2) {
   if (!Number.isSafeInteger(identity2?.sequence) || identity2.sequence < 1 || !HEX644.test(identity2.transactionNonce || "") || identity2.journalBasename !== `nassaj-oid-control-transaction-${identity2.sequence}-${identity2.transactionNonce}.json`) {
     throw new Error("oid_pair_link_invalid");
   }
-  const file = path12.join(paths.gitRoot, identity2.journalBasename);
+  const file = path13.join(paths.gitRoot, identity2.journalBasename);
   const bytes = pinnedFile(file, "pair_journal").bytes;
   const value = JSON.parse(bytes);
   const triple = value.pair?.target?.schema === "nassaj-oid-triple-target/v2";
@@ -3422,16 +3642,16 @@ async function beginOidPairAdmission(root, identity2, { waitMs = 3e4, intent = n
   if (process.env.NASSAJ_STARTUP_ADMISSION_FD || process.env.NASSAJ_UPDATE_CAPABILITY_FILE) throw new Error("oid_pair_root_runtime_refused");
   const admission = await pairLock(paths.admission, waitMs);
   const held = [admission];
-  let current;
+  let current2;
   let original;
   try {
-    current = pairReadMaintenance(paths);
-    original = current;
-    if (current.state !== "OPEN" || current.gateClosed || current.degraded) throw new Error("oid_pair_maintenance_busy");
-    validateOidPairMaintenance(root, current);
-    if (current.oidAdmissionIntent) throw new Error("oid_pair_admission_intent_pending");
+    current2 = pairReadMaintenance(paths);
+    original = current2;
+    if (current2.state !== "OPEN" || current2.gateClosed || current2.degraded) throw new Error("oid_pair_maintenance_busy");
+    validateOidPairMaintenance(root, current2);
+    if (current2.oidAdmissionIntent) throw new Error("oid_pair_admission_intent_pending");
     if (intent) {
-      current = pairWriteMaintenance(paths, current, { oidAdmissionIntent: {
+      current2 = pairWriteMaintenance(paths, current2, { oidAdmissionIntent: {
         schema: "nassaj-oid-admission-intent/v1",
         identity: identity2,
         owner: pairProcessIdentity(),
@@ -3440,34 +3660,34 @@ async function beginOidPairAdmission(root, identity2, { waitMs = 3e4, intent = n
       } });
       injectFailure("pair_after_admission_intent");
     }
-    current = pairWriteMaintenance(paths, current, {
+    current2 = pairWriteMaintenance(paths, current2, {
       state: "DRAINING",
       gateClosed: true,
       phase: "OID_DRAINING",
       transactionId: identity2.transactionNonce,
       identity: { kind: "oid-pair", oid: identity2 },
-      owner: { ...pairProcessIdentity(), epoch: identity2.transactionNonce, tokenDigest: current.tokenDigest },
+      owner: { ...pairProcessIdentity(), epoch: identity2.transactionNonce, tokenDigest: current2.tokenDigest },
       databaseState: "PRE_CANDIDATE",
       oidCompletion: null
     });
     injectFailure("pair_after_draining");
     held.push(await pairLock(paths.activity, waitMs));
-    current = pairWriteMaintenance(paths, current, { state: "UPDATING", phase: "OID_QUIESCENT" });
+    current2 = pairWriteMaintenance(paths, current2, { state: "UPDATING", phase: "OID_QUIESCENT" });
     injectFailure("pair_after_quiescent");
     let released = false;
     return {
       paths,
       original,
       get journal() {
-        return current;
+        return current2;
       },
       transition(patch) {
         if (released) throw new Error("oid_pair_ownership_released");
-        current = pairWriteMaintenance(paths, current, patch);
-        return current;
+        current2 = pairWriteMaintenance(paths, current2, patch);
+        return current2;
       },
       async lockPublishers() {
-        for (const name of ["nassaj-local-preview-build.lock", "nassaj-client-build.lock", "nassaj-preview-event-mutation.lock"]) held.push(await pairLock(path12.join(paths.gitRoot, name), waitMs));
+        for (const name of ["nassaj-local-preview-build.lock", "nassaj-client-build.lock", "nassaj-preview-event-mutation.lock"]) held.push(await pairLock(path13.join(paths.gitRoot, name), waitMs));
       },
       release() {
         if (released) return;
@@ -3476,10 +3696,10 @@ async function beginOidPairAdmission(root, identity2, { waitMs = 3e4, intent = n
       }
     };
   } catch (error) {
-    if (!intent && current?.phase === "OID_DRAINING" && current.transactionId === identity2.transactionNonce) {
+    if (!intent && current2?.phase === "OID_DRAINING" && current2.transactionId === identity2.transactionNonce) {
       try {
         const { checksum: oldChecksum, sequence: oldSequence, ...previous } = original;
-        pairWriteMaintenance(paths, current, previous);
+        pairWriteMaintenance(paths, current2, previous);
       } catch {
       }
     }
@@ -3490,20 +3710,20 @@ async function beginOidPairAdmission(root, identity2, { waitMs = 3e4, intent = n
 async function beginBootstrapOidAdmission(root, identity2, intent, claimOperation, waitMs = 3e4) {
   if (process.env.NASSAJ_UPDATE_MODE !== "release" || typeof claimOperation !== "function") throw new Error("oid_bootstrap_admission_context_invalid");
   const paths = pairPaths(root), held = [], publisherNames = ["nassaj-local-preview-build.lock", "nassaj-client-build.lock", "nassaj-preview-event-mutation.lock"];
-  let current, original, consumed, claimedTransaction, maintenanceWritten = false, released = false;
+  let current2, original, consumed, claimedTransaction, maintenanceWritten = false, released = false;
   try {
     held.push(await pairLock(paths.admission, waitMs));
     held.push(await pairLock(paths.activity, waitMs));
-    for (const name of publisherNames) held.push(await pairLock(path12.join(paths.gitRoot, name), waitMs));
-    current = pairReadMaintenance(paths);
-    original = current;
-    if (current.state !== "OPEN" || current.gateClosed || current.degraded || current.oidAdmissionIntent) throw new Error("oid_pair_maintenance_busy");
-    validateOidPairMaintenance(root, current);
+    for (const name of publisherNames) held.push(await pairLock(path13.join(paths.gitRoot, name), waitMs));
+    current2 = pairReadMaintenance(paths);
+    original = current2;
+    if (current2.state !== "OPEN" || current2.gateClosed || current2.degraded || current2.oidAdmissionIntent) throw new Error("oid_pair_maintenance_busy");
+    validateOidPairMaintenance(root, current2);
     consumed = await claimOperation();
     if (!consumed?.claim || !consumed.ticket || !HEX644.test(consumed.sha256 || "")) throw new Error("oid_bootstrap_claim_invalid");
     claimedTransaction = { ...intent, bootstrapPending: false, bootstrap: bootstrapJournalBinding(consumed.ticket, consumed) };
-    durableCreate(path12.join(paths.gitRoot, identity2.journalBasename), claimedTransaction);
-    current = pairWriteMaintenance(paths, current, { oidAdmissionIntent: {
+    durableCreate(path13.join(paths.gitRoot, identity2.journalBasename), claimedTransaction);
+    current2 = pairWriteMaintenance(paths, current2, { oidAdmissionIntent: {
       schema: "nassaj-oid-admission-intent/v1",
       identity: identity2,
       owner: pairProcessIdentity(),
@@ -3512,30 +3732,30 @@ async function beginBootstrapOidAdmission(root, identity2, intent, claimOperatio
     } });
     maintenanceWritten = true;
     injectFailure("bootstrap_after_admission_intent");
-    current = pairWriteMaintenance(paths, current, {
+    current2 = pairWriteMaintenance(paths, current2, {
       state: "DRAINING",
       gateClosed: true,
       phase: "OID_DRAINING",
       transactionId: identity2.transactionNonce,
       identity: { kind: "oid-pair", oid: identity2 },
-      owner: { ...pairProcessIdentity(), epoch: identity2.transactionNonce, tokenDigest: current.tokenDigest },
+      owner: { ...pairProcessIdentity(), epoch: identity2.transactionNonce, tokenDigest: current2.tokenDigest },
       databaseState: "PRE_CANDIDATE",
       oidCompletion: null
     });
     injectFailure("bootstrap_after_draining");
-    current = pairWriteMaintenance(paths, current, { state: "UPDATING", phase: "OID_QUIESCENT" });
+    current2 = pairWriteMaintenance(paths, current2, { state: "UPDATING", phase: "OID_QUIESCENT" });
     return {
       paths,
       original,
       consumed,
       claimedTransaction,
       get journal() {
-        return current;
+        return current2;
       },
       transition(patch) {
         if (released) throw new Error("oid_pair_ownership_released");
-        current = pairWriteMaintenance(paths, current, patch);
-        return current;
+        current2 = pairWriteMaintenance(paths, current2, patch);
+        return current2;
       },
       async lockPublishers() {
       },
@@ -3547,24 +3767,24 @@ async function beginBootstrapOidAdmission(root, identity2, intent, claimOperatio
     };
   } catch (error) {
     if (consumed && !maintenanceWritten) {
-      const file = path12.join(path12.dirname(consumed.file), "bootstrap-aborted-pre-effect.json");
+      const file = path13.join(path13.dirname(consumed.file), "bootstrap-aborted-pre-effect.json");
       durableCreate(file, bootstrapAbortReceipt(consumed.sha256, identity2.transactionNonce));
-      const journal = path12.join(paths.gitRoot, identity2.journalBasename);
-      if (fs13.existsSync(journal)) durable(journal, { ...claimedTransaction, state: "aborted_pre_effect" });
+      const journal = path13.join(paths.gitRoot, identity2.journalBasename);
+      if (fs15.existsSync(journal)) durable(journal, { ...claimedTransaction, state: "aborted_pre_effect" });
     }
     for (const lock of held.reverse()) lock.release();
     throw error;
   }
 }
 function completeOidPairAdmission(root, handle) {
-  const current = pairReadMaintenance(handle.paths);
-  if (current.identity?.oid?.transactionNonce !== handle.journal.identity?.oid?.transactionNonce) throw new Error("oid_pair_completion_superseded");
-  if (current.state === "OPEN") {
-    validateOidPairMaintenance(root, current);
-    return current;
+  const current2 = pairReadMaintenance(handle.paths);
+  if (current2.identity?.oid?.transactionNonce !== handle.journal.identity?.oid?.transactionNonce) throw new Error("oid_pair_completion_superseded");
+  if (current2.state === "OPEN") {
+    validateOidPairMaintenance(root, current2);
+    return current2;
   }
-  const identity2 = current.identity?.oid;
-  if (!identity2 || !pairOwnerAlive(current.owner) || current.owner.pid !== process.pid) throw new Error("oid_pair_owner_mismatch");
+  const identity2 = current2.identity?.oid;
+  if (!identity2 || !pairOwnerAlive(current2.owner) || current2.owner.pid !== process.pid) throw new Error("oid_pair_owner_mismatch");
   const terminal = pairJournal(handle.paths, identity2), receipt = terminal.value.pair?.receipt;
   const rollback = terminal.value.state === "pair_rolled_back";
   const verified = rollback ? terminal.value.pair.previous : terminal.value.pair.target;
@@ -3584,7 +3804,7 @@ function completeOidPairAdmission(root, handle) {
       receiptSha256: sha2(pairCanonical(receipt))
     }
   };
-  const proposed = { ...current, ...patch };
+  const proposed = { ...current2, ...patch };
   proposed.checksum = pairChecksum(proposed);
   validateOidPairMaintenance(root, proposed);
   const result = handle.transition(patch);
@@ -3599,14 +3819,14 @@ function inspectOidBootstrapAdmission(root, applicationPath, runtimeNonce = proc
   const rollback = journal.schema === "nassaj-oid-control-transaction/v2" && journal.bootDirection === "previous" && journal.pair.databaseState === "PRE_CANDIDATE";
   const databaseState = rollback ? "PRE_CANDIDATE" : "UNKNOWN";
   if (maintenance.phase !== "OID_BOOTSTRAP_VERIFYING" || maintenance.databaseState !== databaseState || identity2.transactionNonce !== runtimeNonce || !pairOwnerAlive(maintenance.owner) || maintenance.owner.pid === process.pid || journal.pair?.databaseState !== databaseState) throw new Error("oid_pair_bootstrap_not_granted");
-  if (applicationPath !== path12.join(root, "dist-server/server/application.js") || realpathSync3(applicationPath) !== applicationPath) throw new Error("oid_pair_bootstrap_application_invalid");
+  if (applicationPath !== path13.join(root, "dist-server/server/application.js") || realpathSync3(applicationPath) !== applicationPath) throw new Error("oid_pair_bootstrap_application_invalid");
   const snapshot = journal.pair.snapshot;
-  if (!databasePath || snapshot?.databasePath !== path12.resolve(databasePath) || snapshot.transactionId !== runtimeNonce || snapshot.targetCommit !== identity2.oid || snapshot.phase !== "CAPTURED" || sha2(pinnedFile(snapshot.snapshotFile, "pair_bootstrap_snapshot", { mode: 384, maxSize: Number.MAX_SAFE_INTEGER }).bytes) !== snapshot.snapshotFingerprint?.sha256) throw new Error("oid_pair_bootstrap_database_unverified");
+  if (!databasePath || snapshot?.databasePath !== path13.resolve(databasePath) || snapshot.transactionId !== runtimeNonce || snapshot.targetCommit !== identity2.oid || snapshot.phase !== "CAPTURED" || sha2(pinnedFile(snapshot.snapshotFile, "pair_bootstrap_snapshot", { mode: 384, maxSize: Number.MAX_SAFE_INTEGER }).bytes) !== snapshot.snapshotFingerprint?.sha256) throw new Error("oid_pair_bootstrap_database_unverified");
   const database = lstatSync2(databasePath);
   if (!database.isFile() || database.isSymbolicLink() || String(database.dev) !== snapshot.sourceIdentity?.dev || String(database.ino) !== snapshot.sourceIdentity?.ino) throw new Error("oid_pair_bootstrap_database_changed");
   const selected = rollback ? journal.pair.previous : journal.pair.target;
   pairVerifyLive(root, { ...identity2, targetServerBuildId: selected.serverBuildId, targetClientBuildId: selected.clientBuildId }, selected);
-  const manifest = pinnedJson(path12.join(root, "dist-server/OID_CONTROL_MANIFEST.json"), "pair_bootstrap_manifest", { sha256: selected.controlManifestSha256 });
+  const manifest = pinnedJson(path13.join(root, "dist-server/OID_CONTROL_MANIFEST.json"), "pair_bootstrap_manifest", { sha256: selected.controlManifestSha256 });
   const triple = journal.pair.target.schema === "nassaj-oid-triple-target/v2";
   if (triple) {
     if (rollback) {
@@ -3614,9 +3834,9 @@ function inspectOidBootstrapAdmission(root, applicationPath, runtimeNonce = proc
     } else verifyOidTripleManifest(manifest, selected);
     assertOidTripleRuntime(selected.installRuntime);
   } else if (manifest.capabilities?.oidPairAdmissionV1 !== true) throw new Error("oid_pair_bootstrap_capability_missing");
-  if (!triple && (!HEX644.test(manifest.runtimeDependenciesSha256 || "") || hashOidPairDependencyTree(path12.join(root, "node_modules")) !== manifest.runtimeDependenciesSha256)) throw new Error("oid_pair_dependency_baseline_unverified");
-  const loaded = provenance(path12.join(root, "dist-server"));
-  const client = provenance(path12.join(root, "dist"));
+  if (!triple && (!HEX644.test(manifest.runtimeDependenciesSha256 || "") || hashOidPairDependencyTree(path13.join(root, "node_modules")) !== manifest.runtimeDependenciesSha256)) throw new Error("oid_pair_dependency_baseline_unverified");
+  const loaded = provenance(path13.join(root, "dist-server"));
+  const client = provenance(path13.join(root, "dist"));
   if (loaded.commit !== (rollback ? selected.runtime.oid : identity2.oid) || loaded.buildId !== selected.serverBuildId || client.commit !== (rollback ? selected.clientOid : identity2.oid) || client.buildId !== selected.clientBuildId) throw new Error("oid_pair_bootstrap_generation_mismatch");
   const tripleFields = triple ? { rollback, generationNames: UPDATE_GENERATION_NAMES, nodeModulesTreeSha256: selected.nodeModulesTreeSha256 } : {};
   const grant = {
@@ -3628,7 +3848,7 @@ function inspectOidBootstrapAdmission(root, applicationPath, runtimeNonce = proc
     serverBuildId: loaded.buildId,
     clientBuildId: client.buildId
   };
-  const grantFile = path12.join(paths.controlRoot, `oid-child-${runtimeNonce}.json`);
+  const grantFile = path13.join(paths.controlRoot, `oid-child-${runtimeNonce}.json`);
   try {
     durableCreate(grantFile, grant);
   } catch (error) {
@@ -3655,8 +3875,8 @@ function inspectOidBootstrapAdmission(root, applicationPath, runtimeNonce = proc
       const deadline = Date.now() + timeoutMs;
       while (!signal?.aborted && Date.now() < deadline) {
         if (isOpen()) return pairReadMaintenance(paths).oidCompletion;
-        const current = pairReadMaintenance(paths);
-        if (pairOwnerProvablyDead(current.owner)) await recoverOidPairAdmission(root);
+        const current2 = pairReadMaintenance(paths);
+        if (pairOwnerProvablyDead(current2.owner)) await recoverOidPairAdmission(root);
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
       throw new Error("oid_pair_open_wait_expired");
@@ -3668,7 +3888,7 @@ function hashOidPairTree(directory) {
   const entries = [];
   function walk(parent, prefix = "") {
     for (const name of readdirSync2(parent).sort()) {
-      const file = path12.join(parent, name), relative2 = `${prefix}${name}`;
+      const file = path13.join(parent, name), relative2 = `${prefix}${name}`;
       const child = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
         const st = fstatSync(child);
@@ -3688,11 +3908,11 @@ function hashOidPairTree(directory) {
   return sha2(JSON.stringify(entries));
 }
 function pairVerifyLive(root, identity2, target) {
-  const server = path12.join(root, "dist-server"), client = path12.join(root, "dist");
+  const server = path13.join(root, "dist-server"), client = path13.join(root, "dist");
   if (hashOidPairTree(client) !== target.clientTreeSha256 || hashOidPairTree(server) !== target.serverTreeSha256 || provenance(server).buildId !== identity2.targetServerBuildId || provenance(client).buildId !== identity2.targetClientBuildId) {
     throw new Error("oid_pair_live_generation_mismatch");
   }
-  if (["nassaj-oid-triple-target/v2", "nassaj-oid-triple-previous/v2"].includes(target.schema) && hashDependencyTreeV2(path12.join(root, "node_modules"), { requireSealed: target.schema === "nassaj-oid-triple-target/v2" }).sha256 !== target.nodeModulesTreeSha256) throw new Error("oid_triple_live_dependencies_mismatch");
+  if (["nassaj-oid-triple-target/v2", "nassaj-oid-triple-previous/v2"].includes(target.schema) && hashDependencyTreeV2(path13.join(root, "node_modules"), { requireSealed: target.schema === "nassaj-oid-triple-target/v2" }).sha256 !== target.nodeModulesTreeSha256) throw new Error("oid_triple_live_dependencies_mismatch");
 }
 function verifyOidTripleManifest(manifest, target) {
   validateOidTripleTargetDescriptor(target);
@@ -3738,24 +3958,27 @@ mount -o remount,bind,ro "$probe_root"
 exec /usr/sbin/chroot "$probe_root" /usr/bin/setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs "$node_binary" --input-type=commonjs -e "$native_program"
 `;
 function prepareOidNativeProbeRoot(root, nonce) {
-  if (!HEX644.test(nonce || "") || !path12.isAbsolute(process.env.HOME || "") || process.env.HOME === "/") throw new Error("oid_native_probe_context_invalid");
-  const parent = path12.join(gitControlRoot(root), "nassaj-oid-native-probes");
-  fs13.mkdirSync(parent, { recursive: true, mode: 448 });
-  if (realpathSync3(parent) !== parent || lstatSync2(parent).uid !== process.getuid() || (lstatSync2(parent).mode & 511) !== 448 || Number(fs13.statfsSync(parent).type) === 16914836) throw new Error("oid_native_probe_storage_unsafe");
-  const directory = fs13.mkdtempSync(path12.join(parent, `${nonce}-`));
-  for (const name of ["usr", "deps/node_modules", "proc", "dev", "tmp", process.env.HOME.slice(1)]) fs13.mkdirSync(path12.join(directory, name), { recursive: true, mode: 448 });
+  if (!HEX644.test(nonce || "") || !path13.isAbsolute(process.env.HOME || "") || process.env.HOME === "/") throw new Error("oid_native_probe_context_invalid");
+  const parent = path13.join(gitControlRoot(root), "nassaj-oid-native-probes");
+  fs15.mkdirSync(parent, { recursive: true, mode: 448 });
+  if (realpathSync3(parent) !== parent || lstatSync2(parent).uid !== process.getuid() || (lstatSync2(parent).mode & 511) !== 448 || Number(fs15.statfsSync(parent).type) === 16914836) throw new Error("oid_native_probe_storage_unsafe");
+  const directory = fs15.mkdtempSync(path13.join(parent, `${nonce}-`));
+  for (const name of ["usr", "deps/node_modules", "proc", "dev", "tmp", process.env.HOME.slice(1)]) fs15.mkdirSync(path13.join(directory, name), { recursive: true, mode: 448 });
   for (const name of ["lib", "lib64", "bin", "sbin"]) {
-    const host = path12.join("/", name);
-    if (lstatSync2(host).isSymbolicLink() && !path12.isAbsolute(readlinkSync(host))) fs13.symlinkSync(readlinkSync(host), path12.join(directory, name));
+    const host = path13.join("/", name);
+    if (lstatSync2(host).isSymbolicLink() && !path13.isAbsolute(readlinkSync(host))) fs15.symlinkSync(readlinkSync(host), path13.join(directory, name));
     else throw new Error("oid_native_probe_platform_unsupported");
   }
-  for (const name of ["null", "zero", "random", "urandom"]) writeFileSync(path12.join(directory, "dev", name), "", { mode: 384 });
+  for (const name of ["null", "zero", "random", "urandom"]) writeFileSync(path13.join(directory, "dev", name), "", { mode: 384 });
   return directory;
 }
-function runOidTripleNativeProbe(root, dependencies, expected, { timeoutMs = 3e4 } = {}) {
+function oidNativeProbeNodeAccepted(nodeBinary, nodeExecutable) {
+  return nodeExecutable === void 0 ? nodeBinary.startsWith("/usr/") : nodeBinary === nodeExecutable;
+}
+function runOidTripleNativeProbe(root, dependencies, expected, { timeoutMs = 3e4, nodeExecutable } = {}) {
   assertOidTripleRuntime(expected.installRuntime);
   const nodeBinary = realpathSync3(process.execPath);
-  if (!nodeBinary.startsWith("/usr/") || realpathSync3(dependencies) !== dependencies || hashDependencyTreeV2(dependencies, { requireSealed: true }).sha256 !== expected.nodeModulesTreeSha256) throw new Error("oid_native_probe_identity_invalid");
+  if (!oidNativeProbeNodeAccepted(nodeBinary, nodeExecutable) || realpathSync3(dependencies) !== dependencies || hashDependencyTreeV2(dependencies, { requireSealed: true }).sha256 !== expected.nodeModulesTreeSha256) throw new Error("oid_native_probe_identity_invalid");
   const directory = prepareOidNativeProbeRoot(root, expected.transactionNonce);
   try {
     const result = spawnSync4("/usr/bin/setpriv", [
@@ -3795,7 +4018,7 @@ function runOidTripleNativeProbe(root, dependencies, expected, { timeoutMs = 3e4
     if (proof.schema !== "nassaj-oid-native-probe/v2" || proof.nodeVersion !== process.version || proof.nodeModuleAbi !== process.versions.modules || proof.loaded?.length !== 8) throw new Error("oid_native_probe_proof_invalid");
     return { ...proof, nodeModulesTreeSha256: expected.nodeModulesTreeSha256, processExited: true };
   } finally {
-    fs13.rmSync(directory, { recursive: true, force: true });
+    fs15.rmSync(directory, { recursive: true, force: true });
   }
 }
 function inspectOidTripleGenerationPlan(root, transaction, direction) {
@@ -3823,7 +4046,7 @@ function validateOidTriplePm2Slot(rows, expected, status = "online") {
   const matches = rows.filter((row) => row?.name === expected.name || row?.pm_id === expected.pmId);
   if (matches.length !== 1) throw new Error("oid_triple_pm2_slot_ambiguous");
   const slot = matches[0], env = slot.pm2_env;
-  if (!env || slot.name !== expected.name || !Number.isSafeInteger(slot.pm_id) || slot.pm_id < 0 || expected.pmId !== void 0 && slot.pm_id !== expected.pmId || env.pm_exec_path !== path12.join(expected.root, "dist-server/server/index.js") || env.pm_cwd !== expected.root || env.status !== status || env.treekill !== false || env.kill_timeout !== 864e5 && env.kill_timeout !== "86400000" || status === "online" && slot.pid !== expected.pid || status === "stopped" && slot.pid !== 0) throw new Error("oid_triple_pm2_slot_changed");
+  if (!env || slot.name !== expected.name || !Number.isSafeInteger(slot.pm_id) || slot.pm_id < 0 || expected.pmId !== void 0 && slot.pm_id !== expected.pmId || env.pm_exec_path !== path13.join(expected.root, "dist-server/server/index.js") || env.pm_cwd !== expected.root || env.status !== status || env.treekill !== false || env.kill_timeout !== 864e5 && env.kill_timeout !== "86400000" || status === "online" && slot.pid !== expected.pid || status === "stopped" && slot.pid !== 0) throw new Error("oid_triple_pm2_slot_changed");
   return slot;
 }
 function tripleStableEnvironment(environment, { allowMode = false } = {}) {
@@ -3849,14 +4072,14 @@ function bootstrapProposalBytes(record) {
   return Buffer.from(encoded, "base64");
 }
 function bootstrapModeBackupFile(root, transaction) {
-  return path12.join(gitControlRoot(root), "nassaj-oid-recovery", transaction.transactionNonce, "bootstrap-mode-original.env");
+  return path13.join(gitControlRoot(root), "nassaj-oid-recovery", transaction.transactionNonce, "bootstrap-mode-original.env");
 }
 function exchangeBootstrapModeFile(envFile, bytes, beforeSha256, afterSha256, staged) {
   const read = (file, label) => pinnedFile(file, label, { mode: 384 }).bytes;
-  const current = read(envFile, "bootstrap_mode_exchange_current");
-  if (sha2(current) === afterSha256) return;
-  if (sha2(current) !== beforeSha256) throw new Error("oid_bootstrap_mode_cas_changed");
-  if (!fs13.existsSync(staged)) {
+  const current2 = read(envFile, "bootstrap_mode_exchange_current");
+  if (sha2(current2) === afterSha256) return;
+  if (sha2(current2) !== beforeSha256) throw new Error("oid_bootstrap_mode_cas_changed");
+  if (!fs15.existsSync(staged)) {
     const fd = openSync(staged, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 384);
     try {
       writeFileSync(fd, bytes);
@@ -3864,7 +4087,7 @@ function exchangeBootstrapModeFile(envFile, bytes, beforeSha256, afterSha256, st
     } finally {
       closeSync(fd);
     }
-    fsyncDir(path12.dirname(staged));
+    fsyncDir(path13.dirname(staged));
   }
   if (sha2(read(staged, "bootstrap_mode_exchange_proposal")) !== afterSha256) throw new Error("oid_bootstrap_mode_cas_changed");
   const result = spawnSync4(
@@ -3872,18 +4095,18 @@ function exchangeBootstrapModeFile(envFile, bytes, beforeSha256, afterSha256, st
     ["--exchange", "--no-copy", "-T", staged, envFile],
     { env: { PATH: "/usr/bin:/bin", LANG: "C" }, encoding: "utf8", timeout: 5e3 }
   );
-  fsyncDir(path12.dirname(envFile));
+  fsyncDir(path13.dirname(envFile));
   if (result.status !== 0 || result.error || sha2(read(envFile, "bootstrap_mode_exchange_after")) !== afterSha256 || sha2(read(staged, "bootstrap_mode_exchange_previous")) !== beforeSha256) throw new Error("oid_bootstrap_mode_cas_unknown");
 }
 function applyBootstrapModeCAS(root, file, transaction, record) {
   if (!transaction.bootstrap || !["triple_old_stopped", "bootstrap_mode_intent", "bootstrap_mode_verified"].includes(transaction.state) || !transaction.oldStoppedAt || transaction.pair.databaseState !== "PRE_CANDIDATE") throw new Error("oid_bootstrap_mode_boundary_invalid");
-  const mode = record.bootstrap.ticket.material.mode, envFile = path12.join(root, ".env"), proposal = bootstrapProposalBytes(record);
-  const current = pinnedFile(envFile, "bootstrap_mode_current", { mode: 384 }).bytes;
+  const mode = record.bootstrap.ticket.material.mode, envFile = path13.join(root, ".env"), proposal = bootstrapProposalBytes(record);
+  const current2 = pinnedFile(envFile, "bootstrap_mode_current", { mode: 384 }).bytes;
   const identities = validateBootstrapModeProposal(
-    transaction.bootstrapMode?.originalBytesBase64 ? Buffer.from(transaction.bootstrapMode.originalBytesBase64, "base64") : current,
+    transaction.bootstrapMode?.originalBytesBase64 ? Buffer.from(transaction.bootstrapMode.originalBytesBase64, "base64") : current2,
     proposal
   );
-  if (identities.originalSha256 !== mode.originalEnvSha256 || identities.proposalSha256 !== mode.proposalEnvSha256 || ![mode.originalEnvSha256, mode.proposalEnvSha256].includes(sha2(current))) throw new Error("oid_bootstrap_mode_binding_changed");
+  if (identities.originalSha256 !== mode.originalEnvSha256 || identities.proposalSha256 !== mode.proposalEnvSha256 || ![mode.originalEnvSha256, mode.proposalEnvSha256].includes(sha2(current2))) throw new Error("oid_bootstrap_mode_binding_changed");
   const backupFile = bootstrapModeBackupFile(root, transaction);
   let next = transaction;
   if (!next.bootstrapMode) {
@@ -3891,14 +4114,14 @@ function applyBootstrapModeCAS(root, file, transaction, record) {
       state: "intent",
       originalSha256: mode.originalEnvSha256,
       proposalSha256: mode.proposalEnvSha256,
-      originalBytesBase64: current.toString("base64"),
-      backupBasename: path12.basename(backupFile),
+      originalBytesBase64: current2.toString("base64"),
+      backupBasename: path13.basename(backupFile),
       proposalStageBasename: `bootstrap-mode-proposal-${transaction.transactionNonce}.env`
     };
     next = { ...next, state: "bootstrap_mode_intent", bootstrapMode: intent };
     durable(file, next);
   }
-  if (!fs13.existsSync(backupFile)) {
+  if (!fs15.existsSync(backupFile)) {
     const original = Buffer.from(next.bootstrapMode.originalBytesBase64, "base64");
     if (sha2(original) !== mode.originalEnvSha256) throw new Error("oid_bootstrap_mode_original_changed");
     const fd = openSync(backupFile, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 384);
@@ -3908,11 +4131,11 @@ function applyBootstrapModeCAS(root, file, transaction, record) {
     } finally {
       closeSync(fd);
     }
-    fsyncDir(path12.dirname(backupFile));
+    fsyncDir(path13.dirname(backupFile));
   }
   const backup = pinnedFile(backupFile, "bootstrap_mode_backup", { sha256: mode.originalEnvSha256, mode: 384 }).bytes;
   validateBootstrapModeProposal(backup, proposal);
-  const proposalStage = path12.join(path12.dirname(backupFile), next.bootstrapMode.proposalStageBasename);
+  const proposalStage = path13.join(path13.dirname(backupFile), next.bootstrapMode.proposalStageBasename);
   exchangeBootstrapModeFile(envFile, proposal, mode.originalEnvSha256, mode.proposalEnvSha256, proposalStage);
   if (sha2(pinnedFile(envFile, "bootstrap_mode_after_apply", { mode: 384 }).bytes) !== mode.proposalEnvSha256) throw new Error("oid_bootstrap_mode_cas_unknown");
   next = { ...next, state: "bootstrap_mode_verified", bootstrapMode: { ...next.bootstrapMode, state: "verified", verifiedAt: Date.now() } };
@@ -3923,7 +4146,7 @@ function restoreBootstrapModeCAS(root, file, transaction, record) {
   if (!transaction.bootstrap || transaction.pair.databaseState !== "PRE_CANDIDATE" || transaction.bootDirection || transaction.pm2Operations && Object.keys(transaction.pm2Operations).some((key) => key.startsWith("start-"))) {
     throw new Error("oid_bootstrap_mode_restore_forbidden");
   }
-  const mode = record.bootstrap.ticket.material.mode, envFile = path12.join(root, ".env");
+  const mode = record.bootstrap.ticket.material.mode, envFile = path13.join(root, ".env");
   const backupFile = bootstrapModeBackupFile(root, transaction), proposal = bootstrapProposalBytes(record);
   let backup;
   try {
@@ -3932,9 +4155,9 @@ function restoreBootstrapModeCAS(root, file, transaction, record) {
     if (error.code !== "ENOENT") throw error;
     const encoded = transaction.bootstrapMode?.originalBytesBase64;
     if (typeof encoded !== "string" || Buffer.from(encoded, "base64").toString("base64") !== encoded) throw new Error("oid_bootstrap_mode_original_changed");
-    const original = Buffer.from(encoded, "base64"), current2 = pinnedFile(envFile, "bootstrap_mode_restore_current", { mode: 384 }).bytes;
+    const original = Buffer.from(encoded, "base64"), current3 = pinnedFile(envFile, "bootstrap_mode_restore_current", { mode: 384 }).bytes;
     const identities = validateBootstrapModeProposal(original, proposal);
-    if (identities.originalSha256 !== mode.originalEnvSha256 || identities.proposalSha256 !== mode.proposalEnvSha256 || ![mode.originalEnvSha256, mode.proposalEnvSha256].includes(sha2(current2))) throw new Error("oid_bootstrap_mode_cas_unknown");
+    if (identities.originalSha256 !== mode.originalEnvSha256 || identities.proposalSha256 !== mode.proposalEnvSha256 || ![mode.originalEnvSha256, mode.proposalEnvSha256].includes(sha2(current3))) throw new Error("oid_bootstrap_mode_cas_unknown");
     const fd = openSync(backupFile, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 384);
     try {
       writeFileSync(fd, original);
@@ -3942,13 +4165,13 @@ function restoreBootstrapModeCAS(root, file, transaction, record) {
     } finally {
       closeSync(fd);
     }
-    fsyncDir(path12.dirname(backupFile));
+    fsyncDir(path13.dirname(backupFile));
     backup = pinnedFile(backupFile, "bootstrap_mode_recreated_backup", { sha256: mode.originalEnvSha256, mode: 384 }).bytes;
   }
   validateBootstrapModeProposal(backup, proposal);
-  const proposalStage = path12.join(path12.dirname(bootstrapModeBackupFile(root, transaction)), transaction.bootstrapMode.proposalStageBasename);
-  const current = pinnedFile(envFile, "bootstrap_mode_restore_current", { mode: 384 }).bytes;
-  const currentSha256 = sha2(current);
+  const proposalStage = path13.join(path13.dirname(bootstrapModeBackupFile(root, transaction)), transaction.bootstrapMode.proposalStageBasename);
+  const current2 = pinnedFile(envFile, "bootstrap_mode_restore_current", { mode: 384 }).bytes;
+  const currentSha256 = sha2(current2);
   let proposalStagePresent;
   try {
     lstatSync2(proposalStage);
@@ -3961,7 +4184,7 @@ function restoreBootstrapModeCAS(root, file, transaction, record) {
     const stagedSha256 = sha2(pinnedFile(proposalStage, "bootstrap_mode_restore_stage", { mode: 384 }).bytes);
     if (currentSha256 === mode.originalEnvSha256 && stagedSha256 === mode.proposalEnvSha256) {
       unlinkSync(proposalStage);
-      fsyncDir(path12.dirname(proposalStage));
+      fsyncDir(path13.dirname(proposalStage));
       try {
         lstatSync2(proposalStage);
         throw new Error("oid_bootstrap_mode_cas_unknown");
@@ -3974,7 +4197,7 @@ function restoreBootstrapModeCAS(root, file, transaction, record) {
         throw new Error("oid_bootstrap_mode_cas_unknown");
       }
       unlinkSync(proposalStage);
-      fsyncDir(path12.dirname(proposalStage));
+      fsyncDir(path13.dirname(proposalStage));
       try {
         lstatSync2(proposalStage);
         throw new Error("oid_bootstrap_mode_cas_unknown");
@@ -3992,13 +4215,13 @@ function validateOidTriplePm2Dump(rows, slot) {
   if (!Array.isArray(rows)) throw new Error("oid_triple_pm2_dump_invalid");
   const matches = rows.filter((row) => row?.name === slot.name);
   if (matches.length !== 1) throw new Error("oid_triple_pm2_dump_slot_ambiguous");
-  const saved = matches[0], current = slot.pm2_env;
+  const saved = matches[0], current2 = slot.pm2_env;
   assertServiceOwnerEnvironmentCopies(slot);
   assertServiceOwnerEnvironmentCopies({ pm2_env: saved });
   for (const key of ["name", "pm_cwd", "pm_exec_path", "status", "treekill", "kill_timeout"]) {
-    if (pairCanonical(saved[key]) !== pairCanonical(key === "name" ? slot.name : current[key])) throw new Error("oid_triple_pm2_dump_slot_changed");
+    if (pairCanonical(saved[key]) !== pairCanonical(key === "name" ? slot.name : current2[key])) throw new Error("oid_triple_pm2_dump_slot_changed");
   }
-  if (saved.pm_id !== void 0 || pairCanonical(saved.env || {}) !== pairCanonical(current.env || {})) throw new Error("oid_triple_pm2_dump_environment_changed");
+  if (saved.pm_id !== void 0 || pairCanonical(saved.env || {}) !== pairCanonical(current2.env || {})) throw new Error("oid_triple_pm2_dump_environment_changed");
   return true;
 }
 function tripleDumpEnvironment(row, slot, status) {
@@ -4010,7 +4233,7 @@ function tripleDumpEnvironment(row, slot, status) {
   return next;
 }
 function prepareTripleDumpCAS(transaction, slot, status) {
-  const supervisor = transaction.supervisor, file = path12.join(supervisor.pm2Home, "dump.pm2");
+  const supervisor = transaction.supervisor, file = path13.join(supervisor.pm2Home, "dump.pm2");
   const bytes = pinnedFile(file, "triple_dump_cas_before", { maxSize: 16 * 1024 * 1024 }).bytes, stat = lstatSync2(file);
   if (stat.uid !== process.getuid() || stat.nlink !== 1 || stat.mode & 18) throw new Error("oid_triple_pm2_dump_unsafe");
   const priorIntent = transaction.persistence?.[status]?.dumpCAS;
@@ -4036,16 +4259,16 @@ function prepareTripleDumpCAS(transaction, slot, status) {
 }
 function applyTripleDumpCAS(supervisor, slot, intent) {
   if (!/^dump\.pm2\.nassaj-[a-f0-9]{64}-[a-f0-9]{64}$/.test(intent.stagedBasename || "") || !intent.stagedBasename.endsWith(intent.afterSha256)) throw new Error("oid_triple_dump_cas_paths");
-  const file = path12.join(supervisor.pm2Home, "dump.pm2"), staged = path12.join(supervisor.pm2Home, intent.stagedBasename);
+  const file = path13.join(supervisor.pm2Home, "dump.pm2"), staged = path13.join(supervisor.pm2Home, intent.stagedBasename);
   const read = (name) => pinnedFile(name, "triple_dump_cas", { maxSize: 16 * 1024 * 1024 }).bytes;
   const before = read(file), currentHash = sha2(before);
-  if (currentHash === intent.afterSha256 && fs13.existsSync(staged) && sha2(read(staged)) === intent.beforeSha256) return;
+  if (currentHash === intent.afterSha256 && fs15.existsSync(staged) && sha2(read(staged)) === intent.beforeSha256) return;
   if (currentHash !== intent.beforeSha256) throw new Error("oid_triple_dump_cas_changed");
   const rows = JSON.parse(before), matches = rows.filter((row) => row.name === supervisor.name);
   if (matches.length !== 1) throw new Error("oid_triple_dump_cas_slot");
   const next = Buffer.from(JSON.stringify(rows.map((row) => row === matches[0] ? tripleDumpEnvironment(row, slot, intent.status) : row), null, 2));
   if (sha2(next) !== intent.afterSha256) throw new Error("oid_triple_dump_cas_proposal_changed");
-  if (!fs13.existsSync(staged)) {
+  if (!fs15.existsSync(staged)) {
     const fd = openSync(staged, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 384);
     try {
       writeFileSync(fd, next);
@@ -4059,7 +4282,7 @@ function applyTripleDumpCAS(supervisor, slot, intent) {
   assertOidTriplePm2Authority(supervisor);
   injectFailure("triple_before_dump_cas");
   if (process.env.NODE_ENV === "test" && process.env.NASSAJ_OID_CAPSULE_FAIL_AT === "triple_dump_competing_writer") {
-    writeFileSync(file, read(path12.join(supervisor.pm2Home, "competing-dump-fixture.json")));
+    writeFileSync(file, read(path13.join(supervisor.pm2Home, "competing-dump-fixture.json")));
   }
   const result = spawnSync4(
     "/usr/bin/mv",
@@ -4091,9 +4314,9 @@ async function persistOidTriplePm2Slot(root, file, transaction, status, child = 
     dumpCAS: prepareTripleDumpCAS(transaction, slot, status),
     ...child ? { pid: child.pid, startTime: child.startTime, bootNonce: transaction.bootNonce } : {}
   };
-  let current = { ...transaction, persistence: { ...transaction.persistence, [status]: intent } };
-  durable(file, current);
-  const dumpFile = path12.join(supervisor.pm2Home, "dump.pm2");
+  let current2 = { ...transaction, persistence: { ...transaction.persistence, [status]: intent } };
+  durable(file, current2);
+  const dumpFile = path13.join(supervisor.pm2Home, "dump.pm2");
   const verify = async () => {
     assertOidTriplePm2Authority(supervisor);
     const pinned = pinnedFile(dumpFile, "triple_pm2_dump", { maxSize: 16 * 1024 * 1024 });
@@ -4118,18 +4341,18 @@ async function persistOidTriplePm2Slot(root, file, transaction, status, child = 
   try {
     applyTripleDumpCAS(supervisor, slot, intent.dumpCAS);
   } catch (error) {
-    durable(file, { ...current, persistence: { ...current.persistence, [status]: { ...intent, state: "unknown" } } });
+    durable(file, { ...current2, persistence: { ...current2.persistence, [status]: { ...intent, state: "unknown" } } });
     throw error;
   }
   const digest3 = await verify();
   injectFailure("triple_after_pm2_save_before_receipt");
-  current = { ...current, persistence: { ...current.persistence, [status]: { ...intent, state: "verified", dumpSha256: digest3, verifiedAt: Date.now() } } };
-  durable(file, current);
-  return current;
+  current2 = { ...current2, persistence: { ...current2.persistence, [status]: { ...intent, state: "verified", dumpSha256: digest3, verifiedAt: Date.now() } } };
+  durable(file, current2);
+  return current2;
 }
 function tripleStableExecutable(file, root, label) {
   const resolved = realpathSync3(file);
-  if (resolved === root || resolved.startsWith(`${root}${path12.sep}`)) throw new Error(`oid_triple_${label}_not_external`);
+  if (resolved === root || resolved.startsWith(`${root}${path13.sep}`)) throw new Error(`oid_triple_${label}_not_external`);
   const metadata2 = lstatSync2(resolved), bytes = pinnedFile(resolved, `triple_${label}`, { maxSize: Number.MAX_SAFE_INTEGER }).bytes;
   if (metadata2.mode & 18 || metadata2.nlink !== 1) throw new Error(`oid_triple_${label}_unsafe`);
   return { path: resolved, sha256: sha2(bytes), size: bytes.length, mode: metadata2.mode & 511 };
@@ -4138,7 +4361,7 @@ function validateOidTriplePm2AuthorityChain(chain, serviceUid = process.getuid()
   if (!Array.isArray(chain) || !chain.length || chain[0].path !== "/") throw new Error("oid_triple_pm2_authority_invalid");
   let privateBoundary = false;
   for (const [index, entry] of chain.entries()) {
-    if (!Number.isSafeInteger(entry.uid) || !Number.isSafeInteger(entry.gid) || !Number.isSafeInteger(entry.mode) || ![0, serviceUid].includes(entry.uid) || typeof entry.dev !== "string" || typeof entry.ino !== "string" || index && path12.dirname(entry.path) !== chain[index - 1].path) throw new Error("oid_triple_pm2_authority_invalid");
+    if (!Number.isSafeInteger(entry.uid) || !Number.isSafeInteger(entry.gid) || !Number.isSafeInteger(entry.mode) || ![0, serviceUid].includes(entry.uid) || typeof entry.dev !== "string" || typeof entry.ino !== "string" || index && path13.dirname(entry.path) !== chain[index - 1].path) throw new Error("oid_triple_pm2_authority_invalid");
     if (!privateBoundary && entry.mode & 18) throw new Error("oid_triple_pm2_authority_exposed_write");
     if (entry.uid === serviceUid && entry.mode === 448) privateBoundary = true;
   }
@@ -4146,12 +4369,12 @@ function validateOidTriplePm2AuthorityChain(chain, serviceUid = process.getuid()
   return true;
 }
 function captureOidTriplePm2Authority(pm2Home) {
-  if (!path12.isAbsolute(pm2Home || "") || path12.resolve(pm2Home) !== pm2Home || realpathSync3(pm2Home) !== pm2Home) throw new Error("oid_triple_pm2_home_invalid");
+  if (!path13.isAbsolute(pm2Home || "") || path13.resolve(pm2Home) !== pm2Home || realpathSync3(pm2Home) !== pm2Home) throw new Error("oid_triple_pm2_home_invalid");
   const names = ["/"];
-  let current = "/";
+  let current2 = "/";
   for (const name of pm2Home.split("/").filter(Boolean)) {
-    current = path12.join(current, name);
-    names.push(current);
+    current2 = path13.join(current2, name);
+    names.push(current2);
   }
   const chain = names.map((directory) => {
     const metadata2 = lstatSync2(directory);
@@ -4180,7 +4403,7 @@ function assertOidTripleEffectiveMode(root, environment, expected = "local-main"
   if (!["release", "local-main"].includes(expected)) throw new Error("oid_triple_child_mode_changed");
   let mode = environment?.NASSAJ_UPDATE_MODE;
   if (mode === void 0) {
-    const text = pinnedFile(path12.join(root, ".env"), "triple_mode_file").bytes.toString("utf8");
+    const text = pinnedFile(path13.join(root, ".env"), "triple_mode_file").bytes.toString("utf8");
     const lines = text.split("\n").filter((line) => /^\s*(?:export\s+)?NASSAJ_UPDATE_MODE(?:\s|=|$)/.test(line));
     if (lines.length !== 1 || !/^\s*(?:export\s+)?NASSAJ_UPDATE_MODE\s*=/.test(lines[0])) throw new Error("oid_triple_child_mode_changed");
     mode = lines[0].slice(lines[0].indexOf("=") + 1).trim();
@@ -4190,11 +4413,11 @@ function assertOidTripleEffectiveMode(root, environment, expected = "local-main"
   return true;
 }
 async function captureOidTripleSupervisor(root, record) {
-  const pm2Home = process.env.PM2_HOME || process.env.HOME && path12.join(process.env.HOME, ".pm2");
+  const pm2Home = process.env.PM2_HOME || process.env.HOME && path13.join(process.env.HOME, ".pm2");
   const authority = captureOidTriplePm2Authority(pm2Home);
   const found = spawnSync4("/usr/bin/which", ["pm2"], { encoding: "utf8", timeout: 5e3 });
   if (found.status !== 0) throw new Error("oid_triple_pm2_executable_missing");
-  const daemonPid = Number(pinnedFile(path12.join(pm2Home, "pm2.pid"), "triple_pm2_pid").bytes.toString().trim());
+  const daemonPid = Number(pinnedFile(path13.join(pm2Home, "pm2.pid"), "triple_pm2_pid").bytes.toString().trim());
   if (!Number.isSafeInteger(daemonPid) || daemonPid < 1) throw new Error("oid_triple_pm2_daemon_invalid");
   const supervisor = {
     node: tripleStableExecutable(process.execPath, root, "node"),
@@ -4203,8 +4426,8 @@ async function captureOidTripleSupervisor(root, record) {
     authority,
     daemon: pairProcessIdentity(daemonPid)
   };
-  supervisor.pm2PackageRoot = path12.dirname(path12.dirname(supervisor.pm2.path));
-  const pm2Package = pinnedJson(path12.join(supervisor.pm2PackageRoot, "package.json"), "triple_pm2_package");
+  supervisor.pm2PackageRoot = path13.dirname(path13.dirname(supervisor.pm2.path));
+  const pm2Package = pinnedJson(path13.join(supervisor.pm2PackageRoot, "package.json"), "triple_pm2_package");
   const daemonCommand = readFileSync2(`/proc/${daemonPid}/cmdline`).toString().replace(/\0/g, " ").trim();
   if (pm2Package.name !== "pm2" || !daemonCommand.startsWith(`PM2 v${pm2Package.version}: God Daemon (`) || !daemonCommand.endsWith(`(${pm2Home})`)) throw new Error("oid_triple_pm2_daemon_identity_invalid");
   supervisor.pm2TreeSha256 = hashDependencyTreeV2(supervisor.pm2PackageRoot).sha256;
@@ -4222,7 +4445,7 @@ async function captureOidTripleSupervisor(root, record) {
     pid: slot.pid,
     startTime: record.oldStartTicks,
     controlsSha256: sha2(pairCanonical(serviceOwnerSlotControls(slot))),
-    dumpSha256: sha2(pinnedFile(path12.join(pm2Home, "dump.pm2"), "triple_initial_dump").bytes),
+    dumpSha256: sha2(pinnedFile(path13.join(pm2Home, "dump.pm2"), "triple_initial_dump").bytes),
     environmentSha256: sha2(pairCanonical(slot.pm2_env.env || {})),
     stableEnvironmentSha256: tripleStableEnvironment(slot.pm2_env.env || {}),
     bootstrapStableEnvironmentSha256: tripleStableEnvironment(slot.pm2_env.env || {}, { allowMode: true })
@@ -4241,7 +4464,7 @@ function tripleOwnedTransaction(root, expected) {
     pid = Number(match[1]);
   }
   if (!ancestry.has(maintenance.owner.pid) || maintenance.owner.pid === process.pid) throw new Error("oid_triple_safe_phase_foreign_process");
-  return { paths, maintenance, transaction, ancestry, file: path12.join(paths.gitRoot, maintenance.identity.oid.journalBasename) };
+  return { paths, maintenance, transaction, ancestry, file: path13.join(paths.gitRoot, maintenance.identity.oid.journalBasename) };
 }
 function tripleRefuseWriterDescendants(oldPid, allowed) {
   const parents = /* @__PURE__ */ new Map();
@@ -4375,17 +4598,17 @@ function buildOidTripleStartEnvironment(saved, transaction, rollback = false) {
 function verifyTripleRetainedRecord(root, record) {
   const reference = record.recoveryReference;
   if (reference?.transactionNonce !== record.transactionNonce || !HEX644.test(reference.executorManifestSha256 || "")) throw new Error("oid_triple_retained_executor_missing");
-  const storage = path12.join(gitControlRoot(root), "nassaj-oid-recovery");
-  const directory = path12.join(storage, record.transactionNonce, "executor");
-  for (const file of [storage, path12.dirname(directory), directory]) {
+  const storage = path13.join(gitControlRoot(root), "nassaj-oid-recovery");
+  const directory = path13.join(storage, record.transactionNonce, "executor");
+  for (const file of [storage, path13.dirname(directory), directory]) {
     const stat = lstatSync2(file);
     if (!stat.isDirectory() || realpathSync3(file) !== file || stat.uid !== process.getuid() || (stat.mode & 511) !== 448) throw new Error("oid_triple_retained_directory_unsafe");
   }
-  const descriptor = pinnedJson(path12.join(directory, "executor-manifest.json"), "triple_executor_manifest", { sha256: reference.executorManifestSha256, mode: 384 });
+  const descriptor = pinnedJson(path13.join(directory, "executor-manifest.json"), "triple_executor_manifest", { sha256: reference.executorManifestSha256, mode: 384 });
   if (descriptor.schema !== "nassaj-oid-retained-executor/v2" || descriptor.repoRoot !== root || descriptor.transactionNonce !== record.transactionNonce || descriptor.actionId !== record.actionId || descriptor.targetDigest !== record.pair.targetDigest || JSON.stringify(descriptor.files?.map((file) => file.name)) !== '["launcher.mjs","capsule.mjs","safe-restart.sh","control-manifest.json","record.json"]') throw new Error("oid_triple_retained_binding_invalid");
   const contents = {};
   for (const expected of descriptor.files) {
-    const file = path12.join(directory, expected.name), metadata2 = lstatSync2(file);
+    const file = path13.join(directory, expected.name), metadata2 = lstatSync2(file);
     if (metadata2.nlink !== 1 || metadata2.uid !== process.getuid() || metadata2.size !== expected.size) throw new Error("oid_triple_retained_file_unsafe");
     contents[expected.name] = pinnedFile(file, "triple_retained_file", { sha256: expected.sha256, mode: 384 }).bytes;
   }
@@ -4394,13 +4617,13 @@ function verifyTripleRetainedRecord(root, record) {
   return contents;
 }
 function prepareFullClientPublicationArchives(root, target, previous) {
-  const candidate = path12.join(root, ".nassaj-local-preview/client-candidates", target.clientBuildId);
-  if (!fs13.existsSync(path12.join(candidate, "CLIENT_ASSET_MANIFEST.json"))) return;
+  const candidate = path13.join(root, ".nassaj-local-preview/client-candidates", target.clientBuildId);
+  if (!fs15.existsSync(path13.join(candidate, "CLIENT_ASSET_MANIFEST.json"))) return;
   const verifier = (expected) => (directory) => {
     if (hashOidPairTree(directory) !== expected) throw new Error("full_client_archive_tree_changed");
   };
-  const live = path12.join(root, "dist");
-  if (fs13.existsSync(path12.join(live, "CLIENT_ASSET_MANIFEST.json"))) prepareClientPublicationAssets(root, live, {}, verifier(previous.clientTreeSha256));
+  const live = path13.join(root, "dist");
+  if (fs15.existsSync(path13.join(live, "CLIENT_ASSET_MANIFEST.json"))) prepareClientPublicationAssets(root, live, {}, verifier(previous.clientTreeSha256));
   prepareClientPublicationAssets(root, candidate, {}, verifier(target.clientTreeSha256));
 }
 function tripleCurrentRuntime() {
@@ -4414,17 +4637,17 @@ function tripleCurrentRuntime() {
   };
 }
 async function captureOidTriplePreviousGeneration(root, liveManifest, { allowQualifiedMismatch = false } = {}) {
-  if (!allowQualifiedMismatch && hashOidPairDependencyTree(path12.join(root, "node_modules")) !== liveManifest.runtimeDependenciesSha256) throw new Error("oid_triple_previous_dependencies_unverified");
-  const server = provenance(path12.join(root, "dist-server")), client = provenance(path12.join(root, "dist"));
+  if (!allowQualifiedMismatch && hashOidPairDependencyTree(path13.join(root, "node_modules")) !== liveManifest.runtimeDependenciesSha256) throw new Error("oid_triple_previous_dependencies_unverified");
+  const server = provenance(path13.join(root, "dist-server")), client = provenance(path13.join(root, "dist"));
   const previous = {
     schema: "nassaj-oid-triple-previous/v2",
     clientBuildId: client.buildId,
     serverBuildId: server.buildId,
     clientOid: client.commit,
-    clientTreeSha256: hashOidPairTree(path12.join(root, "dist")),
-    serverTreeSha256: hashOidPairTree(path12.join(root, "dist-server")),
-    nodeModulesTreeSha256: hashDependencyTreeV2(path12.join(root, "node_modules")).sha256,
-    controlManifestSha256: sha2(pinnedFile(path12.join(root, "dist-server/OID_CONTROL_MANIFEST.json"), "triple_previous_manifest").bytes),
+    clientTreeSha256: hashOidPairTree(path13.join(root, "dist")),
+    serverTreeSha256: hashOidPairTree(path13.join(root, "dist-server")),
+    nodeModulesTreeSha256: hashDependencyTreeV2(path13.join(root, "node_modules")).sha256,
+    controlManifestSha256: sha2(pinnedFile(path13.join(root, "dist-server/OID_CONTROL_MANIFEST.json"), "triple_previous_manifest").bytes),
     installRuntime: tripleCurrentRuntime()
   };
   previous.runtime = await probeOidPairPreviousRuntime(root, previous);
@@ -4433,18 +4656,18 @@ async function captureOidTriplePreviousGeneration(root, liveManifest, { allowQua
   return previous;
 }
 function bootstrapReferenceJson(reference, label) {
-  if (!reference || Object.keys(reference).sort().join(",") !== "file,sha256" || !path12.isAbsolute(reference.file) || !HEX644.test(reference.sha256 || "")) throw new Error(`oid_bootstrap_${label}_reference_invalid`);
+  if (!reference || Object.keys(reference).sort().join(",") !== "file,sha256" || !path13.isAbsolute(reference.file) || !HEX644.test(reference.sha256 || "")) throw new Error(`oid_bootstrap_${label}_reference_invalid`);
   return JSON.parse(readBootstrapPinnedFile(reference.file, reference.sha256));
 }
 function bootstrapRetainedCodeClosure(root, record) {
   verifyTripleRetainedRecord(root, record);
-  const file = path12.join(gitControlRoot(root), "nassaj-oid-recovery", record.transactionNonce, "executor", "executor-manifest.json");
+  const file = path13.join(gitControlRoot(root), "nassaj-oid-recovery", record.transactionNonce, "executor", "executor-manifest.json");
   const descriptor = pinnedJson(file, "bootstrap_executor_manifest", { sha256: record.recoveryReference.executorManifestSha256, mode: 384 });
   if (descriptor.codeClosure?.descriptor?.schema !== "nassaj-bootstrap-executable-closure/v1" || !HEX644.test(descriptor.codeClosure.sha256 || "")) throw new Error("oid_bootstrap_executor_closure_invalid");
   return descriptor.codeClosure.sha256;
 }
 function verifyBootstrapPreviousMaterialLive(root, previousMaterial, previous, supervisor, controlManifest) {
-  const digest3 = (relative2) => sha2(pinnedFile(path12.join(root, relative2), `bootstrap_previous_${relative2.replaceAll("/", "_")}`, { maxSize: Number.MAX_SAFE_INTEGER }).bytes);
+  const digest3 = (relative2) => sha2(pinnedFile(path13.join(root, relative2), `bootstrap_previous_${relative2.replaceAll("/", "_")}`, { maxSize: Number.MAX_SAFE_INTEGER }).bytes);
   const expected = {
     oid: previous.runtime.oid,
     clientOid: previous.clientOid,
@@ -4457,7 +4680,7 @@ function verifyBootstrapPreviousMaterialLive(root, previousMaterial, previous, s
     clientTreeSha256: previous.clientTreeSha256,
     serverTreeSha256: previous.serverTreeSha256,
     nodeModulesTreeSha256: previous.nodeModulesTreeSha256,
-    dependencyLegacyActualSha256: hashOidPairDependencyTree(path12.join(root, "node_modules")),
+    dependencyLegacyActualSha256: hashOidPairDependencyTree(path13.join(root, "node_modules")),
     nodeBinarySha256: sha2(pinnedFile(realpathSync3(process.execPath), "bootstrap_previous_node", { maxSize: Number.MAX_SAFE_INTEGER }).bytes),
     nodeVersion: process.version,
     nodeModuleAbi: process.versions.modules,
@@ -4490,7 +4713,7 @@ async function verifyBootstrapExecutionBindings(root, record, state, previous, s
   if (material.previous.pid !== previous.runtime.pid || !previousStatus || material.previous.ppid !== Number(previousStatus[1]) || material.previous.startTicks !== previous.runtime.startTime || material.supervisor.pid !== supervisor.daemon.pid || material.supervisor.startTicks !== supervisor.daemon.startTime || material.supervisor.observerSha256 !== sha2(pairCanonical(supervisor.observer)) || material.supervisor.slotSha256 !== supervisor.controlsSha256 || material.supervisor.environmentSha256 !== supervisor.environmentSha256 || material.supervisor.dumpSha256 !== supervisor.dumpSha256) throw new Error("oid_bootstrap_runtime_changed");
   const database = lstatSync2(material.database.path);
   if (!database.isFile() || database.isSymbolicLink() || String(database.dev) !== material.database.dev || String(database.ino) !== material.database.ino || (database.mode & 511) !== 384) throw new Error("oid_bootstrap_database_changed");
-  const currentEnv = pinnedFile(path12.join(root, ".env"), "bootstrap_original_mode", { mode: 384 }).bytes;
+  const currentEnv = pinnedFile(path13.join(root, ".env"), "bootstrap_original_mode", { mode: 384 }).bytes;
   const proposal = bootstrapProposalBytes(record), mode = validateBootstrapModeProposal(currentEnv, proposal);
   if (mode.originalSha256 !== material.mode.originalEnvSha256 || mode.proposalSha256 !== material.mode.proposalEnvSha256) throw new Error("oid_bootstrap_mode_changed");
   const previousManifest = Buffer.from(bootstrap.previousControlManifestBase64, "base64");
@@ -4516,7 +4739,7 @@ async function verifyBootstrapExecutionBindings(root, record, state, previous, s
   return { material, codeClosureSha256, qualified };
 }
 function tripleReadClaim(root, transaction, record, { requireFresh = true } = {}) {
-  const state = pinnedJson(path12.join(gitControlRoot(root), `nassaj-preview-oid-event-control-${String(transaction.sequence).padStart(16, "0")}.json`), "triple_event").localUpdate;
+  const state = pinnedJson(path13.join(gitControlRoot(root), `nassaj-preview-oid-event-control-${String(transaction.sequence).padStart(16, "0")}.json`), "triple_event").localUpdate;
   if (state.targetDigest !== transaction.pair.targetDigest || state.activation?.actionId !== transaction.actionId || state.activation?.transactionNonce !== transaction.transactionNonce || (transaction.pair.authority || state.consent)?.ownerId !== String(record.pair.ownerId) || transaction.pair.authoritySourceSha256 && transaction.pair.authoritySourceSha256 !== sha2(pairCanonical(state.policyAuthorization || state.consent)) || computeOidTripleTargetDigest({ sequence: state.sequence, group: state.group, sourceOid: state.oid, target: state.target }) !== transaction.pair.targetDigest || requireFresh && git(root, ["rev-parse", "--verify", "refs/heads/main^{commit}"]) !== state.oid) throw new Error("oid_triple_claim_changed");
   if (!requireFresh) return state;
   inspectOidPairAuthority(root, state, record.pair.ownerId);
@@ -4531,22 +4754,22 @@ function tripleReadClaim(root, transaction, record, { requireFresh = true } = {}
 function tripleLocation(root, transaction, name) {
   const target = transaction.pair.target;
   return {
-    live: path12.join(root, name === "nodeModules" ? "node_modules" : name === "server" ? "dist-server" : "dist"),
-    candidate: name === "nodeModules" ? oidTripleDependencySlot(root, transaction) : path12.join(root, ".nassaj-local-preview", `${name}-candidates`, target[`${name}BuildId`])
+    live: path13.join(root, name === "nodeModules" ? "node_modules" : name === "server" ? "dist-server" : "dist"),
+    candidate: name === "nodeModules" ? oidTripleDependencySlot(root, transaction) : path13.join(root, ".nassaj-local-preview", `${name}-candidates`, target[`${name}BuildId`])
   };
 }
 function tripleCloneParents(root, nonce, { create = false } = {}) {
   if (!HEX644.test(nonce || "") || realpathSync3(root) !== root) throw new Error("oid_triple_clone_context_invalid");
-  const directories = [root, path12.join(root, ".nassaj-local-preview"), path12.join(root, ".nassaj-local-preview", "dependency-exchanges")];
-  directories.push(path12.join(directories[2], nonce));
-  const device = lstatSync2(path12.join(root, "node_modules")).dev, identities = [];
+  const directories = [root, path13.join(root, ".nassaj-local-preview"), path13.join(root, ".nassaj-local-preview", "dependency-exchanges")];
+  directories.push(path13.join(directories[2], nonce));
+  const device = lstatSync2(path13.join(root, "node_modules")).dev, identities = [];
   for (const [index, directory] of directories.entries()) {
-    if (create && index >= 2 && !fs13.existsSync(directory)) {
-      fs13.mkdirSync(directory, { mode: 448 });
-      fsyncDir(path12.dirname(directory));
+    if (create && index >= 2 && !fs15.existsSync(directory)) {
+      fs15.mkdirSync(directory, { mode: 448 });
+      fsyncDir(path13.dirname(directory));
     }
     const stat = lstatSync2(directory);
-    if (!stat.isDirectory() || realpathSync3(directory) !== directory || stat.uid !== process.getuid() || stat.mode & 18 || stat.dev !== device || index >= 2 && (stat.mode & 511) !== 448 || Number(fs13.statfsSync(directory).type) === 16914836) throw new Error("oid_triple_clone_parent_unsafe");
+    if (!stat.isDirectory() || realpathSync3(directory) !== directory || stat.uid !== process.getuid() || stat.mode & 18 || stat.dev !== device || index >= 2 && (stat.mode & 511) !== 448 || Number(fs15.statfsSync(directory).type) === 16914836) throw new Error("oid_triple_clone_parent_unsafe");
     identities.push({ path: directory, dev: String(stat.dev), ino: String(stat.ino), uid: stat.uid, mode: stat.mode & 511 });
   }
   return identities;
@@ -4554,7 +4777,7 @@ function tripleCloneParents(root, nonce, { create = false } = {}) {
 function oidTripleDependencySlot(root, transaction) {
   const descriptor = transaction.dependencyExchange;
   if (descriptor?.layout !== "transaction-copy/v1" || descriptor.phase !== "ready" || descriptor.transactionNonce !== transaction.transactionNonce || descriptor.targetDigest !== transaction.pair.targetDigest || descriptor.treeSha256 !== transaction.pair.target.nodeModulesTreeSha256 || descriptor.contractSha256 !== transaction.pair.target.dependencyContractSha256 || pairCanonical(tripleCloneParents(root, transaction.transactionNonce)) !== pairCanonical(descriptor.parents)) throw new Error("oid_triple_dependency_slot_unverified");
-  return path12.join(root, ".nassaj-local-preview", "dependency-exchanges", transaction.transactionNonce, "node_modules");
+  return path13.join(root, ".nassaj-local-preview", "dependency-exchanges", transaction.transactionNonce, "node_modules");
 }
 function oidTripleCloneBudget(source, storage, remainingBudget = 0) {
   if (!Number.isSafeInteger(remainingBudget) || remainingBudget < 0) throw new Error("oid_triple_clone_budget_unknown");
@@ -4564,7 +4787,7 @@ function oidTripleCloneBudget(source, storage, remainingBudget = 0) {
   function walk(file) {
     const stat = lstatSync2(file);
     entries++;
-    if (stat.isDirectory()) for (const name of readdirSync2(file)) walk(path12.join(file, name));
+    if (stat.isDirectory()) for (const name of readdirSync2(file)) walk(path13.join(file, name));
     else if (stat.isFile()) bytes += Math.ceil(stat.size / block) * block;
     else if (!stat.isSymbolicLink()) throw new Error("oid_triple_clone_special_file");
   }
@@ -4584,13 +4807,13 @@ function tripleCopyRegularFile(source, destination, expected) {
     output = openSync(destination, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 384);
     const buffer = Buffer.allocUnsafe(1024 * 1024);
     let count;
-    while ((count = fs13.readSync(input, buffer, 0, buffer.length, null)) > 0) {
+    while ((count = fs15.readSync(input, buffer, 0, buffer.length, null)) > 0) {
       let offset = 0;
-      while (offset < count) offset += fs13.writeSync(output, buffer, offset, count - offset);
+      while (offset < count) offset += fs15.writeSync(output, buffer, offset, count - offset);
     }
     const after = fstatSync(input);
     if (before.ctimeMs !== after.ctimeMs || before.size !== after.size || after.nlink !== before.nlink) throw new Error("oid_triple_clone_source_raced");
-    fs13.fchmodSync(output, before.mode & 511);
+    fs15.fchmodSync(output, before.mode & 511);
     fsyncSync(output);
   } finally {
     if (output !== void 0) closeSync(output);
@@ -4600,11 +4823,11 @@ function tripleCopyRegularFile(source, destination, expected) {
 function tripleCopySealedTree(source, destination) {
   const stat = lstatSync2(source);
   if (stat.isDirectory()) {
-    fs13.mkdirSync(destination, { mode: 448 });
-    for (const name of readdirSync2(source).sort()) tripleCopySealedTree(path12.join(source, name), path12.join(destination, name));
-    fs13.chmodSync(destination, stat.mode & 511);
+    fs15.mkdirSync(destination, { mode: 448 });
+    for (const name of readdirSync2(source).sort()) tripleCopySealedTree(path13.join(source, name), path13.join(destination, name));
+    fs15.chmodSync(destination, stat.mode & 511);
     fsyncDir(destination);
-  } else if (stat.isSymbolicLink()) fs13.symlinkSync(readlinkSync(source), destination);
+  } else if (stat.isSymbolicLink()) fs15.symlinkSync(readlinkSync(source), destination);
   else if (stat.isFile()) {
     tripleCopyRegularFile(source, destination, stat);
   } else throw new Error("oid_triple_clone_special_or_shared_file");
@@ -4612,79 +4835,79 @@ function tripleCopySealedTree(source, destination) {
 function prepareOidTripleDependencyExchange(root, file, transaction, { remainingBudget = 0 } = {}) {
   if (transaction.oldStopIntentAt || transaction.oldStoppedAt || transaction.pair.databaseState !== "PRE_CANDIDATE") throw new Error("oid_triple_clone_after_stop_forbidden");
   const target = validateOidTripleTargetDescriptor(transaction.pair.target);
-  const source = path12.join(root, ".nassaj-local-preview", "dependency-candidates", target.nodeModulesTreeSha256);
-  for (const directory2 of [root, path12.join(root, ".nassaj-local-preview"), path12.dirname(source)]) {
+  const source = path13.join(root, ".nassaj-local-preview", "dependency-candidates", target.nodeModulesTreeSha256);
+  for (const directory2 of [root, path13.join(root, ".nassaj-local-preview"), path13.dirname(source)]) {
     const stat = lstatSync2(directory2);
     if (!stat.isDirectory() || realpathSync3(directory2) !== directory2 || stat.uid !== process.getuid() || stat.mode & 18) throw new Error("oid_triple_clone_source_parent_unsafe");
   }
   const before = hashDependencyTreeV2(source, { requireSealed: true });
   if (before.sha256 !== target.nodeModulesTreeSha256) throw new Error("oid_triple_clone_source_changed");
-  let current = transaction;
-  if (!current.dependencyExchange) {
-    current = { ...current, dependencyExchange: {
+  let current2 = transaction;
+  if (!current2.dependencyExchange) {
+    current2 = { ...current2, dependencyExchange: {
       layout: "transaction-copy/v1",
       phase: "intent",
-      transactionNonce: current.transactionNonce,
-      targetDigest: current.pair.targetDigest,
+      transactionNonce: current2.transactionNonce,
+      targetDigest: current2.pair.targetDigest,
       treeSha256: target.nodeModulesTreeSha256,
       contractSha256: target.dependencyContractSha256
     } };
-    durable(file, current);
+    durable(file, current2);
     injectFailure("triple_clone_after_intent");
   }
-  const descriptor = current.dependencyExchange;
-  if (descriptor.layout !== "transaction-copy/v1" || descriptor.transactionNonce !== current.transactionNonce || descriptor.targetDigest !== current.pair.targetDigest || descriptor.treeSha256 !== before.sha256 || descriptor.contractSha256 !== target.dependencyContractSha256 || !["intent", "copying", "ready"].includes(descriptor.phase)) throw new Error("oid_triple_clone_intent_invalid");
-  const parents = tripleCloneParents(root, current.transactionNonce, { create: descriptor.phase === "intent" });
+  const descriptor = current2.dependencyExchange;
+  if (descriptor.layout !== "transaction-copy/v1" || descriptor.transactionNonce !== current2.transactionNonce || descriptor.targetDigest !== current2.pair.targetDigest || descriptor.treeSha256 !== before.sha256 || descriptor.contractSha256 !== target.dependencyContractSha256 || !["intent", "copying", "ready"].includes(descriptor.phase)) throw new Error("oid_triple_clone_intent_invalid");
+  const parents = tripleCloneParents(root, current2.transactionNonce, { create: descriptor.phase === "intent" });
   if (descriptor.parents && pairCanonical(descriptor.parents) !== pairCanonical(parents)) throw new Error("oid_triple_clone_parent_changed");
-  const directory = parents.at(-1).path, candidate = path12.join(directory, "node_modules"), temporary = path12.join(directory, "preparing");
-  if (!fs13.existsSync(candidate)) {
-    if (descriptor.phase === "ready" || fs13.existsSync(temporary)) throw new Error("oid_triple_clone_partial_requires_review");
-    const budget2 = oidTripleCloneBudget(source, fs13.statfsSync(directory), remainingBudget);
-    current = { ...current, dependencyExchange: { ...descriptor, phase: "copying", parents, budget: budget2 } };
-    durable(file, current);
+  const directory = parents.at(-1).path, candidate = path13.join(directory, "node_modules"), temporary = path13.join(directory, "preparing");
+  if (!fs15.existsSync(candidate)) {
+    if (descriptor.phase === "ready" || fs15.existsSync(temporary)) throw new Error("oid_triple_clone_partial_requires_review");
+    const budget2 = oidTripleCloneBudget(source, fs15.statfsSync(directory), remainingBudget);
+    current2 = { ...current2, dependencyExchange: { ...descriptor, phase: "copying", parents, budget: budget2 } };
+    durable(file, current2);
     tripleCopySealedTree(source, temporary);
     injectFailure("triple_clone_after_copy");
     if (pairCanonical(hashDependencyTreeV2(temporary, { requireSealed: true })) !== pairCanonical(before) || pairCanonical(hashDependencyTreeV2(source, { requireSealed: true })) !== pairCanonical(before)) throw new Error("oid_triple_clone_changed");
-    if (fs13.existsSync(candidate)) throw new Error("oid_triple_clone_destination_exists");
+    if (fs15.existsSync(candidate)) throw new Error("oid_triple_clone_destination_exists");
     renameSync(temporary, candidate);
     fsyncDir(directory);
     injectFailure("triple_clone_after_publish");
   }
   if (pairCanonical(hashDependencyTreeV2(candidate, { requireSealed: true })) !== pairCanonical(before) || pairCanonical(hashDependencyTreeV2(source, { requireSealed: true })) !== pairCanonical(before)) throw new Error("oid_triple_clone_changed");
-  if (pairCanonical(tripleCloneParents(root, current.transactionNonce)) !== pairCanonical(parents)) throw new Error("oid_triple_clone_parent_changed");
-  const budget = current.dependencyExchange.budget;
-  const storage = fs13.statfsSync(directory);
+  if (pairCanonical(tripleCloneParents(root, current2.transactionNonce)) !== pairCanonical(parents)) throw new Error("oid_triple_clone_parent_changed");
+  const budget = current2.dependencyExchange.budget;
+  const storage = fs15.statfsSync(directory);
   if (!budget || Number(storage.bavail) * Number(storage.bsize) < budget.reserveBytes + remainingBudget || Number(storage.favail ?? storage.ffree) < 128) throw new Error("oid_triple_clone_reserve_unavailable");
-  current = { ...current, dependencyExchange: { ...current.dependencyExchange, phase: "ready", parents, readyAt: Date.now() } };
-  durable(file, current);
-  return current;
+  current2 = { ...current2, dependencyExchange: { ...current2.dependencyExchange, phase: "ready", parents, readyAt: Date.now() } };
+  durable(file, current2);
+  return current2;
 }
 async function exchangeOidTripleGenerations(root, file, transaction, direction, record) {
-  let current = transaction;
+  let current2 = transaction;
   for (const name of direction === "forward" ? UPDATE_GENERATION_NAMES : [...UPDATE_GENERATION_NAMES].reverse()) {
     verifyTripleRetainedRecord(root, record);
-    tripleReadClaim(root, current, record, { requireFresh: false });
-    if (current.persistence?.stopped?.state !== "verified") throw new Error("oid_triple_stopped_persistence_missing");
-    const stoppedSlot = validateOidTriplePm2Slot(await triplePm2Read(current.supervisor), current.supervisor, "stopped");
-    validateOidTriplePm2Dump(pinnedJson(path12.join(current.supervisor.pm2Home, "dump.pm2"), "triple_stopped_dump"), stoppedSlot);
-    if (!pairOwnerProvablyDead(current.pair.previous.runtime)) throw new Error("oid_triple_old_process_not_dead");
-    const plan = inspectOidTripleGenerationPlan(root, current, direction);
+    tripleReadClaim(root, current2, record, { requireFresh: false });
+    if (current2.persistence?.stopped?.state !== "verified") throw new Error("oid_triple_stopped_persistence_missing");
+    const stoppedSlot = validateOidTriplePm2Slot(await triplePm2Read(current2.supervisor), current2.supervisor, "stopped");
+    validateOidTriplePm2Dump(pinnedJson(path13.join(current2.supervisor.pm2Home, "dump.pm2"), "triple_stopped_dump"), stoppedSlot);
+    if (!pairOwnerProvablyDead(current2.pair.previous.runtime)) throw new Error("oid_triple_old_process_not_dead");
+    const plan = inspectOidTripleGenerationPlan(root, current2, direction);
     if (plan.state !== "verified") throw new Error(plan.reason);
-    const step = plan.steps.find((item) => item.name === name), locations = tripleLocation(root, current, name);
-    const intent = { ...locations, previous: current.pair.previous[`${name}TreeSha256`], target: current.pair.target[`${name}TreeSha256`], direction, operation: step.operation, state: "intent" };
-    current = { ...current, state: `triple_${direction}_${name}_intent`, exchanges: { ...current.exchanges, [name]: intent } };
-    durable(file, current);
+    const step = plan.steps.find((item) => item.name === name), locations = tripleLocation(root, current2, name);
+    const intent = { ...locations, previous: current2.pair.previous[`${name}TreeSha256`], target: current2.pair.target[`${name}TreeSha256`], direction, operation: step.operation, state: "intent" };
+    current2 = { ...current2, state: `triple_${direction}_${name}_intent`, exchanges: { ...current2.exchanges, [name]: intent } };
+    durable(file, current2);
     injectFailure(`triple_${direction}_${name}_before_exchange`);
     if (step.operation === "exchange") await exchange(locations.candidate, locations.live);
-    fsyncDir(path12.dirname(locations.live));
-    fsyncDir(path12.dirname(locations.candidate));
+    fsyncDir(path13.dirname(locations.live));
+    fsyncDir(path13.dirname(locations.candidate));
     injectFailure(`triple_${direction}_${name}_after_exchange`);
-    const verified = inspectOidTripleGenerationPlan(root, current, direction);
+    const verified = inspectOidTripleGenerationPlan(root, current2, direction);
     if (verified.state !== "verified" || verified.steps.find((item) => item.name === name).operation !== "attest") throw new Error("oid_triple_exchange_unverified");
-    current = { ...current, state: `triple_${direction}_${name}_done`, exchanges: { ...current.exchanges, [name]: { ...intent, state: "done" } } };
-    durable(file, current);
+    current2 = { ...current2, state: `triple_${direction}_${name}_done`, exchanges: { ...current2.exchanges, [name]: { ...intent, state: "done" } } };
+    durable(file, current2);
   }
-  return current;
+  return current2;
 }
 var OID_TRIPLE_ORIGIN_FAILURE_CODES = /* @__PURE__ */ new Set([
   "oid_triple_start_unverified",
@@ -4731,42 +4954,42 @@ async function startAndAttestOidTriple(root, record, safeBytes, handle, file, tr
   const stoppedEnvironment = slot.pm2_env.env || {};
   const stoppedMode = transaction.bootstrap && (rollback || Object.hasOwn(stoppedEnvironment, "NASSAJ_UPDATE_MODE")) ? "release" : "local-main";
   assertOidTripleEffectiveMode(root, stoppedEnvironment, stoppedMode);
-  let current = {
+  let current2 = {
     ...transaction,
     state: rollback ? "triple_previous_start_intent" : "triple_candidate_start_intent",
     bootDirection: rollback ? "previous" : "target",
     bootNonce: randomBytes4(32).toString("hex"),
     pair: { ...transaction.pair, databaseState: rollback ? "PRE_CANDIDATE" : "UNKNOWN" }
   };
-  durable(file, current);
-  handle.transition({ phase: "OID_BOOTSTRAP_VERIFYING", databaseState: current.pair.databaseState });
+  durable(file, current2);
+  handle.transition({ phase: "OID_BOOTSTRAP_VERIFYING", databaseState: current2.pair.databaseState });
   injectFailure(rollback ? "triple_before_previous_start" : "triple_before_candidate_start");
-  const result = await runSafe(safeBytes, ["--oid-triple-phase", rollback ? "start-previous" : "start-target"], { ...record, artifactRoot: path12.join(root, "dist-server") });
+  const result = await runSafe(safeBytes, ["--oid-triple-phase", rollback ? "start-previous" : "start-target"], { ...record, artifactRoot: path13.join(root, "dist-server") });
   if (result.status !== 0 || result.pipeError) {
-    recordOidTripleSafeStartFailure(file, current, rollback ? "start-previous" : "start-target", result);
+    recordOidTripleSafeStartFailure(file, current2, rollback ? "start-previous" : "start-target", result);
     throw new Error("oid_triple_start_unverified");
   }
-  const selected = rollback ? current.pair.previous : current.pair.target;
+  const selected = rollback ? current2.pair.previous : current2.pair.target;
   const proof = await health({
-    oid: rollback ? selected.runtime.oid : current.oid,
+    oid: rollback ? selected.runtime.oid : current2.oid,
     buildId: selected.serverBuildId,
-    transactionNonce: current.transactionNonce,
-    bootNonce: current.bootNonce,
+    transactionNonce: current2.transactionNonce,
+    bootNonce: current2.bootNonce,
     oldStartTicks: record.oldStartTicks
   });
-  if (!proof || proof.clientBuildIdServed !== selected.clientBuildId || proof.oidNodeModulesTreeSha256 !== selected.nodeModulesTreeSha256 || proof.oidPairTargetDigest !== current.pair.targetDigest) throw new Error("oid_triple_health_unverified");
-  const child = pinnedJson(path12.join(handle.paths.controlRoot, `oid-child-${current.transactionNonce}.json`), "triple_child");
+  if (!proof || proof.clientBuildIdServed !== selected.clientBuildId || proof.oidNodeModulesTreeSha256 !== selected.nodeModulesTreeSha256 || proof.oidPairTargetDigest !== current2.pair.targetDigest) throw new Error("oid_triple_health_unverified");
+  const child = pinnedJson(path13.join(handle.paths.controlRoot, `oid-child-${current2.transactionNonce}.json`), "triple_child");
   if (child.schema !== "nassaj-oid-triple-bootstrap/v2" || child.pid !== proof.pid || child.startTime !== proof.serverProcessStartTicks || child.nodeModulesTreeSha256 !== selected.nodeModulesTreeSha256 || !pairOwnerAlive(child)) throw new Error("oid_triple_child_unverified");
-  current = await persistOidTriplePm2Slot(root, file, current, "online", child);
-  current = pairTerminalReceipt(
+  current2 = await persistOidTriplePm2Slot(root, file, current2, "online", child);
+  current2 = pairTerminalReceipt(
     root,
-    { ...current, pair: { ...current.pair, databaseState: rollback ? "PRE_CANDIDATE" : "TARGET_VERIFIED" } },
+    { ...current2, pair: { ...current2.pair, databaseState: rollback ? "PRE_CANDIDATE" : "TARGET_VERIFIED" } },
     file,
     rollback ? "rolled_back" : "activated",
     {
       pid: proof.pid,
       startTime: proof.serverProcessStartTicks,
-      serverOid: rollback ? selected.runtime.oid : current.oid,
+      serverOid: rollback ? selected.runtime.oid : current2.oid,
       clientBuildIdServed: proof.clientBuildIdServed,
       oidNodeModulesTreeSha256: proof.oidNodeModulesTreeSha256,
       oidPairTargetDigest: proof.oidPairTargetDigest,
@@ -4774,14 +4997,14 @@ async function startAndAttestOidTriple(root, record, safeBytes, handle, file, tr
     }
   );
   injectFailure("triple_after_terminal");
-  const state = tripleReadClaim(root, current, record, { requireFresh: false });
-  pairRecordEvent(root, state, { phase: rollback ? "failed" : "awaiting_serving", receipt: current.pair.receipt, ...rollback ? { consent: null } : {} });
+  const state = tripleReadClaim(root, current2, record, { requireFresh: false });
+  pairRecordEvent(root, state, { phase: rollback ? "failed" : "awaiting_serving", receipt: current2.pair.receipt, ...rollback ? { consent: null } : {} });
   completeOidPairAdmission(root, handle);
-  return current.pair.receipt;
+  return current2.pair.receipt;
 }
 function prepareOidTripleClaimedDependencyExchange(root, file, transaction, record) {
   const held = pinnedJson(file, "triple_executor_claim");
-  if (held.schema !== "nassaj-oid-control-transaction/v2" || held.state !== "triple_prepared" || held.transactionNonce !== record.transactionNonce || held.actionId !== record.actionId || held.pair?.targetDigest !== record.pair?.targetDigest || pairCanonical(held) !== pairCanonical(JSON.parse(JSON.stringify(transaction))) || record.repoRoot !== root || record.handshakePath !== path12.join(path12.dirname(file), `nassaj-oid-control-handshake-${record.transactionNonce}.json`) || held.oldStopIntentAt || held.pair.databaseState !== "PRE_CANDIDATE") throw new Error("oid_triple_executor_claim_invalid");
+  if (held.schema !== "nassaj-oid-control-transaction/v2" || held.state !== "triple_prepared" || held.transactionNonce !== record.transactionNonce || held.actionId !== record.actionId || held.pair?.targetDigest !== record.pair?.targetDigest || pairCanonical(held) !== pairCanonical(JSON.parse(JSON.stringify(transaction))) || record.repoRoot !== root || record.handshakePath !== path13.join(path13.dirname(file), `nassaj-oid-control-handshake-${record.transactionNonce}.json`) || held.oldStopIntentAt || held.pair.databaseState !== "PRE_CANDIDATE") throw new Error("oid_triple_executor_claim_invalid");
   durable(record.handshakePath, {
     schema: 1,
     state: "executor_ready",
@@ -4825,7 +5048,7 @@ async function runOidTripleTransaction(record, safeBytes, initial) {
     pair: { targetDigest: initial.targetDigest, target: initial.target, previous, databaseState: "PRE_CANDIDATE", activationNotClaimed: true }
   };
   transaction.fullUpdateWaiter = await claimFullClientPublicationWaiter(root, initial.sequence, record.transactionNonce);
-  const handle = await beginOidPairAdmission(root, identity2, { intent: transaction }), file = path12.join(handle.paths.gitRoot, identity2.journalBasename);
+  const handle = await beginOidPairAdmission(root, identity2, { intent: transaction }), file = path13.join(handle.paths.gitRoot, identity2.journalBasename);
   try {
     await handle.lockPublishers();
     let state = inspectConfirmedOidPair(root, expected);
@@ -4851,7 +5074,7 @@ async function runOidTripleTransaction(record, safeBytes, initial) {
     durable(file, transaction);
     handle.transition({ phase: "OID_EXCHANGING" });
     injectFailure("triple_before_old_stop");
-    const stopped = await runSafe(safeBytes, ["--oid-triple-phase", "stop", "--exec"], { ...record, artifactRoot: path12.join(root, "dist-server") });
+    const stopped = await runSafe(safeBytes, ["--oid-triple-phase", "stop", "--exec"], { ...record, artifactRoot: path13.join(root, "dist-server") });
     transaction = pinnedJson(file, "triple_stopped_journal");
     if (stopped.status !== 0 || transaction.state !== "triple_old_stopped") {
       transaction = { ...transaction, safeStopFailure: stopped.diagnostic };
@@ -4860,7 +5083,7 @@ async function runOidTripleTransaction(record, safeBytes, initial) {
     }
     injectFailure("triple_after_old_stop");
     transaction = await exchangeOidTripleGenerations(root, file, transaction, "forward", record);
-    const nativeProbe = runOidTripleNativeProbe(root, path12.join(root, "node_modules"), { ...transaction.pair.target, transactionNonce: record.transactionNonce });
+    const nativeProbe = runOidTripleNativeProbe(root, path13.join(root, "node_modules"), { ...transaction.pair.target, transactionNonce: record.transactionNonce });
     transaction = { ...transaction, nativeProbe };
     durable(file, transaction);
     tripleReadClaim(root, transaction, record, { requireFresh: false });
@@ -4906,7 +5129,7 @@ async function recoverOidTripleOwnedFailure(root, record, safeBytes, handle, fil
     const beforeStop = !transaction.oldStopIntentAt && !transaction.oldStoppedAt && !transaction.bootDirection;
     if (beforeStop) {
       try {
-        const grant = path12.join(handle.paths.controlRoot, `oid-child-${transaction.transactionNonce}.json`);
+        const grant = path13.join(handle.paths.controlRoot, `oid-child-${transaction.transactionNonce}.json`);
         try {
           lstatSync2(grant);
           throw new Error("oid_triple_pre_stop_child_observed");
@@ -4927,7 +5150,7 @@ async function recoverOidTripleOwnedFailure(root, record, safeBytes, handle, fil
       try {
         await assertOidPairPreviousRuntime(root, transaction.pair.previous);
         transaction = refreshPre();
-        const event = pinnedJson(path12.join(gitControlRoot(root), `nassaj-preview-oid-event-control-${String(transaction.sequence).padStart(16, "0")}.json`), "triple_not_started_event").localUpdate;
+        const event = pinnedJson(path13.join(gitControlRoot(root), `nassaj-preview-oid-event-control-${String(transaction.sequence).padStart(16, "0")}.json`), "triple_not_started_event").localUpdate;
         transaction = refreshPre();
         if (event.targetDigest === transaction.pair.targetDigest) pairRecordEvent(root, event, { phase: "failed", consent: null });
         durable(file, { ...transaction, state: "restart_deferred_restored", error: "oid_triple_not_started" });
@@ -4970,7 +5193,7 @@ async function attestOidTripleExistingChild(root, record, handle, file, transact
   const plan = inspectOidTripleGenerationPlan(root, transaction, rollback ? "rollback" : "forward");
   if (plan.state !== "verified" || plan.steps.some((step) => step.operation !== "attest")) throw new Error("oid_triple_resume_generations_unknown");
   const selected = rollback ? transaction.pair.previous : transaction.pair.target;
-  const child = pinnedJson(path12.join(handle.paths.controlRoot, `oid-child-${transaction.transactionNonce}.json`), "triple_resume_child");
+  const child = pinnedJson(path13.join(handle.paths.controlRoot, `oid-child-${transaction.transactionNonce}.json`), "triple_resume_child");
   if (child.schema !== "nassaj-oid-triple-bootstrap/v2" || child.rollback !== rollback || !pairOwnerAlive(child) || child.nodeModulesTreeSha256 !== selected.nodeModulesTreeSha256 || child.targetDigest !== transaction.pair.targetDigest) throw new Error("oid_triple_resume_child_unverified");
   const proof = await health({
     oid: rollback ? selected.runtime.oid : transaction.oid,
@@ -4981,7 +5204,7 @@ async function attestOidTripleExistingChild(root, record, handle, file, transact
   }, 3);
   if (!proof || proof.pid !== child.pid || proof.serverProcessStartTicks !== child.startTime || proof.clientBuildIdServed !== selected.clientBuildId || proof.oidNodeModulesTreeSha256 !== selected.nodeModulesTreeSha256 || proof.oidPairTargetDigest !== transaction.pair.targetDigest) throw new Error("oid_triple_resume_health_unverified");
   transaction = await persistOidTriplePm2Slot(root, file, transaction, "online", child);
-  const current = ["pair_served", "pair_rolled_back"].includes(transaction.state) ? transaction : pairTerminalReceipt(
+  const current2 = ["pair_served", "pair_rolled_back"].includes(transaction.state) ? transaction : pairTerminalReceipt(
     root,
     { ...transaction, pair: { ...transaction.pair, databaseState: rollback ? "PRE_CANDIDATE" : "TARGET_VERIFIED" } },
     file,
@@ -4996,15 +5219,15 @@ async function attestOidTripleExistingChild(root, record, handle, file, transact
       ...rollback && selected.clientPublication ? { http: await probeOidRollbackClientHttp(root) } : {}
     }
   );
-  if (!validateOidPairTerminal(root, current) || current.pair.receipt.pid !== proof.pid || current.pair.receipt.startTime !== child.startTime) throw new Error("oid_triple_resume_terminal_invalid");
-  qualifyRestoredClientPublication(root, current);
-  pairRecordTerminalEvent(root, current);
+  if (!validateOidPairTerminal(root, current2) || current2.pair.receipt.pid !== proof.pid || current2.pair.receipt.startTime !== child.startTime) throw new Error("oid_triple_resume_terminal_invalid");
+  qualifyRestoredClientPublication(root, current2);
+  pairRecordTerminalEvent(root, current2);
   completeOidPairAdmission(root, handle);
-  return current.pair.receipt;
+  return current2.pair.receipt;
 }
 async function abortBootstrapClaimWithoutJournal(root, record, paths) {
   const ticket = record.bootstrap.ticket, nonce = record.transactionNonce;
-  const claimFile = path12.join(paths.gitRoot, "nassaj-oid-recovery", nonce, `bootstrap-claim-${ticket.nonce}.json`);
+  const claimFile = path13.join(paths.gitRoot, "nassaj-oid-recovery", nonce, `bootstrap-claim-${ticket.nonce}.json`);
   const claimBytes = readBootstrapPrivateFile(claimFile), claim = JSON.parse(claimBytes);
   const binding = bootstrapJournalBinding(ticket, { claim, sha256: sha2(claimBytes) });
   if (!pairOwnerProvablyDead(claim.owner)) throw new Error("oid_triple_resume_owner_alive_or_unknown");
@@ -5033,12 +5256,12 @@ async function abortBootstrapClaimWithoutJournal(root, record, paths) {
   pairVerifyLive(root, { targetClientBuildId: previous.clientBuildId, targetServerBuildId: previous.serverBuildId }, previous);
   await assertOidPairPreviousRuntime(root, previous);
   const database = lstatSync2(ticket.material.database.path), maintenance = pairReadMaintenance(paths);
-  if (maintenance.state !== "OPEN" || maintenance.gateClosed || maintenance.oidAdmissionIntent || git(root, ["rev-parse", "--verify", "refs/heads/main^{commit}"]) !== ticket.material.event.oid || sha2(pinnedFile(path12.join(root, ".env"), "bootstrap_claim_only_mode", { mode: 384 }).bytes) !== ticket.material.mode.originalEnvSha256 || String(database.dev) !== ticket.material.database.dev || String(database.ino) !== ticket.material.database.ino) {
+  if (maintenance.state !== "OPEN" || maintenance.gateClosed || maintenance.oidAdmissionIntent || git(root, ["rev-parse", "--verify", "refs/heads/main^{commit}"]) !== ticket.material.event.oid || sha2(pinnedFile(path13.join(root, ".env"), "bootstrap_claim_only_mode", { mode: 384 }).bytes) !== ticket.material.mode.originalEnvSha256 || String(database.dev) !== ticket.material.database.dev || String(database.ino) !== ticket.material.database.ino) {
     throw new Error("oid_bootstrap_pre_effect_state_changed");
   }
-  const abortFile = path12.join(path12.dirname(claimFile), "bootstrap-aborted-pre-effect.json");
+  const abortFile = path13.join(path13.dirname(claimFile), "bootstrap-aborted-pre-effect.json");
   const receipt = bootstrapAbortReceipt(binding.claimSha256, nonce);
-  if (fs13.existsSync(abortFile)) {
+  if (fs15.existsSync(abortFile)) {
     validateBootstrapAbortReceipt(abortFile, binding.claimSha256, nonce);
   } else durableCreate(abortFile, receipt);
   return { state: "aborted_pre_effect", transactionNonce: nonce };
@@ -5048,16 +5271,16 @@ async function resumeOidTripleTransaction(record, safeBytes) {
   if (record.resume.operatorUid !== process.getuid() || !/^[A-Za-z0-9:_-]{1,120}$/.test(record.resume.permissionRef || "")) throw new Error("oid_triple_resume_permission_invalid");
   verifyTripleRetainedRecord(root, record);
   const sequence = record.bootstrap?.ticket?.material?.event?.sequence ?? record.pair.sequence;
-  const paths = pairPaths(root), locks = [], file = path12.join(paths.gitRoot, `nassaj-oid-control-transaction-${sequence}-${record.transactionNonce}.json`);
+  const paths = pairPaths(root), locks = [], file = path13.join(paths.gitRoot, `nassaj-oid-control-transaction-${sequence}-${record.transactionNonce}.json`);
   const attempt = randomBytes4(16).toString("hex");
-  const receiptFile = path12.join(paths.gitRoot, "nassaj-oid-recovery", record.transactionNonce, `resume-${attempt}.json`);
-  let current, transaction, handle;
+  const receiptFile = path13.join(paths.gitRoot, "nassaj-oid-recovery", record.transactionNonce, `resume-${attempt}.json`);
+  let current2, transaction, handle;
   try {
-    for (const lock of [paths.admission, paths.activity, ...["nassaj-local-preview-build.lock", "nassaj-client-build.lock", "nassaj-preview-event-mutation.lock"].map((name) => path12.join(paths.gitRoot, name))]) locks.push(await pairLock(lock));
-    current = pairReadMaintenance(paths);
-    if (record.bootstrap && current.state === "OPEN" && !current.gateClosed && !current.oidAdmissionIntent) {
+    for (const lock of [paths.admission, paths.activity, ...["nassaj-local-preview-build.lock", "nassaj-client-build.lock", "nassaj-preview-event-mutation.lock"].map((name) => path13.join(paths.gitRoot, name))]) locks.push(await pairLock(lock));
+    current2 = pairReadMaintenance(paths);
+    if (record.bootstrap && current2.state === "OPEN" && !current2.gateClosed && !current2.oidAdmissionIntent) {
       const sequence2 = record.bootstrap.ticket.material.event.sequence;
-      const preEffectFile = path12.join(paths.gitRoot, `nassaj-oid-control-transaction-${sequence2}-${record.transactionNonce}.json`);
+      const preEffectFile = path13.join(paths.gitRoot, `nassaj-oid-control-transaction-${sequence2}-${record.transactionNonce}.json`);
       let preEffect;
       try {
         preEffect = pinnedJson(preEffectFile, "bootstrap_pre_effect_recovery");
@@ -5075,13 +5298,13 @@ async function resumeOidTripleTransaction(record, safeBytes) {
         }, preEffect.pair.previous);
         await assertOidPairPreviousRuntime(root, preEffect.pair.previous);
         const ticket = record.bootstrap.ticket, database = lstatSync2(ticket.material.database.path);
-        if (git(root, ["rev-parse", "--verify", "refs/heads/main^{commit}"]) !== ticket.material.event.oid || sha2(pinnedFile(path12.join(root, ".env"), "bootstrap_abort_mode", { mode: 384 }).bytes) !== ticket.material.mode.originalEnvSha256 || String(database.dev) !== ticket.material.database.dev || String(database.ino) !== ticket.material.database.ino) {
+        if (git(root, ["rev-parse", "--verify", "refs/heads/main^{commit}"]) !== ticket.material.event.oid || sha2(pinnedFile(path13.join(root, ".env"), "bootstrap_abort_mode", { mode: 384 }).bytes) !== ticket.material.mode.originalEnvSha256 || String(database.dev) !== ticket.material.database.dev || String(database.ino) !== ticket.material.database.ino) {
           throw new Error("oid_bootstrap_pre_effect_state_changed");
         }
         const aborted = { ...preEffect, state: "aborted_pre_effect", abortedAt: Date.now() };
         durable(preEffectFile, aborted);
-        const abortFile = path12.join(paths.gitRoot, "nassaj-oid-recovery", record.transactionNonce, "bootstrap-aborted-pre-effect.json");
-        if (fs13.existsSync(abortFile)) validateBootstrapAbortReceipt(
+        const abortFile = path13.join(paths.gitRoot, "nassaj-oid-recovery", record.transactionNonce, "bootstrap-aborted-pre-effect.json");
+        if (fs15.existsSync(abortFile)) validateBootstrapAbortReceipt(
           abortFile,
           preEffect.bootstrap.claimSha256,
           record.transactionNonce
@@ -5094,34 +5317,34 @@ async function resumeOidTripleTransaction(record, safeBytes) {
         return { state: "aborted_pre_effect", transactionNonce: record.transactionNonce };
       }
     }
-    transaction = pairJournal(paths, current.identity?.oid).value;
+    transaction = pairJournal(paths, current2.identity?.oid).value;
     if (transaction.schema !== "nassaj-oid-control-transaction/v2" || transaction.transactionNonce !== record.transactionNonce || transaction.actionId !== record.actionId || transaction.pair.targetDigest !== record.pair.targetDigest || pairCanonical(transaction.recoveryReference) !== pairCanonical(record.recoveryReference)) throw new Error("oid_triple_resume_binding_changed");
     if (record.bootstrap) {
       const codeClosureSha256 = bootstrapRetainedCodeClosure(root, record);
       verifyBootstrapJournalBinding(transaction, record, bootstrapClaimBytes(root, record, transaction), codeClosureSha256);
     } else if (transaction.bootstrap) throw new Error("oid_triple_resume_binding_changed");
-    if (current.state === "OPEN") {
-      validateOidPairMaintenance(root, current);
+    if (current2.state === "OPEN") {
+      validateOidPairMaintenance(root, current2);
       durableCreate(receiptFile, { ...record.resume, attempt, state: "already_completed", transactionNonce: record.transactionNonce });
       return transaction.pair.receipt;
     }
-    if (!pairOwnerProvablyDead(current.owner) || !pairOwnerProvablyDead(transaction.owner)) throw new Error("oid_triple_resume_owner_alive_or_unknown");
+    if (!pairOwnerProvablyDead(current2.owner) || !pairOwnerProvablyDead(transaction.owner)) throw new Error("oid_triple_resume_owner_alive_or_unknown");
     durableCreate(receiptFile, { ...record.resume, attempt, state: "intent", transactionNonce: record.transactionNonce });
     const terminal = ["pair_served", "pair_rolled_back"].includes(transaction.state);
     if (!terminal) {
       transaction = { ...transaction, owner: pairProcessIdentity(), resume: { ...record.resume, attempt } };
       durable(file, transaction);
     }
-    current = pairWriteMaintenance(paths, current, { owner: { ...current.owner, ...pairProcessIdentity() }, phase: "OID_RECOVERING" });
+    current2 = pairWriteMaintenance(paths, current2, { owner: { ...current2.owner, ...pairProcessIdentity() }, phase: "OID_RECOVERING" });
     handle = {
       paths,
       original: transaction.pair.previousMaintenance,
       get journal() {
-        return current;
+        return current2;
       },
       transition(patch) {
-        current = pairWriteMaintenance(paths, current, patch);
-        return current;
+        current2 = pairWriteMaintenance(paths, current2, patch);
+        return current2;
       },
       release() {
         for (const lock of [...locks].reverse()) lock.release();
@@ -5146,8 +5369,8 @@ async function resumeOidTripleTransaction(record, safeBytes) {
     durable(receiptFile, { ...record.resume, attempt, state: "previous_restored", transactionNonce: record.transactionNonce });
     return result;
   } catch (error) {
-    if (handle && current.state !== "OPEN") handle.transition({ state: "MANUAL", gateClosed: true, phase: "OID_RECOVERING", recoveryError: "oid_triple_resume_unverified" });
-    if (fs13.existsSync(receiptFile)) durable(receiptFile, { ...record.resume, attempt, state: "manual_required", transactionNonce: record.transactionNonce });
+    if (handle && current2.state !== "OPEN") handle.transition({ state: "MANUAL", gateClosed: true, phase: "OID_RECOVERING", recoveryError: "oid_triple_resume_unverified" });
+    if (fs15.existsSync(receiptFile)) durable(receiptFile, { ...record.resume, attempt, state: "manual_required", transactionNonce: record.transactionNonce });
     throw error;
   } finally {
     for (const lock of [...locks].reverse()) lock.release();
@@ -5158,17 +5381,17 @@ async function prepareOidTriplePublicationSnapshot(root, target, previous, datab
   return captureOidPairSnapshot(databasePath, identity2);
 }
 async function captureOidPairSnapshot(databasePath, identity2) {
-  if (!path12.isAbsolute(databasePath) || realpathSync3(databasePath) !== databasePath) throw new Error("oid_pair_database_path_invalid");
+  if (!path13.isAbsolute(databasePath) || realpathSync3(databasePath) !== databasePath) throw new Error("oid_pair_database_path_invalid");
   pinnedFile(databasePath, "pair_database", { mode: 384, maxSize: Number.MAX_SAFE_INTEGER });
-  const snapshotRoot = path12.join(path12.dirname(databasePath), "nassaj-update-db-snapshots");
-  fs13.mkdirSync(snapshotRoot, { mode: 448, recursive: true });
+  const snapshotRoot = path13.join(path13.dirname(databasePath), "nassaj-update-db-snapshots");
+  fs15.mkdirSync(snapshotRoot, { mode: 448, recursive: true });
   if (lstatSync2(snapshotRoot).isSymbolicLink() || statSync(snapshotRoot).mode & 63) throw new Error("oid_pair_snapshot_root_unsafe");
-  const snapshotDir = path12.join(snapshotRoot, identity2.transactionNonce);
-  const storage = fs13.statfsSync(snapshotRoot);
+  const snapshotDir = path13.join(snapshotRoot, identity2.transactionNonce);
+  const storage = fs15.statfsSync(snapshotRoot);
   if (Number(storage.type) === 16914836 || statSync(snapshotRoot).dev !== statSync(databasePath).dev || Number(storage.bavail) * Number(storage.bsize) < statSync(databasePath).size * 2 + 16 * 1024 * 1024) throw new Error("oid_pair_snapshot_storage_unavailable");
-  fs13.mkdirSync(snapshotDir, { mode: 448 });
+  fs15.mkdirSync(snapshotDir, { mode: 448 });
   fsyncDir(snapshotRoot);
-  const snapshotFile = path12.join(snapshotDir, "pre-update.sqlite");
+  const snapshotFile = path13.join(snapshotDir, "pre-update.sqlite");
   const descriptor = {
     schema: "nassaj-update-database-snapshot/v1",
     transactionId: identity2.transactionNonce,
@@ -5181,7 +5404,7 @@ async function captureOidPairSnapshot(databasePath, identity2) {
     phase: "CAPTURE_INTENT",
     sourceIdentity: { dev: String(statSync(databasePath).dev), ino: String(statSync(databasePath).ino) }
   };
-  durable(path12.join(snapshotDir, "descriptor.json"), descriptor);
+  durable(path13.join(snapshotDir, "descriptor.json"), descriptor);
   const source = new DatabaseSync(databasePath, { readOnly: true });
   const schemaSql = "SELECT type,name,tbl_name AS tableName,coalesce(sql,'') AS sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name,tbl_name";
   let sourceSchemaDigest;
@@ -5193,7 +5416,7 @@ async function captureOidPairSnapshot(databasePath, identity2) {
   } finally {
     source.close();
   }
-  fs13.chmodSync(snapshotFile, 384);
+  fs15.chmodSync(snapshotFile, 384);
   const snapshot = new DatabaseSync(snapshotFile, { readOnly: true });
   let snapshotSchemaDigest;
   try {
@@ -5218,7 +5441,7 @@ async function captureOidPairSnapshot(databasePath, identity2) {
     snapshotSchemaDigest,
     snapshotFingerprint: { sha256: sha2(bytes), size: bytes.length }
   };
-  durable(path12.join(snapshotDir, "descriptor.json"), complete);
+  durable(path13.join(snapshotDir, "descriptor.json"), complete);
   return complete;
 }
 function inspectOidPairAuthority(root, state, ownerId, now = Date.now()) {
@@ -5230,7 +5453,7 @@ function inspectOidPairAuthority(root, state, ownerId, now = Date.now()) {
 function inspectConfirmedOidPair(root, expected, { now = Date.now() } = {}) {
   if (!Number.isSafeInteger(expected?.sequence) || expected.sequence < 1 || !HEX644.test(expected.targetDigest || "")) throw new Error("oid_pair_request_invalid");
   const sequence = String(expected.sequence).padStart(16, "0");
-  const record = pinnedJson(path12.join(gitControlRoot(root), `nassaj-preview-oid-event-control-${sequence}.json`), "pair_event");
+  const record = pinnedJson(path13.join(gitControlRoot(root), `nassaj-preview-oid-event-control-${sequence}.json`), "pair_event");
   const state = record.localUpdate;
   if (state?.schema !== "nassaj-local-update/v1" || state.mode !== "local-main" || state.sequence !== expected.sequence || state.targetDigest !== expected.targetDigest || state.group !== `event-${sequence}` || record.oid !== state.oid || JSON.stringify(state.domains) !== '["client","server"]' || state.phase !== "awaiting_sessions") throw new Error("oid_pair_consent_invalid");
   inspectOidPairAuthority(root, state, expected.ownerId, now);
@@ -5242,7 +5465,7 @@ function inspectConfirmedOidPair(root, expected, { now = Date.now() } = {}) {
   for (const domain of ["client", "server"]) {
     const buildId = state.target[`${domain}BuildId`];
     if (!HEX644.test(buildId || "")) throw new Error("oid_pair_build_invalid");
-    const directory = path12.join(root, ".nassaj-local-preview", `${domain}-candidates`, buildId);
+    const directory = path13.join(root, ".nassaj-local-preview", `${domain}-candidates`, buildId);
     const candidate = provenance(directory);
     if (candidate.commit !== state.oid || candidate.baseCommit !== state.oid || candidate.dirty !== false || candidate.buildId !== buildId || hashOidPairTree(directory) !== state.target[`${domain}TreeSha256`]) throw new Error("oid_pair_candidate_changed");
   }
@@ -5253,7 +5476,7 @@ function inspectConfirmedOidPair(root, expected, { now = Date.now() } = {}) {
   return state;
 }
 async function claimFullClientPublicationWaiter(root, sequence, transactionNonce) {
-  const lease = await pairLock(path12.join(gitControlRoot(root), "nassaj-preview-event-mutation.lock"));
+  const lease = await pairLock(path13.join(gitControlRoot(root), "nassaj-preview-event-mutation.lock"));
   try {
     return claimFullClientPublicationWaiterHeld(root, sequence, transactionNonce);
   } finally {
@@ -5261,10 +5484,10 @@ async function claimFullClientPublicationWaiter(root, sequence, transactionNonce
   }
 }
 function claimFullClientPublicationWaiterHeld(root, sequence, transactionNonce) {
-  const file = path12.join(gitControlRoot(root), `nassaj-preview-oid-event-control-${String(sequence).padStart(16, "0")}.json`);
+  const file = path13.join(gitControlRoot(root), `nassaj-preview-oid-event-control-${String(sequence).padStart(16, "0")}.json`);
   const record = pinnedJson(file, "full_waiter_event"), waiter = record.fullUpdateWaiter;
   if (!waiter) {
-    const loaded = pinnedJson(path12.join(root, "dist-server/OID_CONTROL_MANIFEST.json"), "full_waiter_manifest");
+    const loaded = pinnedJson(path13.join(root, "dist-server/OID_CONTROL_MANIFEST.json"), "full_waiter_manifest");
     if (loaded.capabilities?.clientPublicationV1) throw new Error("full_update_waiter_required");
     return null;
   }
@@ -5277,10 +5500,10 @@ function releaseFullWaiterBeforeEffects(root, transaction, journalFile, options 
   if (!transaction.fullUpdateWaiter) return null;
   const terminal = pinnedJson(journalFile, "full_waiter_pre_effect_terminal");
   if (terminal.state !== "restart_deferred_restored" || terminal.transactionNonce !== transaction.transactionNonce || terminal.pair?.databaseState !== "PRE_CANDIDATE" || terminal.oldStopIntentAt || terminal.oldStoppedAt || terminal.bootDirection || terminal.bootNonce || terminal.pair?.activationNotClaimed !== true || !pairOwnerAlive(terminal.pair.previous.runtime)) throw new Error("full_waiter_pre_effect_unproven");
-  const eventFile = path12.join(gitControlRoot(root), `nassaj-preview-oid-event-control-${String(terminal.sequence).padStart(16, "0")}.json`);
+  const eventFile = path13.join(gitControlRoot(root), `nassaj-preview-oid-event-control-${String(terminal.sequence).padStart(16, "0")}.json`);
   const event = pinnedJson(eventFile, "full_waiter_pre_effect_event"), waiter = event.fullUpdateWaiter;
   const expected = transaction.fullUpdateWaiter;
-  const file = path12.join(gitControlRoot(root), `nassaj-full-waiter-disposition-${terminal.transactionNonce}.json`);
+  const file = path13.join(gitControlRoot(root), `nassaj-full-waiter-disposition-${terminal.transactionNonce}.json`);
   pairVerifyLive(root, { targetClientBuildId: terminal.pair.previous.clientBuildId, targetServerBuildId: terminal.pair.previous.serverBuildId }, terminal.pair.previous);
   if (event.localUpdate?.activation) throw new Error("full_waiter_pre_effect_cas_conflict");
   if (waiter?.phase === "released" && waiter.requestId === expected.requestId && waiter.revision === expected.revision + 1 && waiter.transactionNonce === terminal.transactionNonce) {
@@ -5324,9 +5547,9 @@ function settledFullWaiter(root, record, patch) {
   if (!waiter || !receipt || !["served", "rolled_back"].includes(receipt.outcome)) return waiter;
   if (waiter.phase === "released") return waiter;
   if (waiter.transactionNonce !== receipt.transactionNonce || waiter.phase !== "effects_started") throw new Error("full_update_waiter_terminal_conflict");
-  const journal = pinnedJson(path12.join(gitControlRoot(root), `nassaj-oid-control-transaction-${waiter.sequence}-${waiter.transactionNonce}.json`), "full_waiter_terminal");
+  const journal = pinnedJson(path13.join(gitControlRoot(root), `nassaj-oid-control-transaction-${waiter.sequence}-${waiter.transactionNonce}.json`), "full_waiter_terminal");
   if (!validateOidPairTerminal(root, journal)) throw new Error("full_update_waiter_receipt_unverified");
-  const receiptFile = path12.join(gitControlRoot(root), `nassaj-oid-pair-${receipt.outcome === "served" ? "serving-" : "receipt-"}${receipt.transactionNonce}.json`);
+  const receiptFile = path13.join(gitControlRoot(root), `nassaj-oid-pair-${receipt.outcome === "served" ? "serving-" : "receipt-"}${receipt.transactionNonce}.json`);
   return {
     ...waiter,
     revision: waiter.revision + 1,
@@ -5337,7 +5560,7 @@ function settledFullWaiter(root, record, patch) {
   };
 }
 function pairRecordEvent(root, state, patch) {
-  const file = path12.join(gitControlRoot(root), `nassaj-preview-oid-event-control-${String(state.sequence).padStart(16, "0")}.json`);
+  const file = path13.join(gitControlRoot(root), `nassaj-preview-oid-event-control-${String(state.sequence).padStart(16, "0")}.json`);
   const record = pinnedJson(file, "pair_event_write");
   if (record.localUpdate.revision !== state.revision || record.localUpdate.targetDigest !== state.targetDigest) throw new Error("oid_pair_event_cas");
   const next = { ...state, ...patch, revision: state.revision + 1 };
@@ -5346,9 +5569,9 @@ function pairRecordEvent(root, state, patch) {
   return next;
 }
 function pairRequireCapabilities(root, state) {
-  const live = pinnedJson(path12.join(root, "dist-server/OID_CONTROL_MANIFEST.json"), "pair_loaded_manifest", { mode: 292 });
+  const live = pinnedJson(path13.join(root, "dist-server/OID_CONTROL_MANIFEST.json"), "pair_loaded_manifest", { mode: 292 });
   const target = pinnedJson(
-    path12.join(root, ".nassaj-local-preview/server-candidates", state.target.serverBuildId, "OID_CONTROL_MANIFEST.json"),
+    path13.join(root, ".nassaj-local-preview/server-candidates", state.target.serverBuildId, "OID_CONTROL_MANIFEST.json"),
     "pair_candidate_manifest",
     { sha256: state.target.controlManifestSha256, mode: 292 }
   );
@@ -5365,7 +5588,7 @@ function pairRequireCapabilities(root, state) {
 }
 function bootstrapClaimBytes(root, record, transaction) {
   const ticket = record.bootstrap.ticket;
-  const file = path12.join(gitControlRoot(root), "nassaj-oid-recovery", record.transactionNonce, `bootstrap-claim-${ticket.nonce}.json`);
+  const file = path13.join(gitControlRoot(root), "nassaj-oid-recovery", record.transactionNonce, `bootstrap-claim-${ticket.nonce}.json`);
   if (!HEX644.test(transaction.bootstrap?.claimSha256 || "")) throw new Error("oid_bootstrap_claim_binding_missing");
   return readBootstrapPinnedFile(file, transaction.bootstrap.claimSha256);
 }
@@ -5410,7 +5633,7 @@ async function runBootstrapOidTripleTransaction(record, safeBytes, initial) {
     verified = await verifyBootstrapExecutionBindings(root, record, state, previous, supervisor);
     return { ...consumeBootstrapTicket(ticket, verified.material, pairProcessIdentity(), bootstrapClock()), ticket };
   });
-  const file = path12.join(handle.paths.gitRoot, identity2.journalBasename);
+  const file = path13.join(handle.paths.gitRoot, identity2.journalBasename);
   transaction = handle.claimedTransaction;
   try {
     transaction.fullUpdateWaiter = claimFullClientPublicationWaiterHeld(root, initial.sequence, record.transactionNonce);
@@ -5447,7 +5670,7 @@ async function runBootstrapOidTripleTransaction(record, safeBytes, initial) {
     durable(file, transaction);
     handle.transition({ phase: "OID_EXCHANGING" });
     injectFailure("bootstrap_before_old_stop");
-    const stopped = await runSafe(safeBytes, ["--oid-triple-phase", "stop", "--exec"], { ...record, artifactRoot: path12.join(root, "dist-server") });
+    const stopped = await runSafe(safeBytes, ["--oid-triple-phase", "stop", "--exec"], { ...record, artifactRoot: path13.join(root, "dist-server") });
     transaction = pinnedJson(file, "bootstrap_stopped_journal");
     if (stopped.status !== 0 || transaction.state !== "triple_old_stopped") throw new Error("oid_triple_stop_unverified");
     injectFailure("bootstrap_after_old_stop");
@@ -5457,7 +5680,7 @@ async function runBootstrapOidTripleTransaction(record, safeBytes, initial) {
     transaction = { ...transaction, state: "triple_exchanged" };
     durable(file, transaction);
     injectFailure("bootstrap_after_exchange");
-    const nativeProbe = runOidTripleNativeProbe(root, path12.join(root, "node_modules"), { ...transaction.pair.target, transactionNonce: record.transactionNonce });
+    const nativeProbe = runOidTripleNativeProbe(root, path13.join(root, "node_modules"), { ...transaction.pair.target, transactionNonce: record.transactionNonce });
     transaction = { ...transaction, nativeProbe };
     durable(file, transaction);
     verifyBootstrapJournalBinding(transaction, record, bootstrapClaimBytes(root, record, transaction), verified.codeClosureSha256);
@@ -5485,10 +5708,10 @@ async function runOidPairTransaction(record, safeBytes) {
   if (state.target?.schema === "nassaj-oid-triple-target/v2") return runOidTripleTransaction(record, safeBytes, state);
   if (activeTransactions(root).length) throw new Error("oid_pair_recovery_required");
   const previous = {
-    clientBuildId: provenance(path12.join(root, "dist")).buildId,
-    serverBuildId: provenance(path12.join(root, "dist-server")).buildId,
-    clientTreeSha256: hashOidPairTree(path12.join(root, "dist")),
-    serverTreeSha256: hashOidPairTree(path12.join(root, "dist-server"))
+    clientBuildId: provenance(path13.join(root, "dist")).buildId,
+    serverBuildId: provenance(path13.join(root, "dist-server")).buildId,
+    clientTreeSha256: hashOidPairTree(path13.join(root, "dist")),
+    serverTreeSha256: hashOidPairTree(path13.join(root, "dist-server"))
   };
   previous.runtime = await probeOidPairPreviousRuntime(root, previous);
   if (!previous.runtime) throw new Error("oid_pair_previous_runtime_unverified");
@@ -5524,13 +5747,13 @@ async function runOidPairTransaction(record, safeBytes) {
   };
   intent.fullUpdateWaiter = await claimFullClientPublicationWaiter(root, state.sequence, record.transactionNonce);
   const handle = await beginOidPairAdmission(root, identity2, { intent });
-  const file = path12.join(handle.paths.gitRoot, identity2.journalBasename);
+  const file = path13.join(handle.paths.gitRoot, identity2.journalBasename);
   let transaction = null;
   try {
     await handle.lockPublishers();
     state = inspectConfirmedOidPair(root, expected);
     pairRequireCapabilities(root, state);
-    if (hashOidPairTree(path12.join(root, "dist")) !== previous.clientTreeSha256 || hashOidPairTree(path12.join(root, "dist-server")) !== previous.serverTreeSha256) throw new Error("oid_pair_previous_changed");
+    if (hashOidPairTree(path13.join(root, "dist")) !== previous.clientTreeSha256 || hashOidPairTree(path13.join(root, "dist-server")) !== previous.serverTreeSha256) throw new Error("oid_pair_previous_changed");
     const snapshot = await prepareOidTriplePublicationSnapshot(root, state.target, previous, record.pair.databasePath, { ...identity2, ownerId: expected.ownerId, actionId: record.actionId });
     state = inspectConfirmedOidPair(root, expected);
     state = pairRecordEvent(root, state, { phase: "activation_claimed", activation: {
@@ -5578,9 +5801,9 @@ async function runOidPairTransaction(record, safeBytes) {
     handle.transition({ phase: "OID_EXCHANGING" });
     for (const domain of ["client", "server"]) {
       save(`pair_${domain}_exchange_intent`);
-      await exchange(path12.join(root, ".nassaj-local-preview", `${domain}-candidates`, state.target[`${domain}BuildId`]), path12.join(root, domain === "client" ? "dist" : "dist-server"));
+      await exchange(path13.join(root, ".nassaj-local-preview", `${domain}-candidates`, state.target[`${domain}BuildId`]), path13.join(root, domain === "client" ? "dist" : "dist-server"));
       fsyncDir(root);
-      fsyncDir(path12.join(root, ".nassaj-local-preview", `${domain}-candidates`));
+      fsyncDir(path13.join(root, ".nassaj-local-preview", `${domain}-candidates`));
       save(`pair_${domain}_exchanged`, { [`${domain}Exchanged`]: true });
       injectFailure(`pair_after_${domain}_exchange`);
     }
@@ -5597,7 +5820,7 @@ async function runOidPairTransaction(record, safeBytes) {
       "--set",
       `NASSAJ_PREVIEW_BOOT_NONCE=${bootNonce}`,
       "--exec"
-    ], { ...record, artifactRoot: path12.join(root, "dist-server") });
+    ], { ...record, artifactRoot: path13.join(root, "dist-server") });
     if (result.status !== 0 || result.pipeError) throw new Error("oid_pair_restart_unverified");
     const proof = await health({
       oid: state.oid,
@@ -5607,7 +5830,7 @@ async function runOidPairTransaction(record, safeBytes) {
       oldStartTicks: record.oldStartTicks
     });
     if (!proof || proof.clientBuildIdServed !== state.target.clientBuildId || proof.oidPairTargetDigest !== state.targetDigest) throw new Error("oid_pair_health_unverified");
-    const child = pinnedJson(path12.join(handle.paths.controlRoot, `oid-child-${record.transactionNonce}.json`), "pair_child_proof");
+    const child = pinnedJson(path13.join(handle.paths.controlRoot, `oid-child-${record.transactionNonce}.json`), "pair_child_proof");
     if (child.pid !== proof.pid || child.startTime !== proof.serverProcessStartTicks || !pairOwnerAlive(child)) throw new Error("oid_pair_child_unverified");
     pairVerifyLive(root, identity2, state.target);
     const receipt = {
@@ -5620,7 +5843,7 @@ async function runOidPairTransaction(record, safeBytes) {
       startTime: proof.serverProcessStartTicks,
       completedAt: Date.now()
     };
-    const receiptFile = path12.join(handle.paths.gitRoot, `nassaj-oid-pair-receipt-${record.transactionNonce}.json`);
+    const receiptFile = path13.join(handle.paths.gitRoot, `nassaj-oid-pair-receipt-${record.transactionNonce}.json`);
     durableCreate(receiptFile, receipt);
     save("pair_served", { receipt, receiptSha256: sha2(pinnedFile(receiptFile, "pair_terminal_receipt").bytes), databaseState: "TARGET_VERIFIED" });
     injectFailure("pair_after_terminal");
@@ -5638,7 +5861,7 @@ async function runOidPairTransaction(record, safeBytes) {
       }
     }
     if (!transaction || transaction.state === "pair_prepared") {
-      if (hashOidPairTree(path12.join(root, "dist")) === previous.clientTreeSha256 && hashOidPairTree(path12.join(root, "dist-server")) === previous.serverTreeSha256) {
+      if (hashOidPairTree(path13.join(root, "dist")) === previous.clientTreeSha256 && hashOidPairTree(path13.join(root, "dist-server")) === previous.serverTreeSha256) {
         await assertOidPairPreviousRuntime(root, previous);
         if (transaction) {
           durable(file, { ...transaction, state: "restart_deferred_restored", error: "oid_pair_not_started" });
@@ -5669,7 +5892,7 @@ function validateOidPairTerminal(root, transaction) {
   try {
     const value = transaction.value || transaction;
     if (!["pair_served", "pair_rolled_back"].includes(value.state) || !HEX644.test(value.transactionNonce || "") || !HEX644.test(value.pair?.receiptSha256 || "")) return false;
-    const bytes = pinnedFile(path12.join(gitControlRoot(root), `nassaj-oid-pair-receipt-${value.transactionNonce}.json`), "pair_receipt", { sha256: value.pair.receiptSha256 }).bytes;
+    const bytes = pinnedFile(path13.join(gitControlRoot(root), `nassaj-oid-pair-receipt-${value.transactionNonce}.json`), "pair_receipt", { sha256: value.pair.receiptSha256 }).bytes;
     const receipt = JSON.parse(bytes);
     const rollback = value.state === "pair_rolled_back";
     const verified = rollback ? value.pair.previous : value.pair.target;
@@ -5707,10 +5930,10 @@ function hashOidPairDependencyTree(directory) {
   const entries = [];
   const visit = (parent, prefix = "") => {
     for (const name of readdirSync2(parent).sort()) {
-      const file = path12.join(parent, name), relative2 = `${prefix}${name}`, stat = lstatSync2(file);
+      const file = path13.join(parent, name), relative2 = `${prefix}${name}`, stat = lstatSync2(file);
       if (stat.isSymbolicLink()) {
         const destination = realpathSync3(file), link = readlinkSync(file), after = lstatSync2(file);
-        if (!destination.startsWith(`${root}${path12.sep}`) || stat.ino !== after.ino || stat.ctimeMs !== after.ctimeMs) throw new Error("oid_pair_dependency_link_unsafe");
+        if (!destination.startsWith(`${root}${path13.sep}`) || stat.ino !== after.ino || stat.ctimeMs !== after.ctimeMs) throw new Error("oid_pair_dependency_link_unsafe");
         entries.push([relative2, "link", link]);
         continue;
       }
@@ -5737,7 +5960,7 @@ function verifyOidPairDependencies(root, live, target, targetOid) {
   if (!HEX403.test(live.oid || "") || !HEX644.test(live.runtimeDependenciesSha256 || "") || target.runtimeDependenciesSha256 !== live.runtimeDependenciesSha256) throw new Error("oid_pair_dependency_baseline_unavailable");
   const contractAt = (oid) => oidPairDependencyContract(git(root, ["show", `${oid}:package.json`]), git(root, ["show", `${oid}:package-lock.json`]));
   if (contractAt(live.oid) !== contractAt(targetOid)) throw new Error("oid_pair_dependency_contract_changed");
-  if (hashOidPairDependencyTree(path12.join(root, "node_modules")) !== live.runtimeDependenciesSha256) throw new Error("oid_pair_dependency_baseline_unverified");
+  if (hashOidPairDependencyTree(path13.join(root, "node_modules")) !== live.runtimeDependenciesSha256) throw new Error("oid_pair_dependency_baseline_unverified");
 }
 function pairOwnerProvablyDead(owner) {
   if (!Number.isSafeInteger(owner?.pid) || typeof owner.startTime !== "string" || typeof owner.bootId !== "string") return false;
@@ -5770,7 +5993,7 @@ function pairTerminalReceipt(root, transaction, file, outcome, proof = {}) {
     completedAt: Date.now(),
     ...proof
   };
-  const receiptFile = path12.join(gitControlRoot(root), `nassaj-oid-pair-receipt-${transaction.transactionNonce}.json`);
+  const receiptFile = path13.join(gitControlRoot(root), `nassaj-oid-pair-receipt-${transaction.transactionNonce}.json`);
   let recorded = receipt;
   try {
     durableCreate(receiptFile, receipt);
@@ -5794,7 +6017,7 @@ async function probeOidRollbackClientHttp(root) {
   for (const name of ["index.html", "version.json"]) {
     const response = await fetch(`${origin}/${name}`, { cache: "no-store", signal: AbortSignal.timeout(3e3) });
     const bytes = Buffer.from(await response.arrayBuffer());
-    const expected = pinnedFile(path12.join(root, "dist", name), "rollback_http_asset").bytes;
+    const expected = pinnedFile(path13.join(root, "dist", name), "rollback_http_asset").bytes;
     if (response.status !== 200 || !bytes.equals(expected)) throw new Error("client_rollback_http_bytes_changed");
     files2.push({ path: name, status: 200, sha256: sha2(bytes) });
   }
@@ -5813,7 +6036,7 @@ async function probeOidPairPreviousRuntime(root, previous) {
   try {
     const response = await fetch(process.env.NASSAJ_PREVIEW_HEALTH_URL || "http://127.0.0.1:3004/health", { signal: AbortSignal.timeout(3e3) });
     const body = response.ok ? await response.json() : null;
-    const disk = provenance(path12.join(root, "dist-server"));
+    const disk = provenance(path13.join(root, "dist-server"));
     if (body?.serverLoadedBuildId !== previous.serverBuildId || body.clientBuildIdServed !== previous.clientBuildId || body.serverLoadedOid !== disk.commit || !Number.isSafeInteger(body.pid)) return null;
     const identity2 = {
       ...pairProcessIdentity(body.pid),
@@ -5832,9 +6055,9 @@ async function assertOidPairPreviousRuntime(root, previous) {
   if (!runtime || !previous.runtime || pairCanonical(runtime) !== pairCanonical(previous.runtime)) throw new Error("oid_pair_previous_runtime_unverified");
 }
 async function restoreOidPairBeforeCandidate(root, handle, transaction, file) {
-  const current = pairReadMaintenance(handle.paths);
-  if (current.databaseState !== "PRE_CANDIDATE" || transaction.pair.databaseState !== "PRE_CANDIDATE") throw new Error("oid_pair_unknown_recovery_refused");
-  const grant = path12.join(handle.paths.controlRoot, `oid-child-${transaction.transactionNonce}.json`);
+  const current2 = pairReadMaintenance(handle.paths);
+  if (current2.databaseState !== "PRE_CANDIDATE" || transaction.pair.databaseState !== "PRE_CANDIDATE") throw new Error("oid_pair_unknown_recovery_refused");
+  const grant = path13.join(handle.paths.controlRoot, `oid-child-${transaction.transactionNonce}.json`);
   try {
     lstatSync2(grant);
     throw new Error("oid_pair_candidate_bootstrap_observed");
@@ -5842,8 +6065,8 @@ async function restoreOidPairBeforeCandidate(root, handle, transaction, file) {
     if (error.code !== "ENOENT") throw error;
   }
   for (const domain of ["server", "client"]) {
-    const live = path12.join(root, domain === "client" ? "dist" : "dist-server");
-    const candidate = path12.join(root, ".nassaj-local-preview", `${domain}-candidates`, transaction.pair.target[`${domain}BuildId`]);
+    const live = path13.join(root, domain === "client" ? "dist" : "dist-server");
+    const candidate = path13.join(root, ".nassaj-local-preview", `${domain}-candidates`, transaction.pair.target[`${domain}BuildId`]);
     const liveHash = hashOidPairTree(live), candidateHash = hashOidPairTree(candidate);
     const previousHash = transaction.pair.previous[`${domain}TreeSha256`], targetHash = transaction.pair.target[`${domain}TreeSha256`];
     if (liveHash === previousHash && candidateHash === targetHash) continue;
@@ -5851,7 +6074,7 @@ async function restoreOidPairBeforeCandidate(root, handle, transaction, file) {
     durable(file, { ...transaction, state: `pair_${domain}_restore_intent` });
     await exchange(candidate, live);
     fsyncDir(root);
-    fsyncDir(path12.dirname(candidate));
+    fsyncDir(path13.dirname(candidate));
     if (hashOidPairTree(live) !== previousHash) throw new Error("oid_pair_previous_restore_unverified");
   }
   await assertOidPairPreviousRuntime(root, transaction.pair.previous);
@@ -5861,7 +6084,7 @@ async function restoreOidPairBeforeCandidate(root, handle, transaction, file) {
   completeOidPairAdmission(root, handle);
 }
 function pairRecordTerminalEvent(root, transaction) {
-  const file = path12.join(gitControlRoot(root), `nassaj-preview-oid-event-control-${String(transaction.sequence).padStart(16, "0")}.json`);
+  const file = path13.join(gitControlRoot(root), `nassaj-preview-oid-event-control-${String(transaction.sequence).padStart(16, "0")}.json`);
   const state = pinnedJson(file, "pair_terminal_event").localUpdate;
   if (!transaction.pair.activationNotClaimed && state.activation?.transactionNonce !== transaction.transactionNonce || state.targetDigest !== transaction.pair.targetDigest) throw new Error("oid_pair_recovery_event_conflict");
   if (state.phase !== "activated") pairRecordEvent(root, state, { phase: transaction.state === "pair_rolled_back" ? "failed" : "awaiting_serving", receipt: transaction.pair.receipt });
@@ -5871,11 +6094,11 @@ async function recoverOidPairAdmissionIntent(root, observed, waitMs) {
   if (!pairOwnerProvablyDead(intent.owner)) return { state: "MANUAL", recovered: false, reason: "oid_pair_owner_alive_or_unknown" };
   const locks = [];
   try {
-    for (const file of [paths.admission, paths.activity, ...["nassaj-local-preview-build.lock", "nassaj-client-build.lock", "nassaj-preview-event-mutation.lock"].map((name) => path12.join(paths.gitRoot, name))]) locks.push(await pairLock(file, waitMs));
-    let current = pairReadMaintenance(paths);
-    if (pairCanonical(current.oidAdmissionIntent) !== pairCanonical(intent) || !pairOwnerProvablyDead(intent.owner)) throw new Error("oid_pair_admission_intent_changed");
-    if (intent.schema !== "nassaj-oid-admission-intent/v1" || intent.transaction.state !== "pair_admission_intent" || intent.transaction.pair.databaseState !== "PRE_CANDIDATE" || !["OID_DRAINING", "OID_QUIESCENT"].includes(current.phase) && current.state !== "OPEN") throw new Error("oid_pair_admission_intent_invalid");
-    if (current.state === "OPEN") current = pairWriteMaintenance(paths, current, {
+    for (const file of [paths.admission, paths.activity, ...["nassaj-local-preview-build.lock", "nassaj-client-build.lock", "nassaj-preview-event-mutation.lock"].map((name) => path13.join(paths.gitRoot, name))]) locks.push(await pairLock(file, waitMs));
+    let current2 = pairReadMaintenance(paths);
+    if (pairCanonical(current2.oidAdmissionIntent) !== pairCanonical(intent) || !pairOwnerProvablyDead(intent.owner)) throw new Error("oid_pair_admission_intent_changed");
+    if (intent.schema !== "nassaj-oid-admission-intent/v1" || intent.transaction.state !== "pair_admission_intent" || intent.transaction.pair.databaseState !== "PRE_CANDIDATE" || !["OID_DRAINING", "OID_QUIESCENT"].includes(current2.phase) && current2.state !== "OPEN") throw new Error("oid_pair_admission_intent_invalid");
+    if (current2.state === "OPEN") current2 = pairWriteMaintenance(paths, current2, {
       state: "DRAINING",
       gateClosed: true,
       phase: "OID_DRAINING",
@@ -5884,7 +6107,7 @@ async function recoverOidPairAdmissionIntent(root, observed, waitMs) {
       owner: intent.owner,
       databaseState: "PRE_CANDIDATE"
     });
-    const journalFile = path12.join(paths.gitRoot, intent.identity.journalBasename);
+    const journalFile = path13.join(paths.gitRoot, intent.identity.journalBasename);
     let terminal = null;
     try {
       terminal = pinnedJson(journalFile, "pair_admission_terminal");
@@ -5899,34 +6122,34 @@ async function recoverOidPairAdmissionIntent(root, observed, waitMs) {
       pairVerifyLive(root, { targetClientBuildId: intent.transaction.pair.previous.clientBuildId, targetServerBuildId: intent.transaction.pair.previous.serverBuildId }, intent.transaction.pair.previous);
     }
     for (const domain of ["client", "server"]) {
-      if (hashOidPairTree(path12.join(root, domain === "client" ? "dist" : "dist-server")) !== intent.transaction.pair.previous[`${domain}TreeSha256`] || hashOidPairTree(path12.join(root, ".nassaj-local-preview", `${domain}-candidates`, intent.transaction.pair.target[`${domain}BuildId`])) !== intent.transaction.pair.target[`${domain}TreeSha256`]) throw new Error("oid_pair_admission_layout_changed");
+      if (hashOidPairTree(path13.join(root, domain === "client" ? "dist" : "dist-server")) !== intent.transaction.pair.previous[`${domain}TreeSha256`] || hashOidPairTree(path13.join(root, ".nassaj-local-preview", `${domain}-candidates`, intent.transaction.pair.target[`${domain}BuildId`])) !== intent.transaction.pair.target[`${domain}TreeSha256`]) throw new Error("oid_pair_admission_layout_changed");
     }
     await assertOidPairPreviousRuntime(root, intent.transaction.pair.previous);
     if (deferred) {
-      const grant = path12.join(paths.controlRoot, `oid-child-${terminal.transactionNonce}.json`);
+      const grant = path13.join(paths.controlRoot, `oid-child-${terminal.transactionNonce}.json`);
       try {
         lstatSync2(grant);
         throw new Error("oid_pair_candidate_bootstrap_observed");
       } catch (error) {
         if (error.code !== "ENOENT") throw error;
       }
-      const eventFile2 = path12.join(paths.gitRoot, `nassaj-preview-oid-event-control-${String(terminal.sequence).padStart(16, "0")}.json`);
+      const eventFile2 = path13.join(paths.gitRoot, `nassaj-preview-oid-event-control-${String(terminal.sequence).padStart(16, "0")}.json`);
       const state2 = pinnedJson(eventFile2, "pair_deferred_event").localUpdate;
       if (state2.targetDigest !== terminal.pair.targetDigest || state2.activation) throw new Error("full_waiter_pre_effect_cas_conflict");
       releaseFullWaiterBeforeEffects(root, terminal, journalFile);
       pairRecordEvent(root, state2, { phase: "failed", consent: null });
       const { checksum: checksum2, sequence: sequence2, ...previous2 } = intent.previousMaintenance;
-      pairWriteMaintenance(paths, current, { ...previous2, oidAdmissionIntent: null });
+      pairWriteMaintenance(paths, current2, { ...previous2, oidAdmissionIntent: null });
       return { state: "OPEN", recovered: true, reason: "oid_pair_admission_aborted_before_effects" };
     }
     const receipt = terminal || pairTerminalReceipt(root, intent.transaction, journalFile, "rolled_back");
     injectFailure("pair_after_admission_rollback_receipt");
-    const eventFile = path12.join(paths.gitRoot, `nassaj-preview-oid-event-control-${String(receipt.sequence).padStart(16, "0")}.json`);
+    const eventFile = path13.join(paths.gitRoot, `nassaj-preview-oid-event-control-${String(receipt.sequence).padStart(16, "0")}.json`);
     const state = pinnedJson(eventFile, "pair_admission_event").localUpdate;
     if (state.targetDigest !== receipt.pair.targetDigest || state.activation && state.activation.transactionNonce !== receipt.transactionNonce) throw new Error("oid_pair_admission_event_changed");
     pairRecordEvent(root, state, { phase: "failed", receipt: receipt.pair.receipt });
     const { checksum, sequence, ...previous } = intent.previousMaintenance;
-    pairWriteMaintenance(paths, current, { ...previous, oidAdmissionIntent: null });
+    pairWriteMaintenance(paths, current2, { ...previous, oidAdmissionIntent: null });
     return { state: "OPEN", recovered: true, reason: "oid_pair_admission_aborted_before_effects" };
   } finally {
     for (const lock of locks.reverse()) lock.release();
@@ -5937,7 +6160,7 @@ async function recoverOidPairAdmission(root, { waitMs = 3e4 } = {}) {
   if (observed.oidAdmissionIntent && ["OPEN", "OID_DRAINING", "OID_QUIESCENT"].includes(observed.state === "OPEN" ? "OPEN" : observed.phase)) {
     const link = observed.oidAdmissionIntent.identity;
     if (!Number.isSafeInteger(link?.sequence) || link.sequence < 1 || !HEX644.test(link.transactionNonce || "") || link.journalBasename !== `nassaj-oid-control-transaction-${link.sequence}-${link.transactionNonce}.json`) throw new Error("oid_pair_admission_intent_invalid");
-    const intentFile = path12.join(paths.gitRoot, link.journalBasename);
+    const intentFile = path13.join(paths.gitRoot, link.journalBasename);
     let entry = null;
     try {
       entry = pinnedJson(intentFile, "pair_admission_counterpart");
@@ -5953,17 +6176,17 @@ async function recoverOidPairAdmission(root, { waitMs = 3e4 } = {}) {
   }
   if (!pairOwnerProvablyDead(observed.owner)) return { state: "MANUAL", recovered: false, reason: "oid_pair_owner_alive_or_unknown" };
   const locks = [await pairLock(paths.admission, waitMs)];
-  let current;
+  let current2;
   try {
     locks.push(await pairLock(paths.activity, waitMs));
-    current = pairReadMaintenance(paths);
-    if (current.identity?.oid?.transactionNonce !== observed.identity.oid.transactionNonce || !pairOwnerProvablyDead(current.owner)) throw new Error("oid_pair_recovery_owner_changed");
-    for (const name of ["nassaj-local-preview-build.lock", "nassaj-client-build.lock", "nassaj-preview-event-mutation.lock"]) locks.push(await pairLock(path12.join(paths.gitRoot, name), waitMs));
+    current2 = pairReadMaintenance(paths);
+    if (current2.identity?.oid?.transactionNonce !== observed.identity.oid.transactionNonce || !pairOwnerProvablyDead(current2.owner)) throw new Error("oid_pair_recovery_owner_changed");
+    for (const name of ["nassaj-local-preview-build.lock", "nassaj-client-build.lock", "nassaj-preview-event-mutation.lock"]) locks.push(await pairLock(path13.join(paths.gitRoot, name), waitMs));
     let transaction;
     try {
-      transaction = pairJournal(paths, current.identity.oid);
+      transaction = pairJournal(paths, current2.identity.oid);
     } catch (error) {
-      if (error.code === "ENOENT" && ["OID_DRAINING", "OID_QUIESCENT"].includes(current.phase)) return { state: "MANUAL", recovered: false, reason: "oid_pair_preparation_interrupted_without_counterpart" };
+      if (error.code === "ENOENT" && ["OID_DRAINING", "OID_QUIESCENT"].includes(current2.phase)) return { state: "MANUAL", recovered: false, reason: "oid_pair_preparation_interrupted_without_counterpart" };
       throw error;
     }
     if (transaction.value.schema === "nassaj-oid-control-transaction/v2") return { state: "MANUAL", recovered: false, reason: "oid_triple_retained_executor_resume_required" };
@@ -5972,11 +6195,11 @@ async function recoverOidPairAdmission(root, { waitMs = 3e4 } = {}) {
     const handle = {
       paths,
       get journal() {
-        return current;
+        return current2;
       },
       transition(patch) {
-        current = pairWriteMaintenance(paths, current, patch);
-        return current;
+        current2 = pairWriteMaintenance(paths, current2, patch);
+        return current2;
       },
       release() {
         if (released) return;
@@ -5985,21 +6208,21 @@ async function recoverOidPairAdmission(root, { waitMs = 3e4 } = {}) {
       }
     };
     if (transaction.value.state === "pair_served") {
-      validateOidPairMaintenance(root, current);
+      validateOidPairMaintenance(root, current2);
       const receipt = transaction.value.pair.receipt;
-      const child = pinnedJson(path12.join(paths.controlRoot, `oid-child-${current.transactionId}.json`), "pair_recovery_child");
+      const child = pinnedJson(path13.join(paths.controlRoot, `oid-child-${current2.transactionId}.json`), "pair_recovery_child");
       if (child.pid !== receipt.pid || child.startTime !== receipt.startTime || !pairOwnerAlive(child)) throw new Error("oid_pair_terminal_child_unverified");
-      handle.transition({ owner: { ...current.owner, ...pairProcessIdentity() }, phase: "OID_RECOVERING" });
+      handle.transition({ owner: { ...current2.owner, ...pairProcessIdentity() }, phase: "OID_RECOVERING" });
       pairRecordTerminalEvent(root, transaction.value);
       completeOidPairAdmission(root, handle);
     } else if (transaction.value.state === "pair_rolled_back") {
-      validateOidPairMaintenance(root, current);
+      validateOidPairMaintenance(root, current2);
       await assertOidPairPreviousRuntime(root, transaction.value.pair.previous);
-      handle.transition({ owner: { ...current.owner, ...pairProcessIdentity() }, phase: "OID_RECOVERING" });
+      handle.transition({ owner: { ...current2.owner, ...pairProcessIdentity() }, phase: "OID_RECOVERING" });
       pairRecordTerminalEvent(root, transaction.value);
       completeOidPairAdmission(root, handle);
     } else {
-      handle.transition({ owner: { ...current.owner, ...pairProcessIdentity() }, phase: "OID_RECOVERING" });
+      handle.transition({ owner: { ...current2.owner, ...pairProcessIdentity() }, phase: "OID_RECOVERING" });
       await restoreOidPairBeforeCandidate(root, handle, transaction.value, transaction.file);
     }
     return { state: "OPEN", recovered: true };
@@ -6018,9 +6241,9 @@ function oidPairDependencyContract(packageText, lockText) {
 function readOidPairServingReceipt(root, expected) {
   if (!Number.isSafeInteger(expected.sequence) || !HEX644.test(expected.transactionNonce || "") || !HEX644.test(expected.targetDigest || "")) throw new Error("oid_pair_serving_identity_invalid");
   const gitRoot = gitControlRoot(root);
-  const transaction = pinnedJson(path12.join(gitRoot, `nassaj-oid-control-transaction-${expected.sequence}-${expected.transactionNonce}.json`), "pair_serving_journal");
+  const transaction = pinnedJson(path13.join(gitRoot, `nassaj-oid-control-transaction-${expected.sequence}-${expected.transactionNonce}.json`), "pair_serving_journal");
   if (transaction.state !== "pair_served" || !validateOidPairTerminal(root, transaction)) throw new Error("oid_pair_serving_terminal_invalid");
-  const receipt = pinnedJson(path12.join(gitRoot, `nassaj-oid-pair-serving-${expected.transactionNonce}.json`), "pair_serving_receipt");
+  const receipt = pinnedJson(path13.join(gitRoot, `nassaj-oid-pair-serving-${expected.transactionNonce}.json`), "pair_serving_receipt");
   const terminal = transaction.pair.receipt;
   if (receipt.sequence !== expected.sequence || transaction.sequence !== receipt.sequence || receipt.targetDigest !== transaction.pair.targetDigest || receipt.transactionNonce !== expected.transactionNonce || receipt.targetDigest !== expected.targetDigest || receipt.actionId !== transaction.actionId || expected.actionId !== void 0 && receipt.actionId !== expected.actionId || expected.buildId !== void 0 && receipt.serverBuildId !== expected.buildId || receipt.clientBuildId !== terminal.clientBuildId || receipt.serverBuildId !== terminal.serverBuildId || receipt.pid !== terminal.pid || receipt.startTime !== terminal.startTime || receipt.outcome !== "served" || !Number.isSafeInteger(receipt.servedAt)) throw new Error("oid_pair_serving_receipt_invalid");
   if (transaction.schema === "nassaj-oid-control-transaction/v2" && (receipt.schema !== "nassaj-oid-triple-serving/v2" || receipt.nodeModulesTreeSha256 !== terminal.nodeModulesTreeSha256 || JSON.stringify(receipt.generationNames) !== JSON.stringify(UPDATE_GENERATION_NAMES))) throw new Error("oid_triple_serving_receipt_invalid");
@@ -6048,7 +6271,7 @@ async function writeOidPairServingReceipt(root, outcome, healthProof) {
     startTime: terminal.startTime,
     servedAt: Date.now()
   };
-  const file = path12.join(gitControlRoot(root), `nassaj-oid-pair-serving-${outcome.transactionNonce}.json`);
+  const file = path13.join(gitControlRoot(root), `nassaj-oid-pair-serving-${outcome.transactionNonce}.json`);
   try {
     durableCreate(file, receipt);
   } catch (error) {
@@ -6060,19 +6283,19 @@ async function writeOidPairServingReceipt(root, outcome, healthProof) {
 }
 async function recordFullClientBaselineUnderEventLock(root, receipt) {
   const gitRoot = gitControlRoot(root);
-  const outcome = pinnedJson(path12.join(gitRoot, `nassaj-oid-control-transaction-${receipt.sequence}-${receipt.transactionNonce}.json`), "full_baseline_transaction");
+  const outcome = pinnedJson(path13.join(gitRoot, `nassaj-oid-control-transaction-${receipt.sequence}-${receipt.transactionNonce}.json`), "full_baseline_transaction");
   const binding = recordFullClientPublicationBaseline(root, receipt, {
     afterWrite: (point) => injectFailure(`full_baseline_after_${point}`),
-    rollbackDirectories: [path12.join(root, ".nassaj-local-preview/server-candidates", outcome.pair.target.serverBuildId)],
+    rollbackDirectories: [path13.join(root, ".nassaj-local-preview/server-candidates", outcome.pair.target.serverBuildId)],
     verifyClosure: (directory) => {
       if (hashOidPairTree(directory) !== outcome.pair.target.clientTreeSha256) throw new Error("client_baseline_full_tree_mismatch");
     }
   });
   if (!binding) return;
-  const serving = pinnedJson(path12.join(gitRoot, "nassaj-client-publication-serving-v1.json"), "full_baseline_serving");
-  const lease = await pairLock(path12.join(gitRoot, "nassaj-local-preview-ledger.lock"));
+  const serving = pinnedJson(path13.join(gitRoot, "nassaj-client-publication-serving-v1.json"), "full_baseline_serving");
+  const lease = await pairLock(path13.join(gitRoot, "nassaj-local-preview-ledger.lock"));
   try {
-    const file = path12.join(gitRoot, "nassaj-local-preview-ledger-v1.json");
+    const file = path13.join(gitRoot, "nassaj-local-preview-ledger-v1.json");
     let ledger = { schemaVersion: 1, updatedAt: null };
     try {
       ledger = pinnedJson(file, "full_baseline_ledger");
@@ -6090,9 +6313,9 @@ async function recordFullClientBaselineUnderEventLock(root, receipt) {
 }
 async function reconcileOidPairServingReceipt(root, expected) {
   const receipt = readOidPairServingReceipt(root, expected);
-  const gitRoot = gitControlRoot(root), lease = await pairLock(path12.join(gitRoot, "nassaj-preview-event-mutation.lock"));
+  const gitRoot = gitControlRoot(root), lease = await pairLock(path13.join(gitRoot, "nassaj-preview-event-mutation.lock"));
   try {
-    const file = path12.join(gitRoot, `nassaj-preview-oid-event-control-${String(receipt.sequence).padStart(16, "0")}.json`);
+    const file = path13.join(gitRoot, `nassaj-preview-oid-event-control-${String(receipt.sequence).padStart(16, "0")}.json`);
     const state = pinnedJson(file, "pair_serving_event").localUpdate;
     if (state.targetDigest !== receipt.targetDigest || state.activation?.transactionNonce !== receipt.transactionNonce || state.activation?.actionId !== receipt.actionId) throw new Error("oid_pair_serving_event_mismatch");
     await recordFullClientBaselineUnderEventLock(root, receipt);
@@ -6104,7 +6327,7 @@ async function reconcileOidPairServingReceipt(root, expected) {
 }
 async function recordOidPairApplicationServing(root, expected, healthProof) {
   if (!Number.isSafeInteger(expected.sequence) || !HEX644.test(expected.transactionNonce || "") || !HEX644.test(expected.targetDigest || "")) throw new Error("oid_pair_serving_identity_invalid");
-  const outcome = pinnedJson(path12.join(gitControlRoot(root), `nassaj-oid-control-transaction-${expected.sequence}-${expected.transactionNonce}.json`), "pair_application_serving");
+  const outcome = pinnedJson(path13.join(gitControlRoot(root), `nassaj-oid-control-transaction-${expected.sequence}-${expected.transactionNonce}.json`), "pair_application_serving");
   if (outcome.pair?.targetDigest !== expected.targetDigest) throw new Error("oid_pair_serving_identity_invalid");
   return writeOidPairServingReceipt(root, outcome, healthProof);
 }
@@ -6137,6 +6360,7 @@ export {
   inspectOidPairAuthority,
   inspectOidPairRestart,
   inspectOidTripleGenerationPlan,
+  oidNativeProbeNodeAccepted,
   oidPairDependencyContract,
   oidTripleCloneBudget,
   oidTripleDependencySlot,
@@ -6154,6 +6378,7 @@ export {
   recordOidTripleSafeStartFailure,
   recoverOidPairAdmission,
   releaseFullWaiterBeforeEffects,
+  releaseHostProfile,
   restoreBootstrapModeCAS,
   runOidPairTransaction,
   runOidTripleNativeProbe,

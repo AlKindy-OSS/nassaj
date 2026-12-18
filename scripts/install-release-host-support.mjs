@@ -15,6 +15,7 @@ import { validateFirstForwardPlans } from './lib/release-runtime-forward-plan-va
 import { assertForwardServicePolicy } from './lib/release-runtime-forward-child-protocol.mjs';
 import { collectUpdateRuntimeClosure } from './lib/update-runtime-bundle.mjs';
 import { canonicalLocalIdentity, validateLocalBuildCore, validateLocalPreparedArtifact, LOCAL_BUILD_KIND } from './lib/local-reviewed-build-identity.mjs';
+import { EXECUTE_ONLY_ATTESTATION, openOrAttestRootFile } from './lib/root-executable-attestation.mjs';
 
 const SOURCE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ATTESTATION_SCHEMA = 'nassaj-release-host-support-attestation/v1';
@@ -645,7 +646,17 @@ function verifyPrivateForwardMaterial(config, generation, manifest, ownerUid, st
         && exactKeys(closure, 'schema,files') && canonicalLocalIdentity(closure) === canonicalLocalIdentity(intended)
         && settings.closure.sha256 === config.expected.forwardExecutableClosureSha256, 'config_private_closure');
 }
-function hostIdentityObservation(file, allowedUids, stop, maximum, aggregate, executable = false) {
+// ADR-265 D4: only the sudo row may be attested by root-only metadata, and only when its open alone fails with EACCES.
+const SUDO_ATTESTATION = Object.freeze({ unsafe: 'release_host_support_forward_host_identity_sudo_unsafe',
+    notSetuid: 'release_host_support_forward_host_identity_sudo_not_setuid', changed: 'release_host_support_forward_host_identity_sudo_changed' });
+function assertHostIdentityAncestorsUnchanged(ancestors) {
+    for (const parent of ancestors) {
+        const current = lstatSync(parent.path);
+        forwardAssert(['dev', 'ino', 'uid', 'gid', 'mode'].every(key => parent.info[key] === current[key])
+            && realpathSync(parent.path) === parent.path, 'host_identity_ancestor_changed');
+    }
+}
+function hostIdentityObservation(file, allowedUids, stop, maximum, aggregate, executable = false, sudo = false) {
     forwardAssert(path.isAbsolute(file) && file.length <= RELEASE_ASSET_LIMITS.pathBytes
         && !/[\x00-\x1f]/.test(file) && realpathSync(file) === file, 'host_identity_path');
     const ancestors = [];
@@ -660,7 +671,11 @@ function hostIdentityObservation(file, allowedUids, stop, maximum, aggregate, ex
         && !(before.mode & 0o022) && before.size <= maximum && before.size >= 0
         && (!executable || !!(before.mode & 0o111)), 'host_identity_file');
     aggregate.planned += before.size; forwardAssert(aggregate.planned <= RELEASE_ASSET_LIMITS.expandedBytes, 'host_identity_aggregate');
-    const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW), digest = createHash('sha256'); let size = 0;
+    const { fd, attested } = openOrAttestRootFile(file, before, sudo ? SUDO_ATTESTATION : null), digest = createHash('sha256'); let size = 0;
+    if (attested) {
+        assertHostIdentityAncestorsUnchanged(ancestors);
+        return { ...attested, path: file, sha256: null, size: before.size, inode: `${before.dev}:${before.ino}` };
+    }
     try {
         forwardAssert(same(fstatSync(fd)), 'host_identity_changed');
         const buffer = Buffer.alloc(65536);
@@ -670,11 +685,7 @@ function hostIdentityObservation(file, allowedUids, stop, maximum, aggregate, ex
             forwardAssert(size <= maximum && aggregate.actual <= RELEASE_ASSET_LIMITS.expandedBytes, 'host_identity_aggregate'); digest.update(buffer.subarray(0, count));
         }
         forwardAssert(size === before.size && same(fstatSync(fd)) && same(lstatSync(file)) && realpathSync(file) === file, 'host_identity_changed');
-        for (const parent of ancestors) {
-            const current = lstatSync(parent.path);
-            forwardAssert(['dev', 'ino', 'uid', 'gid', 'mode'].every(key => parent.info[key] === current[key])
-                && realpathSync(parent.path) === parent.path, 'host_identity_ancestor_changed');
-        }
+        assertHostIdentityAncestorsUnchanged(ancestors);
         return { path: file, sha256: digest.digest('hex'), size, inode: `${before.dev}:${before.ino}` };
     } finally { closeSync(fd); }
 }
@@ -683,6 +694,8 @@ function verifyHostIdentity(config, request, expected, ownerUid, stop, injected)
     if (config.managedRestart) assertForwardServicePolicy(config.managedRestart.serviceIdentity);
     forwardAssert(config.bootstrapClaim.applicationUid === service.uid
         && (!config.managedRestart || canonicalLocalIdentity(config.managedRestart.serviceIdentity) === canonicalLocalIdentity(service)), 'host_identity_service');
+    // Same pin as prepare-first-forward-config: the execute-only attestation covers /usr/bin/sudo only.
+    forwardAssert(config.bootstrapClaim.sudoExecutable === '/usr/bin/sudo', 'host_identity_sudo_path');
     const identity = config.forwardActivation.hostIdentity;
     forwardAssert(exactKeys(identity, 'schema,files') && identity.schema === 'nassaj-forward-host-identity/v1'
         && Array.isArray(identity.files) && identity.files.length > 0 && identity.files.length <= 512, 'host_identity_shape');
@@ -695,18 +708,23 @@ function verifyHostIdentity(config, request, expected, ownerUid, stop, injected)
         config.zeroWorkProbe?.file, config.maintenance?.nft?.binary, config.maintenance?.conntrack?.binary, config.maintenance?.cloudflared?.executable].filter(Boolean));
     const paths = new Set(), inodes = new Set(), rows = [], aggregate = { planned: 0, actual: 0 };
     for (const row of identity.files) {
-        forwardAssert(exactKeys(row, 'path,sha256,size') && typeof row.path === 'string' && /^[a-f0-9]{64}$/.test(row.sha256 || '')
+        const sudo = typeof row?.path === 'string' && row.path === config.bootstrapClaim.sudoExecutable, attested = sudo && row.attestation !== undefined;
+        forwardAssert((attested ? exactKeys(row, 'attestation,metadata,path,sha256,size') && row.attestation === EXECUTE_ONLY_ATTESTATION && row.sha256 === null
+            : exactKeys(row, 'path,sha256,size') && /^[a-f0-9]{64}$/.test(row.sha256 || '')) && typeof row.path === 'string'
             && Number.isSafeInteger(row.size) && row.size >= 0 && row.size <= RELEASE_ASSET_LIMITS.archiveBytes
             && !paths.has(row.path) && !forbidden.includes(row.path), 'host_identity_row');
         const strict = support.has(row.path) || executables.has(row.path) || !!(lstatSync(row.path).mode & 0o111);
         const fixtureLocal = injected.allowUnprivileged && row.path.startsWith(stop + '/');
         const allowed = strict ? [fixtureLocal ? ownerUid : 0] : [0, service.uid];
-        const observed = hostIdentityObservation(row.path, allowed, fixtureLocal ? stop : '/', RELEASE_ASSET_LIMITS.archiveBytes, aggregate, executables.has(row.path));
+        const observed = hostIdentityObservation(row.path, allowed, fixtureLocal ? stop : '/', RELEASE_ASSET_LIMITS.archiveBytes, aggregate, executables.has(row.path), sudo);
         forwardAssert(observed.sha256 === row.sha256 && observed.size === row.size && !inodes.has(observed.inode)
+            && observed.attestation === row.attestation && canonicalLocalIdentity(observed.metadata ?? null) === canonicalLocalIdentity(row.metadata ?? null)
             && !forbiddenInodes.has(observed.inode), 'host_identity_drift');
         const installed = support.get(row.path);
         forwardAssert(!installed || installed.sha256 === row.sha256 && installed.size === row.size, 'host_identity_support');
-        paths.add(row.path); inodes.add(observed.inode); rows.push({ path: row.path, sha256: row.sha256, size: row.size });
+        paths.add(row.path); inodes.add(observed.inode);
+        rows.push(attested ? { attestation: row.attestation, metadata: row.metadata, path: row.path, sha256: null, size: row.size }
+            : { path: row.path, sha256: row.sha256, size: row.size });
     }
     forwardAssert(expected.every(file => paths.has(file.target)) && sha(JSON.stringify(rows)) === config.expected.hostIdentitySha256, 'host_identity_coverage');
 }
@@ -732,8 +750,17 @@ function preparedConfigMaterial(request, verified, expected, ownerUid, stop, inj
         readRootBytes(file, privateFile = false, maximum = 16 * 1024 * 1024) {
             if (file === HOST_CONFIG) return privateInput.bytes;
             const systemFile = injected.allowUnprivileged && !file.startsWith(stop + '/');
-            const observed = forwardRead(file, systemFile ? 0 : ownerUid, { stop: systemFile ? '/' : stop,
-                mode: privateFile ? 0o600 : undefined, maxBytes: maximum });
+            let observed;
+            try {
+                observed = forwardRead(file, systemFile ? 0 : ownerUid, { stop: systemFile ? '/' : stop,
+                    mode: privateFile ? 0o600 : undefined, maxBytes: maximum });
+            } catch (error) {
+                // Unprivileged fixture mode only (ADR-265 D4): a non-root runner cannot read an execute-only
+                // sudo, so the fixture supplies root's view of it. As root this read never fails with EACCES.
+                if (error.code !== 'EACCES' || !injected.allowUnprivileged || !injected.executeOnlySudoBytes
+                    || file !== config.bootstrapClaim.sudoExecutable) throw error;
+                return injected.executeOnlySudoBytes(file);
+            }
             if (maximum === 256 * 1024 * 1024) forwardAssert(!!(observed.mode & 0o111), 'config_executable');
             return observed.bytes;
         }, ...(injected.inspectDatabase ? { inspectDatabase: injected.inspectDatabase } : {}) });

@@ -46,6 +46,8 @@ export function contextUsagePresentation(usage: Record<string, unknown> | null, 
     : native !== null && suppliedProposed === Math.floor(native * 0.6) ? suppliedProposed : null;
   return {
     used, window, native, proposed,
+    awaitingMeasurement: provider === 'codex' && snapshot?.sessionId === sessionId && snapshot?.provider === provider
+      && snapshot?.invalidatedBy === 'compact_boundary' && snapshot.usageKind === 'unknown',
     lastInput: valid && snapshot?.usageKind === 'last_request_input' ? finiteCount(snapshot?.usedTokens) : null,
     cumulative: finiteCount(usage?.cumulativeUsed),
     newSession: claude ? claude.close : null,
@@ -92,6 +94,30 @@ function staleReading(previous: Record<string, unknown>, incoming: Record<string
   return { ...previous, stale: true, liveInputTokens };
 }
 
+/** Apply a confirmed compaction without borrowing the browser clock or reviving the old reading. */
+export function afterCodexCompact(current: Record<string, unknown> | null, sessionId: string,
+  usage: Record<string, unknown> | null, completedAt?: string) {
+  const previous = current?.contextSnapshot as Record<string, unknown> | undefined;
+  const next = usage?.contextSnapshot as Record<string, unknown> | undefined;
+  const matching = previous?.provider === 'codex' && previous.sessionId === sessionId;
+  // A server-verified sample may precede RPC completion. Only the no-sample fallback uses the cutoff.
+  const cutoff = typeof completedAt === 'string' && Number.isFinite(Date.parse(completedAt)) ? completedAt : null;
+  if (next?.provider === 'codex' && next.sessionId === sessionId && next.usageKind === 'native_reported_context'
+    && hasObservedAt(next)) {
+    return newestContextUsage(current, usage);
+  }
+  if (matching && cutoff && hasObservedAt(previous) && Date.parse(previous.observedAt as string) > Date.parse(cutoff)) {
+    return current;
+  }
+  return {
+    contextSnapshot: {
+      version: 1, provider: 'codex', sessionId, modelId: matching ? previous.modelId : null,
+      source: 'codex.compact', usageKind: 'unknown', invalidatedBy: 'compact_boundary',
+      observedAt: cutoff ?? (matching ? previous.observedAt : null), usedTokens: null, windowTokens: null,
+    },
+  };
+}
+
 /** Ignore reordered native events for the same identity; null explicitly clears a session. */
 function newestContextOnly(current: Record<string, unknown> | null, incoming: Record<string, unknown> | null, origin: 'event' | 'hydration' = 'event') {
   if (!current || !incoming) return incoming;
@@ -103,6 +129,8 @@ function newestContextOnly(current: Record<string, unknown> | null, incoming: Re
     && hasObservedAt(a)) return current;
   const previousTime = typeof a.observedAt === 'string' ? Date.parse(a.observedAt) : NaN;
   const incomingTime = typeof b.observedAt === 'string' ? Date.parse(b.observedAt) : NaN;
+  if (a.provider === 'codex' && a.invalidatedBy === 'compact_boundary'
+    && (!Number.isFinite(incomingTime) || incomingTime <= previousTime)) return current;
   if (Number.isFinite(previousTime) && Number.isFinite(incomingTime) && incomingTime < previousTime) return current;
   return origin === 'event' && keepsNativeReading(a, b) ? { ...incoming, contextSnapshot: staleReading(a, b) } : incoming;
 }

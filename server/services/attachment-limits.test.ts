@@ -102,7 +102,7 @@ after(async () => {
 });
 
 beforeEach(() => {
-  getConnection().prepare("DELETE FROM app_config WHERE key = 'chat_attachment_max_mb'").run();
+  getConnection().prepare("DELETE FROM app_config WHERE key IN ('chat_attachment_max_mb','chat_image_max_count','chat_image_max_mb')").run();
 });
 
 let ipCounter = 0;
@@ -179,7 +179,7 @@ test('a member and an admin read the limit but cannot change it', async () => {
   for (const user of [MEMBER, ADMIN]) {
     const read = await call('GET', '/api/system/attachment-limit', { user });
     assert.equal(read.status, 200, `${user.role} reads the limit`);
-    assert.deepEqual(read.body, { attachmentMaxMb: 120 });
+    assert.deepEqual(read.body, { attachmentMaxMb: 120, imageMaxMb: 5, imageMaxCount: 15, imageMaxTotalBytes: 75 * MB });
     const put = await call('PUT', '/api/system/storage-policy', { user, body: { attachmentMaxMb: 10 } });
     assert.equal(put.status, 403, `${user.role} cannot change it`);
   }
@@ -188,7 +188,7 @@ test('a member and an admin read the limit but cannot change it', async () => {
 
 test('the member-readable limit endpoint reports the default when unset', async () => {
   const read = await call('GET', '/api/system/attachment-limit', { user: MEMBER });
-  assert.deepEqual(read.body, { attachmentMaxMb: 50 });
+  assert.deepEqual(read.body, { attachmentMaxMb: 50, imageMaxMb: 5, imageMaxCount: 15, imageMaxTotalBytes: 75 * MB });
 });
 
 test('invalid values are rejected without writing (integer MB 1..200 only)', async () => {
@@ -290,4 +290,55 @@ test('uploads are rate limited per user: the 11th in a minute is 429, another us
   assert.equal(limited.status, 429);
   assert.equal(limited.body.code, 'attachment_rate_limited');
   assert.equal((await uploadBytes(10, BURST_B)).status, 200);
+});
+
+test('owner changes image limits and a member can immediately use them on the actual upload handler', async () => {
+  const policy = { imageMaxCount: 50, imageMaxMb: 25 };
+  assert.equal((await call('PUT', '/api/system/storage-policy', { body: policy })).status, 200);
+  const read = await call('GET', '/api/system/attachment-limit', { user: MEMBER });
+  assert.deepEqual(read.body, { ...policy, imageMaxTotalBytes: 75 * MB, attachmentMaxMb: 50 });
+  const { handleImageUpload } = await import('./image-upload.js');
+  app.post('/upload-images', (req, res) => handleImageUpload(req, res, stagingDir));
+  async function images(count: number, size: number) {
+    const form = new FormData();
+    const data = new Blob([new Uint8Array(size)], { type: 'image/png' });
+    for (let i = 0; i < count; i++) form.append('images', data, 'photo.png');
+    const res = await fetch(base + '/upload-images', { method: 'POST', body: form });
+    await res.arrayBuffer();
+    assert.deepEqual(await readdir(stagingDir), []);
+    return res.status;
+  }
+  const { readAttachmentIdentity } = await import('../modules/websocket/services/chat-websocket.service.js');
+  const payload = new FormData();
+  for (let index = 0; index < 16; index++) {
+    const bytes = new Uint8Array(index ? 16 : 5 * MB + 1);
+    payload.append('images', new Blob([bytes], { type: 'image/png' }), 'photo.png');
+  }
+  const response = await fetch(base + '/upload-images', { method: 'POST', body: payload });
+  assert.equal(response.status, 200);
+  const uploaded = (await response.json() as { images: unknown[] }).images;
+  assert.equal(readAttachmentIdentity(uploaded).kind, 'images', 'WS must accept the 16 uploads including a >5 MiB image');
+  appConfigDb.set('chat_image_max_count', '15');
+  assert.equal(readAttachmentIdentity(uploaded).kind, 'invalid');
+  appConfigDb.set('chat_image_max_count', '50');
+  appConfigDb.set('chat_image_max_mb', '5');
+  assert.equal(readAttachmentIdentity(uploaded).kind, 'invalid');
+  appConfigDb.set('chat_image_max_mb', '25');
+  assert.equal(await images(50, 8), 200);
+  assert.equal(await images(51, 8), 413);
+  assert.equal(await images(1, 25 * MB), 200);
+  assert.equal(await images(1, 25 * MB + 1), 413);
+  assert.equal(await images(4, 20 * MB), 413);
+  assert.equal((await call('PUT', '/api/system/storage-policy', { body: { imageMaxMb: 1, imageMaxCount: 2 } })).status, 200);
+  assert.equal(await images(1, MB + 1), 413);
+  assert.equal(await images(2, MB), 200);
+  assert.equal(await images(3, 8), 413);
+  const updated = await call('GET', '/api/system/attachment-limit', { user: MEMBER });
+  assert.equal(updated.body.imageMaxTotalBytes, 2 * MB);
+  const mixed = new FormData();
+  mixed.append('images', new Blob(['not an SVG'], { type: 'image/svg+xml' }), 'invalid.svg');
+  mixed.append('images', new Blob(['png'], { type: 'image/png' }), 'other.png');
+  const rejected = await fetch(base + '/upload-images', { method: 'POST', body: mixed });
+  assert.equal(rejected.status, 400);
+  assert.deepEqual(await readdir(stagingDir), []);
 });

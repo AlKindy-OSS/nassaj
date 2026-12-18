@@ -80,6 +80,7 @@ export default function FileTree({ selectedProject, onFileOpen }: FileTreeProps)
 
   // File operations
   const operations = useFileTreeOperations({
+    filtered: Boolean(searchQuery.trim()),
     selectedProject,
     onRefresh: refreshFiles,
     showToast,
@@ -319,6 +320,7 @@ export default function FileTree({ selectedProject, onFileOpen }: FileTreeProps)
       {/* Toast Notification */}
       {toast && (
         <div
+          role={toast.type === 'error' ? 'alert' : 'status'}
           className={cn(
             'fixed bottom-4 end-4 z-[9999] px-4 py-2 rounded-lg shadow-lg flex items-center gap-2 animate-in slide-in-from-bottom-2',
             toast.type === 'success'

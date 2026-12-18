@@ -11,6 +11,8 @@
 import { AlertCircle, Gauge, Loader2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import type { ReceivedGrant } from '../../../../../hooks/useCredentialGrants';
+import { isolateBidi } from '../../../../../../quick-settings-panel/subscriptionHelpers';
 import type { AgentProvider } from '../../../../../types/types';
 // T-1822: نفس نقطة النهاية ونفس الاعتماد — آمن للدمج في المخزن المشترك.
 import { useClaudeUsageShared as useClaudeUsage } from '../../../../../../quick-settings-panel/hooks/useClaudeUsageShared';
@@ -46,13 +48,16 @@ const CLAUDE_WINDOWS = [
 
 type AgentUsageSectionProps = {
   agent: AgentProvider;
+  grant?: ReceivedGrant;
+  resolving?: boolean;
+  unavailable?: boolean;
 };
 
 /**
  * يعرض نوافذ استخدام الهارنس المحدَّد.
  * يُدمج مباشرةً في تبويب الحساب (account) في AgentCategoryContentSection.
  */
-export default function AgentUsageSection({ agent }: AgentUsageSectionProps) {
+export default function AgentUsageSection({ agent, grant, resolving, unavailable }: AgentUsageSectionProps) {
   const { t, i18n } = useTranslation('settings');
   const { user } = useAuth();
 
@@ -60,8 +65,16 @@ export default function AgentUsageSection({ agent }: AgentUsageSectionProps) {
   const isQuotaProvider = QUOTA_WINDOW_PROVIDERS.has(agent);
 
   /* كلا الـhook يُستدعيان غير مشروطَين — الـenabled يوقف الجلب فقط */
-  const claudeUsage = useClaudeUsage(isClaudeAgent, user?.id);
-  const providerQuota = useProviderQuota(agent, null, isQuotaProvider);
+  const ready = !resolving && !unavailable;
+  const claudeUsage = useClaudeUsage(isClaudeAgent && ready, user?.id);
+  const providerQuota = useProviderQuota(agent, null, isQuotaProvider && ready);
+  const source = isClaudeAgent
+    ? claudeUsage.status === 'success' && claudeUsage.data.source
+    : providerQuota.status === 'success' && providerQuota.data.credentialSource;
+  const status = (isClaudeAgent ? claudeUsage : providerQuota).status;
+  const mismatch = status === 'success' && (!source || (grant
+    ? source.kind !== 'grant' || source.ownerUserId !== grant.ownerUserId
+    : source.kind !== 'own'));
   const codexCreditsRaw =
     agent === 'codex' && providerQuota.status === 'success'
       ? providerQuota.data.extraUsageCredits
@@ -77,24 +90,27 @@ export default function AgentUsageSection({ agent }: AgentUsageSectionProps) {
       /* أيقونة القسم: كان هذا وحده من أقسام تبويب الحساب الثلاثة بلا أيقونة،
          فبدا عنوانه من عائلةٍ أخرى وإن طابق مقاسَ جارَيه (‏T-1700). */
       icon={Gauge}
-      description={
-        isClaudeAgent
-          ? t('agentUsage.claudeDescription')
-          : isQuotaProvider
-            ? t('agentUsage.providerDescription')
-            : undefined
-      }
+      description={(isClaudeAgent || isQuotaProvider) && (
+        <span role="status" className="[overflow-wrap:anywhere]">
+          {resolving || unavailable ? null : grant
+            ? t('agentUsage.shared', { name: isolateBidi(grant.ownerUsername) })
+            : t('agentUsage.own')}
+        </span>
+      )}
     >
+      {(isClaudeAgent || isQuotaProvider) && (unavailable || mismatch) && (
+        <p role="alert" className="text-sm text-destructive">{t('agentUsage.unverified')}</p>
+      )}
+      {(isClaudeAgent || isQuotaProvider) && !unavailable && !mismatch &&
+        (resolving || status === 'idle' || status === 'loading') && (
+        <div role="status" className="flex items-center gap-2 py-2 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          {t('agentUsage.updating')}
+        </div>
+      )}
       {/* ───── Claude ───── */}
-      {isClaudeAgent && (
+      {isClaudeAgent && ready && !mismatch && (
         <>
-          {(claudeUsage.status === 'idle' || claudeUsage.status === 'loading') && (
-            <div className="flex items-center gap-2 py-2 text-sm text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              {t('claudeUsage.loading')}
-            </div>
-          )}
-
           {claudeUsage.status === 'error' && (
             <div className="flex items-start gap-2 rounded-lg bg-destructive/5 p-3 text-sm text-destructive">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -151,15 +167,8 @@ export default function AgentUsageSection({ agent }: AgentUsageSectionProps) {
       )}
 
       {/* ───── Codex / GLM ───── */}
-      {isQuotaProvider && (
+      {isQuotaProvider && ready && !mismatch && (
         <>
-          {(providerQuota.status === 'idle' || providerQuota.status === 'loading') && (
-            <div className="flex items-center gap-2 py-2 text-sm text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              {t('claudeUsage.loading')}
-            </div>
-          )}
-
           {providerQuota.status === 'error' && (
             <div className="flex items-start gap-2 rounded-lg bg-destructive/5 p-3 text-sm text-destructive">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />

@@ -20,6 +20,8 @@ import {
   X,
 } from 'lucide-react';
 
+import { alertDialog } from '../../../../shared/dialogs/dialogService';
+import { copyTextToClipboard } from '../../../../utils/clipboard';
 import { Badge, Button, Dialog, DialogContent, DialogTitle, Input } from '../../../../shared/view/ui';
 import { engineProviderLabel } from '../../../../../shared/engineProviders';
 import { LOCAL_ENGINE, isLocalModelId } from '../../../../../shared/localEngine';
@@ -354,9 +356,11 @@ function ModelsContent({
   const activeOption = availableOptions.find((option) => option.value === currentModel);
   const hasConcreteSessionId = typeof currentSessionId === 'string' && currentSessionId.trim().length > 0;
 
-  const copyModel = (model: string) => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      void navigator.clipboard.writeText(model).catch(() => undefined);
+  const copyModel = async (model: string) => {
+    setCopiedModel(null);
+    if (!await copyTextToClipboard(model)) {
+      void alertDialog(t('commandResult.models.copyFailed'));
+      return;
     }
     setCopiedModel(model);
     window.setTimeout(() => {
@@ -590,12 +594,50 @@ function ModelsContent({
   );
 }
 
-function CostContent({ data }: { data: CostCommandData }) {
+function CodexUsageTable({ data }: { data: CostCommandData }) {
+  const { t } = useTranslation('chat');
+  const unavailable = t('commandResult.cost.unavailable');
+  const rows = [
+    { label: t('commandResult.cost.session'), usage: data.sessionUsage },
+    { label: t('commandResult.cost.lastRequest'), usage: data.lastRequestUsage },
+  ];
+  const fields = ['input', 'output', 'total'] as const;
+  return (
+    <table className="w-full text-sm text-foreground">
+      <caption className="sr-only">{t('commandResult.meta.cost.title')}</caption>
+      <thead className="text-muted-foreground">
+        <tr>
+          {(['scope', ...fields] as const).map(field => (
+            <th key={field} scope="col" className="px-1 py-3 text-start font-medium sm:px-4">
+              {t(`commandResult.cost.${field}`)}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(({ label, usage }) => (
+          <tr className="border-t border-border/60" key={label}>
+            <th scope="row" className="px-1 py-3 text-start font-medium sm:px-4">{label}</th>
+            {usage ? fields.map(field => {
+              const value = usage[field];
+              return (
+                <td key={field} className="px-1 py-3 tabular-nums sm:px-4">
+                  {typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+                    ? <bdi dir="ltr">{formatNumber(value)}</bdi> : unavailable}
+                </td>
+              );
+            }) : <td colSpan={3} className="px-1 py-3 text-muted-foreground sm:px-4">{unavailable}</td>}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function LegacyUsageRows({ data }: { data: CostCommandData }) {
   const used = Number(data.tokenUsage?.used ?? 0);
   const total = Number(data.tokenUsage?.total ?? 0);
   const { t } = useTranslation('chat');
-  const model = data.model || t('commandResult.status.unknown');
-  const provider = getProviderLabel(data.provider, data.provider || t('commandResult.status.unknown'));
   const hasBreakdown =
     typeof data.tokenBreakdown?.input === 'number' ||
     typeof data.tokenBreakdown?.output === 'number';
@@ -627,26 +669,37 @@ function CostContent({ data }: { data: CostCommandData }) {
   ];
 
   return (
-    <div className="space-y-4">
-      <div className="overflow-hidden rounded-2xl border border-border/70 bg-background/75">
-        {usageRows.map((row) => {
-          const Icon = row.icon;
+    <>
+      {usageRows.map((row) => {
+        const Icon = row.icon;
 
-          return (
-            <div
-              key={row.label}
-              className="flex items-center justify-between gap-4 border-b border-border/60 px-4 py-3 last:border-b-0"
-            >
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-primary/20 bg-primary/10 text-primary">
-                  <Icon className="h-4 w-4" />
-                </span>
-                <span className="truncate text-sm font-medium text-foreground">{row.label}</span>
-              </div>
-              <span className="shrink-0 font-mono text-sm font-semibold text-foreground">{row.value}</span>
+        return (
+          <div
+            key={row.label}
+            className="flex items-center justify-between gap-4 border-b border-border/60 px-4 py-3 last:border-b-0"
+          >
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-primary/20 bg-primary/10 text-primary">
+                <Icon className="h-4 w-4" />
+              </span>
+              <span className="truncate text-sm font-medium text-foreground">{row.label}</span>
             </div>
-          );
-        })}
+            <span className="shrink-0 font-mono text-sm font-semibold text-foreground">{row.value}</span>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function CostContent({ data }: { data: CostCommandData }) {
+  const { t } = useTranslation('chat');
+  const model = data.model || t('commandResult.status.unknown');
+  const provider = getProviderLabel(data.provider, data.provider || t('commandResult.status.unknown'));
+  return (
+    <div className="space-y-4">
+      <div className="overflow-x-auto rounded-2xl border border-border/70 bg-background/75">
+        {data.provider === 'codex' ? <CodexUsageTable data={data} /> : <LegacyUsageRows data={data} />}
       </div>
 
       <div className="rounded-2xl border border-border/70 bg-muted/20 p-4">
@@ -739,8 +792,9 @@ export default function CommandResultModal({
     cost: {
       eyebrow: t('commandResult.meta.cost.eyebrow'),
       title: t('commandResult.meta.cost.title'),
-      subtitle: t('commandResult.meta.cost.subtitle'),
-      icon: Coins,
+      subtitle: payload?.kind === 'cost' && (payload.data as CostCommandData).provider === 'codex'
+        ? t('commandResult.cost.codexSubtitle') : t('commandResult.meta.cost.subtitle'),
+      icon: Activity,
     },
     status: {
       eyebrow: t('commandResult.meta.status.eyebrow'),

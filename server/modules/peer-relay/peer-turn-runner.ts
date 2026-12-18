@@ -15,6 +15,9 @@
  */
 
 import type { PeerMessageRow } from '@/modules/database/index.js';
+import { availabilityRefusal } from '@/modules/harness-availability/index.js';
+
+import { HARNESS_DISABLED_CODE } from '../../../shared/harness-availability.contract.js';
 
 import type { PeerTurnOutcome } from './peer-dispatcher.js';
 import { PEER_DELIVERY_TURN, type PeerDeliveryTurn } from './peer-run.js';
@@ -52,6 +55,8 @@ const PERMANENT_CODES = new Set([
   'peer_delivery_unavailable', 'mode_mismatch_at_delivery', 'CREDENTIAL_NOT_LINKED', 'session_workspace_forbidden',
   'shared_writing_unsupported', 'shared_write_transcript_conflict', 'shared_write_transcript_unavailable',
   'shared_writing_cli_unproven', 'shared_writing_forbidden',
+  // ADR-258 C3: the owner turned the target's harness off.
+  HARNESS_DISABLED_CODE,
 ]);
 
 /** The wall-clock cap from the environment (provisional default 15 min). */
@@ -127,6 +132,9 @@ export function createPeerTurnRunner<W extends TurnWriter>(deps: PeerTurnRunnerD
     if (deps.isUnsupportedPath()) return notStarted('unsupported_dispatch_path', true);
     const session = deps.getSession(row.to_session_id);
     if (!session?.project_path || session.provider !== 'claude') return notStarted('session_unavailable', true);
+    // ADR-258 C3: checked before the lease, so a closed update gate can never mask it.
+    const availability = availabilityRefusal(session.provider);
+    if (availability) return notStarted(availability.code, !availability.retryable);
     const principal = principalFor(deps.getUser(runUserId), row);
     if (!principal) return notStarted('target_owner_inactive', true);
     const writer = deps.createWriter(runUserId, row.to_session_id);

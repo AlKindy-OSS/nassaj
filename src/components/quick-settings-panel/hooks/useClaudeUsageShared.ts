@@ -89,6 +89,7 @@ async function fetchUsage(): Promise<void> {
     if (!response.ok) {
       let code: string | null = null;
       try { code = ((await response.json()) as { code?: string })?.code ?? null; } catch { /* ignore */ }
+      if (id !== requestId) return;
       state = { status: 'error', code, ownedByUserId: ownerAtStart };
       notify();
       return;
@@ -156,6 +157,12 @@ export function notifyClaudeUsageTurnEnd(): void {
 /* ------------------------------------------------------------------ */
 /*  الخطّاف                                                             */
 /* ------------------------------------------------------------------ */
+
+/** Invalidate the previous credential even when other panels keep the store mounted. */
+export function notifyClaudeCredentialChanged(): void {
+  resetStore();
+  if (enabledCount > 0) void fetchUsage();
+}
 
 export type UseClaudeUsageSharedResult = ClaudeUsageState & { refetch: () => void };
 

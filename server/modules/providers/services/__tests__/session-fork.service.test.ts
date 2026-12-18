@@ -456,3 +456,61 @@ describe('buildForkTitle', () => {
     assert.ok(title.endsWith('…'));
   });
 });
+
+// ── ADR-258 C4 (T-2231): no fork of a harness the owner turned off ──
+
+// eslint-disable-next-line boundaries/dependencies -- the database barrel is mocked in this file; the row is real.
+const { getConnection } = await import('@/modules/database/connection.js');
+const { HARNESS_AVAILABILITY_KEY } = await import('../../../../../shared/harness-availability.contract.js');
+
+function storeAvailability(value: string | null): void {
+  const db = getConnection();
+  if (value === null) db.prepare('DELETE FROM app_config WHERE key = ?').run(HARNESS_AVAILABILITY_KEY);
+  else db.prepare('INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run(HARNESS_AVAILABILITY_KEY, value);
+}
+
+const turnedOff = (harnessId: string) => JSON.stringify({
+  disabled: [harnessId], defaultHarness: harnessId === 'opencode' ? 'claude' : 'opencode', revision: 1,
+});
+
+const refusedWith = (code: string) => (error: unknown) => error instanceof SessionForkError && error.code === code;
+
+describe('ADR-258 C4: forks refuse a turned-off harness before any transcript is read', () => {
+  beforeEach(resetState);
+
+  for (const provider of ['claude', 'codex']) {
+    test(`A11: a message fork of a ${provider} session is refused with harness_disabled`, async () => {
+      sessionRows.set(SESSION_ID, { session_id: SESSION_ID, provider, project_path: PROJECT_PATH, jsonl_path: JSONL_PATH });
+      storeAvailability(turnedOff(provider));
+      try {
+        await assert.rejects(
+          () => forkSessionAtMessage({ sessionId: SESSION_ID, upToMessageId: 'a-1', userId: OWNER_USER_ID }),
+          refusedWith('harness_disabled'),
+        );
+        assert.equal(forkCalls.length + readerCalls.length, 0, 'no transcript is copied or opened');
+      } finally {
+        storeAvailability(null);
+      }
+    });
+  }
+
+  test('A11: a side-question fork of a claude session is refused with harness_disabled', async () => {
+    storeAvailability(turnedOff('claude'));
+    try {
+      await assert.rejects(() => forkSessionFromSideQuery(PARAMS), refusedWith('harness_disabled'));
+      assert.equal(forkCalls.length + readerCalls.length, 0);
+    } finally {
+      storeAvailability(null);
+    }
+  });
+
+  test('B2: an unreadable setting refuses the fork retryably', async () => {
+    storeAvailability('{corrupt');
+    try {
+      await assert.rejects(() => forkSessionFromSideQuery(PARAMS), refusedWith('harness_availability_unavailable'));
+    } finally {
+      storeAvailability(null);
+    }
+  });
+});

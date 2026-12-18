@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, describe, it, vi } from 'vitest';
 
 const translations: Record<string, string> = {
@@ -73,4 +73,19 @@ describe('ترجمة نص حالة المزوّد', () => {
   it('يعرض الحالة المجمدة بدلاً من حالة المزوّد', () => {
     assert.equal(statusLabel('Working', true), 'T:frozen');
   });
+});
+
+it('keeps a neutral label through elapsed ticks without provider activity', () => {
+  vi.useFakeTimers();
+  try {
+    const { container } = render(
+      <ClaudeStatus provider="claude" status={{ text: '', can_interrupt: false }} isLoading  />,
+    );
+    const label = () => container.textContent?.includes('T:working');
+    if (!label()) throw new Error('Expected a neutral initial activity label');
+    act(() => { vi.advanceTimersByTime(6_000); });
+    if (!label()) throw new Error('Elapsed time must not invent a different activity');
+  } finally {
+    vi.useRealTimers();
+  }
 });

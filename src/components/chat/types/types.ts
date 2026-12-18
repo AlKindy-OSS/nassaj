@@ -281,6 +281,8 @@ export interface PermissionGrantResult {
 }
 
 export interface PendingPermissionRequest {
+  /** Issuing harness, when present on a live prompt or restored row. */
+  provider?: string;
   requestId: string;
   toolName: string;
   input?: unknown;

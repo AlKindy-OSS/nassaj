@@ -486,6 +486,7 @@ describe('Codex history pagination', () => {
       inputTokens: 900,
       outputTokens: 100,
       breakdown: { input: 900, output: 100 },
+      lastRequestTotal: 1000,
       cumulativeUsed: 10000,
       cumulativeInputTokens: 9000,
       cumulativeOutputTokens: 1000,

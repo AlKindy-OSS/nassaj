@@ -16,10 +16,16 @@ const canonical = value => Array.isArray(value) ? `[${value.map(canonical).join(
         : JSON.stringify(value);
 const sha = value => createHash('sha256').update(value).digest('hex');
 const PUBLIC = '/etc/nassaj/startup-admission-client.json';
+const EXECUTE_ONLY_KEYS = ['sudo', 'dispatcher', 'node'];
+const SUDO_VARIANTS = ['group-writable', 'not-root', 'symlink', 'parent-writable', 'no-setuid', 'changed-ino', 'changed-ctime'];
+const OPEN_ERROR_CODES = ['EACCES', 'ENOENT', 'EPERM', 'ELOOP'];
+// The startup context's `../scripts/lib/` imports, shipped beside it in dist-server.
+const STARTUP_LIBRARIES = ['scripts/lib/local-reviewed-build-identity.mjs', 'scripts/lib/root-executable-attestation.mjs'];
 
 /** Prepare a signed forward context fixture before sealing; callers may supply their complete isolated release root. */
 export function createBootstrapContextHarness(t, options = {}) {
     if(options.offerVariant!==undefined && !['wrong-mode','wrong-authority'].includes(options.offerVariant)) throw Error('fixture_offer_variant_invalid');
+    const executeOnly = executeOnlyOptions(options.executeOnly);
     const childTimeoutMs = options.childTimeoutMs ?? 10_000;
     if (!Number.isSafeInteger(childTimeoutMs) || childTimeoutMs < 1_000 || childTimeoutMs > 60_000) throw Error('fixture_child_timeout_invalid');
     const measured = options.measuredRelease;
@@ -33,9 +39,9 @@ export function createBootstrapContextHarness(t, options = {}) {
     }
     if (!options.releaseRoot) {
         fs.mkdirSync(path.join(releaseRoot,'dist-server/scripts/lib'),{recursive:true,mode:0o755});
-        fs.copyFileSync(path.join(PROJECT,'scripts/lib/local-reviewed-build-identity.mjs'),path.join(releaseRoot,'dist-server/scripts/lib/local-reviewed-build-identity.mjs'));
+        for (const name of STARTUP_LIBRARIES) fs.copyFileSync(path.join(PROJECT, name), path.join(releaseRoot, 'dist-server', name));
     }
-    const records = options.files || ['server/bootstrap.js', 'server/bootstrap-startup-context.js', 'server/bootstrap-release-profile.js','scripts/lib/local-reviewed-build-identity.mjs'].map(name => {
+    const records = options.files || ['server/bootstrap.js', 'server/bootstrap-startup-context.js', 'server/bootstrap-release-profile.js', ...STARTUP_LIBRARIES].map(name => {
         const relative = `dist-server/${name}`; const file = path.join(releaseRoot, relative); const metadata = fs.statSync(file);
         return { path: relative, size: metadata.size, mode: metadata.mode & 0o777, sha256: sha(fs.readFileSync(file)) };
     }).sort((a, b) => a.path < b.path ? -1 : 1);
@@ -99,14 +105,20 @@ export function createBootstrapContextHarness(t, options = {}) {
     const endpoint = path.join(f.root, 'dispatcher.mjs');
     fs.writeFileSync(endpoint, endpointSource(f.root, options.simulateInitialOperator ? inspectForwardChildIdentity(process.pid) : null, options.offerVariant), { mode: 0o755 });
     const executable = file => ({ path: fs.realpathSync(file), sha256: sha(fs.readFileSync(file)) });
+    // sudo is simulated (the hook below intercepts its spawn), so the descriptor pins a stand-in
+    // the fixture owns: a host's /usr/bin/sudo may be execute-only (Fedora ships it ---s--x--x).
+    const sudo = path.join(f.root, executeOnly ? 'sbin/sudo' : 'sudo');
+    if (executeOnly) fs.mkdirSync(path.dirname(sudo), { mode: 0o755 });
+    fs.writeFileSync(sudo, '#!/bin/sh\necho fixture_sudo_must_be_intercepted >&2\nexit 97\n', { mode: 0o755 });
     const descriptor = { schema: options.localBuild ? 'nassaj-startup-admission-client/v2' : 'nassaj-startup-admission-client/v1', nodeInstanceId: f.identity.nodeInstanceId, profileId: measured?.material.profileId || 'local-forward-349/v2',
-        dispatcher: executable(endpoint), sudo: executable('/usr/bin/sudo'), node: executable(process.execPath),
+        dispatcher: executable(endpoint), sudo: executable(sudo), node: executable(process.execPath),
         ...(options.localBuild ? {artifact:{...localArtifact,build:manifest.build}} : {release: { repo: manifest.repo, releaseId: manifest.releaseId, assetId: 124, assetName: `nassaj-runtime-forward-v${manifest.version}.tar.gz`,
             assetSha256, manifestAssetId: 125, manifestAssetName: 'RELEASE_ASSET_MANIFEST.forward.json', manifestSha256: sha(JSON.stringify(manifest)),
             tag: manifest.tag, commit: manifest.commit, generationId: f.identity.generationId }}),
         startupClosureSha256: f.identity.startupClosureSha256, databaseContractSha256: f.identity.databaseContractSha256,
         databasePath: fs.realpathSync(database), databaseDev: f.identity.databaseDev, databaseIno: f.identity.databaseIno };
     if (measured && descriptor.profileId !== measured.build.profileId) throw Error('fixture_measured_profile_mismatch');
+    const seams = executeOnly ? stageExecuteOnly(descriptor, executeOnly) : { sudoVariant: null, denyOpen: [] };
     if (options.phase === 'pre-migration') {
         const admission = f.read('startup-admission.json');
         const migrationJournal = f.read('first-cutover.json');
@@ -114,7 +126,7 @@ export function createBootstrapContextHarness(t, options = {}) {
         f.write('first-cutover.json', migrationJournal);
     }
     f.write('descriptor.json', descriptor); fs.chmodSync(path.join(f.root, 'descriptor.json'), 0o644);
-    const hook = path.join(f.root, 'fixture-hook.mjs'); fs.writeFileSync(hook, hookSource(f.root, descriptor, options.archiveBoundary));
+    const hook = path.join(f.root, 'fixture-hook.mjs'); fs.writeFileSync(hook, hookSource(f.root, descriptor, options.archiveBoundary, seams));
     return { ...f, releaseRoot, descriptor, material, manifest,
         start: source => startChild(f.root, hook, source, childTimeoutMs),
         async waitForSecurity() {
@@ -122,6 +134,35 @@ export function createBootstrapContextHarness(t, options = {}) {
             while (Date.now() < deadline) { if (f.read('startup-admission.json').securityStartup) return; await delay(10); }
             throw Error('fixture_security_timeout');
         } };
+}
+function executeOnlyOptions(value) {
+    if (value === undefined) return null;
+    const keys = value?.keys || [], denyOpen = value?.denyOpen || [];
+    if (!Array.isArray(keys) || !Array.isArray(denyOpen) || (!keys.length && !denyOpen.length)
+        || keys.some(key => !EXECUTE_ONLY_KEYS.includes(key))
+        || denyOpen.some(entry => !EXECUTE_ONLY_KEYS.includes(entry?.key) || !OPEN_ERROR_CODES.includes(entry.code))
+        || (value.sudoVariant !== undefined && !SUDO_VARIANTS.includes(value.sudoVariant))) throw Error('fixture_execute_only_invalid');
+    return { keys, denyOpen, sudoVariant: value.sudoVariant };
+}
+/**
+ * Model execute-only executables (Fedora ships sudo ---s--x--x). Fixture-owned files in `keys` lose
+ * their read bits for real, so the open fails with a genuine EACCES; the shared interpreter cannot, so
+ * the hook refuses its open with EACCES. `denyOpen` makes the hook refuse an open with any listed code;
+ * a sudo so refused is made setuid first, so only the error code stands between it and metadata
+ * admission. A sudo variant makes exactly one metadata fact unsafe through the hook's simulated-root
+ * lstat seam, changes the identity a second lstat reports, or puts sudo behind a symlink.
+ */
+function stageExecuteOnly(descriptor, { keys, denyOpen, sudoVariant }) {
+    if (sudoVariant === 'symlink') {
+        const link = path.join(path.dirname(descriptor.sudo.path), 'sudo-link');
+        fs.symlinkSync(descriptor.sudo.path, link); descriptor.sudo = { ...descriptor.sudo, path: link };
+    }
+    for (const key of keys.filter(key => key !== 'node')) {
+        fs.chmodSync(descriptor[key].path, key === 'sudo' && sudoVariant === 'no-setuid' ? 0o111 : 0o4111);
+    }
+    if (denyOpen.some(entry => entry.key === 'sudo')) fs.chmodSync(descriptor.sudo.path, 0o4755);
+    const refused = [...(keys.includes('node') ? [{ key: 'node', code: 'EACCES' }] : []), ...denyOpen];
+    return { sudoVariant: sudoVariant || null, denyOpen: refused.map(({ key, code }) => ({ path: descriptor[key].path, code })) };
 }
 function endpointSource(root, operator, offerVariant) {
     return `import fs from 'node:fs';
@@ -151,11 +192,13 @@ process.stdout.write(JSON.stringify(result)); }
 catch (error) { process.stderr.write(error.message); process.exitCode = 78; }
 `;
 }
-function hookSource(root, descriptor, archiveBoundary) {
+function hookSource(root, descriptor, archiveBoundary, seams) {
     return `import fs from 'node:fs'; import childProcess from 'node:child_process'; import path from 'node:path'; import { syncBuiltinESMExports } from 'node:module';
 const root=${JSON.stringify(root)}, publicPath=${JSON.stringify(PUBLIC)}, actualDescriptor=path.join(root,'descriptor.json');
 const original={lstat:fs.lstatSync,realpath:fs.realpathSync,open:fs.openSync,spawn:childProcess.spawn,read:fs.readFileSync};
 const archiveBoundary=${JSON.stringify(archiveBoundary || null)};
+const sudoPath=${JSON.stringify(descriptor.sudo.path)},sudoVariant=${JSON.stringify(seams.sudoVariant)},deniedOpen=new Map(${JSON.stringify(seams.denyOpen.map(({ path: file, code }) => [file, code]))});
+let sudoLstats=0;
 if(archiveBoundary){
  const {restrictColdArchiveImports}=await import(${JSON.stringify(new URL('../../server/modules/database/__tests__/forward-cold-archive-input.mjs',import.meta.url).href)});
  restrictColdArchiveImports(archiveBoundary.root);
@@ -176,10 +219,16 @@ for(const file of [publicPath,operator+'/scripts/release-runtime-host-dispatcher
 trusted.add(file);for(let parent=path.dirname(file);parent!==path.dirname(parent);parent=path.dirname(parent))trusted.add(parent);
 }
 fs.realpathSync=(file,...args)=>mapped(file)!==file?(original.realpath(mapped(file),...args),file):original.realpath(file,...args);
-const mappedOpen=fs.openSync;fs.openSync=(file,...args)=>mappedOpen(mapped(file),...args);
+const mappedOpen=fs.openSync;fs.openSync=(file,...args)=>{
+if(deniedOpen.has(file))throw Object.assign(Error(deniedOpen.get(file)+': fixture refused open '+file),{code:deniedOpen.get(file)});return mappedOpen(mapped(file),...args);};
 fs.lstatSync=(file,...args)=>{const actual=mapped(file);
 const value=original.lstat(actual,...args); if(file===publicPath||file===${JSON.stringify(descriptor.dispatcher.path)}||trusted.has(file)){
-value.uid=0; value.mode=file===publicPath?(value.mode&~0o777)|0o644:value.mode&~0o022;}return value;};
+value.uid=0; value.mode=file===publicPath?(value.mode&~0o777)|0o644:value.mode&~0o022;}
+if(file===sudoPath&&++sudoLstats>1){if(sudoVariant==='changed-ino')value.ino+=1;if(sudoVariant==='changed-ctime')value.ctimeMs+=1;}
+if(sudoVariant==='not-root'&&file===sudoPath)value.uid=1000;
+if(sudoVariant==='group-writable'&&file===sudoPath)value.mode|=0o020;
+if(sudoVariant==='parent-writable'&&file===path.dirname(sudoPath))value.mode|=0o002;
+return value;};
 childProcess.spawn=(file,args,options)=>{
 if(file===${JSON.stringify(descriptor.sudo.path)}){if(stopping)throw Error('fixture_stopping');const dispatcher=JSON.parse(fs.readFileSync(actualDescriptor)).dispatcher.path;
 if(![${JSON.stringify(descriptor.dispatcher.path)},operator+'/scripts/release-runtime-host-dispatcher.mjs'].includes(dispatcher)||JSON.stringify(args)!==JSON.stringify(['-n','--',dispatcher,'claimBootstrapStartup']))throw Error('fixture_unexpected_sudo');const prefix='/usr/local/lib/nassaj-release-operator/';

@@ -12,15 +12,17 @@ assert.match(status,/^NoNewPrivs:\s+1$/m);
 const parent=JSON.parse(process.env.NASSAJ_LAB_PARENT_NAMESPACES);
 assert.equal(fs.readlinkSync('/proc/self/ns/user'),parent.user);
 for(const name of ['mnt','net','pid']) assert.notEqual(fs.readlinkSync(`/proc/self/ns/${name}`),parent[name]);
-assert.equal(fs.statSync('/usr/bin/python3.13').uid,0);
+const {releaseHostProfile}=await import('./capsule.mjs');
+assert.equal(fs.statSync(releaseHostProfile().python.path).uid,0);
 assert.equal(process.env.PM2_HOME,'/home/operator/.pm2');assert.equal(fs.existsSync('/home/operator/Project/nassaj-dev/.git'),false);
 assert.equal(fs.existsSync('/put_old'),false);
 const app=path.join(lab,'app'),name='nassaj-isolated-peer-probe';
 fs.mkdirSync(path.join(app,'dist-server/server'),{recursive:true,mode:0o700});
 fs.copyFileSync('/reviewed-harness/idle.mjs',path.join(app,'dist-server/server/index.js'),fs.constants.COPYFILE_EXCL);
 const ecosystem=path.join(lab,'ecosystem.config.cjs');
-fs.writeFileSync(ecosystem,`module.exports=${JSON.stringify({apps:[{name,script:path.join(app,'dist-server/server/index.js'),cwd:app,interpreter:'/usr/bin/node',treekill:false,kill_timeout:86400000,autorestart:false,watch:false,env:{NASSAJ_UPDATE_MODE:'local-main',NASSAJ_PREVIEW_TRANSACTION_NONCE:'a'.repeat(64),NASSAJ_PREVIEW_BOOT_NONCE:'b'.repeat(64)}}]})}`,{mode:0o600,flag:'wx'});
-const pm2=args=>{const result=spawnSync('/usr/bin/pm2',args,{encoding:'utf8',timeout:15000,env:process.env});assert.equal(result.status,0,`private_pm2_${args[0]}_failed`);return result.stdout;};
+fs.writeFileSync(ecosystem,`module.exports=${JSON.stringify({apps:[{name,script:path.join(app,'dist-server/server/index.js'),cwd:app,interpreter:process.execPath,treekill:false,kill_timeout:86400000,autorestart:false,watch:false,env:{NASSAJ_UPDATE_MODE:'local-main',NASSAJ_PREVIEW_TRANSACTION_NONCE:'a'.repeat(64),NASSAJ_PREVIEW_BOOT_NONCE:'b'.repeat(64)}}]})}`,{mode:0o600,flag:'wx'});
+// ADR-265 D5: the release Node runs the PM2 package the lab binds read-only at <lab>/pm2-package.
+const pm2=args=>{const result=spawnSync(process.execPath,[path.join(lab,'pm2-package/bin/pm2'),...args],{encoding:'utf8',timeout:15000,env:process.env});assert.equal(result.status,0,`private_pm2_${args[0]}_failed`);return result.stdout;};
 let report={schema:'nassaj-service-owner-lab-probe/v1',state:'failed',scope:'isolated-transport-only'};
 try {
     report.stage='private-pm2-start';

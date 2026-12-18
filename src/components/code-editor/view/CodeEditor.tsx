@@ -12,6 +12,8 @@ import { createMinimapExtension, createScrollToFirstChunkExtension, getLanguageE
 import { getEditorStyles } from '../utils/editorStyles';
 import { getOfficeFormat, isLegacyOfficeFile } from '../utils/officeDocument';
 import { createEditorToolbarPanelExtension } from '../utils/editorToolbarPanel';
+import { sameEditorFile } from '../utils/sameEditorFile';
+
 import CodeEditorFooter from './subcomponents/CodeEditorFooter';
 import CodeEditorHeader from './subcomponents/CodeEditorHeader';
 import CodeEditorLoadingState from './subcomponents/CodeEditorLoadingState';
@@ -43,7 +45,7 @@ type CodeEditorProps = {
 };
 
 export default function CodeEditor({
-  file,
+  file: requestedFile,
   onClose,
   onForceClose,
   onDirtyChange,
@@ -57,6 +59,9 @@ export default function CodeEditor({
 }: CodeEditorProps) {
   const { t, i18n } = useTranslation('codeEditor');
   const paletteOps = usePaletteOps();
+  const [openedFull, setOpenedFull] = useState<CodeEditorFile | null>(null);
+  const file = useMemo(() => openedFull && sameEditorFile(openedFull, requestedFile)
+    ? { ...requestedFile, diffInfo: null } : requestedFile, [openedFull, requestedFile]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showDiff, setShowDiff] = useState(Boolean(file.diffInfo));
   const [markdownPreview, setMarkdownPreview] = useState(Boolean(file.openMarkdownPreview));
@@ -64,8 +69,10 @@ export default function CodeEditor({
   // The editor instance is reused across opened files, so each newly opened
   // file re-applies its requested initial view mode (preview vs. source).
   useEffect(() => {
+    if (openedFull && !sameEditorFile(openedFull, requestedFile)) setOpenedFull(null);
     setMarkdownPreview(Boolean(file.openMarkdownPreview));
-  }, [file]);
+    setShowDiff(Boolean(file.diffInfo));
+  }, [file, openedFull, requestedFile]);
 
   const {
     isDarkMode,
@@ -83,6 +90,7 @@ export default function CodeEditor({
     saveSuccess,
     saveError,
     isBinary,
+    isSnapshot,
     isDirty,
     secretDeclined,
     secretAdminOnly,
@@ -349,6 +357,7 @@ export default function CodeEditor({
             onToggleMarkdownPreview={() => setMarkdownPreview((previous) => !previous)}
             onOpenHtmlPreview={openHtmlPreview}
             onOpenSettings={() => paletteOps.openSettings('appearance')}
+            readOnly={isSnapshot}
             onDownload={handleDownload}
             onSave={handleSave}
             onToggleFullscreen={() => setIsFullscreen((previous) => !previous)}
@@ -375,7 +384,7 @@ export default function CodeEditor({
             </div>
           )}
 
-          {closePromptOpen && (
+          {closePromptOpen && !isSnapshot && (
             <CodeEditorCloseConfirm
               fileName={file.name}
               saving={saving}
@@ -387,6 +396,8 @@ export default function CodeEditor({
 
           <div className="flex-1 overflow-hidden">
             <CodeEditorSurface
+              key={isSnapshot ? 'comparison' : 'document'}
+              readOnly={isSnapshot}
               content={content}
               onChange={setContent}
               markdownPreview={markdownPreview}
@@ -402,7 +413,9 @@ export default function CodeEditor({
             content={content}
             linesLabel={t('footer.lines')}
             charactersLabel={t('footer.characters')}
-            shortcutsLabel={t('footer.shortcuts')}
+            shortcutsLabel={isSnapshot ? t('footer.readOnly') : t('footer.shortcuts')}
+            openFullLabel={t('actions.openFullFile')}
+            onOpenFull={isSnapshot ? () => setOpenedFull(requestedFile) : undefined}
           />
         </div>
       </div>

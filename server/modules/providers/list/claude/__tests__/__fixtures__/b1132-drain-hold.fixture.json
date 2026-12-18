@@ -1,0 +1,501 @@
+{
+ "about": "B-1132 spike, caged runs (cage on). Message shapes and order kept; ids, texts, paths and hook/thinking/rate-limit frames removed. tree rows: [pid, ppid, comm, state, startTicks].",
+ "leaked": {
+  "source": "S2-on",
+  "stream": [
+   {
+    "type": "system",
+    "subtype": "init",
+    "session_id": "b1132-fixture-session"
+   },
+   {
+    "type": "assistant",
+    "session_id": "b1132-fixture-session",
+    "parent_tool_use_id": null,
+    "message": {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "tu_b1132_1",
+       "name": "Bash",
+       "input": {
+        "command": "sleep 5",
+        "description": "Sleep for 5 seconds in background",
+        "run_in_background": true
+       }
+      }
+     ]
+    }
+   },
+   {
+    "type": "system",
+    "subtype": "background_tasks_changed",
+    "session_id": "b1132-fixture-session",
+    "tasks": [
+     {
+      "task_id": "b1132-task-1",
+      "task_type": "local_bash",
+      "description": "fixture task"
+     }
+    ]
+   },
+   {
+    "type": "system",
+    "subtype": "task_started",
+    "task_id": "leaked-b1132-task-1",
+    "description": "fixture task",
+    "is_backgrounded": false,
+    "task_type": "local_bash",
+    "session_id": "b1132-fixture-session"
+   },
+   {
+    "type": "user",
+    "session_id": "b1132-fixture-session",
+    "parent_tool_use_id": null,
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "tu_b1132_1",
+       "content": [
+        {
+         "type": "text",
+         "text": "Command running in background."
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "type": "assistant",
+    "session_id": "b1132-fixture-session",
+    "parent_tool_use_id": null,
+    "message": {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "OK"
+      }
+     ]
+    }
+   },
+   {
+    "type": "result",
+    "session_id": "b1132-fixture-session",
+    "subtype": "success",
+    "is_error": false,
+    "result": "OK"
+   },
+   {
+    "type": "system",
+    "subtype": "background_tasks_changed",
+    "session_id": "b1132-fixture-session",
+    "tasks": []
+   },
+   {
+    "type": "system",
+    "subtype": "init",
+    "session_id": "b1132-fixture-session"
+   },
+   {
+    "type": "assistant",
+    "session_id": "b1132-fixture-session",
+    "parent_tool_use_id": null,
+    "message": {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "DONE"
+      }
+     ]
+    }
+   },
+   {
+    "type": "result",
+    "session_id": "b1132-fixture-session",
+    "subtype": "success",
+    "is_error": false,
+    "result": "DONE"
+   }
+  ],
+  "reinitFrame": {
+   "type": "system",
+   "subtype": "background_tasks_changed",
+   "session_id": "b1132-fixture-session",
+   "tasks": []
+  },
+  "afterShellExit": {
+   "atMs": 40006,
+   "tree": [
+    [
+     296157,
+     296135,
+     "bwrap",
+     "S",
+     200930
+    ],
+    [
+     296158,
+     296157,
+     "bwrap",
+     "S",
+     200930
+    ],
+    [
+     296163,
+     296158,
+     "claude",
+     "S",
+     200931
+    ]
+   ],
+   "target": 296163,
+   "liveNonExempt": 0
+  }
+ },
+ "live": {
+  "source": "S1-on",
+  "stream": [
+   {
+    "type": "system",
+    "subtype": "init",
+    "session_id": "b1132-fixture-session"
+   },
+   {
+    "type": "assistant",
+    "session_id": "b1132-fixture-session",
+    "parent_tool_use_id": null,
+    "message": {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "tu_b1132_1",
+       "name": "Bash",
+       "input": {
+        "command": "sleep 600",
+        "description": "Sleep for 600 seconds in background",
+        "run_in_background": true
+       }
+      }
+     ]
+    }
+   },
+   {
+    "type": "system",
+    "subtype": "background_tasks_changed",
+    "session_id": "b1132-fixture-session",
+    "tasks": [
+     {
+      "task_id": "b1132-task-1",
+      "task_type": "local_bash",
+      "description": "fixture task"
+     }
+    ]
+   },
+   {
+    "type": "system",
+    "subtype": "task_started",
+    "task_id": "b1132-task-1",
+    "tool_use_id": "tu_b1132_1",
+    "description": "fixture task",
+    "is_backgrounded": true,
+    "task_type": "local_bash",
+    "session_id": "b1132-fixture-session"
+   },
+   {
+    "type": "user",
+    "session_id": "b1132-fixture-session",
+    "parent_tool_use_id": null,
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "tu_b1132_1",
+       "content": [
+        {
+         "type": "text",
+         "text": "Command running in background."
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "type": "assistant",
+    "session_id": "b1132-fixture-session",
+    "parent_tool_use_id": null,
+    "message": {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "OK"
+      }
+     ]
+    }
+   },
+   {
+    "type": "result",
+    "session_id": "b1132-fixture-session",
+    "subtype": "success",
+    "is_error": false,
+    "result": "OK"
+   },
+   {
+    "type": "system",
+    "subtype": "task_updated",
+    "task_id": "b1132-task-1",
+    "session_id": "b1132-fixture-session",
+    "patch": {
+     "status": "completed"
+    }
+   },
+   {
+    "type": "system",
+    "subtype": "task_notification",
+    "task_id": "b1132-task-1",
+    "session_id": "b1132-fixture-session",
+    "tool_use_id": "tu_b1132_1",
+    "status": "completed",
+    "output_file": "/var/tmp/b1132-fixture.output",
+    "summary": "fixture"
+   },
+   {
+    "type": "system",
+    "subtype": "background_tasks_changed",
+    "session_id": "b1132-fixture-session",
+    "tasks": []
+   },
+   {
+    "type": "system",
+    "subtype": "init",
+    "session_id": "b1132-fixture-session"
+   },
+   {
+    "type": "assistant",
+    "session_id": "b1132-fixture-session",
+    "parent_tool_use_id": null,
+    "message": {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "DONE"
+      }
+     ]
+    }
+   },
+   {
+    "type": "result",
+    "session_id": "b1132-fixture-session",
+    "subtype": "success",
+    "is_error": false,
+    "result": "DONE"
+   }
+  ],
+  "reinitFrame": {
+   "type": "system",
+   "subtype": "background_tasks_changed",
+   "session_id": "b1132-fixture-session",
+   "tasks": [
+    {
+     "task_id": "b1132-task-1",
+     "task_type": "local_bash",
+     "description": "fixture task"
+    }
+   ]
+  },
+  "duringTask": {
+   "atMs": 300037,
+   "tree": [
+    [
+     291833,
+     291712,
+     "bwrap",
+     "S",
+     199622
+    ],
+    [
+     291834,
+     291833,
+     "bwrap",
+     "S",
+     199622
+    ],
+    [
+     291839,
+     291834,
+     "claude",
+     "S",
+     199623
+    ],
+    [
+     292358,
+     291839,
+     "bash",
+     "S",
+     200118
+    ],
+    [
+     292359,
+     292358,
+     "sleep",
+     "S",
+     200118
+    ]
+   ],
+   "target": 291839,
+   "liveNonExempt": 2
+  }
+ },
+ "mcp": {
+  "source": "S4-on",
+  "baseline": [
+   {
+    "pid": 428540,
+    "startTicks": 299575
+   }
+  ],
+  "duringTask": {
+   "atMs": 20008,
+   "tree": [
+    [
+     428495,
+     428487,
+     "bwrap",
+     "S",
+     299534
+    ],
+    [
+     428496,
+     428495,
+     "bwrap",
+     "S",
+     299534
+    ],
+    [
+     428501,
+     428496,
+     "claude",
+     "S",
+     299535
+    ],
+    [
+     428540,
+     428501,
+     "MainThread",
+     "S",
+     299575
+    ],
+    [
+     429111,
+     428501,
+     "bash",
+     "S",
+     300015
+    ],
+    [
+     429112,
+     429111,
+     "sleep",
+     "S",
+     300015
+    ]
+   ],
+   "target": 428501,
+   "liveNonExempt": 2
+  },
+  "afterShellExit": {
+   "atMs": 100018,
+   "tree": [
+    [
+     428495,
+     428487,
+     "bwrap",
+     "S",
+     299534
+    ],
+    [
+     428496,
+     428495,
+     "bwrap",
+     "S",
+     299534
+    ],
+    [
+     428501,
+     428496,
+     "claude",
+     "S",
+     299535
+    ],
+    [
+     428540,
+     428501,
+     "MainThread",
+     "S",
+     299575
+    ]
+   ],
+   "target": 428501,
+   "liveNonExempt": 0
+  }
+ },
+ "transientNull": {
+  "source": "S4L-on-L3",
+  "vanishedPid": 544297,
+  "tree": [
+   [
+    543775,
+    543691,
+    "bwrap",
+    "S",
+    380930
+   ],
+   [
+    543776,
+    543775,
+    "bwrap",
+    "S",
+    380931
+   ],
+   [
+    543781,
+    543776,
+    "claude",
+    "S",
+    380932
+   ],
+   [
+    543825,
+    543781,
+    "MainThread",
+    "S",
+    380986
+   ],
+   [
+    544298,
+    543781,
+    "bash",
+    "S",
+    381530
+   ],
+   [
+    544299,
+    544298,
+    "id",
+    "R",
+    381530
+   ]
+  ],
+  "target": 543781
+ }
+}

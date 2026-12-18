@@ -140,7 +140,7 @@ export default function AccountSwitcher({ current, t, onShowSettings, onLegacyLo
     try {
       const next = await mutateAccountWallet<WalletMutationResult>('/api/auth/accounts/switch', 'POST', 'switch', {
         slotId: account.slotId, expectedGeneration: wallet.generation,
-      }, { identityBypass: true });
+      }, { identityBypass: true, previousActiveSlotId: wallet.activeSlotId });
       setAnnouncement(t('account.switched', { name: account.displayName }));
       finishWalletIdentityTransition(transitionVersion, wallet.activeSlotId, next.activeSlotId, 'switch');
     } catch (caught) { await recover(caught, transitionVersion, wallet.activeSlotId); }

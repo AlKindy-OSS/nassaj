@@ -3,10 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ScheduledMessage } from '../../chat/hooks/useScheduledMessages';
 import type { Project } from '../../../types/app';
+import { authenticatedFetch } from '../../../utils/api';
+import { useAllScheduledMessages } from '../hooks/useAllScheduledMessages';
 import { groupScheduledMessages } from '../utils/groupScheduledMessages';
 
 import ScheduledMessagesCenter from './ScheduledMessagesCenter';
 
+vi.mock('../../../utils/api', () => ({ authenticatedFetch: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({
   t: (key: string, options?: Record<string, string>) => key === 'scheduled.center.rowLabel'
     ? `${options?.project}|${options?.session}|${options?.status}|${options?.time}`
@@ -26,6 +29,39 @@ function controller(messages: ScheduledMessage[]): CenterController {
 
 describe('ScheduledMessagesCenter', () => {
   afterEach(cleanup);
+
+  it('lets me explicitly repair both old DSH defaults and retry my edited text without losing other settings', async () => {
+    const kept = { mode: 'agent', model: 'test-model', permissionMode: 'default', excerptInclude: ['kept-session'] };
+    const row = {
+      ...scheduled('old', 'failed', new Date(Date.now() - 3_600_000).toISOString()),
+      provider: 'dsh', options: { ...kept, coordinationLevel: 'delegate', effort: 'medium' },
+    };
+    const patches: unknown[] = [];
+    vi.mocked(authenticatedFetch).mockImplementation(async (url, init) => {
+      if (init?.method === 'PATCH') patches.push(JSON.parse(String(init.body)));
+      return Response.json({ messages: String(url).includes('status=failed') && !patches.length ? [row] : [] });
+    });
+    function Center() {
+      return <ScheduledMessagesCenter controller={useAllScheduledMessages()} projects={[]} onOpenSession={() => undefined} />;
+    }
+    render(<Center />);
+    fireEvent.click(await screen.findByRole('button', { name: 'scheduled.fixOptions' }));
+    const [coordination, effort] = screen.getAllByRole<HTMLSelectElement>('combobox');
+    await waitFor(() => expect(document.activeElement).toBe(coordination));
+    expect([...coordination.options].map(o => o.value)).toEqual(['', 'direct']);
+    expect([...effort.options].map(o => o.value)).toEqual(['', 'auto', 'low', 'high', 'max']);
+    expect([coordination.value, effort.value]).toEqual(['', '']);
+    const retry = screen.getByRole<HTMLButtonElement>('button', { name: 'scheduled.retryNow' });
+    fireEvent.change(coordination, { target: { value: 'direct' } });
+    expect(retry.disabled).toBe(true);
+    fireEvent.change(effort, { target: { value: 'auto' } });
+    fireEvent.change(screen.getByLabelText('scheduled.message'), { target: { value: 'تابع المهمة' } });
+    expect(patches).toEqual([]);
+    fireEvent.click(retry);
+    await waitFor(() => expect(patches).toEqual([{ content: 'تابع المهمة', options: { ...kept, coordinationLevel: 'direct' } }]));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
   it('groups messages using local calendar boundaries', () => {
     const groups = groupScheduledMessages([
       scheduled('failed', 'failed', '2026-08-01T12:00:00'),
@@ -143,5 +179,18 @@ describe('ScheduledMessagesCenter', () => {
     const liveRegions = container.querySelectorAll('[role="status"]');
     expect([...liveRegions].some((region) => region.textContent === '')).toBe(true);
     expect(screen.queryByText('scheduled.center.resultCount')).toBeNull();
+  });
+  // B-2043 (owner 2026-12-17): each row names the mode its unattended run will use.
+  it('shows each row\'s permission mode and marks bypass with the warning tone', () => {
+    const rows = [
+      { ...scheduled('risky', 'pending', new Date(Date.now() + 3_600_000).toISOString()), provider: 'claude', options: { permissionMode: 'bypassPermissions' } },
+      { ...scheduled('calm', 'pending', new Date(Date.now() + 7_200_000).toISOString()), provider: 'claude', options: { permissionMode: 'acceptEdits' } },
+    ];
+    const { container } = render(<ScheduledMessagesCenter controller={controller(rows)} projects={[]} onOpenSession={() => undefined} />);
+    const chip = (id: string) => container.querySelector<HTMLElement>(`[data-scheduled-message-id="${id}"] [data-scheduled-permission-mode]`);
+    expect(chip('risky')?.textContent).toBe('scheduled.permissionMode.label: codex.modes.bypassPermissions');
+    expect(chip('risky')?.className).toContain('text-warning');
+    expect(chip('calm')?.textContent).toBe('scheduled.permissionMode.label: codex.modes.acceptEdits');
+    expect(chip('calm')?.className).not.toContain('text-warning');
   });
 });

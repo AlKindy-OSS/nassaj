@@ -5,6 +5,7 @@ import MarkdownPreview from './markdown/MarkdownPreview';
 
 type CodeEditorSurfaceProps = {
   content: string;
+  readOnly?: boolean;
   onChange: (value: string) => void;
   markdownPreview: boolean;
   isMarkdownFile: boolean;
@@ -16,6 +17,7 @@ type CodeEditorSurfaceProps = {
 
 export default function CodeEditorSurface({
   content,
+  readOnly = false,
   onChange,
   markdownPreview,
   isMarkdownFile,
@@ -40,7 +42,9 @@ export default function CodeEditorSurface({
     <div dir="ltr" className="h-full">
       <CodeMirror
         value={content}
-        onChange={onChange}
+        readOnly={readOnly}
+        editable={!readOnly}
+        onChange={readOnly ? undefined : onChange}
         extensions={extensions}
         theme={isDarkMode ? oneDark : undefined}
         height="100%"

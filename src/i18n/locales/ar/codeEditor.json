@@ -14,6 +14,7 @@
     "showingChanges": "عرض التغييرات"
   },
   "actions": {
+    "openFullFile": "فتح الملف كاملًا",
     "download": "تنزيل الملف",
     "save": "حفظ",
     "saving": "جارٍ الحفظ...",
@@ -26,6 +27,7 @@
     "previewHtml": "فتح معاينة HTML في تبويب جديد"
   },
   "footer": {
+    "readOnly": "مقارنة للقراءة فقط",
     "lines": "الأسطر:",
     "characters": "الأحرف:",
     "shortcuts": "اضغط Ctrl+S للحفظ • Esc للإغلاق"

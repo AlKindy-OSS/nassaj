@@ -60,6 +60,8 @@ export default function ConfirmActionModal({ action, onCancel, onConfirm }: Conf
     return null;
   }
 
+  const fileAction = action.type === 'discard' || action.type === 'delete';
+  const fileTitleKey = action.type === 'delete' && action.folder ? 'deleteFolderTitle' : `${action.type}Title`;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="fixed inset-0 bg-black/60 backdrop-blur-sm" onClick={onCancel} />
@@ -71,15 +73,15 @@ export default function ConfirmActionModal({ action, onCancel, onConfirm }: Conf
       >
         <div className="p-6">
           <div className="mb-4 flex items-center">
-            <div className={`mr-3 rounded-full p-2 ${CONFIRMATION_ICON_CONTAINER_CLASSES[action.type]}`}>
+            <div className={`me-3 rounded-full p-2 ${CONFIRMATION_ICON_CONTAINER_CLASSES[action.type]}`}>
               {renderConfirmActionIcon(action.type)}
             </div>
             <h3 id={titleId} className="text-lg font-semibold text-foreground">
-              {CONFIRMATION_TITLES[action.type]}
+              {fileAction ? t(`git.operations.${fileTitleKey}`) : CONFIRMATION_TITLES[action.type]}
             </h3>
           </div>
 
-          <p className="mb-6 text-sm text-muted-foreground">{action.message}</p>
+          <p className="mb-6 text-sm text-muted-foreground [overflow-wrap:anywhere]">{action.message}</p>
 
           <div className="flex justify-end gap-3">
             <button
@@ -93,7 +95,7 @@ export default function ConfirmActionModal({ action, onCancel, onConfirm }: Conf
               className={`flex items-center gap-2 rounded-lg px-4 py-2 text-sm text-white transition-colors ${CONFIRMATION_BUTTON_CLASSES[action.type]}`}
             >
               {renderConfirmActionIcon(action.type)}
-              <span>{CONFIRMATION_ACTION_LABELS[action.type]}</span>
+              <span>{fileAction ? t(`git.operations.${action.type}`) : CONFIRMATION_ACTION_LABELS[action.type]}</span>
             </button>
           </div>
         </div>

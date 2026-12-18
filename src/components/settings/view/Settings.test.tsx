@@ -34,11 +34,10 @@ vi.mock('../view/tabs/users-settings/UsersSettingsTab', () => ({ default: () => 
 vi.mock('../view/tabs/references-settings/ReferencesSettingsTab', () => ({ default: () => <div>references-tab</div> }));
 vi.mock('../view/tabs/vendors-settings/VendorsSettingsTab', () => ({ default: () => <div>vendors-tab</div> }));
 vi.mock('../view/tabs/CommandBoardSettingsTab', () => ({ default: () => <div>command-board-tab</div> }));
-// SystemSettingsTab هو التبويب المُقصود بالمؤشّر النصّي في HarnessVersionSection —
-// محتوًى غير فارغ وحده يكفي، فالانتقال إليه يُختبر عبر التبويب النشط نفسه.
 vi.mock('../view/tabs/SystemSettingsTab', () => ({ default: () => <div>system-tab</div> }));
 vi.mock('./tabs/ConnectorsSettingsTab', () => ({ default: () => <div>connectors-tab</div> }));
 
+let retryNotificationSave: (() => void) | undefined;
 let activeTab = 'agents';
 const setActiveTab = vi.fn((tab: string) => { activeTab = tab; });
 
@@ -46,7 +45,8 @@ vi.mock('../hooks/useSettingsController', () => ({
   useSettingsController: () => ({
     activeTab,
     setActiveTab,
-    saveStatus: null,
+    saveStatus: retryNotificationSave ? 'error' : null,
+    retryNotificationSave,
     projectSortOrder: 'name',
     setProjectSortOrder: () => {},
     codeEditorSettings: {},
@@ -69,7 +69,7 @@ vi.mock('../hooks/useSettingsController', () => ({
 
 import Settings from './Settings';
 
-afterEach(() => { cleanup(); activeTab = 'agents'; setActiveTab.mockClear(); });
+afterEach(() => { cleanup(); retryNotificationSave = undefined; activeTab = 'agents'; setActiveTab.mockClear(); });
 
 describe('T-1867: انتقال تبويبات الإعدادات', () => {
   it('يعيد سكرول منطقة المحتوى إلى الأعلى عند تغيّر التبويب النشط', () => {
@@ -84,7 +84,7 @@ describe('T-1867: انتقال تبويبات الإعدادات', () => {
     expect(scrollTo).toHaveBeenCalledWith({ top: 0 });
   });
 
-  it('يمرّر لصيقة التبويب النشط في شريط الجوّال إلى مجال الرؤية عند تغيّر التبويب من مصدرٍ خارجي (مؤشّر HarnessVersionSection أو رابط عميق)', () => {
+  it('يمرّر لصيقة التبويب النشط في شريط الجوّال إلى مجال الرؤية عند تغيّر التبويب عبر رابط عميق', () => {
     const { container, rerender } = render(<Settings isOpen onClose={() => {}} />);
     // اللصيقتان (سطح المكتب والجوّال) تحملان نفس `data-settings-tab`؛ لصيقة
     // الجوّال هي الثانية في ترتيب الشجرة (`SettingsSidebar` يُصيّر aside أولاً).
@@ -93,11 +93,17 @@ describe('T-1867: انتقال تبويبات الإعدادات', () => {
     const scrollIntoView = vi.fn();
     Object.defineProperty(activePillBeforehand, 'scrollIntoView', { configurable: true, value: scrollIntoView });
 
-    // محاكاة الانتقال الذي يفتحه المؤشّر النصّي في HarnessVersionSection —
-    // دون نقرٍ على لصيقة «النظام» نفسها.
     act(() => { activeTab = 'system'; });
     rerender(<Settings isOpen onClose={() => {}} />);
 
     expect(scrollIntoView).toHaveBeenCalledWith({ inline: 'nearest', block: 'nearest' });
   });
+});
+
+it('lets the account retry its failed notification change on reopening settings', () => {
+  retryNotificationSave = vi.fn();
+  const view = render(<Settings isOpen onClose={() => {}} />);
+  expect(view.getByRole('alert').textContent).toBe('saveStatus.error');
+  view.getByRole('button', { name: 'buttons.retry' }).click();
+  expect(retryNotificationSave).toHaveBeenCalledTimes(1);
 });

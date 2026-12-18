@@ -1,3 +1,4 @@
+import { finishPushTransition, suspendPushIdentity } from '../../utils/pushIdentity';
 import {
   commitIdentityTransition,
   identityRequestSignal,
@@ -132,12 +133,48 @@ export async function readAccountWallet(signal?: AbortSignal, identityBypass = f
   return wallet;
 }
 
+type MutationOptions = {
+  slotId?: string;
+  signal?: AbortSignal;
+  identityBypass?: boolean;
+  previousActiveSlotId?: string | null;
+};
+
+/** Suspend notification details before changing the active wallet identity. */
 export async function mutateAccountWallet<T>(
   url: string,
   method: 'POST' | 'DELETE',
   action: WalletMutationAction,
   body: Record<string, unknown>,
-  options: { slotId?: string; signal?: AbortSignal; identityBypass?: boolean } = {},
+  options: MutationOptions = {},
+): Promise<T> {
+  if (action !== 'switch' && action !== 'logout') {
+    return sendWalletMutation(url, method, action, body, options);
+  }
+  const ticket = await suspendPushIdentity();
+  let restore = false;
+  try {
+    const payload = ticket?.binding ? { ...body, pushBinding: ticket.binding } : body;
+    return await sendWalletMutation<T>(url, method, action, payload, options);
+  } catch (error) {
+    if (action === 'switch' && ticket?.binding && options.previousActiveSlotId
+        && error instanceof AccountWalletError && !error.outcomeUnknown && error.status < 500) {
+      const verified = isAccountWallet(error.wallet)
+        ? error.wallet : await readAccountWallet(undefined, true).catch(() => null);
+      restore = verified?.activeSlotId === options.previousActiveSlotId;
+    }
+    throw error;
+  } finally {
+    await finishPushTransition(ticket, restore);
+  }
+}
+
+async function sendWalletMutation<T>(
+  url: string,
+  method: 'POST' | 'DELETE',
+  action: WalletMutationAction,
+  body: Record<string, unknown>,
+  options: MutationOptions,
 ): Promise<T> {
   const signal = options.identityBypass ? options.signal : identityRequestSignal(options.signal);
   const query = new URLSearchParams({ action });

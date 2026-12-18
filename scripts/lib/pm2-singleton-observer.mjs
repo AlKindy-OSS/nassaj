@@ -243,6 +243,15 @@ export function assertHeldPm2SingletonLease(heldLease) {
     return true;
 }
 
+/**
+ * flock argv for the lease holder. `nodeExecutable` is the release Node a release caller passes
+ * (ADR-265 A1.1); omitted, it is the production default /usr/bin/node, unchanged since before S3.
+ */
+export function leaseHolderArguments(holderProgram, nodeExecutable = '/usr/bin/node') {
+    check(typeof nodeExecutable === 'string' && path.isAbsolute(nodeExecutable), 'holder_node_invalid');
+    return ['-x', '-n', '-E', '75', '-F', '/proc/self/fd/3', nodeExecutable, '-e', holderProgram];
+}
+
 /** Hold the permanent kernel lease only for the callback, proving contention and release around it. */
 export async function withPm2SingletonLease(settings, callback, deps = {}) {
     exactSettings(settings); check(typeof callback === 'function', 'callback_invalid');
@@ -252,7 +261,7 @@ export async function withPm2SingletonLease(settings, callback, deps = {}) {
     const holderProgram = `setTimeout(()=>{process.stdout.write('ready\\n');process.stdin.resume()},${readyDelay})`;
     let child; let leaseError;
     try {
-        child = spawn('/usr/bin/flock', ['-x', '-n', '-E', '75', '-F', '/proc/self/fd/3', '/usr/bin/node', '-e', holderProgram], {
+        child = spawn('/usr/bin/flock', leaseHolderArguments(holderProgram, deps.nodeExecutable), {
             stdio: ['pipe', 'pipe', 'ignore', opened.fd], env: { PATH: '/usr/bin:/bin', LANG: 'C', LC_ALL: 'C' },
         });
         check(await waitLine(child.stdout, deps.timeoutMs || 2000) === 'ready', 'holder_handshake_invalid');

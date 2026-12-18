@@ -15,7 +15,6 @@ import {
   FALLBACK_DEFAULT_MODEL,
   PROVIDER_FALLBACK_MODELS,
   sanitizeStoredModel,
-  sanitizeStoredProvider,
   type FallbackCatalogProvider,
 } from '../../../constants/providerModelFallbacks';
 import { onApplyServerPreference } from '../../../preferences/preferencesSync';
@@ -24,6 +23,7 @@ import { LOCAL_ENGINE } from '../../../../shared/localEngine';
 // انعكاس المزوّد العام في متجر قراءة-فقط ليستهلكه الهيدر (وغيره) تفاعلياً بلا
 // prop-drilling؛ الكتابة تبقى هنا لا في المتجر (انظر selectedProviderStore.ts).
 import { setSelectedProvider as mirrorSelectedProvider } from '../../../stores/selectedProviderStore';
+import { readMemberHarnessChoice, useResolvedNewWorkHarness } from '../../../stores/harnessAvailabilityStore';
 import { getProviderCapabilities } from '../constants/providerCapabilities';
 
 import { pickStoredOrCurrent } from './normalizeProviderModel';
@@ -102,9 +102,12 @@ type ClearActiveModelApiResponse = {
 export function useChatProviderState({ selectedSession, selectedProject }: UseChatProviderStateArgs) {
   const [permissionMode, setPermissionMode] = useState<PermissionMode>('default');
   const [pendingPermissionRequests, setPendingPermissionRequests] = useState<PendingPermissionRequest[]>([]);
-  const [provider, setProvider] = useState<LLMProvider>(() => {
-    return sanitizeStoredProvider(localStorage.getItem('selected-provider'));
-  });
+  // ADR-258 D7: state holds the member's raw choice; `provider` is that choice
+  // resolved against the owner's harness switch on every render (choice if
+  // enabled, else the node default). The stored choice is never rewritten, so
+  // re-enabling a harness brings it back without a click.
+  const [memberProvider, setProvider] = useState<string | null>(readMemberHarnessChoice);
+  const provider = useResolvedNewWorkHarness(memberProvider) as LLMProvider;
   // "Claude engine on a vendor endpoint" (ADR-037, m-FE-9). When set to a vendor
   // id (kimi/deepseek/glm) the Claude engine is driven through that vendor's
   // Anthropic-compatible endpoint: the chat keeps provider='claude' but sends
@@ -442,7 +445,7 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
   // the per-provider reconcile effects above re-validate against the catalog.
   useEffect(() => {
     const offProvider = onApplyServerPreference('selected-provider', (raw) => {
-      setProvider(sanitizeStoredProvider(raw));
+      setProvider(raw);
     });
     const offClaude = onApplyServerPreference('claude-model', (raw) => {
       // B-235: same rule as the boot read — the slot is governed by the engine

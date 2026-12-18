@@ -270,5 +270,12 @@
     "closedBadge": "已关闭",
     "closedTitle": "此对话已关闭",
     "closedAria": "已关闭的对话"
+  },
+  "retentionUnstar": {
+    "title": "取消收藏此对话？",
+    "message": "此对话已超过 {{days}} 天。取消置顶后，自动清理会将其永久删除。",
+    "messageNoDays": "此对话已超过保留期限。取消置顶后，自动清理会将其永久删除。",
+    "confirm": "取消收藏",
+    "cancel": "保留收藏"
   }
 }

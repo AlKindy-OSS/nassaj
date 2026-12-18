@@ -20,9 +20,12 @@ import { prepareInitialReleaseRuntime } from './bootstrap-release-runtime.mjs';
 import { generateFirstForwardConfiguration } from './lib/prepare-first-forward-config.mjs';
 import { mintCutoverApproval } from './mint-cutover-approval.mjs';
 import { preflightFirstForwardConfiguration } from './lib/release-runtime-forward-initialization.mjs';
+import { fixturePin, fixtureRootBytes, simulateExecuteOnlySudo, SUDO } from './fixtures/execute-only-sudo.mjs';
+import { attestExecuteOnlyExecutable } from './lib/root-executable-attestation.mjs';
 const ROOT = path.resolve(import.meta.dirname, '..');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-const pin = file => ({ path: fs.realpathSync(file), sha256: sha(fs.readFileSync(file)) });
+// A simulated root caller's pins and reads; an execute-only sudo is attested, not read (ADR-265 D4).
+const pin = fixturePin;
 const H = char => char.repeat(64);
 function write(file, bytes, mode = 0o644) {
     fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, bytes); fs.chmodSync(file, mode);
@@ -111,7 +114,7 @@ async function fixture(t, options = {}) {
     const api = await import(pathToFileURL(path.join(extracted, 'scripts/install-release-host-support.mjs')).href);
     const host = path.join(root, 'host'); fs.mkdirSync(path.join(host, 'etc/nassaj'), { recursive: true, mode: 0o755 });
     const map = file => path.join(host, file), calls = [], unit = fs.readFileSync(path.join(extracted, 'ops/nassaj-maintenance.service'), 'utf8');
-    const injected = { allowUnprivileged: true, fixtureRoot: root, sourceRoot: extracted, mapTarget: map,
+    const injected = { allowUnprivileged: true, fixtureRoot: root, sourceRoot: extracted, mapTarget: map, executeOnlySudoBytes: fixtureRootBytes,
         exec(file, args) { calls.push([file, args]); return file === '/usr/bin/systemctl' && args[0] === 'cat'
             ? `# /etc/systemd/system/nassaj-maintenance.service\n${unit}` : ''; } };
     const installRequest = { schema: 'nassaj-release-host-support-install-request/v1', installerArchive: { path: installer.asset,
@@ -156,7 +159,7 @@ async function fixture(t, options = {}) {
             readIngressProc: file => file.endsWith('/status') ? `Uid:\t${serviceIdentity.uid}\n` : '0::/system.slice/fixture-ingress.service', ingressExecutable: () => maintenanceExecutable.path },
         exec: (_file,args) => args.includes('--property=MainPID') ? String(old.pid) : args.includes('--value') ? unitFile
             : Object.entries(unitRecord).map(([key,value]) => `${key}=${value}`).join('\n'),
-        startup: { effectiveUid: () => 0, readRootBytes: file => fs.readFileSync(file) } };
+        startup: { effectiveUid: () => 0, readRootBytes: file => fixtureRootBytes(file) } };
     const produced = await generateFirstForwardConfiguration(input, deps);
     assert.equal(produced.complete, true, JSON.stringify(produced.report));
     const privateFile = path.join(produced.outputRoot, 'release-runtime-host.forward.json');
@@ -174,7 +177,7 @@ test('actual tiny archive and bootstrap prepare exact configuration for the inst
     write(privateKey, f.keys.privateKey.export({ type: 'pkcs8', format: 'pem' }), 0o600);
     assert.ok(mintCutoverApproval({ forwardConfig: installedConfig, privateKeyFile: privateKey, out: f.approvalFile }));
     const config = JSON.parse(fs.readFileSync(installedConfig));
-    const request = preflightFirstForwardConfiguration(config, { pin: value => fs.readFileSync(value.path),
+    const request = preflightFirstForwardConfiguration(config, { pin: value => fixtureRootBytes(value.path),
         pinnedRecord: value => JSON.parse(fs.readFileSync(value.path)), exec: f.producerExec });
     assert.equal(request.transactionId, 'fixture-operation-0001');
 });
@@ -389,3 +392,97 @@ test('private material rejects above256KiB before opening the file or configurin
         } finally { fs.openSync = native; syncBuiltinESMExports(); write(file, original, 0o600); }
     });
 });
+
+// ADR-265 D4: the writer re-attests an execute-only sudo row with the same shared helper.
+function repinPrepared(f, value) {
+    value.expected.hostIdentitySha256 = sha(JSON.stringify(value.forwardActivation.hostIdentity.files));
+    write(f.request.preparedConfig.path, JSON.stringify(value), 0o600);
+    f.request.preparedConfig = { ...pin(f.request.preparedConfig.path), size: fs.statSync(f.request.preparedConfig.path).size };
+}
+test('execute-only sudo: the writer re-attests the sudo row and configures; other rows stay hashed', { concurrency: false }, async t => {
+    simulateExecuteOnlySudo(t);
+    const f = await fixture(t);
+    const result = f.install(); assert.equal(result.state, 'configured');
+    const rows = JSON.parse(fs.readFileSync(f.map('/etc/nassaj/release-runtime-host.json'))).forwardActivation.hostIdentity.files;
+    const sudo = rows.find(row => row.path === SUDO);
+    assert.deepEqual(Object.keys(sudo), ['attestation', 'metadata', 'path', 'sha256', 'size']);
+    assert.equal(sudo.attestation, 'execute-only-metadata/v1'); assert.equal(sudo.sha256, null);
+    assert.ok(rows.filter(row => row.path !== SUDO).every(row => /^[a-f0-9]{64}$/.test(row.sha256) && Object.keys(row).join() === 'path,sha256,size'));
+});
+for (const [variant, reason] of [['no-setuid', /host_identity_sudo_not_setuid/], ['changed', /host_identity_sudo_changed/]]) {
+    test(`execute-only sudo that is ${variant} at install time is refused`, { concurrency: false }, async t => {
+        const simulation = simulateExecuteOnlySudo(t, { variant });
+        const f = await fixture(t); simulation.arm();
+        assert.throws(f.install, reason);
+        assert.equal(fs.existsSync(f.map('/etc/nassaj/release-runtime-host.json')), false);
+    });
+}
+test('an attested sudo row must match the fresh attestation, and only sudo may be attested', { concurrency: false }, async t => {
+    simulateExecuteOnlySudo(t);
+    const f = await fixture(t), originalPin = structuredClone(f.request.preparedConfig), originalBytes = fs.readFileSync(originalPin.path);
+    for (const [kind, reason] of [['metadata-drift', /host_identity_drift/], ['hashed-sudo', /host_identity_drift/],
+        ['attested-other', /host_identity_row/], ['wrong-attestation', /host_identity_row/], ['extra-field', /host_identity_row/]]) {
+        await t.test(kind, () => {
+            const value = JSON.parse(originalBytes), rows = value.forwardActivation.hostIdentity.files;
+            const index = rows.findIndex(row => row.path === SUDO), sudo = rows[index];
+            try {
+                if (kind === 'metadata-drift') sudo.metadata.ino += 1;
+                if (kind === 'hashed-sudo') rows[index] = { path: SUDO, sha256: 'a'.repeat(64), size: sudo.size };
+                if (kind === 'attested-other') { const other = rows.find(row => row.path !== SUDO); Object.assign(other, { sha256: null, attestation: sudo.attestation, metadata: sudo.metadata }); }
+                if (kind === 'wrong-attestation') sudo.attestation = 'execute-only-metadata/v0';
+                if (kind === 'extra-field') sudo.extra = true;
+                repinPrepared(f, value);
+                assert.throws(f.install, reason);
+                assert.equal(fs.existsSync(f.map('/etc/nassaj/release-runtime-host.json')), false);
+            } finally { write(originalPin.path, originalBytes, 0o600); f.request.preparedConfig = structuredClone(originalPin); }
+        });
+    }
+});
+// qa-critic (S5): an attested row is admitted only where sudo is really execute-only. On a host whose
+// sudo is readable (no simulation) the writer hashes it, so a prepared attested row is drift.
+const sudoReadable = (() => { try { fs.closeSync(fs.openSync(SUDO, 'r')); return true; } catch { return false; } })();
+test('attested-on-readable: an attested sudo row is refused when the host sudo is readable', { concurrency: false,
+    skip: !sudoReadable && 'sudo is execute-only on this host' }, async t => {
+    const f = await fixture(t), value = JSON.parse(fs.readFileSync(f.request.preparedConfig.path));
+    const rows = value.forwardActivation.hostIdentity.files, index = rows.findIndex(row => row.path === SUDO);
+    const { attestation, metadata } = attestExecuteOnlyExecutable(SUDO, fs.lstatSync(SUDO), { unsafe: 'u', notSetuid: 'n', changed: 'c' });
+    rows[index] = { attestation, metadata: { ...metadata }, path: SUDO, sha256: null, size: rows[index].size };
+    repinPrepared(f, value);
+    assert.throws(f.install, /host_identity_drift/);
+    assert.equal(fs.existsSync(f.map('/etc/nassaj/release-runtime-host.json')), false);
+});
+// qa-critic (S5) hardening: the execute-only attestation is bound to /usr/bin/sudo alone, as
+// prepare-first-forward-config pins it, so a config naming another root setuid file is refused.
+const OTHER_SETUID = ['/usr/bin/passwd', '/usr/bin/su', '/usr/bin/mount'].find(file => {
+    try { const info = fs.lstatSync(file); return info.isFile() && info.uid === 0 && !!(info.mode & 0o4000); } catch { return false; }
+});
+test('a config naming another root-owned setuid file as sudo is refused', { concurrency: false,
+    skip: !OTHER_SETUID && 'no other root setuid file on this host' }, async t => {
+    const otherSha256 = sha(fs.readFileSync(OTHER_SETUID));
+    simulateExecuteOnlySudo(t, { deny: [OTHER_SETUID] });
+    const f = await fixture(t), originalPin = structuredClone(f.request.preparedConfig), originalBytes = fs.readFileSync(originalPin.path);
+    for (const kind of ['attested', 'hashed']) {
+        await t.test(kind, () => {
+            const value = JSON.parse(originalBytes), rows = value.forwardActivation.hostIdentity.files;
+            const index = rows.findIndex(row => row.path === SUDO), size = fs.lstatSync(OTHER_SETUID).size;
+            const { attestation, metadata } = attestExecuteOnlyExecutable(OTHER_SETUID, fs.lstatSync(OTHER_SETUID), { unsafe: 'u', notSetuid: 'n', changed: 'c' });
+            rows[index] = kind === 'attested' ? { attestation, metadata: { ...metadata }, path: OTHER_SETUID, sha256: null, size }
+                : { path: OTHER_SETUID, sha256: otherSha256, size };
+            value.bootstrapClaim.sudoExecutable = OTHER_SETUID;
+            try {
+                repinPrepared(f, value);
+                assert.throws(f.install, error => { assert.match(error.message, /release_host_support_forward_host_identity_sudo_path/); return true; });
+                assert.equal(fs.existsSync(f.map('/etc/nassaj/release-runtime-host.json')), false);
+            } finally { write(originalPin.path, originalBytes, 0o600); f.request.preparedConfig = structuredClone(originalPin); }
+        });
+    }
+});
+for (const key of ['node', 'dispatcher']) {
+    test(`an unreadable ${key} row is still refused at install, never attested`, { concurrency: false }, async t => {
+        const simulation = simulateExecuteOnlySudo(t);
+        const f = await fixture(t), config = JSON.parse(fs.readFileSync(f.request.preparedConfig.path));
+        simulation.deny(config.bootstrapClaim[`${key}Executable`]);
+        assert.throws(f.install, error => !/sudo|attest/.test(error.message));
+        assert.equal(fs.existsSync(f.map('/etc/nassaj/release-runtime-host.json')), false);
+    });
+}

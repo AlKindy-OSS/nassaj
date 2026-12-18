@@ -7,10 +7,12 @@ import test from 'node:test';
 
 import { bindMigrationClosureToAsset, collectMigrationClosure } from './lib/release-database-migration-closure.mjs';
 import { createLegacy144DatabaseFixture, measureLegacy144FixtureTarget } from './lib/legacy-144-database-fixture.mjs';
+import { releaseHostProfile } from './lib/release-host-profile.mjs';
 import { createReleaseRuntimeHostOperations } from './lib/release-runtime-host-operations.mjs';
 
 const PROJECT = path.resolve(new URL('..', import.meta.url).pathname);
-const PINNED_NODE = '/usr/bin/node';
+// ADR-265 D3: the root-owned release Node (Debian /usr/bin/node; fedora's /usr/bin/node is a symlink to 22).
+const PINNED_NODE = releaseHostProfile().node;
 const ENTRY_RELATIVE = 'server/scripts/release-database-migration.js';
 const KEY = Buffer.from('4c2ebf16d6b734b92d0203ba772b35f768f0bfa22119e74f3435f74ab9d09f51', 'hex');
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');

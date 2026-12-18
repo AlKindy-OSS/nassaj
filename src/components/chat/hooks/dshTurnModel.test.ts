@@ -9,7 +9,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { dshTurnModel } from './dshTurnModel';
+import { dshComposerModel, dshTurnModel } from './dshTurnModel';
 
 const LOCAL = 'nassaj_local_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/qwen3:8b';
 const CLOUD = 'deepseek-v4-flash';
@@ -26,5 +26,15 @@ describe('dshTurnModel', () => {
 
   it('a resumed chat keeps a cloud pick (a local chat ignores it server-side)', () => {
     expect(dshTurnModel(true, CLOUD)).toBe(CLOUD);
+  });
+});
+
+describe('DSH open-chat model', () => {
+  it('applies only to the chosen conversation and never to a fresh start', () => {
+    const pick = { sessionId: 'cloud', model: 'deepseek-v4-pro' };
+    expect(dshComposerModel('cloud', CLOUD, pick)).toBe(pick.model);
+    expect(dshComposerModel('another', CLOUD, pick)).toBe(CLOUD);
+    expect(dshComposerModel(null, LOCAL, pick)).toBe(LOCAL);
+    expect(dshComposerModel('cloud', CLOUD, { ...pick, model: LOCAL })).toBe(CLOUD);
   });
 });

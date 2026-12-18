@@ -89,10 +89,11 @@ export type ShutdownDrainDeps = {
    */
   cancelPendingApprovals?: () => number;
   /**
-   * Runs once when a drain begins, BEFORE waiting on active sessions: stops
-   * background producers (the scheduled-message queue) from launching new
-   * provider turns that would extend the drain. Failures are logged, never
-   * allowed to block the drain. Optional.
+   * Runs once when a drain begins, BEFORE waiting on active sessions: limits
+   * background producers so they cannot keep the drain going on their own (the
+   * scheduled-message queue pauses for a grace, then sends only while other
+   * work holds the server up, B-1394). Failures are logged, never allowed to
+   * block the drain. Optional; `runDrainStartSteps` isolates each step.
    *
    * A scheduled turn ALREADY running is not paused: the drain waits for it
    * like any live session. Forcing past that (a second stop signal, or
@@ -123,6 +124,42 @@ export type ShutdownDrainDeps = {
 export function resolveDrainTimeoutMs(raw: string | undefined): number {
   const parsed = parseInt(raw ?? '', 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+/** One named drain-start step; the name only labels a failure in the log. */
+export type DrainStartStep = readonly [name: string, run: () => void];
+
+/**
+ * B-1394 (review M5): runs drain-start steps in order, each in its own
+ * try/catch, so one failing step never skips the steps after it. Callers put
+ * the ADR-257 `drainStartedAtMs` mark last.
+ */
+export function runDrainStartSteps(steps: readonly DrainStartStep[], logger: DrainLogger = console): void {
+  for (const [name, run] of steps) {
+    try {
+      run();
+    } catch (error) {
+      logger.warn(`[DRAIN] drain-start step ${name} failed:`, (error as Error)?.message ?? error);
+    }
+  }
+}
+
+/**
+ * B-1394: the sessions the drain waits for, by id. `unnamed` counts runs that
+ * block the drain but have no session id yet (a dsh run before its first event).
+ */
+export type DrainBlockingSessions = { sessionIds: readonly string[]; unnamed: number };
+
+/**
+ * B-1394: whether anything besides a producer's own turns still blocks the
+ * drain. Compares session ids, not counts (review): an own turn not registered
+ * yet cannot cancel another session, and an own session listed by two
+ * registries is still one session. A run without an id is always other work.
+ */
+export function hasBlockersBeyond(blockers: DrainBlockingSessions, ownSessionIds: Iterable<string>): boolean {
+  if (blockers.unnamed > 0) return true;
+  const own = new Set(ownSessionIds);
+  return blockers.sessionIds.some((sessionId) => !own.has(sessionId));
 }
 
 /**

@@ -336,6 +336,7 @@ test('forward codec boundary refuses aliases/computed loads and vendor tampering
         const source=readFileSync(path.join(ROOT,'scripts/lib/pm2-readonly-observer.mjs'),'utf8');writeFileSync(observer,source);
         writeFileSync(path.join(f.source,'scripts/lib/pm2-existing-transport.mjs'),readFileSync(path.join(ROOT,'scripts/lib/pm2-existing-transport.mjs')));
         writeFileSync(path.join(f.source,'scripts/lib/pm2-typed-mutation.mjs'),readFileSync(path.join(ROOT,'scripts/lib/pm2-typed-mutation.mjs')));
+        writeFileSync(path.join(f.source,'scripts/lib/root-python-runtime.mjs'),readFileSync(path.join(ROOT,'scripts/lib/root-python-runtime.mjs')));
         writeFileSync(path.join(f.source,'scripts/lib/root-nested-fixture.mjs'),"export {observePinnedPm2Runtime} from './pm2-readonly-observer.mjs';\n");
         assert.ok(collectForwardExecutableClosure(f.source).files.some(file=>file.path.endsWith('pm2-readonly-observer.mjs')));
         for(const changed of [source.replace("require('../../node_modules/amp-message/index.js')","require(process.env.CODEC)"),
@@ -520,7 +521,7 @@ test('each pure admission source independently changes server fingerprint and ma
         }
         const baseline=computeServerBuildFingerprint(source);
         const before=createServerInputManifest(source);
-        for(const entry of ['scripts/lib/release-runtime-startup-admission.mjs','scripts/lib/release-runtime-managed-admission.mjs','scripts/lib/local-reviewed-build-identity.mjs']) {
+        for(const entry of ['scripts/lib/release-runtime-startup-admission.mjs','scripts/lib/release-runtime-managed-admission.mjs','scripts/lib/local-reviewed-build-identity.mjs','scripts/lib/root-executable-attestation.mjs']) {
             assert.ok(SERVER_BUILD_INPUTS.includes(entry));const file=path.join(source,entry);const original=readFileSync(file);
             writeFileSync(file,'// independently changed\n');const after=createServerInputManifest(source);
             assert.notEqual(computeServerBuildFingerprint(source),baseline);assert.notEqual(after.buildId,before.buildId);
@@ -528,7 +529,7 @@ test('each pure admission source independently changes server fingerprint and ma
             writeFileSync(file,original);
         }
         mkdirSync(path.join(root,'runtime'));const installed=installUpdateRuntimeBundle(ROOT,path.join(root,'runtime'));
-        for(const entry of ['scripts/lib/release-runtime-startup-admission.mjs','scripts/lib/release-runtime-managed-admission.mjs','scripts/lib/local-reviewed-build-identity.mjs'])
+        for(const entry of ['scripts/lib/release-runtime-startup-admission.mjs','scripts/lib/release-runtime-managed-admission.mjs','scripts/lib/local-reviewed-build-identity.mjs','scripts/lib/root-executable-attestation.mjs'])
             assert.ok(installed.manifest.files.some(file=>file.path===entry));
     }finally{rmSync(root,{recursive:true,force:true});}
 });

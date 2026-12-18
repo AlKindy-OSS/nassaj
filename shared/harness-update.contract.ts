@@ -21,8 +21,6 @@
  *   POST /api/providers/:id/rollback            → HarnessUpdateAccepted
  *   POST /api/providers/:id/recovery            → HarnessUpdateAccepted | HarnessRecoveryAcknowledged
  *   GET  /api/providers/:id/snapshots           → HarnessSnapshotSummary[]
- *   GET  /api/providers/autoupdate-settings     → HarnessAutoUpdateSettings
- *   PUT  /api/providers/autoupdate-settings     → HarnessAutoUpdateSettings
  *
  * `:id` is a harness id — the provider registry id where one exists
  * (`claude`, `codex`, `antigravity`, `cursor`, `opencode`, `qwen`, `kimi`,
@@ -349,12 +347,4 @@ export interface HarnessUpdateJob {
   error: HarnessUpdateJobError | null;
   /** T-2062: 'install' for a fresh CLI install job; absent means 'update'. */
   kind?: 'update' | 'install';
-}
-
-/** GET/PUT /autoupdate-settings body. */
-export interface HarnessAutoUpdateSettings {
-  enabled: boolean;
-  intervalMinutes: number;
-  lastRunAt: string | null;
-  nextRunAt: string | null;
 }

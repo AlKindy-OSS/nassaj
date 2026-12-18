@@ -292,7 +292,8 @@
     "scrollToBottom": "Прокрутить вниз",
     "scrollToBottomAndSync": "К последнему и обновить",
     "dropFilesHere": "Перетащите файлы сюда",
-    "nonClaudeAttachmentHint": "Вложения используются только с Claude",
+    "imagesOnlyAttachmentHint": "Прикрепляйте только изображения; другие файлы этому агенту не отправляются",
+    "attachmentsUnsupportedHint": "Этот агент не получает вложения",
     "voice": {
       "start": "Голосовой ввод",
       "stop": "Остановить голосовой ввод",
@@ -348,6 +349,10 @@
     }
   },
   "scheduled": {
+    "permissionMode": {
+      "label": "Permission mode",
+      "unattendedWarning": "This message will run unattended in this mode and will not stop to ask for your approval."
+    },
     "open": "Запланировать сообщение",
     "title": "Запланировать сообщение",
     "editTitle": "Изменить запланированное сообщение",
@@ -385,7 +390,8 @@
       "tooSoon": "Выберите время как минимум через минуту.",
       "tooLate": "Сообщения можно планировать не более чем на 30 дней.",
       "save": "Не удалось сохранить запланированное сообщение.",
-      "load": "Не удалось загрузить запланированные сообщения."
+      "load": "Не удалось загрузить запланированные сообщения.",
+      "unsupportedPermissionMode": "This agent doesn’t offer the chosen permission mode. Choose another mode from the message bar, then try again."
     }
   },
   "fileAttachment": {
@@ -763,5 +769,9 @@
   },
   "agyMessage": {
     "to": "Сообщение для {{name}}"
+  },
+  "harnessDisabled": {
+    "notice": "Владелец выключил {{provider}} на этом сервере. Этот разговор можно читать, но отправлять новые сообщения нельзя.",
+    "next": "Чтобы продолжить, начните новый разговор с другим агентом."
   }
 }

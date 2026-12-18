@@ -110,7 +110,6 @@ test('a grantee reads on the grantor\'s key (ADR-152); after revocation, "not li
   assert.deepEqual(granted.calls.map((c) => c.auth), ['sk-grantor-glm']);
 
   credentialGrantsDb.revoke(owner.id, grantee.id, 'glm');
-  providerQuotaService.__resetCache();
   const revoked = recordingFetch(QUOTA_BODY);
   assert.equal(await providerQuotaService.getWindows('glm', grantee.id, { fetchImpl: revoked.impl }), null);
   assert.deepEqual(revoked.calls, []);
@@ -140,4 +139,21 @@ test('static: neither service reads a provider credential from process.env', () 
     assert.doesNotMatch(source, /process\.env\.[A-Z_]*(API_KEY|TOKEN)/, file);
     assert.doesNotMatch(source, /process\.env\[/, file);
   }
+});
+
+test('a pending grant quota cannot satisfy an own-account request or survive revocation', async () => {
+  const owner = member();
+  const grantee = member();
+  setProviderKey(owner.id, 'glm', 'sk-shared-glm');
+  setProviderKey(grantee.id, 'glm', 'sk-personal-glm');
+  credentialGrantsDb.grant(owner.id, grantee.id, 'glm');
+  const shared = recordingFetch(QUOTA_BODY);
+  const personal = recordingFetch(QUOTA_BODY);
+  const pending = providerQuotaService.getWindows('glm', grantee.id, { fetchImpl: shared.impl });
+  credentialGrantsDb.revoke(owner.id, grantee.id, 'glm');
+  const own = await providerQuotaService.getWindows('glm', grantee.id, { fetchImpl: personal.impl });
+  assert.deepEqual(shared.calls.map(call => call.auth), ['sk-shared-glm']);
+  assert.deepEqual(personal.calls.map(call => call.auth), ['sk-personal-glm']);
+  assert.deepEqual(own?.credentialSource, { kind: 'own' });
+  assert.equal(await pending, null);
 });

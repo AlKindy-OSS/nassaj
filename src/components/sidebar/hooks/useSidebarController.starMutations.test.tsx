@@ -49,8 +49,8 @@ function response(body: unknown, ok = true): Response {
   } as Response;
 }
 
-const t = ((key: string, options?: { defaultValue?: string }) =>
-  options?.defaultValue ?? key) as unknown as TFunction;
+const t = ((key: string, options?: { defaultValue?: string; days?: number }) =>
+  options?.defaultValue ?? (options?.days === undefined ? key : `${key}:${options.days}`)) as unknown as TFunction;
 
 function project(
   projectId: string,
@@ -291,6 +291,69 @@ describe('bulk lifecycle safety', () => {
 
     expect(result.current.bulkSelectionKind).toBe('projects');
     expect(result.current.bulkSelectedIds).toEqual(new Set(['beta']));
+  });
+});
+
+describe('ADR-259 D8 — unstar past the retention period', () => {
+  const expired = {
+    ok: false,
+    status: 409,
+    // The AppError envelope of server/index.js: details spread and also kept under `details`.
+    json: async () => ({
+      success: false,
+      error: {
+        retentionDays: 365, lastActivity: '2025-01-01T00:00:00.000Z', code: 'UNSTAR_WOULD_EXPIRE', message: 'old',
+        details: { retentionDays: 365, lastActivity: '2025-01-01T00:00:00.000Z' },
+      },
+    }),
+  } as Response;
+
+  async function unstar() {
+    const source = project('alpha', {
+      sessions: [{ id: 'old', createdAt: '2025-01-01T00:00:00.000Z', starred: true }],
+    });
+    const { result } = renderController([source]);
+    const row = result.current.getProjectSessions(source)[0];
+    await act(async () => {
+      result.current.toggleStarSession(row, source.projectId);
+    });
+    const starred = () => result.current.isSessionStarred(result.current.getProjectSessions(source)[0]);
+    return { starred };
+  }
+
+  it('warns, and keeps the star when the user cancels', async () => {
+    apiMocks.starSession.mockResolvedValueOnce(expired);
+    dialogMocks.confirmDialog.mockResolvedValue(false);
+    const { starred } = await unstar();
+
+    await waitFor(() => expect(dialogMocks.confirmDialog).toHaveBeenCalledTimes(1));
+    expect(dialogMocks.confirmDialog).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'retentionUnstar.message:365', tone: 'danger',
+    }));
+    await waitFor(() => expect(starred()).toBe(true));
+    expect(apiMocks.starSession).toHaveBeenCalledTimes(1);
+    expect(dialogMocks.alertDialog).not.toHaveBeenCalled();
+  });
+
+  it('resends with acknowledgeExpiry when the user confirms', async () => {
+    apiMocks.starSession
+      .mockResolvedValueOnce(expired)
+      .mockResolvedValueOnce(response({ data: { starred: false } }));
+    dialogMocks.confirmDialog.mockResolvedValue(true);
+    const { starred } = await unstar();
+
+    await waitFor(() => expect(apiMocks.starSession).toHaveBeenCalledTimes(2));
+    expect(apiMocks.starSession).toHaveBeenNthCalledWith(1, 'old', 'alpha', false);
+    expect(apiMocks.starSession).toHaveBeenNthCalledWith(2, 'old', 'alpha', false, { acknowledgeExpiry: true });
+    await waitFor(() => expect(starred()).toBe(false));
+  });
+
+  it('a young conversation unstars with no dialog', async () => {
+    apiMocks.starSession.mockResolvedValueOnce(response({ data: { starred: false } }));
+    const { starred } = await unstar();
+
+    await waitFor(() => expect(starred()).toBe(false));
+    expect(dialogMocks.confirmDialog).not.toHaveBeenCalled();
   });
 });
 

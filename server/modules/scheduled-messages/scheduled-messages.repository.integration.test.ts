@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
 
+import express from 'express';
+
 import { closeConnection, getConnection, initializeDatabase, scheduledMessagesDb } from '@/modules/database/index.js';
+
+import { createScheduledTurnDispatcher } from './scheduled-messages.dispatch.js';
+import { createScheduledMessagesRouter } from './scheduled-messages.routes.js';
+import { createScheduledMessagesService, ScheduledMessageError } from './scheduled-messages.service.js';
 
 const USER_ID = 1919;
 const SESSION_ID = 'scheduled-repository-session';
@@ -13,7 +22,7 @@ let testDirectory: string;
 
 before(async () => {
   previousDatabasePath = process.env.DATABASE_PATH;
-  testDirectory = await mkdtemp('/var/tmp/nassaj-scheduled-messages-test-');
+  testDirectory = await mkdtemp(path.join(tmpdir(), 'nassaj-scheduled-messages-test-'));
   process.env.DATABASE_PATH = path.join(testDirectory, 'auth.db');
   await writeFile(process.env.DATABASE_PATH, '');
   closeConnection();
@@ -40,6 +49,141 @@ function insertDue(overrides: { id?: string; status?: string; attempts?: number;
       overrides.attempts ?? 0, overrides.leaseToken ?? null, overrides.leaseExpiresAt ?? null);
   return id;
 }
+
+async function legacyScheduleApi(provider: string) {
+  const db = getConnection();
+  db.prepare('DELETE FROM scheduled_messages').run();
+  db.prepare('UPDATE sessions SET provider = ? WHERE session_id = ?').run(provider, SESSION_ID);
+  const deliveries: unknown[] = [];
+  const service = createScheduledMessagesService({
+    repository: scheduledMessagesDb,
+    getActiveUser: id => ({ id, role: 'user', authorization_generation: 1 }),
+    getSessionProvider: () => provider,
+    sessionExists: id => id === SESSION_ID,
+    canWriteSession: (_, id) => id === USER_ID,
+    audit() {},
+    dispatch: createScheduledTurnDispatcher({
+      getSession: () => ({ provider, project_path: '/fixture' }),
+      createWriter: () => ({ send(_payload: unknown) {} }),
+      isAcceptanceFrame: () => false,
+      acquireWriterLease: async () => ({ release() {} }),
+      async dispatchProviderCommand(_type, data, writer) {
+        deliveries.push(data.options);
+        writer.send({ kind: 'complete', success: true });
+      },
+    }),
+  });
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { Object.assign(req, { user: { id: USER_ID } }); next(); });
+  app.use('/api/scheduled-messages', createScheduledMessagesRouter(service));
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/scheduled-messages`;
+  const patch = (id: string, body: object) => fetch(`${url}/${id}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const close = async () => {
+    await service.stop();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    db.prepare("UPDATE sessions SET provider = 'codex' WHERE session_id = ?").run(SESSION_ID);
+  };
+  return { url, patch, service, deliveries, close };
+}
+
+const preserved = { model: 'model-1', permissionMode: 'plan', mode: 'agent', excerptInclude: ['source-1'] };
+for (const item of [
+  { provider: 'opencode', old: { effort: 'medium', coordinationLevel: 'delegate_review' },
+    fixed: { coordinationLevel: 'delegate_review' }, runtime: { coordinationLevel: 'delegate_review' } },
+  { provider: 'antigravity', old: { effort: 'medium' }, fixed: {}, runtime: { coordinationLevel: 'delegate' } },
+  { provider: 'dsh', old: { effort: 'high', coordinationLevel: 'delegate' },
+    fixed: { effort: 'high', coordinationLevel: 'direct' }, runtime: { reasoningEffort: 'high', coordinationLevel: 'direct' } },
+  // B-2043: Codex offers no plan mode, so the saved `plan` is refused first and repaired with the effort.
+  { provider: 'codex', old: { effort: 'max', coordinationLevel: 'direct' }, code: 'unsupported_permission_mode',
+    fixed: { effort: 'xhigh', coordinationLevel: 'direct', permissionMode: 'acceptEdits' },
+    runtime: { reasoningEffort: 'xhigh', coordinationLevel: 'direct', permissionMode: 'acceptEdits' } },
+]) {
+  test(`B-2017: ${item.provider} legacy edit and retry need explicit correction before one delivery`, async t => {
+    const api = await legacyScheduleApi(item.provider);
+    t.after(api.close);
+    const id = insertDue();
+    const options = { ...preserved, ...item.old };
+    getConnection().prepare('UPDATE scheduled_messages SET options_json = ? WHERE id = ?').run(JSON.stringify(options), id);
+    const code = item.code ?? (item.provider === 'dsh' ? 'unsupported_coordination' : 'unsupported_effort');
+    const edit = await api.patch(id, { content: 'edited' });
+    assert.equal(edit.status, 400);
+    assert.equal((await edit.json()).code, code);
+    for (const suffix of ['?status=pending', `?sessionId=${SESSION_ID}&status=pending`]) {
+      const list = await fetch(api.url + suffix);
+      const [message] = (await list.json()).messages;
+      assert.equal(message.provider, item.provider);
+      assert.deepEqual(message.options, options);
+      assert.equal(message.invalidOptions, undefined);
+      assert.equal(message.content, 'due');
+    }
+    await api.service.tick();
+    assert.deepEqual(api.deliveries, []);
+    const failed = scheduledMessagesDb.getOwned(id, USER_ID);
+    assert.equal(failed?.status, 'failed');
+    assert.equal(failed?.lastErrorCode, code);
+    const retry = await api.patch(id, {});
+    assert.equal(retry.status, 400);
+    assert.equal((await retry.json()).code, code);
+    assert.deepEqual(scheduledMessagesDb.getOwned(id, USER_ID), failed);
+    const corrected = { ...preserved, ...item.fixed };
+    const repaired = await api.patch(id, { options: corrected });
+    assert.equal(repaired.status, 200);
+    assert.deepEqual((await repaired.json()).message.options, corrected);
+    await api.service.tick();
+    await api.service.tick();
+    assert.deepEqual(api.deliveries, [{ ...preserved, ...item.runtime, sessionId: SESSION_ID, cwd: '/fixture',
+      clientMsgId: `scheduled:${id}` }]);
+    assert.equal(scheduledMessagesDb.getOwned(id, USER_ID)?.status, 'sent');
+  });
+}
+
+test('B-2017: a valid retry keeps all choices and a corrected edit keeps its new delivery time', async t => {
+  const api = await legacyScheduleApi('dsh');
+  t.after(api.close);
+  const options = { ...preserved, coordinationLevel: 'direct', effort: 'max' };
+  const valid = insertDue({ status: 'failed', attempts: 2 });
+  const setOptions = getConnection().prepare('UPDATE scheduled_messages SET options_json = ? WHERE id = ?');
+  setOptions.run(JSON.stringify(options), valid);
+  const retry = await api.patch(valid, {});
+  assert.equal(retry.status, 200);
+  assert.deepEqual((await retry.json()).message.options, options);
+  const legacy = insertDue();
+  setOptions.run(JSON.stringify({ ...options, coordinationLevel: 'delegate', effort: 'medium' }), legacy);
+  const scheduledFor = new Date(Date.now() + 120_000).toISOString();
+  const edited = await api.patch(legacy, { content: 'updated', scheduledFor, options });
+  assert.equal(edited.status, 200);
+  const { message } = await edited.json();
+  assert.equal(message.content, 'updated');
+  assert.equal(message.scheduledFor, scheduledFor);
+  assert.deepEqual(message.options, options);
+  await api.service.tick();
+  assert.deepEqual(api.deliveries, [{ ...preserved, coordinationLevel: 'direct', reasoningEffort: 'max',
+    sessionId: SESSION_ID, cwd: '/fixture', clientMsgId: `scheduled:${valid}` }]);
+  assert.equal(scheduledMessagesDb.getOwned(legacy, USER_ID)?.status, 'pending');
+});
+
+test('B-2017: unknown fields never reach the list, the retry queue or a provider', async t => {
+  const api = await legacyScheduleApi('claude');
+  t.after(api.close);
+  const id = insertDue();
+  getConnection().prepare('UPDATE scheduled_messages SET options_json = ? WHERE id = ?')
+    .run(JSON.stringify({ ...preserved, unrecognized: 'private' }), id);
+  const list = await fetch(api.url);
+  const [message] = (await list.json()).messages;
+  assert.equal(message.invalidOptions, true);
+  assert.deepEqual(message.options, {});
+  await api.service.tick();
+  const retry = await api.patch(id, {});
+  assert.equal(retry.status, 400);
+  assert.equal((await retry.json()).code, 'unsupported_option');
+  assert.equal(scheduledMessagesDb.getOwned(id, USER_ID)?.status, 'failed');
+  assert.deepEqual(api.deliveries, []);
+});
 
 test('CAS claim grants a due message to only one worker before lease expiry', () => {
   getConnection().prepare('DELETE FROM scheduled_messages').run();
@@ -278,4 +422,50 @@ test('B-1390: saturated users are excluded without blocking other users', () => 
 
   assert.equal(scheduledMessagesDb.claimDue(now, 60_000, [], [USER_ID])?.id, later);
   assert.equal(scheduledMessagesDb.claimDue(now, 60_000, [], [USER_ID, otherUser]), null);
+});
+
+test('damaged options remain listable, cannot dispatch or retry, and require explicit repair', async () => {
+  const db = getConnection();
+  const optionsById = db.prepare('UPDATE scheduled_messages SET options_json = ? WHERE id = ?');
+  let launches = 0;
+  const service = createScheduledMessagesService({
+    repository: scheduledMessagesDb,
+    getActiveUser: id => ({ id, role: 'user', authorization_generation: 1 }),
+    getSessionProvider: () => 'codex',
+    sessionExists: () => true,
+    canWriteSession: () => true,
+    audit() {},
+    dispatch: async () => {
+      launches++;
+      return { success: true, retryable: false };
+    },
+  });
+  for (const raw of ['{"coordinationLevel":"direct"', 'null', '[]', 'false', '"invalid"']) {
+    db.prepare('DELETE FROM scheduled_messages').run();
+    const id = insertDue();
+    optionsById.run(raw, id);
+    const listed = service.list(USER_ID, {}).messages[0];
+    assert.equal(listed.id, id);
+    assert.equal(listed.invalidOptions, true);
+    const beforeRepair = launches;
+    await service.tick();
+    await service.tick();
+    assert.equal(launches, beforeRepair, raw);
+    const row = scheduledMessagesDb.getOwned(id, USER_ID)!;
+    assert.equal(row.status, 'failed');
+    assert.equal(row.lastErrorCode, 'invalid_options');
+    assert.equal(row.attempts, 1);
+    assert.throws(() => service.update(USER_ID, id, { content: 'edit' }),
+      (error: unknown) => error instanceof ScheduledMessageError && error.code === 'invalid_options');
+    const fixed = service.update(USER_ID, id, { options: { coordinationLevel: 'direct' } });
+    assert.deepEqual(fixed.options, { coordinationLevel: 'direct' });
+    await service.tick();
+    assert.equal(launches, beforeRepair + 1);
+  }
+  db.prepare('DELETE FROM scheduled_messages').run();
+  const valid = insertDue();
+  const before = launches;
+  await service.tick();
+  assert.equal(launches, before + 1);
+  assert.equal(scheduledMessagesDb.getOwned(valid, USER_ID)?.status, 'sent');
 });

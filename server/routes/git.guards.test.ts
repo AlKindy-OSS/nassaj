@@ -104,7 +104,7 @@ function defaultGitScript(args: string[]): ScriptedResult {
   }
   if (verb === 'rev-parse') return { stdout: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' };
   if (verb === 'symbolic-ref') return { stdout: 'main\n' };
-  if (verb === 'status') return { stdout: ' M a.txt\n' };
+  if (verb === 'status') return { stdout: args.includes('-z') ? ' M a.txt\0' : ' M a.txt\n' };
   if (verb === 'remote' && args[1] === 'get-url') return { stdout: 'https://github.com/owner/repo.git\n' };
   return { stdout: '' };
 }

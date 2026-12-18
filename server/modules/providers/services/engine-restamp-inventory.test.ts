@@ -50,6 +50,12 @@ const APP_CONFIG_WRITERS = new Set([
   // ADR-236 (T-1801 M2): the owner redaction switch, fixed parameterized keys under the
   // reserved 'model_redaction.' prefix; never the engine_restamp namespace.
   'server/modules/database/repositories/model-redaction.db.ts',
+  // ADR-258 (T-2231): the one 'harness_availability.v1' row, a fixed parameterized key under
+  // the reserved 'harness_availability.' prefix; never the engine_restamp namespace.
+  'server/modules/database/repositories/harness-availability.db.ts',
+  // B-2038 stage 3: the one 'codex_transport' row, a fixed parameterized key under its
+  // reserved prefix; never the engine_restamp namespace.
+  'server/modules/database/repositories/codex-transport.db.ts',
   // ADR-194 (T-1962): 'sso.disabled' and 'installation.origin' only; never the
   // reserved engine_restamp namespace (the next test still enforces that).
   'server/modules/database/repositories/sso-oidc-config.ts',
@@ -64,6 +70,9 @@ const APP_CONFIG_WRITERS = new Set([
   // ADR-242 S1 test fixture (e966b9849): seeds 'jwt_secret' and the forward snapshot's
   // migration markers into a throwaway database; never the engine_restamp namespace.
   'server/modules/database/__tests__/admitted-boot-fixture.ts',
+  // ADR-259 test fixture (f32a18c22, B-2053): resetWorld deletes only the two fixed keys
+  // 'retention_sweep_state' and 'session_retention_days' between tests; never engine_restamp.
+  'server/modules/providers/services/__tests__/adr259-fixture.ts',
 ]);
 const RESERVED_NAMESPACE_WRITERS = new Set([
   'server/modules/database/repositories/engine-restamp-intent.db.ts',

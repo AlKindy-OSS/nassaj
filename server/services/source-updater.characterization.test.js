@@ -335,12 +335,20 @@ const SCENARIOS = [
 const refuseWith = (error) => ({ updater: { exchangeProbe: () => { throw error; } } });
 const coded = (code) => Object.assign(new Error(code), { code });
 
-for (const code of ['resource_ceiling', 'insufficient_disk', 'update_lock_contended', 'candidate_memory_insufficient']) {
+for (const code of ['resource_ceiling', 'insufficient_disk', 'update_lock_contended']) {
     SCENARIOS.push([`${code} after the waiter is reserved: the waiter is NOT failed`, refuseWith(coded(code)), {
         result: code, events: `${FETCH} ${DROP_GUARDED}`,
         candidatesLeft: 0, plansLeft: 0, waiter: 'waiting', queued: 0, removed: 0, beforeQueue: 0, settled: 0,
     }]);
 }
+// B-1949: a memory refusal is terminal for this click. Nothing retries the
+// click by itself, so a kept waiter would stay `waiting` forever and block
+// dev-client-auto publish and local-recovery verification.
+SCENARIOS.push(['candidate_memory_insufficient after the waiter is reserved: the waiter is released',
+    refuseWith(coded('candidate_memory_insufficient')), {
+        result: 'candidate_memory_insufficient', events: `${FETCH} ${DROP_GUARDED}`,
+        candidatesLeft: 0, plansLeft: 0, waiter: 'released', queued: 0, removed: 0, beforeQueue: 0, settled: 0,
+    }]);
 SCENARIOS.push(['a non-deferrable code after the waiter is reserved: the waiter is failed',
     refuseWith(coded('activation_filesystem_mismatch')), {
         result: 'activation_filesystem_mismatch', events: `${FETCH} ${DROP_GUARDED}`,

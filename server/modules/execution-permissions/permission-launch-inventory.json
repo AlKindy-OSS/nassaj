@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "generatedBy": "scripts/permission-launch-inventory.mjs",
-  "siteDigest": "sha256:657c91f1e8fab4f6ba9ed9e1a100aa5b94f7bafd127ca6eec360b151b2359314",
-  "digest": "sha256:2bbade462296dffb9b3d4cbf9c9625822a94ffdeecabdaf4399793f6c811d046",
+  "siteDigest": "sha256:db38a29f81ccd3e3dafef93c387339d73f7c6808d6135143a82895e4c9e2d8d5",
+  "digest": "sha256:956d4c225cfba01ca2df0e0953b8c9f887038c1f352d9cdde31ad33102dce1ab",
   "entries": [
     {
       "id": "runtime#claude.managed-launcher",
@@ -60,6 +60,20 @@
       "gate": "ADR-134 caller permit",
       "adapter": "spawnCodexSideQuery",
       "test": "chat-websocket.btw-visibility.test.ts"
+    },
+    {
+      "id": "runtime#codex.app-server-turn",
+      "file": "server/modules/providers/list/codex/codex-app-server-run.ts",
+      "anchor": "const child = spawnReservedCodex(codexAppServerRuntime.spawn",
+      "primitive": "injected_spawn",
+      "expression": "codex app-server chat turn",
+      "classification": "provider_effect_enclosed",
+      "owner": "Codex direct turn on the App Server transport (B-2038)",
+      "purpose": "sdk_turn",
+      "actorSource": "authenticated WS principal of the enclosing queryCodex turn",
+      "gate": "ADR-134 admission + LaunchPermit consumed in queryCodexOwned before createCodexAppServerThread; spawnReservedCodex harness admission and identity re-stat; sandbox and approvalPolicy are the SDK thread options from mapPermissionModeToCodexOptions, passed unchanged in --config and thread/start; every App Server request is answered -32601 as codex exec does; remote control must read disabled and nassaj hooks trusted before thread/start",
+      "adapter": "createCodexAppServerThread (openSession)",
+      "test": "codex-app-server-launch.test.ts (parity), codex-app-server-run.test.ts (-32601, fallback), codex-app-server-guards.test.ts (hooks), openai-codex.permission-ceiling.test.ts"
     },
     {
       "id": "runtime#codex.login",
@@ -908,7 +922,7 @@
       "id": "server/index.js#provider_launcher.import#6",
       "file": "server/index.js",
       "primitive": "provider_launcher.import",
-      "expression": "import {\n    spawnDsh,\n    abortDshSession,\n    isDshSessionActive,\n    countDshRuns,\n    stopDshProcesses,\n} from './modules/providers/list/dsh/dsh-acp-runtime",
+      "expression": "import {\n    spawnDsh,\n    abortDshSession,\n    isDshSessionActive,\n    countDshRuns,\n    getActiveDshSessions,\n    stopDshProcesses,\n} from './modules/provider",
       "classification": "composition_binding",
       "owner": "server composition root",
       "purpose": "dependency_wiring",
@@ -1332,6 +1346,19 @@
       "gate": "dedicated ADR-134 catalog permit",
       "adapter": "claude catalog client",
       "test": "existing catalog tests only"
+    },
+    {
+      "id": "server/modules/providers/list/codex/codex-app-server-run.ts#codex_sdk.runStreamed#1",
+      "file": "server/modules/providers/list/codex/codex-app-server-run.ts",
+      "primitive": "codex_sdk.runStreamed",
+      "expression": "input.sdkThread.runStreamed",
+      "classification": "provider_effect_enclosed",
+      "owner": "Codex direct turn, SDK fallback of the App Server transport (B-2038)",
+      "purpose": "sdk_turn",
+      "actorSource": "authenticated WS principal of the enclosing queryCodex turn",
+      "gate": "runs the SDK thread queryCodexOwned built for this same turn (same threadOptions, same consumed ADR-134 permit), only after a pre-turn/start App Server failure; never after turn/start; a hook-trust failure or drain shutdown refuses instead",
+      "adapter": "createCodexAppServerThread (events)",
+      "test": "codex-app-server-run.test.ts"
     },
     {
       "id": "server/modules/providers/list/dsh/dsh-acp-runtime.js#child_process.spawn#1",
@@ -2044,7 +2071,7 @@
       "owner": "sealed-namespace recorder test fixture (ADR-227)",
       "purpose": "synthetic_netns_egress_recorder",
       "actorSource": "test-only importers; inner argv supplied by the test (node plus the header-echo harness, or the python control probe)",
-      "gate": "test helper imported only by local-engine header-echo tests; runs inside unshare -rn with every route sent to lo and a packet recorder; 120 s timeout; no production importer or route",
+      "gate": "test helper imported only by local-engine header-echo tests; runs inside unshare -rnm with every route sent to lo, the resolved/nscd sockets hidden by a private tmpfs, and a packet recorder; 120 s timeout; no production importer or route",
       "adapter": "recordInNetns",
       "test": "claude-local-engine.header-echo.test.ts and codex-local-engine.header-echo.test.ts"
     },
@@ -2198,19 +2225,6 @@
       "expression": "execFileSync",
       "classification": "test_only",
       "owner": "source activation test fixtures",
-      "purpose": "synthetic_sqlite_fixture",
-      "actorSource": "test-only importers; synthetic fixture inputs",
-      "gate": "test helper imported only by tests; scratch fixture paths and synthetic database; no production route",
-      "adapter": "createActivationFixture",
-      "test": "source activation crash and owner integration tests"
-    },
-    {
-      "id": "server/services/tests/source-activation-fixture.js#child_process.execFileSync#3",
-      "file": "server/services/tests/source-activation-fixture.js",
-      "primitive": "child_process.execFileSync",
-      "expression": "execFileSync",
-      "classification": "test_only",
-      "owner": "source activation test fixtures",
       "purpose": "synthetic_fixture_cleanup",
       "actorSource": "test-only importers; synthetic fixture inputs",
       "gate": "test helper imported only by tests; scratch fixture paths and synthetic database; no production route",
@@ -2218,7 +2232,7 @@
       "test": "source activation crash and owner integration tests"
     },
     {
-      "id": "server/services/tests/source-activation-fixture.js#child_process.execFileSync#4",
+      "id": "server/services/tests/source-activation-fixture.js#child_process.execFileSync#3",
       "file": "server/services/tests/source-activation-fixture.js",
       "primitive": "child_process.execFileSync",
       "expression": "execFileSync",

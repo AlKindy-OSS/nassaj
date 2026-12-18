@@ -37,6 +37,7 @@ export type ProviderQuotaPayload = {
   extraUsageCredits?: ProviderExtraUsageCredits;
   observedAt?: string;
   source?: string;
+  credentialSource?: { kind: 'own' } | { kind: 'grant'; ownerUserId: number };
 };
 
 /** نافذة جاهزة للعرض: أفقُ التصفير محسوب، ومضمونٌ أنه في المستقبل. */

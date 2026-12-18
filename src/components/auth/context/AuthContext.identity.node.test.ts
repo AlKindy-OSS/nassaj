@@ -34,6 +34,11 @@ class MockAccountWalletError extends Error {
   constructor(public status: number, public outcomeUnknown = false, public walletValue?: typeof wallet) { super('wallet_error'); }
   get wallet() { return this.walletValue; }
 }
+const invalidatePushTicket = mock.fn(async () => ({ generation: 10, binding: 'a'.repeat(64) }));
+const finishPush = mock.fn(async (_ticket: unknown, _restore: boolean) => true);
+mock.module('../../../utils/pushIdentity', { namedExports: {
+  suspendPushIdentity: invalidatePushTicket, finishPushTransition: finishPush,
+} });
 mock.module('../../../constants/config', { namedExports: { IS_PLATFORM: false } });
 mock.module('../../../utils/api', { namedExports: { SSO_REAUTH_EVENT: 'auth:sso-reauth-required', authenticatedFetch: async () => Response.json({}), setCookieSessionKind: () => {}, api: {
   auth: {
@@ -80,6 +85,8 @@ finishTransition = (version, _previous, _next, reason) => barrier.commitIdentity
 
 afterEach(() => {
   cleanup();
+  invalidatePushTicket.mock.resetCalls();
+  finishPush.mock.resetCalls();
   purge = async () => {};
   hydrate = async () => Response.json({ user: { id: 2, username: 'B' } });
   initialUser = async () => Response.json({ user: { id: 1, username: 'A' } });
@@ -745,4 +752,29 @@ test('a stale persisted fence on a deployment without wallets is cleared on load
   assert.equal(barrier.getIdentityBarrierSnapshot().phase, 'stable');
   assert.equal(localStorage.getItem('nassaj_identity_barrier_v1'), null);
   assert.equal(reloaded.container.textContent, 'login');
+});
+
+test('a wallet reconciliation ending in user 401 revokes push before showing login', async () => {
+  const view = await mount();
+  hydrate = async () => Response.json({}, { status: 401 });
+  await act(async () => { barrier.reconcileRevokedIdentity(); });
+  assert.equal(view.result.current.user, null);
+  assert.equal(barrier.getIdentityBarrierSnapshot().phase, 'stable');
+  assert.deepEqual(finishPush.mock.calls[0]?.arguments, [{ generation: 10, binding: 'a'.repeat(64) }, false]);
+});
+
+test('a rejected reconciliation cannot clear the newer bearer adopted during the request', async () => {
+  walletEnabled = false;
+  localStorage.setItem('auth-token', 'jwt-a');
+  readWallet = async () => { throw { status: 404 }; };
+  hydrate = async () => {
+    if (localStorage.getItem('auth-token') === 'jwt-new') return initialUser();
+    localStorage.setItem('auth-token', 'jwt-new');
+    return Response.json({}, { status: 401 });
+  };
+  const view = await mount();
+  await act(async () => { barrier.reconcileRevokedIdentity(); });
+  assert.equal(localStorage.getItem('auth-token'), 'jwt-new');
+  assert.equal(view.result.current.token, 'jwt-new');
+  assert.equal(invalidatePushTicket.mock.callCount(), 0);
 });

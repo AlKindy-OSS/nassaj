@@ -13,6 +13,7 @@ import {
     validateDatabaseReleaseContract,
 } from './lib/release-database-contract.mjs';
 import { collectMigrationClosure } from './lib/release-database-migration-closure.mjs';
+import { verifiedReleaseNode } from './lib/release-host-profile.mjs';
 import { createLegacy144DatabaseFixture, LEGACY_144_SCENARIOS, probeLegacy144Predecessor } from './lib/legacy-144-database-fixture.mjs';
 import { prepareLegacyMigration } from './prepare-legacy-release-runtime.mjs';
 
@@ -266,7 +267,7 @@ test('migration isolation permits only the private database directory', (t) => {
     const helper = path.resolve('scripts/run-release-database-rehearsal.sh');
     const result = execFileSync('/usr/bin/unshare', [
         '--user', '--map-root-user', '--mount', '--net', '--fork', '--', helper,
-        runtime, databaseDirectory, entry, database,
+        runtime, databaseDirectory, entry, database, '', verifiedReleaseNode().path, verifiedReleaseNode().sha256,
     ], { encoding: 'utf8', env: { HOME: databaseDirectory, LC_ALL: 'C', NODE_ENV: 'production', NASSAJ_MIGRATION_ONLY: '1' } });
     const observed = JSON.parse(result.trim().split('\n').at(-1));
     assert.deepEqual(observed, { runtimeWriteDenied: true, childDenied: true, networkDenied: true });

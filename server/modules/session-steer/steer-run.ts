@@ -8,6 +8,11 @@
  * → delivery confirmed from the transcript (delivered | unconfirmed).
  * Closing the input (run end, grace expiry) or aborting rejects what is still
  * queued; after close every enqueue answers turn_not_active.
+ *
+ * Push transports (B-2038, Codex App Server `turn/steer`) pass `dispatch`: each
+ * accepted item is written ONCE by the transport and stays in flight until a
+ * witness (`witness(uuid)`) or the close-time confirmation settles it. There is
+ * no retry path: a lost reply is `unknown`, and a resend could deliver twice.
  */
 
 import type {
@@ -38,6 +43,9 @@ export type SteerItem = {
   peer?: { onSettled: (status: SteerDeliveryStatus) => void };
 };
 
+/** What a push transport answers for one write: accepted, refused, or not known (lost reply). */
+export type SteerDispatchOutcome = 'sent' | 'rejected' | 'unknown';
+
 export type SteerRunDeps = {
   sessionId: () => string | null;
   turnId: string;
@@ -52,6 +60,8 @@ export type SteerRunDeps = {
   persistStatus: (item: SteerItem, status: SteerDeliveryStatus) => void;
   /** Resolves true once the uuid is found in the transcript. */
   confirmDelivery: (item: SteerItem) => Promise<boolean>;
+  /** Push transport: writes the item at most once. Absent → the pull path (`take()`). */
+  dispatch?: (item: SteerItem) => Promise<SteerDispatchOutcome>;
 };
 
 type Usage = { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number };
@@ -96,6 +106,30 @@ export function createSteerRun(deps: SteerRunDeps) {
     });
   };
 
+  /** Removes an in-flight item; false when it was already settled. */
+  const takeInFlight = (item: SteerItem): boolean => {
+    const at = inFlight.indexOf(item);
+    if (at < 0) return false;
+    inFlight.splice(at, 1);
+    return true;
+  };
+
+  /** Push path: one write; only a refusal settles here (accepted or unknown wait for a witness). */
+  const push = (item: SteerItem, dispatch: NonNullable<SteerRunDeps['dispatch']>) => {
+    inFlight.push(item);
+    let written: Promise<SteerDispatchOutcome>;
+    try { written = dispatch(item); } catch { written = Promise.resolve('unknown'); }
+    written.then(outcome => outcome, () => 'unknown' as const).then((outcome) => {
+      // A definite refusal (turn ended, expectedTurnId mismatch) delivered nothing for certain: rejected, as on Claude.
+      if (outcome === 'rejected' && takeInFlight(item)) settle(item, 'rejected', 'steer-rejected', 'turn_not_active');
+    });
+  };
+
+  /** B-1372: the runner's hook must never break an admission that already happened. */
+  const notifyQueued = (item: SteerItem) => {
+    try { deps.onQueued?.(item); } catch { /* the item is queued; only the hook failed */ }
+  };
+
   return {
     turnId: deps.turnId,
     starterUserId: deps.starterUserId,
@@ -137,15 +171,28 @@ export function createSteerRun(deps: SteerRunDeps) {
           { text: item.text, queuedAt: new Date().toISOString(), ...(item.images?.length ? { images: item.images } : {}),
             ...(item.files?.length ? { files: item.files } : {}) }));
       }
-      if (waiter) {
+      if (deps.dispatch) {
+        push(item, deps.dispatch);
+      } else if (waiter) {
         const wake = waiter; waiter = null;
         inFlight.push(item);
         wake(item);
       } else {
         queue.push(item);
       }
-      deps.onQueued?.(item);
+      notifyQueued(item);
       return { ok: true };
+    },
+
+    /**
+     * Push path: the transport saw this uuid reach the model (Codex: the
+     * `userMessage` item carrying our clientId). True when it settled an item.
+     */
+    witness(uuid: unknown): boolean {
+      const item = typeof uuid === 'string' ? byUuid.get(uuid) : undefined;
+      if (!item || !takeInFlight(item)) return false;
+      settle(item, 'delivered', 'steer-delivered');
+      return true;
     },
 
     /** Generator side: next queued item, or null once the input is closed. */

@@ -18,6 +18,19 @@ function response(messages: Array<Record<string, unknown>>): Response {
 describe('useScheduledMessages session isolation', () => {
   beforeEach(() => fetchMock.mockReset());
 
+  it('keeps immediate retry separate from a future schedule and only sends explicit corrections', async () => {
+    fetchMock.mockImplementation(async () => response([]));
+    const { result } = renderHook(() => useScheduledMessages('s1'));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const options = { coordinationLevel: 'direct', mode: 'agent' };
+    await act(async () => { await result.current.update('m', 'تابع', undefined, options); });
+    await act(async () => { await result.current.update('m', 'تابع', '2027-01-02T10:00:00Z'); });
+    const patches = fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH');
+    expect(patches.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+      { content: 'تابع', options }, { content: 'تابع', scheduledFor: '2027-01-02T10:00:00Z' },
+    ]);
+  });
+
   it('ignores a previous session response that arrives after navigation', async () => {
     let releaseOld!: (value: Response) => void;
     const oldResponse = new Promise<Response>((resolve) => { releaseOld = resolve; });

@@ -686,17 +686,15 @@ if (process.argv.includes('--mutation-test')) {
       "spawnSync('git', ['config', '--get', 'core.sshCommand'],"],
     ['server/services/tests/source-activation-fixture.js#child_process.execFileSync#1', 'test_only', 'git',
       "execFileSync('git', args, { cwd: root"],
-    ['server/services/tests/source-activation-fixture.js#child_process.execFileSync#2', 'test_only', 'createActivationFixture',
-      "execFileSync('/usr/bin/sqlite3', [databasePath, 'CREATE TABLE rows(id INTEGER); INSERT INTO rows VALUES (1);'])"],
-    ['server/services/tests/source-activation-fixture.js#child_process.execFileSync#3', 'test_only', 'cleanup',
+    ['server/services/tests/source-activation-fixture.js#child_process.execFileSync#2', 'test_only', 'cleanup',
       "execFileSync('chmod', ['-R', 'u+w', base])"],
-    ['server/services/tests/source-activation-fixture.js#child_process.execFileSync#4', 'test_only', 'sourceState',
+    ['server/services/tests/source-activation-fixture.js#child_process.execFileSync#3', 'test_only', 'sourceState',
       "execFileSync('git', ['diff', '--quiet', commit, '--', '.'], { cwd: fixture.root })"],
     ['server/services/tests/source-activation-fixture.js#child_process.spawn#1', 'test_only', 'startOwnerAt',
       "spawn(process.execPath, ['--input-type=module', '-e', code],"],
   ];
   const releasePurposes = ['safe_restart_session_query', 'repository_ssh_command_query',
-    'synthetic_git_fixture', 'synthetic_sqlite_fixture', 'synthetic_fixture_cleanup',
+    'synthetic_git_fixture', 'synthetic_fixture_cleanup',
     'synthetic_source_state_query', 'synthetic_owner_crash_fixture'];
   for (const [index, [id, classification, adapter, operation]] of releaseControls.entries()) {
     const entry = baseline.entries.find(site => site.id === id);

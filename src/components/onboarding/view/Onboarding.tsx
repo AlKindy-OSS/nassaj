@@ -2,6 +2,7 @@ import { Check, ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ActiveBodyProvider } from '../../../types/app';
+import { refreshHarnessAvailability } from '../../../stores/harnessAvailabilityStore';
 import { authenticatedFetch } from '../../../utils/api';
 import { useProviderAuthStatus } from '../../provider-auth/hooks/useProviderAuthStatus';
 import ProviderLoginModal from '../../provider-auth/view/ProviderLoginModal';
@@ -55,6 +56,8 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
   useEffect(() => {
     void loadGitConfig();
     void refreshProviderAuthStatuses();
+    // Read the owner's harness switch early; the agents step waits for it (B-2050).
+    void refreshHarnessAvailability();
   }, [loadGitConfig, refreshProviderAuthStatuses]);
 
   useEffect(() => {

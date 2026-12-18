@@ -40,7 +40,7 @@ function ctx(senderUserId: number | null) {
   return {
     senderUserId,
     isWritable: (_s: string, user: number) => writers.has(user),
-    getSessionProvider: (s: string) => (s === 'codex-session' ? 'codex' : 'claude'),
+    getSessionProvider: (s: string) => ({ 'codex-session': 'codex', 'opencode-session': 'opencode' } as Record<string, string>)[s] ?? 'claude',
     getDisplayName: (user: number) => (user === 2 ? 'bob' : 'carol'),
     now: () => now,
   };
@@ -97,6 +97,44 @@ test('permission matrix: every refusal in the approved order, each fail-closed',
   assert.equal(code(handleSessionSteer(req(1, { text: '\u0000 ' }), ctx(2))), 'text_empty:400');
   assert.equal(code(handleSessionSteer(req(1, { text: 'y'.repeat(4001) }), ctx(2))), 'text_too_long:413');
   assert.equal(run.everInjected(), false, 'no refusal touched the run');
+});
+
+test('B-2022: a provider the steer store does not keep is refused as unsupported, never as duplicate', (t) => {
+  // B-2038: Codex is kept now (matrix steer.midTurn = native); OpenCode has no mid-turn input.
+  const sessionId = 'opencode-session';
+  const codexRun = createSteerRun({
+    sessionId: () => sessionId, turnId: TURN, starterUserId: 1, permissionMode: () => 'default',
+    injectionArmed: () => true, broadcast: event => { events.push(event); },
+    persistStatus: () => {}, confirmDelivery: async () => false,
+  });
+  registerMidTurnInjection('opencode', {
+    findRun: id => id === sessionId ? codexRun : null,
+    payloadHash: wrapped => createHash('sha256').update(wrapped).digest('hex'),
+  });
+  t.after(__resetMidTurnInjectionForTests);
+  const insert = t.mock.method(messageCoordinationDb, 'insertSteer');
+  setSteerConsent(1, { allowSteerOnMyRuns: false });
+  assert.equal(code(handleSessionSteer(req(1, { sessionId }), ctx(2))), 'steer_not_consented:403');
+  assert.equal(insert.mock.callCount(), 0);
+
+  setSteerConsent(1, { allowSteerOnMyRuns: true });
+  const stale = req(3, { sessionId, turnId: '61111111-2222-4333-8444-555555555555' });
+  assert.equal(code(handleSessionSteer(stale, ctx(2))), 'turn_not_active:409');
+  assert.equal(insert.mock.callCount(), 0);
+
+  const first = req(2, { sessionId });
+  const existing = getConnection().prepare('SELECT 1 FROM message_coordination_ingress WHERE client_msg_id = ?');
+  assert.equal(existing.get(first.clientMsgId), undefined);
+  const result = handleSessionSteer(first, ctx(2));
+  // Observe the real insert: the store refuses a fresh id of a harness without mid-turn input.
+  assert.equal(insert.mock.callCount(), 1);
+  const [attempt] = insert.mock.calls;
+  assert.equal(attempt.arguments[0].provider, 'opencode');
+  assert.equal(attempt.result, 'provider_unsupported');
+  assert.equal(code(result), 'steer_unsupported:409', 'a fresh steer is never reported as a duplicate');
+  assert.equal(existing.get(first.clientMsgId), undefined);
+  assert.equal(codexRun.everInjected(), false);
+  assert.deepEqual(events, []);
 });
 
 test('admitted steer: 202, sender-bound ingress row with full text, audit, duplicate refused', () => {

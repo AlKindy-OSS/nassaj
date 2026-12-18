@@ -13,8 +13,11 @@ import { computeReleaseFileTreeSha256, FORWARD_EXECUTABLE_MANIFEST_PATH } from '
 import { collectForwardExecutableClosure } from '../build-release-asset.mjs';
 import { inspectForwardChildIdentity, forwardValueSha256 as digest } from '../lib/release-runtime-forward-child-protocol.mjs';
 import { stageFixtureInstalledSupport, attestFixtureInstalledConfig, FIXTURE_DISPATCHER, FIXTURE_OPERATOR_ROOT } from './installed-config-authority.mjs';
+import { fixturePin, fixtureRootBytes } from './execute-only-sudo.mjs';
+import { releaseHostProfile } from '../lib/release-host-profile.mjs';
 const sha = value => createHash('sha256').update(value).digest('hex');
-const pin = file => ({ path: fs.realpathSync(file), sha256: sha(fs.readFileSync(file)) });
+// A simulated root caller's pins; an execute-only sudo is attested, not read (ADR-265 D4).
+const pin = fixturePin;
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
 const sealForwardFixtureFile = (file, mode = 0o644) => fs.chmodSync(file, mode);
 function relocateHooks(fixture, wired) {
@@ -125,7 +128,7 @@ export async function prepareProducedFacade(fixture, wired) {
         inventory:[{kind:'file',path:wired.systemctl}],serviceIdentity,targetPolicy,hostIdentityFiles:[wired.saved,...support.records.map(record=>record.path)],
         policies:{health:wired.config.health,probeTimeoutMs:1000,maintenance:{nonce:'nassaj-maintenance-v1',retryAfterSeconds:30,
             responderUnit:'fixture-maintenance.service',responderPort:3311,cloudflared:{unit:'fixture-ingress.service',configFile:ingressFile,originHost:'127.0.0.1',originPort:3312}}},
-        executables:{systemctl:pin('/usr/bin/systemctl'),dispatcher:support.dispatcher,sudo:pin('/usr/bin/sudo'),node:pin(process.execPath),
+        executables:{systemctl:pin('/usr/bin/systemctl'),dispatcher:support.dispatcher,sudo:pin('/usr/bin/sudo'),node:pin(releaseHostProfile().node),
             zeroWorkProbe:pin(wired.config.zeroWorkProbe.file),nft:pin(wired.config.maintenance.nft.binary),conntrack:pin(wired.config.maintenance.conntrack.binary)},
         locations:{outputRoot:path.join(outer,'prepared'),controlRoot:f.root,databaseFile:wired.config.databaseFile,
             approvalFile:path.join(f.root,'approval.json'),ownerPublicKeyFile:f.config.bootstrapClaim.ownerApprovalPublicKeyFile} };
@@ -144,7 +147,7 @@ export async function prepareProducedFacade(fixture, wired) {
         maintenance:{ingressProcessIdentity:()=>({pid:ready.daemonPid,startTime:processIdentity(ready.daemonPid).startTicks}),
             readIngressProc:file=>file.endsWith('/status')?`Uid:\t${serviceIdentity.uid}\n`:'0::/system.slice/fixture-ingress.service',ingressExecutable:()=>fs.realpathSync(process.execPath)},
         exec:(_file,args)=>args.includes('--property=MainPID')?String(ready.daemonPid):args.includes('--value')?unitFile:Object.entries(unit).map(([key,value])=>`${key}=${value}`).join('\n'),
-        startup:{effectiveUid:()=>0,readRootBytes:file=>fs.readFileSync(file)}};
+        startup:{effectiveUid:()=>0,readRootBytes:file=>fixtureRootBytes(file)}};
     // The B899 user map reports host-root SDK files as overflow UID. Only these
     // fixed system paths/ancestors receive the same explicit metadata seam as the operator.
     const originalLstat=fs.lstatSync,originalStat=fs.statSync,originalFstat=fs.fstatSync,originalOpen=fs.openSync,originalRead=fs.readFileSync,originalRealpath=fs.realpathSync;const hostInodes=new Set();
@@ -171,6 +174,10 @@ export async function prepareProducedFacade(fixture, wired) {
     mintCutoverApproval({forwardConfig:configFile,privateKeyFile:privateKey,out:input.locations.approvalFile});
     fs.copyFileSync(configFile,path.join(f.root,'config.json'));
     fs.copyFileSync(path.join(produced.outputRoot,'startup-admission-client.json'),path.join(f.root,'descriptor.json'));
+    // The producer pins the fixed /usr/bin/sudo, the harness hook simulates a sudo stand-in of its own:
+    // point the hook's sudo seam at the produced descriptor's sudo, or the real sudo runs and denies.
+    const producedSudo=JSON.parse(fs.readFileSync(path.join(f.root,'descriptor.json'),'utf8')).sudo.path;
+    fs.writeFileSync(hookFile,fs.readFileSync(hookFile,'utf8').replaceAll(JSON.stringify(f.descriptor.sudo.path),JSON.stringify(producedSudo)));
     attestFixtureInstalledConfig(f.root,support,path.join(f.root,'config.json'),path.join(f.root,'descriptor.json'));
     return { config, report:produced.report };
 }

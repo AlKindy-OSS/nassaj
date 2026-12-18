@@ -11,6 +11,7 @@ import type { Project } from '../../../types/app';
 const apiMocks = vi.hoisted(() => ({
   archivedProjects: vi.fn(),
   getArchivedSessions: vi.fn(),
+  renameProject: vi.fn(),
   deleteSession: vi.fn(),
   deleteProject: vi.fn(),
   bulkProjects: vi.fn(),
@@ -134,4 +135,15 @@ describe('B-1647 — session_delete_forbidden', () => {
     const notice = String(dialogMocks.alertDialog.mock.lastCall?.[0]);
     expect(notice).toContain('chat:sessionDelete.forbidden');
   });
+});
+
+it('keeps the entered name available to retry a refused project rename', async () => {
+  apiMocks.renameProject.mockResolvedValue(response({}, 403));
+  const { result } = renderController();
+  act(() => { result.current.startEditing(alpha); });
+  act(() => { result.current.setEditingName('New name'); });
+  await act(async () => { await result.current.saveProjectName(alpha.projectId); });
+  expect(result.current.editingProject).toBe(alpha.projectId);
+  expect(result.current.editingName).toBe('New name');
+  expect(dialogMocks.alertDialog).toHaveBeenCalledWith('messages.updateProjectError');
 });

@@ -422,7 +422,8 @@
         "day7": "7 天",
         "day30": "30 天"
       }
-    }
+    },
+    "removalStarsExpire_other": "有 {{count}} 个仅由该成员收藏保留的对话已超过保留期限，将在下一次自动清理时被删除。"
   },
   "notifications": {
     "title": "通知",
@@ -1286,6 +1287,49 @@
     "usageSource": {
       "own": "你的订阅额度",
       "grant": "{{owner}} 的订阅额度"
+    }
+  },
+  "harnessAvailability": {
+    "title": "此服务器上可用的代理",
+    "description": "选择成员可以用哪些代理开始新工作，以及新对话默认使用哪个代理。关闭代理不会卸载它，也不会停止它的更新。",
+    "defaultLabel": "新对话的默认代理",
+    "defaultHelp": "只有已开启的代理才能设为默认。",
+    "isDefault": "默认",
+    "toggleLabel": "{{name}} 可用于新工作",
+    "state": {
+      "on": "开启：成员可以用它开始新工作",
+      "off": "关闭：仍保持安装并会更新；旧对话仍可阅读"
+    },
+    "reasons": {
+      "last_enabled": "至少要保留一个代理处于开启状态。",
+      "default_disabled": "这是默认代理。请先选择另一个默认代理，再关闭它。",
+      "malformed": "服务器没有接受此更改。请刷新页面后重试。"
+    },
+    "errors": {
+      "conflict": "刚才有其他人更改了此设置。现在显示的是当前状态；请检查后重试。",
+      "unavailable": "服务器现在无法读取此设置。请稍后重试。",
+      "forbidden": "只有所有者可以更改此设置。",
+      "failed": "更改未保存。请检查网络连接后重试。",
+      "readFailed": "无法加载最新状态；显示的是最后已知的状态。"
+    },
+    "confirmOff": {
+      "title": "关闭 {{name}}？",
+      "refused": "此代理上的新对话、旁支提问、分叉、同伴轮次、外部 API 运行和提交信息生成都将被拒绝。",
+      "running": "正在运行的轮次会继续完成。",
+      "scheduled": "此代理的定时消息到时会失败。",
+      "features": "依赖此代理的功能将停止工作（见下方）。",
+      "history": "它的对话仍会列出并可阅读。",
+      "installed": "程序仍保持安装，并与其他程序一起继续更新。",
+      "notSandbox": "这只控制 Nassaj 启动的内容，无法阻止拥有服务器 shell 访问权限的人运行该程序。",
+      "confirm": "关闭",
+      "cancel": "取消"
+    },
+    "dependentsTitle": "依赖此代理的功能",
+    "dependentsNone": "没有其他功能依赖此代理。",
+    "dependents": {
+      "engineRuns": "通过此代理的引擎切换运行的其他厂商模型。",
+      "glmCarrier": "通过此代理运行的 GLM 模型。",
+      "carrierModels": "在此代理内选择的其他厂商模型，例如 OpenRouter 或本地模型。"
     }
   }
 }

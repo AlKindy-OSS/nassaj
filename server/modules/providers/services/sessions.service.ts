@@ -3,6 +3,7 @@ import path from 'node:path';
 import {
   hashMessageAuthorContent,
   findOwningProject,
+  type DeletionContext,
   getConnection,
   isProjectMembershipEnforced,
   messageAuthorsDb,
@@ -41,12 +42,14 @@ import { displaySessionTitle, titleTextBeforeMask } from '@/services/session-tit
 import { projectVendorHistoryReceipts } from '../shared/vendor/vendor-receipt-identity.js';
 import { isTranscriptHandle, openSessionTranscript } from '../shared/session-transcript.js';
 import { isRetryableRefusal, removeSessionTranscript } from '../shared/session-transcript-removal.js';
+import { RetentionSkipError, retentionStoreClassOf, type FileTimes } from '../shared/retention-policy.js';
 import { listClaudeConfigDirsReadOnly } from '../list/claude/claude-home.js';
 import { removeClaudeResumeBridgeLinks } from '../list/claude/claude-resume-bridge.js';
 import { applyClaudeSteerInjections, projectClaudeHistoryReceipts } from '../list/claude/claude-receipt-identity.js';
 // eslint-disable-next-line boundaries/dependencies -- ADR-219: the peer history-marker leaf (relay repository only).
 import { projectPeerDeliveryMarkers } from '../../peer-relay/peer-history.js';
 import { projectCodexHistoryIdentities, copyCodexHistoryIdentities } from '../list/codex/codex-receipt-identity.js';
+import { applyCodexSteerInjections } from '../list/codex/codex-steer-history.js';
 import { withCoordinationDirective } from '../../../../shared/coordinationDirectives.js';
 import { runtimeInstructionsPrefix, stripRuntimeInstructionsPrefix } from '../../../../shared/documentSharingInstructions.js';
 import { SUBAGENT_SESSION_TIMEOUT_MS } from '../../../../shared/subagent-states.js';
@@ -59,7 +62,7 @@ import { probeSessionLiveness } from './session-activity.service.js';
 import { removeOpenCodeSession } from './opencode-session-delete.js';
 import {
   assertHardDeleteReady, assertSessionDeleteConfirmed, assertSessionsIdle, assertStillDeletable, assertTranscriptRemoval,
-  mapDeleteTransactionError, recordRetentionItemDeleted, type DeleteConfirmation,
+  mapDeleteTransactionError, type DeleteConfirmation,
 } from './session-hard-delete.service.js';
 
 export { canPermanentlyDeleteSession, isSessionAccessibleByUser, type SessionAccessMode };
@@ -370,14 +373,22 @@ function coordinationTranscriptVariants(row: MessageCoordinationRow): string[] {
   return [withCoordinationDirective(row.deliveredContent || row.canonicalContent, row.coordinationLevel)];
 }
 
+/** B-2038: each steerable harness proves its own steer rows (Claude by native uuid, Codex by payload hash). */
+const STEER_HISTORY_MATCHERS: Readonly<Record<string, (messages: NormalizedMessage[], rows: ReturnType<typeof messageCoordinationDb.listSteerBySession>) => NormalizedMessage[]>> = Object.freeze({
+  claude: applyClaudeSteerInjections,
+  codex: applyCodexSteerInjections,
+});
+
 /**
  * T-1903: marks verified mid-turn injections (sender userId, injected:true) —
  * AFTER author attribution so an injection never becomes the "coordinator" of
  * the assistant rows that follow it. Never throws.
  */
-function stampClaudeSteerInjections(sessionId: string, messages: NormalizedMessage[], lease?: HistoryReadLease): NormalizedMessage[] {
+function stampSteerInjections(provider: string, sessionId: string, messages: NormalizedMessage[], lease?: HistoryReadLease): NormalizedMessage[] {
+  const matcher = Object.hasOwn(STEER_HISTORY_MATCHERS, provider) ? STEER_HISTORY_MATCHERS[provider] : null;
+  if (!matcher) return messages;
   try {
-    return applyClaudeSteerInjections(messages, messageCoordinationDb.listSteerBySession(sessionId, lease));
+    return matcher(messages, messageCoordinationDb.listSteerBySession(sessionId, lease));
   } catch (error) {
     console.error('Failed to load steer injections for history stamping', {
       sessionId,
@@ -577,64 +588,82 @@ type HardDeleteOptions = {
   assertCurrent?: (notStarted: boolean) => void;
   markEffectStarted?: () => void;
 };
-type DeletableSession = ReturnType<typeof assertSessionPermanentlyDeletable>;
+type DeletableSession = NonNullable<ReturnType<typeof sessionsDb.getSessionById>>;
+type ExternalRemovalOptions = Pick<HardDeleteOptions, 'assertCurrent' | 'markEffectStarted'> & {
+  /** ADR-259 F5: a policy delete never settles a file-class row whose transcript was not removed. */
+  requireTranscriptRemoval?: boolean;
+};
+type ExternalRemoval = { removed: boolean; opencode: string | null };
+
+/**
+ * ADR-259 D3: a policy delete's re-check of the eligibility rules. Called with no argument
+ * for the database rules, with the admitted transcript's times (null: unreadable) right
+ * before its irreversible removal. Throws to leave the conversation.
+ */
+export type PolicyDeleteCheck = (file?: FileTimes | null) => void;
 
 /**
  * ADR-241 D4 pre-flight, in order, before any irreversible effect: transcript kept
- * (400) → readiness (503) → typed confirmation (409) → busy (409).
+ * (400) -> readiness (503) -> typed confirmation (409) -> busy (409).
  */
-function preflightHardDelete(session: DeletableSession, requesterUserId: number | null, options: HardDeleteOptions): void {
+function preflightHardDelete(session: DeletableSession, options: HardDeleteOptions): void {
   assertTranscriptRemoval(options.deletedFromDisk);
   assertHardDeleteReady();
-  assertSessionDeleteConfirmed(session, requesterUserId, options.confirmation ?? { kind: 'phrase', value: null });
+  assertSessionDeleteConfirmed(session, options.confirmation ?? { kind: 'phrase', value: null });
   assertSessionsIdle([session.session_id]);
+}
+
+/** Records that an irreversible removal happened; accounting never interrupts settlement. */
+function markRemoved(options: ExternalRemovalOptions): void {
+  try {
+    options.markEffectStarted?.();
+  } catch {
+    // Effect accounting must never interrupt the mandatory row settlement.
+  }
 }
 
 /**
  * B-1596 file-first removal of the transcript and (D11) of the OpenCode session, then
  * the DB transaction (purge, tombstone, delete, audit). A security refusal keeps the
- * file and still settles the row; a retryable one keeps the row (409).
+ * file and still settles the row (user deletes); a retryable one keeps the row (409).
  */
-async function removeExternalArtifacts(session: DeletableSession, options: HardDeleteOptions): Promise<{ removed: boolean; opencode: string | null }> {
+async function removeExternalArtifacts(
+  session: DeletableSession, options: ExternalRemovalOptions, check?: PolicyDeleteCheck,
+): Promise<ExternalRemoval> {
   let removed = false;
   if (session.jsonl_path) {
     options.assertCurrent?.(true);
     assertStillDeletable([session.session_id]);
-    const removal = await removeSessionTranscript(session, 'session-delete');
+    const removal = await removeSessionTranscript(session, 'session-delete', undefined, check);
     if (!removal.removed && isRetryableRefusal(removal.reason)) throw transcriptRetryError();
+    if (!removal.removed && options.requireTranscriptRemoval) throw new RetentionSkipError('noStore');
     removed = removal.removed;
   }
   let opencode: string | null = null;
   if (session.provider === 'opencode') {
     options.assertCurrent?.(true);
     assertStillDeletable([session.session_id]);
+    if (!removed) check?.();
     const outcome = await removeOpenCodeSession(session.session_id);
     opencode = `${outcome.state}:${outcome.children}`;
     removed = removed || outcome.state === 'deleted';
   }
-  if (removed) {
-    try {
-      options.markEffectStarted?.();
-    } catch {
-      // Effect accounting must never interrupt the mandatory row settlement.
-    }
-  }
+  if (removed) markRemoved(options);
   return { removed, opencode };
 }
 
-async function hardDeleteSession(session: DeletableSession, requesterUserId: number | null, options: HardDeleteOptions) {
+/**
+ * Deletes the row once the external removals settled: share revocation, then the one
+ * delete point (purge, tombstone, audit) and the Claude bridge links. Once a removal
+ * committed, deleting the row is mandatory bounded settlement of that same operation.
+ */
+function settleSessionRow(session: DeletableSession, external: ExternalRemoval, context: DeletionContext): void {
   const sessionId = session.session_id;
-  preflightHardDelete(session, requesterUserId, options);
-  const external = await removeExternalArtifacts(session, options);
-  // Once a removal committed, deleting the row is mandatory bounded settlement of
-  // that same operation. A revocation here suppresses the HTTP result at the route
-  // boundary; it must not leave a dangling DB row.
-  if (!external.removed) options.assertCurrent?.(true);
   revokeSharesBySession(getConnection(), sessionId, 'session_deleted');
   let deleted: boolean;
   try {
     deleted = sessionsDb.deleteSessionById(sessionId, {
-      reason: 'user_session', actorUserId: requesterUserId, projectId: null, request: options.request,
+      ...context,
       transcript: session.jsonl_path ? (external.removed ? 'removed' : 'kept_for_safety') : 'none',
       opencode: external.opencode ?? undefined,
     });
@@ -650,9 +679,44 @@ async function hardDeleteSession(session: DeletableSession, requesterUserId: num
       sessionId, recordedJsonlPath: session.jsonl_path, configDirs: listClaudeConfigDirsReadOnly(),
     });
   }
-  if (options.confirmation?.kind === 'retention') recordRetentionItemDeleted(options.confirmation.token);
+}
+
+async function hardDeleteSession(session: DeletableSession, requesterUserId: number | null, options: HardDeleteOptions) {
+  preflightHardDelete(session, options);
+  const external = await removeExternalArtifacts(session, options);
+  // A revocation here suppresses the HTTP result at the route boundary; it must
+  // not leave a dangling DB row once a removal committed.
+  if (!external.removed) options.assertCurrent?.(true);
+  settleSessionRow(session, external, {
+    reason: 'user_session', actorUserId: requesterUserId, projectId: null, request: options.request,
+  });
   options.assertCurrent?.(false);
-  return { sessionId, action: 'deleted' as const, deletedFromDisk: external.removed };
+  return { sessionId: session.session_id, action: 'deleted' as const, deletedFromDisk: external.removed };
+}
+
+/** ADR-259 D3: a harness without a proven store removal, or a file row without a path, is never deleted. */
+function assertPolicyStore(session: DeletableSession): void {
+  const storeClass = retentionStoreClassOf(session.provider);
+  if (storeClass === 'blocked') throw new RetentionSkipError('storeBlocked');
+  if (storeClass === 'file' && !(session.jsonl_path ?? '').trim()) throw new RetentionSkipError('noStore');
+}
+
+/**
+ * ADR-259 D3: the policy entry to the hard delete. No user mandate (the actor is the
+ * system) and no typed phrase; the same readiness and idle pre-flight; `check` re-runs
+ * D2 before the first irreversible effect (with the file's times for rule 6) and again
+ * before the row delete when nothing was removed.
+ */
+async function policyDeleteSession(session: DeletableSession, check: PolicyDeleteCheck, retentionDays: number) {
+  assertPolicyStore(session);
+  assertHardDeleteReady();
+  assertSessionsIdle([session.session_id]);
+  check();
+  const requireTranscriptRemoval = retentionStoreClassOf(session.provider) === 'file';
+  const external = await removeExternalArtifacts(session, { requireTranscriptRemoval }, check);
+  if (!external.removed) check();
+  settleSessionRow(session, external, { reason: 'retention_policy', actorUserId: null, projectId: null, retentionDays });
+  return { sessionId: session.session_id, provider: session.provider, deletedFromDisk: external.removed };
 }
 
 export const sessionsService = {
@@ -872,7 +936,7 @@ export const sessionsService = {
           options.historyLease?.reserveDto(loaded);
           stampMessageAuthors(sessionId, loaded.messages, options.historyLease);
           stampMessageCoordination(sessionId, loaded.messages, options.historyLease);
-          if (provider === 'claude') loaded.messages = stampClaudeSteerInjections(sessionId, loaded.messages, options.historyLease);
+          loaded.messages = stampSteerInjections(provider, sessionId, loaded.messages, options.historyLease);
           stampResponseTurnMetrics(sessionId, loaded.messages, options.historyLease);
           loaded.responseTurnDurationTotalMs = responseTurnMetricsDb.sumSessionDuration(sessionId, options.historyLease);
           return loaded;
@@ -1005,6 +1069,18 @@ export const sessionsService = {
    * `requesterUserId` sits in the second position to match fetchHistory so the
    * gate cannot be lost to an argument-order slip.
    */
+  /**
+   * ADR-259 D3: deletes one conversation for the retention sweep through the same hard
+   * delete as a user (purge, tombstone, audit `session_retention_expired`), with
+   * confirmation by policy: no user mandate, no typed phrase. `check` is the sweep's
+   * re-check of D2 and throws a RetentionSkipError to leave the conversation.
+   */
+  async deleteSessionByPolicy(sessionId: string, check: PolicyDeleteCheck, meta: { retentionDays: number }) {
+    const session = sessionsDb.getSessionById(sessionId);
+    if (!session) throw new RetentionSkipError('gone');
+    return policyDeleteSession(session, check, meta.retentionDays);
+  },
+
   async deleteOrArchiveSessionById(
     sessionId: string,
     requesterUserId: number | null,

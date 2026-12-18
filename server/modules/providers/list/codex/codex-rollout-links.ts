@@ -584,6 +584,8 @@ async function readRolloutMetadataFrom(handle: FileHandle, signal?: AbortSignal)
 }
 
 export type CodexLinkedRollout = {
+  /** Validated role from this linked child's own first session_meta. */
+  agentRole: string | null;
   rolloutPath: string;
   model: string | null;
   effort: string | null;
@@ -725,6 +727,7 @@ async function buildCodexRolloutManifest(
       metadataByPath.set(childPath, child);
       spawn.childRolloutPath = childPath;
       linked.push({
+        agentRole: child.agentRole,
         rolloutPath: childPath,
         model: child.model,
         effort: child.effort,

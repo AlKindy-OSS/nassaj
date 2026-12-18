@@ -56,7 +56,7 @@ import { withoutDeployedHooks, withRedactionEntries } from '../model-redaction/r
  *
  *   hooks                            zero-rule-guard, config-protection, graphify hints
  *   permissions                      allow / deny rules
- *   cleanupPeriodDays                data-retention policy
+ *   cleanupPeriodDays                engine sweeper pinned out of the way (ADR-259 D1: 3650)
  *   enabledPlugins                   fleet-wide plugin catalogue
  *   extraKnownMarketplaces           fleet-standard plugin sources
  *   effortLevel                      operator-default effort level / effort cap
@@ -78,21 +78,24 @@ export const POLICY_KEYS = Object.freeze([
 // ---------- Internal helpers ----------
 
 /**
- * Read and parse a JSON file, returning {} on any error (missing, empty, or
- * malformed). Never throws.
+ * Read a JSON object, returning {} for missing settings. Read failures are
+ * tolerated on the spawn path and propagated before explicit writes.
  *
  * @param {string} filePath
+ * @param {boolean} [strict] Reject unreadable or malformed settings before an operator write.
  * @returns {object}
  */
-function safeReadJson(filePath) {
+function safeReadJson(filePath, strict = false) {
   try {
     const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw);
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return parsed;
     }
-  } catch {
-    // Missing, malformed, or unreadable — treated as empty.
+    if (strict) throw new Error('Invalid operator settings');
+  } catch (error) {
+    if (strict && error.code !== 'ENOENT') throw error;
+    // Missing settings, or a best-effort read for the spawn path.
   }
   return {};
 }
@@ -213,18 +216,17 @@ export function readOperatorPolicySettings(claudeDir, redaction = null) {
  * on every spawn, so a value written straight into the managed file is erased
  * moments later. Every other key here follows the same direction.
  *
- * The only caller today is the storage-policy route writing
- * `cleanupPeriodDays`; the measured reason it exists is that the key was set in
- * NO layer at all (2026-08-04), so the install was silently running Claude's
- * 30-day default while the operator believed a longer period was in force.
- * Retention that lives only in someone's memory is not a policy.
+ * The only caller today is the engine retention pin (ADR-259 D1) writing
+ * `cleanupPeriodDays`. Retention days themselves live in `app_config` only.
  *
  * @param {string} key    must be one of POLICY_KEYS
  * @param {unknown} value JSON-serialisable value
  * @param {string} [operatorHome]
- * @returns {boolean} true when written
+ * @param {{revertOnManagedMismatch?: boolean}} [options] false keeps a written source even when
+ *   the managed tier did not follow (the pin: the source is the truth, D1)
+ * @returns {boolean} true when the source and the managed tier both read `value`
  */
-export function setOperatorPolicyKey(key, value, operatorHome = os.homedir()) {
+export function setOperatorPolicyKey(key, value, operatorHome = os.homedir(), { revertOnManagedMismatch = true } = {}) {
   if (!POLICY_KEYS.includes(key)) {
     console.error(`[managed-settings] refusing to write non-policy key "${key}"`);
     return false;
@@ -232,17 +234,15 @@ export function setOperatorPolicyKey(key, value, operatorHome = os.homedir()) {
   try {
     const claudeDir = path.join(operatorHome, '.claude');
     const settingsPath = path.join(claudeDir, 'settings.json');
-    const settings = safeReadJson(settingsPath);
-    if (settings[key] === value) {
-      // Already current: skip the write but still re-sync, since the managed
-      // tier may have been reset independently.
-      syncManagedSettingsFile(claudeDir);
-      return true;
-    }
-    settings[key] = value;
-    atomicWriteJson(settingsPath, settings);
+    const settings = safeReadJson(settingsPath, true);
+    const changed = settings[key] !== value;
+    if (changed) atomicWriteJson(settingsPath, { ...settings, [key]: value });
+    // The spawn path tolerates sync failures. An explicit save must verify the managed tier.
     syncManagedSettingsFile(claudeDir);
-    return true;
+    if (safeReadJson(path.join(claudeDir, 'managed-settings.json'))[key] === value) return true;
+    // Otherwise the next spawn could apply a change the owner was told failed.
+    if (changed && revertOnManagedMismatch) atomicWriteJson(settingsPath, settings);
+    return false;
   } catch (error) {
     console.error(`[managed-settings] failed to write ${key}:`, error.message);
     return false;
@@ -390,4 +390,97 @@ export function applyOperatorPolicy(userClaudeDir, operatorHome = os.homedir(), 
       error: err instanceof Error ? err.message : String(err),
     });
   }
+}
+
+// ---------- Engine retention pin (ADR-259 D1) ----------
+
+/**
+ * The value the CLI itself recommends for "keep for a long time" (it rejects 0).
+ * Nassaj's own sweep deletes conversations; the CLI's start-up sweeper must not.
+ */
+export const ENGINE_RETENTION_PIN_DAYS = 3650;
+/** The system-wide admin tier; on some hosts a symlink to the operator's managed file. */
+export const ETC_MANAGED_SETTINGS_PATH = '/etc/claude-code/managed-settings.json';
+const RETENTION_KEY = 'cleanupPeriodDays';
+
+/** `cleanupPeriodDays` of a settings file, or null when absent or unreadable. */
+function readRetentionValue(filePath) {
+  const value = safeReadJson(filePath)[RETENTION_KEY];
+  return value === undefined ? null : value;
+}
+
+/** The isolated user config dirs that exist, the operator's own dir excluded. */
+function existingUserDirs(userClaudeDirs, operatorClaudeDir) {
+  const operator = path.resolve(operatorClaudeDir);
+  return [...new Set(userClaudeDirs.map((dir) => path.resolve(dir)))]
+    .filter((dir) => dir !== operator && fs.existsSync(dir));
+}
+
+/** Pins one isolated user's settings.json through the spawn-time merge; returns the change or failure. */
+function pinUserFile(dir) {
+  const file = path.join(dir, 'settings.json');
+  const oldValue = readRetentionValue(file);
+  if (oldValue === ENGINE_RETENTION_PIN_DAYS) return { changed: false, ok: true, oldValue };
+  mergePolicyIntoUserSettings(dir, { [RETENTION_KEY]: ENGINE_RETENTION_PIN_DAYS });
+  const ok = readRetentionValue(file) === ENGINE_RETENTION_PIN_DAYS;
+  return { changed: ok, ok, oldValue };
+}
+
+/**
+ * ADR-259 D1 (F1): one unconditional, idempotent pin of `cleanupPeriodDays` to 3650 in the
+ * operator's source `settings.json` (which re-syncs the managed tier every time) and in every
+ * existing isolated user's `settings.json`. Never throws; failures are returned and logged.
+ *
+ * @param {{operatorHome?: string, userClaudeDirs?: string[]}} [options]
+ * @returns {{sourceOk: boolean, changes: Array<{fileClass: 'source'|'user', oldValue: unknown}>, failures: number}}
+ */
+export function pinEngineRetention({ operatorHome = os.homedir(), userClaudeDirs = [] } = {}) {
+  const claudeDir = path.join(operatorHome, '.claude');
+  const sourcePath = path.join(claudeDir, 'settings.json');
+  const changes = [];
+  let failures = 0;
+  const before = readRetentionValue(sourcePath);
+  setOperatorPolicyKey(RETENTION_KEY, ENGINE_RETENTION_PIN_DAYS, operatorHome, { revertOnManagedMismatch: false });
+  const sourceOk = readRetentionValue(sourcePath) === ENGINE_RETENTION_PIN_DAYS;
+  if (!sourceOk) failures += 1;
+  else if (before !== ENGINE_RETENTION_PIN_DAYS) changes.push({ fileClass: 'source', oldValue: before });
+  for (const dir of existingUserDirs(userClaudeDirs, claudeDir)) {
+    const result = pinUserFile(dir);
+    if (!result.ok) failures += 1;
+    else if (result.changed) changes.push({ fileClass: 'user', oldValue: result.oldValue });
+  }
+  if (failures > 0) console.error('[managed-settings] engine retention pin incomplete', { failures });
+  return { sourceOk, changes, failures };
+}
+
+/** True when `linkPath` exists and resolves to the same file as `targetPath`. */
+function resolvesTo(linkPath, targetPath) {
+  try {
+    return fs.realpathSync(linkPath) === fs.realpathSync(targetPath);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * ADR-259 D7 `enginePin`: the source value, the managed value, how many existing isolated user
+ * files read the pin, and whether the /etc tier resolves to the managed file. `ok` means the
+ * source and every user file read 3650 and, when the /etc link is live, the managed tier too
+ * (that tier wins over both). A missing link is reported, not a failure. Read-only.
+ *
+ * @param {{operatorHome?: string, userClaudeDirs?: string[], etcPath?: string}} [options]
+ */
+export function readEngineRetentionPin({
+  operatorHome = os.homedir(), userClaudeDirs = [], etcPath = ETC_MANAGED_SETTINGS_PATH,
+} = {}) {
+  const claudeDir = path.join(operatorHome, '.claude');
+  const managedPath = path.join(claudeDir, 'managed-settings.json');
+  const source = readRetentionValue(path.join(claudeDir, 'settings.json'));
+  const managed = readRetentionValue(managedPath);
+  const users = existingUserDirs(userClaudeDirs, claudeDir);
+  const pinned = users.filter((dir) => readRetentionValue(path.join(dir, 'settings.json')) === ENGINE_RETENTION_PIN_DAYS).length;
+  const etcLink = resolvesTo(etcPath, managedPath);
+  const ok = source === ENGINE_RETENTION_PIN_DAYS && pinned === users.length
+    && (!etcLink || managed === ENGINE_RETENTION_PIN_DAYS);
+  return { expected: ENGINE_RETENTION_PIN_DAYS, source, managed, userFiles: { total: users.length, pinned }, etcLink, ok };
 }

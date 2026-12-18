@@ -51,8 +51,11 @@ export function startApp(mounts: Array<[string, express.Router]>): {
   for (const [mount, router] of mounts) app.use(mount, router);
   app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     const appError = err instanceof AppError ? err : null;
+    // Same envelope as server/index.js: details are spread and also kept under `details`.
+    const details = appError?.details && typeof appError.details === 'object' ? appError.details : {};
     res.status(appError?.statusCode ?? 500).json({
-      success: false, error: { code: appError?.code ?? 'INTERNAL', message: appError?.message ?? String(err) },
+      success: false,
+      error: { ...details, code: appError?.code ?? 'INTERNAL', message: appError?.message ?? String(err), details: appError?.details },
     });
   });
   const server = app.listen(0);

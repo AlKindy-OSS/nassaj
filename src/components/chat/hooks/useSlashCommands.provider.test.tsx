@@ -64,7 +64,7 @@ beforeEach(() => {
   localStorage.clear();
 });
 
-function renderCommands(provider: 'claude' | 'codex', onExecuteCommand = vi.fn()) {
+function renderCommands(provider: 'claude' | 'codex' | 'antigravity', onExecuteCommand = vi.fn()) {
   return renderHook(
     ({ activeProvider }) => useSlashCommands({
       selectedProject: PROJECT,
@@ -80,6 +80,17 @@ function renderCommands(provider: 'claude' | 'codex', onExecuteCommand = vi.fn()
 }
 
 describe('provider-aware slash commands', () => {
+  it('keeps installed plugins without an invocation out of the slash menu', async () => {
+    providerSkills = [
+      { name: 'installed', command: '', scope: 'plugin', readOnly: true },
+      { name: 'blank', command: '  ', scope: 'plugin', readOnly: true },
+      { name: 'explicit', command: '/explicit', scope: 'user' },
+    ];
+    const view = renderCommands('antigravity');
+    await waitFor(() => expect(view.result.current.slashCommands.some(command => command.name === '/explicit')).toBe(true));
+    expect(view.result.current.slashCommands.filter(c => c.type === 'skill').map(c => c.name)).toEqual(['/explicit']);
+  });
+
   it('يبحث بالمرادف العربي مع إبقاء الاسم التنفيذي canonical', () => {
     const command: SlashCommand = {
       ...COMPACT,

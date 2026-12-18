@@ -540,5 +540,12 @@
     "copyCommand": "Copy",
     "copied": "Copied",
     "copyCommandAria": "Copy the operator command"
+  },
+  "retentionUnstar": {
+    "title": "Unpin this conversation?",
+    "message": "This conversation is older than {{days}} days. Without the pin, automatic cleanup will delete it permanently.",
+    "messageNoDays": "This conversation is older than the retention period. Without the pin, automatic cleanup will delete it permanently.",
+    "confirm": "Unpin",
+    "cancel": "Keep pinned"
   }
 }

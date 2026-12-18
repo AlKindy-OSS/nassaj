@@ -8,11 +8,16 @@ import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { RECONCILIATION_SERVICES } from '../lib/pm2-supervisor-reconciliation-contract.mjs';
+import { PM2_PACKAGE_ENV, resolvePm2Package } from './resolve-pm2-package.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
-const NODE = '/usr/bin/node';
+// ADR-265 A1: the test passes the release Node in; the worker receives it on its argv. Never a literal.
+let NODE = null;
 const PYTHON = '/usr/bin/python3';
-const PM2 = '/usr/lib/node_modules/pm2';
+let pm2Package = null;
+/** The PM2 package under test, resolved once (env var, `npm root -g`, repo dependency) and handed to the worker. */
+const PM2 = () => pm2Package ??= resolvePm2Package()
+    ?? assert.fail(`no PM2 package: set ${PM2_PACKAGE_ENV}, install pm2 globally or run npm install`);
 const HOST_HOME = path.join(os.userInfo().homedir, '.pm2');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const json = filename => JSON.parse(fs.readFileSync(filename, 'utf8'));
@@ -58,14 +63,14 @@ export function validatePrivateHome(root, home) {
 function environment(root) {
     return { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', HOME: path.join(root, 'home'),
         PM2_HOME: path.join(root, 'home/.pm2'), TMPDIR: path.join(root, 'tmp'),
-        PM2_SILENT: 'true', PM2_DISABLE_VERSION_CHECK: 'true' };
+        PM2_SILENT: 'true', PM2_DISABLE_VERSION_CHECK: 'true', [PM2_PACKAGE_ENV]: PM2() };
 }
 
 // The guardian owns all fixture descendants, including children orphaned by daemon exit.
 // It never signals a PID supplied by the worker or read from a PM2 pidfile.
 const GUARDIAN = String.raw`
 import ctypes, json, os, pathlib, signal, subprocess, sys, time
-root, worker, mode = sys.argv[1:]
+root, worker, node, mode = sys.argv[1:]
 assert pathlib.Path(root).resolve() == pathlib.Path(root)
 assert os.environ['PM2_HOME'] == root + '/home/.pm2'
 assert ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0
@@ -113,7 +118,7 @@ def wait_worker(child):
 result = {'allChildrenReaped': False, 'timedOut': False, 'guardianPid': os.getpid()}
 try:
     with open(root+'/worker.stdout', 'w') as out, open(root+'/worker.stderr', 'w') as err:
-        child = subprocess.Popen(['/usr/bin/node', worker, '--worker', root, mode], cwd=root, env=dict(os.environ), stdout=out, stderr=err)
+        child = subprocess.Popen([node, worker, '--worker', root, mode, node], cwd=root, env=dict(os.environ), stdout=out, stderr=err)
         result['worker'] = {'pid': child.pid, 'startTicks': pin(child.pid)}
         wait_worker(child)
 finally:
@@ -156,7 +161,7 @@ async function until(check, label, timeout = 8000) {
 
 function cli(root, args) {
     validatePrivateHome(root, process.env.PM2_HOME);
-    const result = spawnSync(NODE, [path.join(PM2, 'bin/pm2'), ...args], {
+    const result = spawnSync(NODE, [path.join(PM2(), 'bin/pm2'), ...args], {
         cwd: root, env: environment(root), timeout: 8000, encoding: 'utf8', maxBuffer: 2 ** 20,
     });
     assert.equal(result.error, undefined, `private CLI failed: ${result.error}`);
@@ -165,7 +170,7 @@ function cli(root, args) {
 }
 
 async function daemon(root) {
-    const child = spawn(NODE, [path.join(PM2, 'lib/Daemon.js'), 'fixture-padding-' + 'x'.repeat(160)], {
+    const child = spawn(NODE, [path.join(PM2(), 'lib/Daemon.js'), 'fixture-padding-' + 'x'.repeat(160)], {
         cwd: root, env: environment(root), stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     });
     await new Promise((resolve, reject) => {
@@ -293,7 +298,7 @@ async function scenario(root, mode) {
     const partial = await partialStart(root);
     return { schema: 'nassaj-private-pm2-reconciliation-lab/v1', contractCommit: '24fc2b6ca',
         scope: 'synthetic-behavior-only-not-host-reconciliation-qualification',
-        pm2Version: json(path.join(PM2, 'package.json')).version, services, original: original.pid,
+        pm2Version: json(path.join(PM2(), 'package.json')).version, services, original: original.pid,
         duplicate: split.duplicate, peerMovedToDuplicate: true, originalRemainedHealthy: true,
         faultInjection: 'unlink-private-control-paths-then-explicit-second-daemon',
         originalDumpSha256: sha(originalDump), duplicateStopDumpNames: split.duplicateStopDumpNames,
@@ -304,18 +309,26 @@ async function scenario(root, mode) {
 }
 
 /** Run one bounded private lab and return evidence only after guardian cleanup and sentinel verification. */
-export function runPrivatePm2Fixture(mode = 'complete') {
+export function runPrivatePm2Fixture(mode = 'complete', { node } = {}) {
     assert.ok(['complete', 'after-start-failure', 'timeout', 'external-timeout'].includes(mode));
     assert.notEqual(process.getuid(), 0, 'root is not supported');
-    for (const filename of [NODE, PYTHON, path.join(PM2, 'lib/Daemon.js'), path.join(PM2, 'bin/pm2')]) {
+    assert.ok(typeof node === 'string' && path.isAbsolute(node) && fs.realpathSync(node) === node, 'an absolute, canonical node is required');
+    NODE = node;
+    for (const filename of [NODE, PYTHON]) {
         const stat = fs.statSync(filename);
         assert.equal(stat.uid, 0); assert.equal(stat.mode & 0o022, 0);
+    }
+    // A user-prefix or repo PM2 (Fedora) is owned by this uid; it must still be unwritable by others.
+    for (const filename of [path.join(PM2(), 'lib/Daemon.js'), path.join(PM2(), 'bin/pm2')]) {
+        const stat = fs.statSync(filename);
+        assert.ok([0, process.getuid()].includes(stat.uid), `${filename} is owned by uid ${stat.uid}`);
+        assert.equal(stat.mode & 0o022, 0);
     }
     const before = sentinel();
     const root = fs.mkdtempSync('/var/tmp/pm2-rec-');
     for (const relative of ['home', 'home/.pm2', 'tmp']) fs.mkdirSync(path.join(root, relative), { mode: 0o700 });
     validatePrivateHome(root, path.join(root, 'home/.pm2'));
-    const child = spawnSync(PYTHON, ['-I', '-S', '-B', '-c', GUARDIAN, root, SELF, mode], {
+    const child = spawnSync(PYTHON, ['-I', '-S', '-B', '-c', GUARDIAN, root, SELF, NODE, mode], {
         cwd: root, env: environment(root), encoding: 'utf8',
         timeout: mode === 'external-timeout' ? 2500 : 80000, killSignal: 'SIGTERM', maxBuffer: 2 ** 20,
     });
@@ -351,6 +364,7 @@ function verifyExternalCancellation(root, child, guardian) {
 }
 
 if (process.argv[1] === SELF && process.argv[2] === '--worker') {
+    NODE = process.argv[5];
     try { write(path.join(process.argv[3], 'evidence.json'), await scenario(process.argv[3], process.argv[4])); }
     catch (error) { console.error(error); process.exitCode = 1; }
     // The guardian is responsible for reaping children even if the worker fails mid-scenario.

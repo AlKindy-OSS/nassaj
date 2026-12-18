@@ -1,4 +1,5 @@
 import { filterDisabledProviders } from '../../../shared/disabledProviders';
+import { isHarnessOffered, resolveNewWorkHarness } from '../../stores/harnessAvailabilityStore';
 import type { ActiveBodyProvider } from '../../types/app';
 
 import type { ProviderAuthStatus, ProviderAuthStatusMap } from './types';
@@ -59,14 +60,18 @@ export function shouldResetProvider(status: ProviderAuthStatus): boolean {
  * Concretely, the unfiltered order reached `deepseek` and (since the
  * 2026-07-26 GLM fold) `glm`.
  *
+ * It also drops every harness the owner switched off (ADR-258 M1), and when
+ * nothing qualifies it lands on the node default from the one resolver (D7) —
+ * there is no fixed last-resort harness.
+ *
  * Fail-open on the status itself: only a confirmed `installed === false`
- * disqualifies a candidate, so a loading/failed probe stays eligible. `claude`
- * is the last-resort default — it is never globally disabled.
+ * disqualifies a candidate, so a loading/failed probe stays eligible.
  */
 export function resolveFallbackProvider(
   order: readonly ActiveBodyProvider[],
   status: ProviderAuthStatusMap,
 ): ActiveBodyProvider {
-  const selectable = filterDisabledProviders(order);
-  return selectable.find((provider) => status[provider]?.installed !== false) ?? 'claude';
+  const selectable = filterDisabledProviders(order).filter((provider) => isHarnessOffered(provider));
+  return selectable.find((provider) => status[provider]?.installed !== false)
+    ?? (resolveNewWorkHarness(null) as ActiveBodyProvider);
 }

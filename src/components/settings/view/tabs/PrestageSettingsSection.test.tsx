@@ -30,7 +30,17 @@ vi.mock('../../../auth/context/AuthContext', () => ({
 const fetchMock = vi.fn();
 vi.mock('../../../../utils/api', () => ({ authenticatedFetch: (...args: unknown[]) => fetchMock(...args) }));
 
+vi.mock('../../../auth', () => ({ useAuth: () => ({ user: { role } }) }));
+vi.mock('./PeerRelayBudgetSection', () => ({ default: () => null }));
+vi.mock('./TmpfsCapSection', () => ({ default: () => null }));
+vi.mock('./StoragePolicySection', () => ({ default: () => null }));
+vi.mock('./ModelRedactionSection', () => ({ default: () => null }));
+vi.mock('./PermissionFencesSection', () => ({ default: () => null }));
+// B-2038: the Codex transport section fetches its own setting; it is tested on its own.
+vi.mock('./CodexTransportSection', () => ({ default: () => null }));
+
 import PrestageSettingsSection from './PrestageSettingsSection';
+import SystemSettingsTab from './SystemSettingsTab';
 
 type ViewOverrides = {
   settings?: { prestageEnabled: boolean; prestageQuarantineHours: number };
@@ -61,6 +71,14 @@ const saveButton = () => screen.getByRole('button', { name: 'حفظ' });
 
 beforeEach(() => { role = 'owner'; fetchMock.mockReset(); });
 afterEach(cleanup);
+
+it('shows Nassaj update preparation in System without the global agent update policy or its request', async () => {
+  fetchMock.mockResolvedValue(reply(200, viewBody()));
+  const { container } = render(<SystemSettingsTab />);
+  await screen.findByRole('switch', { name: 'تحضير التحديثات مسبقاً' });
+  expect(container.textContent).not.toContain('التحديث التلقائي');
+  expect(fetchMock.mock.calls.map(([url]) => url)).not.toContain('/api/providers/autoupdate-settings');
+});
 
 describe('PrestageSettingsSection', () => {
   it('renders nothing and fetches nothing for a non-owner', () => {

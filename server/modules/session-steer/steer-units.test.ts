@@ -192,3 +192,18 @@ test('delivery proof: queued_command.source_uuid or a user line with our uuid; n
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('B-1372: a proof line the CLI appended before mark() finished is still found (no false unconfirmed)', async () => {
+  const dir = await mkdtemp(path.join(process.env.NASSAJ_TEST_TMP || tmpdir(), 'steer-race-'));
+  try {
+    const file = path.join(dir, 'race.jsonl');
+    const proof = JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', prompt: 'w', source_uuid: UUID } });
+    // The CLI wrote the line before the scanner recorded its start offset.
+    await writeFile(file, `${JSON.stringify({ type: 'assistant', text: 'x'.repeat(200) })}\n${proof}\n`);
+    const scanner = createTranscriptScanner(pinnedOpener(file));
+    await scanner.mark(UUID);
+    assert.equal(await scanner.has(UUID), true, 'the scan starts a bounded window before the marked offset');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

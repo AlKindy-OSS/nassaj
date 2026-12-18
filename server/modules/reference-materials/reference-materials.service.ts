@@ -42,6 +42,7 @@ export type ReferenceMaterialContent = ReferenceMaterialEntry & {
 type ResolvedReference = ReferenceMaterialEntry & {
   path: string | null;
   createDir: string | null;
+  readSnapshot?: () => string | undefined;
 };
 
 type ListOptions = {
@@ -183,6 +184,7 @@ const skillAffectedScope = (
   skill: ProviderSkill,
   userId: string | number | null,
 ): ReferenceAffectedScope => {
+  if (skill.provider === 'antigravity') return 'current_user';
   if (skill.scope === 'project' || skill.scope === 'repo') return 'project';
   if (skill.provider === 'codex' && skill.scope === 'system') {
     const operatorHome = path.join(os.homedir(), '.codex');
@@ -361,11 +363,14 @@ const listSkillsForProvider = async (
   provider: LLMProvider,
   options: Omit<ListOptions, 'material'>,
 ): Promise<ResolvedReference[]> => {
+    // An agy plugin belongs to one member. Never reopen its mutable path after discovery.
+    const pinnedContent = provider === 'antigravity' ? new WeakMap<ProviderSkill, string>() : undefined;
     let skills: ProviderSkill[];
     try {
       skills = await providerSkillsService.listProviderSkills(provider, {
         workspacePath: options.workspacePath,
         userId: options.userId,
+        ...(pinnedContent ? { pinnedContent } : {}),
       });
     } catch (error) {
       if (isUnsupportedProviderError(error)) {
@@ -381,18 +386,19 @@ const listSkillsForProvider = async (
         const affectedScope = skillAffectedScope(skill, options.userId);
         const appManaged = skill.scope === 'user' && isAppManagedSkill(skill.sourcePath);
         return makeEntry({
-          idParts: ['skills', provider, skill.sourcePath],
+          idParts: ['skills', provider, pinnedContent ? redactHome(skill.sourcePath)! : skill.sourcePath],
           material: 'skills',
-          title: skill.command,
+          title: skill.command || skill.name,
           summary: skill.description || skill.name,
           provider,
           scope: scopeFromAffected(affectedScope),
           affectedScope,
-          canReadContent: pathExistsAsRegularFile(skill.sourcePath),
+          canReadContent: pinnedContent ? pinnedContent.has(skill) : pathExistsAsRegularFile(skill.sourcePath),
           canEdit: options.canManage && appManaged,
           canCreateSibling: false,
-          path: skill.sourcePath,
-          createDir: path.dirname(skill.sourcePath),
+          path: pinnedContent ? null : skill.sourcePath,
+          createDir: pinnedContent ? null : path.dirname(skill.sourcePath),
+          ...(pinnedContent ? { readSnapshot: () => pinnedContent.get(skill) } : {}),
           metadata: {
             name: skill.name,
             command: skill.command,
@@ -611,7 +617,7 @@ const createSkill = async (
 export const referenceMaterialsService = {
   async list(options: ListOptions): Promise<ReferenceMaterialEntry[]> {
     const entries = await listResolved(options);
-    return entries.map(({ path: _path, createDir: _createDir, ...entry }) => entry);
+    return entries.map(({ path: _path, createDir: _createDir, readSnapshot: _readSnapshot, ...entry }) => entry);
   },
 
   async read(
@@ -622,7 +628,10 @@ export const referenceMaterialsService = {
     const entry = await findResolved(material, id, options);
     let content: string | null = null;
     let contentUnavailableReason: string | null = null;
-    if (!entry.path) {
+    if (entry.readSnapshot) {
+      content = entry.readSnapshot() ?? null;
+      if (content === null) contentUnavailableReason = 'unreadable';
+    } else if (!entry.path) {
       contentUnavailableReason = 'no_file';
     } else {
       try {
@@ -631,7 +640,7 @@ export const referenceMaterialsService = {
         contentUnavailableReason = 'unreadable';
       }
     }
-    const { path: _path, createDir: _createDir, ...publicEntry } = entry;
+    const { path: _path, createDir: _createDir, readSnapshot: _readSnapshot, ...publicEntry } = entry;
     return { ...publicEntry, content, contentUnavailableReason };
   },
 

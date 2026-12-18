@@ -326,12 +326,25 @@ router.get('/mutation-csrf', authenticatePasswordChange, (req, res) => {
   if (!token) return res.status(400).json({ error: 'Invalid request' });
   return res.set('Cache-Control', 'no-store').json(token);
 });
+// The caller can omit pushBinding. Invalid or stale bindings cannot block sign-out.
+// curl -X POST -H 'Content-Type: application/json' -d @logout.json "$BASE/api/auth/logout"
+function detachDepartingPush(req, userId) {
+  const binding = req.body?.pushBinding;
+  if (typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding)) return;
+  try {
+    databaseModule.pushSubscriptionsDb.detachDevice(userId, binding);
+  } catch {
+    console.warn('Push device detachment failed after identity change');
+  }
+}
+
 router.post('/accounts/switch', walletAuth, walletCsrf('switch'), (req, res) => {
   const { slotId, expectedGeneration } = req.body ?? {};
   if (typeof slotId !== 'string' || !SLOT_ID_PATTERN.test(slotId)
       || !validGeneration(expectedGeneration)) return res.status(400).json({ error: 'Invalid request' });
   try {
     const wallet = accountWalletService.switch(req.devicePrincipal, slotId, expectedGeneration);
+    if (wallet.activeSlotId !== req.devicePrincipal.slotId) detachDepartingPush(req, req.devicePrincipal.userId);
     const account = wallet.accounts.find((item) => item.slotId === slotId);
     res.set('Cache-Control', 'no-store').json({ generation: wallet.generation, activeSlotId: wallet.activeSlotId, account });
   } catch (error) {
@@ -875,6 +888,7 @@ const logoutRecentlyExpiredBearer = async (req, res, next) => {
     });
     return res.status(500).json({ error: 'Internal server error' });
   }
+  detachDepartingPush(req, user.id);
   auditLogout(req, user.id, 'device');
   return res.json({
     success: true, message: 'Logged out successfully', scope: 'device', ...(endSessionUrl ? { endSessionUrl } : {}),
@@ -903,6 +917,7 @@ router.post('/logout', logoutRecentlyExpiredBearer, authenticateToken, walletMut
     if (!validGeneration(expectedGeneration)) return res.status(400).json({ error: 'Invalid request' });
     try {
       const result = accountWalletService.logout(req.devicePrincipal, expectedGeneration);
+      detachDepartingPush(req, req.devicePrincipal.userId);
       req.allowIdentityTransitionResponse?.();
       return res.set('Cache-Control','no-store').json({
         signedOutSlotId: result.signedOutSlotId,
@@ -929,6 +944,7 @@ router.post('/logout', logoutRecentlyExpiredBearer, authenticateToken, walletMut
       return res.status(500).json({ error: 'Internal server error' });
     }
   }
+  if (session) detachDepartingPush(req, req.user.id);
   const scope = session ? 'device' : 'none';
   // A refreshed token minted by authenticateToken belongs to the ended session.
   res.removeHeader('X-Refreshed-Token');
@@ -942,6 +958,7 @@ router.post('/logout-all', walletAuth, walletCsrf('logout_all'), (req,res) => {
   if (!validGeneration(expectedGeneration)) return res.status(400).json({error:'Invalid request'});
   try {
     accountWalletService.logoutAll(req.devicePrincipal, expectedGeneration);
+    detachDepartingPush(req, req.devicePrincipal.userId);
   } catch(error) { return walletError(res, error, req.devicePrincipal); }
   // The device session is already revoked, so its cookie is cleared whatever
   // happens next. T-2035: the active account's bearer tokens end with it; if
@@ -1206,6 +1223,35 @@ router.patch('/users/:id/status', authenticateToken, requireRole('owner'), (req,
   res.json({ success: true });
 });
 
+/**
+ * ADR-259 D8 (F6): conversations only this member stars that are already past the
+ * retention period. Their stars cascade away with the account, so the sweep could
+ * then delete them. Loaded on demand like the connector check below.
+ */
+async function countStarsThatWouldExpire(userId) {
+  const { countStarsThatWouldExpire: count } = await import('../modules/providers/services/retention-sweep.service.js');
+  return count(userId);
+}
+
+// What removing a member exposes to retention (owner only, same gate as the delete).
+//
+//   curl -H "Authorization: Bearer <owner-jwt>" http://localhost:3004/api/auth/users/7/removal-preview
+router.get('/users/:id/removal-preview', authenticateToken, requireRole('owner'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid user id' });
+    }
+    if (!userDb.getRawById(id)) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    res.json({ keptOnlyByStar: await countStarsThatWouldExpire(id) });
+  } catch (error) {
+    console.error('User removal preview error:', error?.message);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
 // Permanently delete a user (owner only) [T-116]. Owners may not delete
 // themselves, and the last remaining owner cannot be deleted. Removes the DB
 // row plus all referencing rows (transactional, see userDb.deleteUser) and the
@@ -1214,7 +1260,11 @@ router.patch('/users/:id/status', authenticateToken, requireRole('owner'), (req,
 // resolve the deleted id.
 //
 //   curl -X DELETE -H "Authorization: Bearer <owner-jwt>" \
+//        -H 'Content-Type: application/json' -d '{"acknowledgeStarExpiry":true}' \
 //        http://localhost:3004/api/auth/users/7
+//
+// ADR-259 D8 (F6): when the member alone stars conversations already past retention,
+// 409 MEMBER_STARS_WOULD_EXPIRE { keptOnlyByStar } unless `acknowledgeStarExpiry: true`.
 router.delete('/users/:id', authenticateToken, requireRole('owner'), async (req, res) => {
   try {
     const id = Number(req.params.id);
@@ -1247,6 +1297,16 @@ router.delete('/users/:id', authenticateToken, requireRole('owner'), async (req,
         return res.status(409).json({ error: error.message, code: error.code });
       }
       throw error;
+    }
+
+    if (req.body?.acknowledgeStarExpiry !== true) {
+      const keptOnlyByStar = await countStarsThatWouldExpire(id);
+      if (keptOnlyByStar > 0) {
+        return res.status(409).json({
+          error: 'Conversations kept only by this member\'s star are past retention and will be deleted.',
+          code: 'MEMBER_STARS_WOULD_EXPIRE', keptOnlyByStar,
+        });
+      }
     }
 
     if (req.assertCurrentIdentity?.() === false) {

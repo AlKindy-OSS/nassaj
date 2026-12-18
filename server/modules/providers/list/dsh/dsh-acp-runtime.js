@@ -44,6 +44,8 @@ import { DSH_CAPABILITY_CODES } from '@/modules/providers/harness-update/npm-loc
 import { beginHarnessLaunch, refuseSpawnIfHarnessUpdating } from '@/modules/providers/harness-update/spawn-admission.js';
 
 import { participantsDb } from '../../../database/index.js';
+// eslint-disable-next-line boundaries/no-unknown -- shared sender-only launch display.
+import { sendExecutionLimits } from '../../../../services/execution-limits.js';
 import { credentialNotLinkedPayload } from '../../../../services/isolation/credential-gate.js';
 import { sanitizeVendorAgentEnv } from '../../../../services/isolation/sanitize-vendor-agent-env.js';
 import { recordLocalEnginePinOrThrow } from '../../../../services/isolation/local-engine-pin-writer.js';
@@ -326,6 +328,7 @@ async function exchange(run, input, busySessions) {
     await openSession(run, input, busySessions);
     // T-2108 qa condition 1: nothing reaches the model unless the policy plugin's hello was accepted.
     if (!run.broker?.state?.hello) throw Object.assign(new Error(MESSAGES.dsh_handshake_missing), { code: 'dsh_cap_channel' });
+    sendExecutionLimits(run.writer, run, { provider: 'dsh', mode: run.engine.mode });
     const context = (run.promptContext ?? []).map((text) => ({ type: 'text', text }));
     const result = await run.connection.request('session/prompt', {
       sessionId: run.sessionId, prompt: [...promptBlocks(input.command, input.coordinationLevel), ...context],

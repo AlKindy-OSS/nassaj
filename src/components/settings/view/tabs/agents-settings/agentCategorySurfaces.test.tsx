@@ -163,8 +163,8 @@ describe('لا فئةَ تفتح على فراغ (B-414)', () => {
   });
 });
 
-describe('T-1866: HarnessAutoUpdateSection moved off agent pages into النظام', () => {
-  it('the update category for a harness-backed agent no longer renders the auto-update policy widget', async () => {
+describe('Per-agent updates', () => {
+  it('keeps the owner’s version and rollback controls without a link to the removed policy', async () => {
     const { container, findByText } = render(
       <ThemeProvider>
         <AgentCategoryContentSection
@@ -182,11 +182,9 @@ describe('T-1866: HarnessAutoUpdateSection moved off agent pages into النظا
       </ThemeProvider>,
     );
 
-    // HarnessVersionSection (the per-agent CLI status card) is still here —
-    // only the global auto-update POLICY widget moved.
     await findByText('إصدار الوكيل البرمجي');
+    await findByText('خيارات الاسترجاع');
     expect(container.textContent).not.toContain('التحديث التلقائي العام');
-    // The pointer that replaced it, instead.
-    expect(container.textContent).toContain('إعدادات التحديث التلقائي في تبويب «النظام»');
+    expect(container.textContent).not.toContain('إعدادات التحديث التلقائي في تبويب «النظام»');
   });
 });

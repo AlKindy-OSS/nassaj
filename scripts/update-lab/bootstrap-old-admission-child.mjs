@@ -16,7 +16,8 @@ const {createUpdateMaintenanceGate}=await import(pathToFileURL(path.join(app,'di
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex'), tick=()=>new Promise(resolve=>setTimeout(resolve,100));
 const report={schema:'nassaj-actual-old-prerequisite/v1',scope:'old-protocol-only-root-mapped-namespace',state:'running',oldOid:meta.old.oid,checks:{}};
 const write=()=>fs.writeFileSync(path.join(lab,'old-admission-prerequisite.json'),JSON.stringify(report,null,2),{mode:0o600});
-const pm2=(args,extra={})=>{const env={...process.env,...extra};delete env.NASSAJ_UPDATE_MODE;const r=spawnSync('/usr/bin/pm2',args,{env,encoding:'utf8',timeout:20000});assert.equal(r.status,0,`private_pm2_${args[0]}_failed`);return r.stdout;};
+// ADR-265 D5: the release Node runs the PM2 package the lab binds read-only at <lab>/pm2-package.
+const pm2=(args,extra={})=>{const env={...process.env,...extra};delete env.NASSAJ_UPDATE_MODE;const r=spawnSync(process.execPath,[path.join(lab,'pm2-package/bin/pm2'),...args],{env,encoding:'utf8',timeout:20000});assert.equal(r.status,0,`private_pm2_${args[0]}_failed`);return r.stdout;};
 async function health(closed=false) {
     const end=Date.now()+30000;
     while(Date.now()<end){try{const r=await fetch(`http://127.0.0.1:${meta.port}/health`,{signal:AbortSignal.timeout(1000)}),d=await r.json();

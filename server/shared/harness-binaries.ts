@@ -283,9 +283,13 @@ export function inspectHarnessBinaries(): HarnessBinaryStatus[] {
  * A retired BODY (cursor — `shared/retiredProviders.ts`) is never reported
  * missing here: the product refuses it before any launch regardless of whether
  * its CLI is installed, so an absent binary is not an operator action item.
+ * The same holds for a harness the owner turned off (ADR-258 M4): the boot caller
+ * passes that predicate, so this module never imports the database and the
+ * permission registry's compiled closure stays dependency-light (B-2053).
  */
 export function logUnresolvedHarnessBinaries(
   warn: (message: string, details: Record<string, unknown>) => void = console.warn,
+  isTurnedOff: (id: HarnessBinaryId) => boolean = () => false,
 ): HarnessBinaryStatus[] {
   let statuses: HarnessBinaryStatus[];
   try {
@@ -294,7 +298,8 @@ export function logUnresolvedHarnessBinaries(
     warn('[harness-binaries] boot check failed', { error: String(error) });
     return [];
   }
-  const unresolved = statuses.filter((status) => !status.resolved && !isRetiredProvider(status.id));
+  const unresolved = statuses.filter((status) => !status.resolved && !isRetiredProvider(status.id)
+    && !isTurnedOff(status.id));
   if (unresolved.length > 0) {
     warn('[harness-binaries] harness CLIs not resolved; those harnesses cannot launch', {
       unresolved: unresolved.map(({ id, error, overrideEnv }) => ({

@@ -10,6 +10,7 @@ import { createHash, randomUUID } from 'node:crypto';
 // named import of a member such a mock omits fails ESM linking (see chat-websocket.service.ts).
 import * as databaseModule from '@/modules/database/index.js';
 
+import { harnessCapabilitiesOf } from '../../../shared/harness-capabilities.contract.js';
 import {
   isSteerFileName, readSteerFileRefs, readSteerImageRefs, STEER_FILES_MAX,
 } from '../../../shared/session-steer.contract.js';
@@ -223,6 +224,10 @@ export function handleSessionSteer(data: unknown, ctx: SteerContext): SessionSte
     const gate = gateRefusal(run, { turnId: req.turnId, senderId, mode, rateKey, now });
     if (gate) return refuse(gate);
     const selfSteer = senderId === starter;
+    // A steer carries what a first message of this harness may carry (matrix `input`).
+    const input = harnessCapabilitiesOf(provider)?.input;
+    if (presentList(requestField(data, 'files')) && input?.files !== true) return refuse('file_rejected');
+    if (presentList(ctx.images) && input?.images !== true) return refuse('image_rejected');
     const files = resolveRequestFiles(data, ctx);
     if (!files) return refuse('file_rejected');
     const attachmentNote = (ctx.imageNote ?? '') + files.note;
@@ -232,11 +237,12 @@ export function handleSessionSteer(data: unknown, ctx: SteerContext): SessionSte
     const senderName = ctx.getDisplayName(senderId) ?? 'member';
     const wrapped = buildSteerWrapper(senderName, clean.text, selfSteer ? 'owner' : 'member', attachmentNote);
     if (!wrapped) return refuse('text_too_long', clean.text);
-    const payloadSha256 = adapter.payloadHash(wrapped);
+    const images = readSteerImageRefs(ctx.images);
+    const payloadSha256 = adapter.payloadHash(wrapped, images);
     if (!payloadSha256) return refuse('text_too_long', clean.text);
     return admit(req, run, { provider: provider as string, senderId, senderName, text: clean.text,
-      images: readSteerImageRefs(ctx.images), files: readSteerFileRefs(files.files), wrapped, payloadSha256, record, refuse,
-      onPersisted: () => recordRate(rateKey, now) });
+      images, files: readSteerFileRefs(files.files), wrapped, payloadSha256, record, refuse,
+      receiptIdentity: adapter.receiptIdentity === true, onPersisted: () => recordRate(rateKey, now) });
   } catch {
     return reply(req, 'internal_error');
   }
@@ -309,7 +315,7 @@ export async function handleSessionSteerWithImages(data: unknown, ctx: SteerCont
 type Admission = {
   provider: string; senderId: number; senderName: string; text: string; images: SteerImageRef[];
   files: SteerFileRef[];
-  wrapped: string; payloadSha256: string;
+  wrapped: string; payloadSha256: string; receiptIdentity: boolean;
   record: (result: SteerRejectCode | 'queued', text: string | null) => void;
   refuse: (code: SteerRejectCode, text?: string | null) => SessionSteerResult;
   onPersisted: () => void;
@@ -317,7 +323,8 @@ type Admission = {
 
 /**
  * Ingress row → audit (strict) → queue. One audit record per request: a
- * duplicate is audited as 'duplicate' only; an audit failure after the row is
+ * duplicate is audited as 'duplicate' only, and a provider the store does not keep
+ * as 'steer_unsupported' (B-2022); an audit failure after the row is
  * written marks the row rejected and nothing is queued. The rate window counts
  * persisted injections only.
  */
@@ -326,9 +333,11 @@ function admit(req: Request, run: SteerRun, a: Admission): SessionSteerResult {
   const inserted = databaseModule.messageCoordinationDb.insertSteer({
     clientMsgId: req.clientMsgId, userId: a.senderId, provider: a.provider, sessionId: req.sessionId,
     turnId: req.turnId, text: a.text, uuid, payloadSha256: a.payloadSha256, images: a.images,
-    files: a.files,
+    files: a.files, receiptIdentity: a.receiptIdentity,
   });
-  if (!inserted) return a.refuse('duplicate', a.text);
+  if (inserted === 'duplicate') return a.refuse('duplicate', a.text);
+  if (inserted === 'provider_unsupported') return a.refuse('steer_unsupported', a.text);
+  if (inserted !== 'inserted') return a.refuse('internal_error', a.text);
   a.onPersisted();
   try {
     a.record('queued', a.text);

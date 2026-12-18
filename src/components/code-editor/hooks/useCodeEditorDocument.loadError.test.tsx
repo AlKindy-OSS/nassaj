@@ -76,6 +76,26 @@ describe('useCodeEditorDocument after a failed load (B-1644)', () => {
     expect(result.current.loadError).toEqual({ kind: 'failed' });
   });
 
+  it('rejects a successful response without a text buffer', async () => {
+    readFile.mockResolvedValue(jsonResponse(200, {}));
+    const { result } = renderHook(() => useCodeEditorDocument({ file: bigFile }));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => { await result.current.handleSave(); });
+    expect(saveFile).not.toHaveBeenCalled();
+    expect(result.current.loadError).toEqual({ kind: 'failed' });
+  });
+
+  it('invalidates old save callbacks immediately when switching projects', async () => {
+    readFile.mockResolvedValueOnce(jsonResponse(200, { content: 'old buffer' }))
+      .mockReturnValueOnce(new Promise(() => undefined));
+    const { result, rerender } = renderHook((file) => useCodeEditorDocument({ file }), { initialProps: bigFile });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const oldSave = result.current.handleSave;
+    rerender({ ...bigFile, projectId: 'proj-2' });
+    await act(async () => { await oldSave(); });
+    expect(saveFile).not.toHaveBeenCalled();
+  });
+
   it('a successful load still saves normally', async () => {
     readFile.mockResolvedValue(jsonResponse(200, { content: 'hello' }));
 

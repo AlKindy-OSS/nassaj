@@ -42,6 +42,12 @@ export async function confirmWithRetry(check: () => Promise<boolean>, delaysMs: 
 }
 
 const SCAN_CHUNK = 1024 * 1024;
+/**
+ * B-1372: mark() reads the size asynchronously, so the CLI may already have
+ * appended the proof line. The first scan starts this far before the marked
+ * end; lines only match our own uuid, so re-reading a margin is harmless.
+ */
+const MARK_RACE_BYTES = 64 * 1024;
 
 /** Opens a transcript for one scan; the scanner closes it. */
 export type SteerTranscriptOpener = () => Promise<SessionTranscriptHandle | null>;
@@ -87,6 +93,7 @@ export function createTranscriptScanner(openTranscript: SteerTranscriptOpener) {
   const found = new Set<string>();
   const watched = new Set<string>();
   let running: Promise<void> | null = null;
+  let marking: Promise<void> | null = null;
 
   const withTranscript = async (read: (transcript: SessionTranscriptHandle, size: number) => Promise<void>) => {
     const transcript = await openTranscript().catch(() => null);
@@ -112,12 +119,16 @@ export function createTranscriptScanner(openTranscript: SteerTranscriptOpener) {
     async mark(uuid: string): Promise<void> {
       watched.add(uuid);
       if (offset !== null) return;
-      await withTranscript(async (_transcript, size) => { if (offset === null) offset = size; }).catch(() => undefined);
+      marking ??= withTranscript(async (_transcript, size) => {
+        if (offset === null) offset = Math.max(0, size - MARK_RACE_BYTES);
+      }).catch(() => undefined);
+      await marking;
     },
     /** True once the uuid has been seen; scans only newly appended bytes. */
     async has(uuid: string): Promise<boolean> {
       watched.add(uuid);
       if (found.has(uuid)) return true;
+      if (marking) await marking;
       running ??= scanOnce().catch(() => {}).finally(() => { running = null; });
       await running;
       return found.has(uuid);

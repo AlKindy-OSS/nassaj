@@ -422,7 +422,9 @@
         "day7": "7 gün",
         "day30": "30 gün"
       }
-    }
+    },
+    "removalStarsExpire_one": "Yalnızca bu üyenin yıldızıyla tutulan {{count}} konuşma saklama süresini aştı ve bir sonraki otomatik temizlikte silinecek.",
+    "removalStarsExpire_other": "Yalnızca bu üyenin yıldızlarıyla tutulan {{count}} konuşma saklama süresini aştı ve bir sonraki otomatik temizlikte silinecek."
   },
   "notifications": {
     "title": "Bildirimler",
@@ -1286,6 +1288,49 @@
     "usageSource": {
       "own": "Aboneliğinin kotası",
       "grant": "{{owner}} aboneliğinin kotası"
+    }
+  },
+  "harnessAvailability": {
+    "title": "Bu sunucuda kullanılabilen ajanlar",
+    "description": "Üyelerin hangi ajanlarla yeni iş başlatabileceğini ve yeni sohbetlerin varsayılan olarak hangisini kullanacağını seçin. Bir ajanı kapatmak onu kaldırmaz ve güncellemelerini durdurmaz.",
+    "defaultLabel": "Yeni sohbetler için varsayılan ajan",
+    "defaultHelp": "Yalnızca açık bir ajan varsayılan olabilir.",
+    "isDefault": "Varsayılan",
+    "toggleLabel": "{{name}} yeni iş için kullanılabilir",
+    "state": {
+      "on": "Açık: üyeler bununla yeni iş başlatabilir",
+      "off": "Kapalı: kurulu kalır ve güncellenir; eski sohbetleri okunabilir"
+    },
+    "reasons": {
+      "last_enabled": "En az bir ajan açık kalmalıdır.",
+      "default_disabled": "Bu varsayılan ajan. Önce başka bir varsayılan seçin, sonra bunu kapatın.",
+      "malformed": "Sunucu bu değişikliği kabul etmedi. Sayfayı yenileyip yeniden deneyin."
+    },
+    "errors": {
+      "conflict": "Biri bu ayarı az önce değiştirdi. Şu anki durum gösteriliyor; kontrol edip yeniden deneyin.",
+      "unavailable": "Sunucu bu ayarı şu anda okuyamıyor. Biraz sonra yeniden deneyin.",
+      "forbidden": "Bu ayarı yalnızca sahip değiştirebilir.",
+      "failed": "Değişiklik kaydedilmedi. Bağlantıyı kontrol edip yeniden deneyin.",
+      "readFailed": "En son durum yüklenemedi; bilinen son durum gösteriliyor."
+    },
+    "confirmOff": {
+      "title": "{{name}} kapatılsın mı?",
+      "refused": "Bu ajanla yeni sohbetler, yan sorular, dallanmalar, eş turları, harici API çalıştırmaları ve commit mesajları reddedilecek.",
+      "running": "Şu anda çalışan turlar tamamlanacak.",
+      "scheduled": "Bu ajan için zamanlanmış mesajlar zamanı geldiğinde başarısız olacak.",
+      "features": "Bu ajana bağlı özellikler çalışmayı durdurur (aşağıda listelenmiştir).",
+      "history": "Sohbetleri listede kalır ve okunabilir.",
+      "installed": "Program kurulu kalır ve diğerleriyle birlikte güncellenmeye devam eder.",
+      "notSandbox": "Bu yalnızca Nassaj’ın neyi başlattığını denetler. Sunucuya kabuk erişimi olan birinin programı çalıştırmasını engellemez.",
+      "confirm": "Kapat",
+      "cancel": "İptal"
+    },
+    "dependentsTitle": "Bu ajana bağlı olanlar",
+    "dependentsNone": "Bu ajana bağlı başka bir özellik yok.",
+    "dependents": {
+      "engineRuns": "Bu ajanın motor seçicisi üzerinden çalışan diğer sağlayıcıların modelleri.",
+      "glmCarrier": "Bu ajan üzerinden çalışan GLM modelleri.",
+      "carrierModels": "Bu ajanın içinde seçilen diğer sağlayıcıların modelleri, örneğin OpenRouter veya yerel modeller."
     }
   }
 }

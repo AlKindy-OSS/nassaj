@@ -18,9 +18,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, test } from 'node:test';
 
+import { getConnection } from '@/modules/database/index.js';
+
+import {
+  HARNESS_AVAILABILITY_KEY,
+  OWNER_TOGGLEABLE_HARNESS_IDS,
+  RUN_PROVIDER_TO_HARNESS,
+} from '../../../../shared/harness-availability.contract.js';
+
 import { makeFixtureRoot, removeFixture } from './snapshot/__tests__/fixtures.js';
 import {
   _resetHarnessLaunches,
+  admissionRefusal,
   assertHarnessNotUpdating,
   beginHarnessLaunch,
   isSpawnBlockedForRunProvider,
@@ -35,7 +44,7 @@ const SPAWN_SITES: Readonly<Record<string, ReadonlyArray<{ file: string; needle:
   claude: [
     { file: 'claude-sdk.js', needle: "beginHarnessLaunch('claude')" },
     { file: 'claude-sdk.js', needle: "assertHarnessNotUpdating('claude')" },
-    { file: 'claude-sdk.js', needle: "isSpawnBlockedForRunProvider('claude')" },
+    { file: 'claude-sdk.js', needle: "admissionRefusal('claude')" },
     { file: 'modules/providers/list/claude/claude-catalog.client.ts', needle: "beginHarnessLaunch('claude')" },
     { file: 'services/isolation/managed-claude-launcher.ts', needle: "beginHarnessLaunch('claude')" },
     { file: 'modules/turn-supervisor/adapters/claude-sdk-adapter.ts', needle: "isSpawnBlockedForRunProvider('claude')" },
@@ -94,7 +103,7 @@ const EXEMPT: Readonly<Record<string, string>> = {
   'shared/utils.ts': 'isCliInstalled: install-detection probe with no session state',
 };
 
-const ADMISSION = /beginHarnessLaunch\(|assertHarnessNotUpdating\(|refuseSpawnIfHarnessUpdating\(|isSpawnBlockedForRunProvider\(|beginProviderRun\(/;
+const ADMISSION = /admissionRefusal\(|beginHarnessLaunch\(|assertHarnessNotUpdating\(|refuseSpawnIfHarnessUpdating\(|isSpawnBlockedForRunProvider\(|beginProviderRun\(/;
 const RESOLVES_HARNESS = /resolveCliExecutablePath\(|resolveClaudeCodeExecutablePath|resolve(Kimi|Cursor|Qwen|OpenCode\w*|Agy\w*|Codex\w*)Binary\w*|claude-agent-sdk['"]/;
 const SPAWNS = /\bspawn(Sync)?\(|execFile(Sync)?\(|pty\.spawn\(|\bquery\(|spawnFn\(|spawnFunction\(|crossSpawn\(/;
 
@@ -137,8 +146,11 @@ test('provider-run presence reserves through beginHarnessLaunch; begin/assert/re
   assert.match(read('services/provider-run-presence.js'), /launchReservation \?\? beginHarnessLaunch\(provider\)/);
   const admission = read('modules/providers/harness-update/spawn-admission.js');
   assert.match(admission, /export function beginHarnessLaunch[\s\S]*?assertHarnessNotUpdating\(runProviderId\)/);
-  assert.match(admission, /export function assertHarnessNotUpdating[\s\S]*?isSpawnBlockedForRunProvider\(runProviderId\)/);
-  assert.match(admission, /export function refuseSpawnIfHarnessUpdating[\s\S]*?isSpawnBlockedForRunProvider\(runProviderId\)/);
+  // ADR-258 C2: every form ends in the typed admissionRefusal (availability first, then the lease).
+  assert.match(admission, /export function assertHarnessNotUpdating[\s\S]*?admissionRefusal\(runProviderId\)/);
+  assert.match(admission, /export function refuseSpawnIfHarnessUpdating[\s\S]*?admissionRefusal\(runProviderId\)/);
+  assert.match(admission, /export function isSpawnBlockedForRunProvider[\s\S]*?admissionRefusal\(runProviderId\)/);
+  assert.match(admission, /export function admissionRefusal[^{]*\{\s*const availability = launchAvailabilityRefusal/);
 });
 
 const root = makeFixtureRoot();
@@ -163,4 +175,65 @@ test('each guard form notes the admitted spawn in the ledger (GLM → opencode, 
     assert.deepEqual(ledger.spawnFactsSince(h, `job-${h}`), { firstSpawnAt: 2_000, count: 1, unknown: false }, h);
   }
   assert.equal(isSpawnBlockedForRunProvider('deepseek'), false, 'no binary, never blocked');
+});
+
+/** The guard each needle names, called the way the site calls it. */
+const GUARDS: Readonly<Record<string, (runProvider: string) => unknown>> = {
+  admissionRefusal: (runProvider) => {
+    const refusal = admissionRefusal(runProvider);
+    if (refusal) throw Object.assign(new Error('refused'), { code: refusal.code });
+  },
+  beginHarnessLaunch: (runProvider) => beginHarnessLaunch(runProvider)(),
+  assertHarnessNotUpdating: (runProvider) => assertHarnessNotUpdating(runProvider),
+  isSpawnBlockedForRunProvider: (runProvider) => {
+    if (isSpawnBlockedForRunProvider(runProvider)) throw Object.assign(new Error('blocked'), { code: 'blocked' });
+  },
+  refuseSpawnIfHarnessUpdating: (runProvider) => {
+    const sent: Array<{ code?: string }> = [];
+    if (refuseSpawnIfHarnessUpdating(runProvider, { send: (m: { code?: string }) => sent.push(m) })) {
+      throw Object.assign(new Error('refused'), { code: sent[0]?.code });
+    }
+  },
+};
+
+const storeAvailability = (value: string | null) => {
+  const db = getConnection();
+  if (value === null) db.prepare('DELETE FROM app_config WHERE key = ?').run(HARNESS_AVAILABILITY_KEY);
+  else db.prepare('INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run(HARNESS_AVAILABILITY_KEY, value);
+};
+
+test('ADR-258 C2: every enumerated literal launch site refuses its harness when the owner turns it off', () => {
+  const literalSites = Object.values(SPAWN_SITES).flat().flatMap(({ file, needle }) => {
+    const match = /^(\w+)\('(\w+)'/u.exec(needle);
+    return match ? [{ file, guard: match[1], runProvider: match[2] }] : [];
+  });
+  assert.ok(literalSites.length >= 15, 'the inventory is read, not skipped');
+  for (const { file, guard, runProvider } of literalSites) {
+    const harnessId = RUN_PROVIDER_TO_HARNESS[runProvider];
+    if (!OWNER_TOGGLEABLE_HARNESS_IDS.some(id => id === harnessId)) continue;
+    storeAvailability(JSON.stringify({
+      disabled: [harnessId], defaultHarness: OWNER_TOGGLEABLE_HARNESS_IDS.find(id => id !== harnessId), revision: 1,
+    }));
+    try {
+      assert.throws(() => GUARDS[guard](runProvider),
+        (error: Error & { code?: string }) => ['harness_disabled', 'blocked'].includes(error.code ?? ''),
+        `${file}: ${guard}('${runProvider}') must refuse`);
+    } finally {
+      storeAvailability(null);
+    }
+  }
+});
+
+test('ADR-258 C2: a refused launch is not noted in the spawn ledger', () => {
+  const ledger = new SpawnLedger(path.join(root, 'ledger-disabled.json'), () => 5_000);
+  _setSharedSpawnLedger(ledger);
+  ledger.recordUpdateSuccess('codex', 'job-off', 4_000);
+  storeAvailability(JSON.stringify({ disabled: ['codex'], defaultHarness: null, revision: 1 }));
+  try {
+    assert.equal(isSpawnBlockedForRunProvider('codex'), true);
+    assert.deepEqual(ledger.spawnFactsSince('codex', 'job-off'), { firstSpawnAt: null, count: 0, unknown: false });
+  } finally {
+    storeAvailability(null);
+  }
 });

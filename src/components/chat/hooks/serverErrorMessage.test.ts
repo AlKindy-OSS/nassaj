@@ -202,6 +202,28 @@ describe('B-1707 an engine-side auto-rejection is not an unclassified error', ()
   });
 });
 
+describe('B-1776 OpenCode parity runtime refusals are classified', () => {
+  it.each([['ar', ar], ['en', en]] as const)('maps the runtime and broker codes in %s', (_name, locale) => {
+    for (const code of ['opencode_prompt_blocked', 'parity_undecided_result',
+      'opencode_policy_violation', 'parity_hello_refused'] as const) {
+      const text = (locale.serverError as Record<string, string>)[code];
+      expect(typeof text).toBe('string');
+      expect(resolveServerErrorMessage({ kind: 'error', code } as never, translate(locale)))
+        .toBe(`${text}. ${locale.serverError.codeLabel}: ${code}`);
+      expect(resolveServerErrorMessage({
+        code: 'message_dispatch_unconfirmed', providerErrorCode: code,
+      } as never, translate(locale))).toBe(`${text}. ${locale.serverError.codeLabel}: ${code}`);
+    }
+  });
+
+  it('says a plugin that did not load sent nothing to the model (not that OpenCode ran)', () => {
+    expect(en.serverError.opencode_parity_not_loaded).not.toMatch(/ran without/i);
+    expect(en.serverError.opencode_parity_not_loaded).toMatch(/nothing was sent/i);
+    expect(ar.serverError.opencode_parity_not_loaded).not.toContain('عمل OpenCode');
+    expect(ar.serverError.opencode_parity_not_loaded).toContain('لم يُرسَل');
+  });
+});
+
 describe('B-1374 / B-1367 pre-run refusals name their own cause', () => {
   it.each([['ar', ar], ['en', en]] as const)('maps attachment and project-config refusals in %s', (_name, locale) => {
     for (const code of ['attachment_rejected', 'opencode_project_config_refused'] as const) {

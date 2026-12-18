@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { runPrivatePm2Fixture, validatePrivateHome } from './fixtures/pm2-supervisor-reconciliation-fixture.mjs';
+import { runPrivatePm2Fixture as runFixture, validatePrivateHome } from './fixtures/pm2-supervisor-reconciliation-fixture.mjs';
+import { releaseHostProfile } from './lib/release-host-profile.mjs';
+
+// ADR-265: the lab runs PM2 under the root-owned release Node from the host profile.
+const runPrivatePm2Fixture = mode => runFixture(mode, { node: releaseHostProfile().node });
 
 test('private lab refuses host PM2 path and non-private roots before launch', () => {
     assert.throws(() => validatePrivateHome('/home/operator', '/home/operator/.pm2'));

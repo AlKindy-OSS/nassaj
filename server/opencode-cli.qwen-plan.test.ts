@@ -14,6 +14,7 @@
  */
 import './shared/__tests__/stub-harness-binaries.js';
 import assert from 'node:assert/strict';
+import * as realChildProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import test, { after, beforeEach, mock } from 'node:test';
@@ -45,7 +46,10 @@ const spawnFake = (cmd: string, args: string[], opts: { env: Record<string, stri
   return created;
 };
 
-mock.module('child_process', { namedExports: { spawn: spawnFake } });
+// fc77d01b4 put the DB connection (and its spawnSync importers) in opencode-cli's import
+// chain; keep every real child_process export and fake only spawn.
+const { default: _childProcessDefault, ...childProcessExports } = realChildProcess;
+mock.module('child_process', { namedExports: { ...childProcessExports, spawn: spawnFake } });
 mock.module('cross-spawn', { defaultExport: spawnFake });
 mock.module(url('./modules/database/index.js'), {
   namedExports: {

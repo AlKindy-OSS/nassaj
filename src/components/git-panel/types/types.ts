@@ -66,6 +66,8 @@ export type GitStatusGroupEntry = {
 export type ConfirmationRequest = {
   type: ConfirmActionType;
   message: string;
+  /** A delete of a whole untracked folder, titled as a folder rather than a file (B-2030). */
+  folder?: boolean;
   onConfirm: () => Promise<void> | void;
 };
 
@@ -133,6 +135,8 @@ export type GitCommitsResponse = GitApiErrorResponse & {
 
 export type GitOperationResponse = GitApiErrorResponse & {
   success?: boolean;
+  /** Machine-readable refusal reason, e.g. UNTRACKED_FOLDER_HAS_IGNORED_FILES (B-2030). */
+  code?: string;
   output?: string;
 };
 

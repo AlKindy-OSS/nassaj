@@ -100,6 +100,7 @@ test('service upcomingDue uses its clock, returns metadata only, and window 0 di
   const service = createScheduledMessagesService({
     repository: scheduledMessagesDb,
     getActiveUser: () => undefined,
+    getSessionProvider: () => 'claude',
     sessionExists: () => true,
     canWriteSession: () => true,
     dispatch: async () => ({ success: true, retryable: false }),
@@ -128,12 +129,14 @@ const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 
 // Digests of the SQL these accessors prepared before T-1912 (main d9a9714fe):
 // the placeholder refactor of the writable-session fragment must not change a byte.
+// B-2017 (dc5b1e280) added the session provider to the listAccessibleOwned row projection;
+// rows 1 and 3 are repinned for that select-list only. Their WHERE stays guarded below.
 const PRE_T1912_SQL_DIGESTS = {
   listAccessibleOwned: [
     'f4ba7b9b999f90d3c9daa7ade8b24fa3dc76f42a9f4a70739ef23e3de6b9cd08',
-    '1f124a709fc38fe49b47759409444af789fce22de5c1c92236d3a4b7591e6b15',
+    '47b90d6d44f7fdce49185576be7e531942f97a28f25d84040c99562ca54b323a',
     '77fc067d3c44a7fbb4c360ed719cae590b8d11b56eaa8a671d1fd98c8d5fc5bd',
-    '7dc0506409a0d87e048f01dcb39df25e55b1f8deffa2e28ef8b45978b6e3948d',
+    'd21e93a02c450bf4840f8e6fe32066b4b52753d212d01911d2c91980bf5bbcbc',
   ],
   countAccessibleActionable: ['acadb2768761c05ef9dbad2585b00d1d53a9e76ffb05f42fc6f56478c0e0b737'],
   countOpenForUser: ['1a278e952ed8a85b08366c94bf584bbf0343114b63b29babec5e3e9312fe403b'],
@@ -154,6 +157,20 @@ test('per-user accessors prepare byte-identical SQL to before T-1912', () => {
     claimDue: preparedSql(() => { scheduledMessagesDb.claimDue(NOW, 60_000); }).map(sha256),
   };
   assert.deepEqual(actual, PRE_T1912_SQL_DIGESTS);
+});
+
+test('accessible list rows use the exact per-user scope of the pinned count query', () => {
+  const statements = preparedSql(() => {
+    scheduledMessagesDb.listAccessibleOwned(ACTIVE_USER, { limit: 10, offset: 0 });
+    scheduledMessagesDb.listAccessibleOwned(ACTIVE_USER, {
+      sessionId: OPEN_SESSION, status: 'pending', limit: 10, offset: 0,
+    });
+  });
+  const countPrefix = 'SELECT COUNT(*) AS count FROM scheduled_messages WHERE ';
+  for (const [count, rows] of [[statements[0], statements[1]], [statements[2], statements[3]]]) {
+    assert.ok(count.startsWith(countPrefix));
+    assert.ok(rows.includes(`WHERE ${count.slice(countPrefix.length)} ORDER BY`), 'row scope drifted from count');
+  }
 });
 
 test('the node-wide reading fills every user slot with the row owner column', () => {

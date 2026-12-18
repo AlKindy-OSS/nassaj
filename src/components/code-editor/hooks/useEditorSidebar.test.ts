@@ -197,6 +197,33 @@ describe('useEditorSidebar opening another file while dirty', () => {
     expect(result.current.closePromptOpen).toBe(false);
   });
 
+  it('asks before replacing the same path with a session overlay', () => {
+    const { result } = openDirty();
+    act(() => result.current.handleFileOpen('a.md', null, { sessionId: 'overlay' }));
+    expect(result.current.closePromptOpen).toBe(true);
+    expect(result.current.editingFile?.sessionId).toBeNull();
+  });
+
+  it('asks before replacing the same path with a chat diff', () => {
+    const { result } = openDirty();
+    act(() => result.current.handleFileOpen('a.md', { old_string: 'old', new_string: '' }));
+    expect(result.current.closePromptOpen).toBe(true);
+    expect(result.current.editingFile?.diffInfo).toBeNull();
+  });
+
+  it('asks before replacing the same path in a different project', () => {
+    const { result, rerender } = renderHook(
+      (projectId: string) => useEditorSidebar({ selectedProject: { projectId } as Project, isMobile: false }),
+      { initialProps: 'p1' },
+    );
+    act(() => result.current.handleFileOpen('a.md'));
+    act(() => result.current.handleDirtyChange(true));
+    rerender('p2');
+    act(() => result.current.handleFileOpen('a.md'));
+    expect(result.current.closePromptOpen).toBe(true);
+    expect(result.current.editingFile?.projectId).toBe('p1');
+  });
+
   it('re-opening the same dirty file does not prompt', () => {
     const { result } = openDirty();
     act(() => result.current.handleFileOpen('a.md'));

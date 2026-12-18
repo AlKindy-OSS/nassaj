@@ -13,11 +13,15 @@ import {
     createLegacy144DatabaseFixture, LEGACY_144_BLOCKED_DECISIONS, measureLegacy144FixtureTarget,
     probeLegacy144Predecessor,
 } from './lib/legacy-144-database-fixture.mjs';
+import { verifiedReleaseNode } from './lib/release-host-profile.mjs';
 
 const PROJECT = path.resolve(new URL('..', import.meta.url).pathname);
 const RUNTIME = path.join(PROJECT, 'dist-server');
 const ENTRY_RELATIVE = 'server/scripts/release-database-migration.js';
 const ENTRY = path.join(RUNTIME, ENTRY_RELATIVE);
+// ADR-265 A1.1: release tests hand the verified release Node to the dual-use rehearsal. The omitted
+// default stays /usr/bin/node for production nodes; on fedora that is Node 22 (wrong ABI for the addons).
+const RELEASE_NODE = verifiedReleaseNode();
 const TEMP = process.env.NASSAJ_TEST_TMP || process.env.TMPDIR || '/var/tmp';
 const FIXTURE_KEY = Buffer.from('4c2ebf16d6b734b92d0203ba772b35f768f0bfa22119e74f3435f74ab9d09f51', 'hex');
 const REPRESENTATIVE_SCENARIOS = Object.freeze([
@@ -108,7 +112,8 @@ function files(root, scenario, contract, instance = scenario) {
 
 function run(contract, value, extras = {}) {
     return rehearseIsolatedRuntimeMigration({ manifest: { databaseContract: contract },
-        releaseIdentitySha256: contract.releaseIdentitySha256, runtimeRoot: RUNTIME, migrationEntry: ENTRY, ...value, ...extras });
+        releaseIdentitySha256: contract.releaseIdentitySha256, runtimeRoot: RUNTIME, migrationEntry: ENTRY,
+        nodeExecutable: RELEASE_NODE.path, nodeSha256: RELEASE_NODE.sha256, ...value, ...extras });
 }
 
 test('exact isolated migration authenticates and preserves clean, plaintext, encrypted, and mixed legacy states', (t) => {

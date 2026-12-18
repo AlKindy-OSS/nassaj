@@ -4,8 +4,7 @@
  *
  * The component stays presentational; parsing, validation and the error-code
  * mapping live here. Responses that arrive after an identity switch (or after a
- * newer request) are dropped through the same epoch + identity-barrier guard
- * as `useHarnessAutoUpdateSettings`.
+ * newer request) are dropped through the epoch + identity-barrier guard.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 

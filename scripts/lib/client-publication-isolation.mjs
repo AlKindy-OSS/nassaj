@@ -6,6 +6,21 @@ import { createRequire } from 'node:module';
 import { inspectClientPublicationTree } from './client-publication-artifacts.mjs';
 
 const require = createRequire(import.meta.url);
+/** Production default when no release Node is passed (ADR-265 A1.1); unchanged since before S3. */
+export const DEFAULT_NODE_EXECUTABLE = '/usr/bin/node';
+
+/** The Node a build runs: the caller's verified release Node, else the production default. */
+function nodeExecutableOf(options) {
+    if (options?.nodeExecutable === undefined) return DEFAULT_NODE_EXECUTABLE;
+    if (typeof options.nodeExecutable !== 'string' || !path.isAbsolute(options.nodeExecutable)) throw new Error('client_build_node_invalid');
+    return options.nodeExecutable;
+}
+
+/** The type-check step of a client build, run by the given Node (default: the production Node). */
+export function clientTypecheckCommand(root, sourceRoot, nodeExecutable) {
+    return { command: nodeExecutableOf({ nodeExecutable }),
+        args: [path.join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '-p', path.join(sourceRoot, 'tsconfig.preview.json')] };
+}
 const SUPERVISOR = `
 import fs from 'node:fs';
 import {spawnSync} from 'node:child_process';
@@ -71,7 +86,7 @@ export function clientBuildSandboxInvocation(options) {
         }
         return { command: command.command, args: command.args, cwd: source, env };
     });
-    args.push('--chdir', source, '--', '/usr/bin/node', '--input-type=module', '-e', SUPERVISOR, JSON.stringify(commands));
+    args.push('--chdir', source, '--', nodeExecutableOf(options), '--input-type=module', '-e', SUPERVISOR, JSON.stringify(commands));
     return { command: resolveClientBuildSandbox(), args, output };
 }
 

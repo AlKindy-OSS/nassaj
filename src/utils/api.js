@@ -364,9 +364,11 @@ export const api = {
     // caller clears the session at once. With `bearerToken` it is sent explicitly on a raw fetch (no 401
     // eviction/refresh path, no identity fence); without one the regular
     // cookie/bearer path is used.
-    logout: (bearerToken) => (bearerToken
+    /** @param {string | null} [bearerToken] @param {string | null} [pushBinding] */
+    logout: (bearerToken, pushBinding = null) => (bearerToken
       ? fetch('/api/auth/logout', {
           method: 'POST',
+          ...(pushBinding ? { body: JSON.stringify({ pushBinding }) } : {}),
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bearerToken}` },
         })
@@ -549,10 +551,15 @@ export const api = {
       authenticatedFetch(`/api/auth/users/${encodeURIComponent(id)}/reset-password`, {
         method: 'POST',
       }),
+    // ADR-259 D8: conversations kept only by this member's stars and past the period.
+    userRemovalPreview: (id) =>
+      authenticatedFetch(`/api/auth/users/${encodeURIComponent(id)}/removal-preview`),
     // Permanently delete a user account (owner-only). Cannot delete self or last owner.
-    deleteUser: (id) =>
+    // `acknowledgeStarExpiry`: the owner saw the removal-preview count (ADR-259 D8).
+    deleteUser: (id, { acknowledgeStarExpiry = false } = {}) =>
       authenticatedFetch(`/api/auth/users/${encodeURIComponent(id)}`, {
         method: 'DELETE',
+        ...(acknowledgeStarExpiry ? { body: JSON.stringify({ acknowledgeStarExpiry: true }) } : {}),
       }),
   },
 
@@ -751,19 +758,23 @@ export const api = {
   },
   getSessionDeletePreview: (sessionId) =>
     authenticatedFetch(`/api/providers/sessions/${encodeURIComponent(sessionId)}/delete-preview`),
-  // ADR-241 D10: one confirmation per Settings retention run → a short-lived run token.
-  startRetentionRun: (count, olderThanDays, confirm) =>
-    authenticatedFetch('/api/providers/sessions/retention-run', {
+  // ADR-259 D7: the server-owned retention sweep (owner only). Counts, never ids.
+  retentionSweep: () => authenticatedFetch('/api/system/retention-sweep'),
+  // `{ count, olderThanDays, cutoff, confirm }` exactly as the preview showed them.
+  confirmRetentionSweep: (body) =>
+    authenticatedFetch('/api/system/retention-sweep/confirm', {
       method: 'POST',
-      body: JSON.stringify({ count, olderThanDays, confirm }),
+      body: JSON.stringify(body),
     }),
+  disarmRetentionSweep: () =>
+    authenticatedFetch('/api/system/retention-sweep/disarm', { method: 'POST' }),
   getArchivedSessions: () =>
     authenticatedFetch('/api/providers/sessions/archived'),
   restoreSession: (sessionId) =>
     authenticatedFetch(`/api/providers/sessions/${sessionId}/restore`, {
       method: 'POST',
     }),
-  // `confirm`: the bulk phrase or `retention:<runToken>` of a permanent delete.
+  // `confirm`: the bulk phrase of a permanent delete.
   bulkSessions: (ids, action, confirm) =>
     authenticatedFetch('/api/providers/sessions/bulk', {
       method: 'POST',
@@ -844,10 +855,14 @@ export const api = {
   // Per-user session star/favorite. Idempotent — `starred` is the desired
   // absolute state, not a toggle. The user is taken from the auth token server-side.
   // Returns { success, data: { sessionId, projectName, starred } }.
-  starSession: (sessionId, projectName, starred) =>
+  // ADR-259 D8: an unstar past the retention period answers 409 UNSTAR_WOULD_EXPIRE
+  // until it is resent with `acknowledgeExpiry`.
+  starSession: (sessionId, projectName, starred, { acknowledgeExpiry = false } = {}) =>
     authenticatedFetch('/api/sessions/star', {
       method: 'POST',
-      body: JSON.stringify({ sessionId, projectName, starred }),
+      body: JSON.stringify({
+        sessionId, projectName, starred, ...(acknowledgeExpiry ? { acknowledgeExpiry: true } : {}),
+      }),
     }),
   // B-1593: `confirmSecret` is the explicit per-request confirmation a project
   // secrets file (.env*, SQLite) needs; without it the server answers 428.
@@ -979,7 +994,11 @@ export const api = {
     claudeUsage: () => authenticatedFetch('/api/providers/claude/usage'),
     // T-2159: every Claude credential the caller may run on (own + each grantor),
     // with its quota, which one is active, and whether the chosen grant was lost.
-    claudeUsageOptions: () => authenticatedFetch('/api/providers/claude/usage/options'),
+    claudeUsageOptions: (options = {}) => authenticatedFetch('/api/providers/claude/usage/options', { signal: options.signal }),
+    providerQuotaOptions: (provider, options = {}) => authenticatedFetch(
+      `/api/providers/${encodeURIComponent(provider)}/quota/options`,
+      { signal: options.signal },
+    ),
     // ADR-214: the CURRENT user's Anthropic API month-to-date spend, read with
     // their own Admin key. 404 NO_SPEND_SOURCE = no key configured (hide).
     anthropicApiSpend: () => authenticatedFetch('/api/providers/claude/api-spend'),

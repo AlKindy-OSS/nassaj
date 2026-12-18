@@ -15,6 +15,9 @@ import { createHash } from 'node:crypto';
 
 import { listServiceSecretValues } from '@/shared/secret-path-guard.js';
 import { ASSIGNMENT_BLANK, collectDisplayHits, displayMarker } from '@/services/secret-patterns.js';
+import { isSameUser } from '@/shared/same-user.js';
+
+export { isSameUser };
 
 /** Bumped whenever the display rules change what a viewer sees (history revision folds it in). */
 export const DISPLAY_MASK_VERSION = 2;
@@ -891,10 +894,6 @@ export function maskPendingPermissionsFor(
   });
 }
 
-/** True when both ids are present and name the same user. */
-export function isSameUser(left: unknown, right: unknown): boolean {
-  return left !== null && left !== undefined && right !== null && right !== undefined && String(left) === String(right);
-}
 
 /**
  * Wraps the unicast `/btw` sink: streamed `btw-chunk` text goes through a

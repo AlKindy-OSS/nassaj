@@ -66,6 +66,7 @@ const ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({
   'server/modules/providers/governance-preferences.routes.test.ts': AGY_GOVERNANCE,
   'server/modules/providers/list/antigravity/antigravity-auth.provider.ts': AGY_HOME,
   'server/modules/providers/list/antigravity/antigravity-mcp.provider.ts': 'agy MCP config is .gemini/config/mcp_config.json',
+  'server/modules/providers/list/antigravity/antigravity-skills.provider.ts': 'agy skills plugin is read from .gemini/config/plugins/nassaj',
   'server/modules/providers/list/antigravity/antigravity-models-cli.client.ts': AGY_MODELS,
   'server/modules/providers/list/antigravity/antigravity-models.provider.ts': AGY_MODELS,
   'server/modules/providers/list/antigravity/antigravity-session-synchronizer.provider.ts': AGY_HOME,
@@ -100,12 +101,14 @@ const ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({
   'server/modules/providers/tests/mcp.test.ts': 'legacy ~/.gemini/settings.json cleaner contract',
   'server/modules/providers/tests/temp-root-discovery.integration.test.ts':
     'writes an agy transcript fixture under ~/.gemini/antigravity-cli/brain',
+  'server/modules/providers/tests/skills.antigravity.test.ts': 'asserts agy skills land under the member .gemini plugin dir',
   'server/modules/providers/tests/skills.private-store.test.ts':
     'asserts the retired gemini body is refused by the private skills routes',
   'server/modules/providers/tests/vendor-key.routes.test.ts':
     'asserts a retired gemini harness id is refused by the vendor-key routes',
   'server/modules/reference-materials/reference-materials.routes.test.ts': 'asserts no gemini entry; agy GEMINI.md channel',
   'server/modules/reference-materials/reference-materials.service.ts': AGY_GOVERNANCE,
+  'server/routes/credential-grants.multi-grantor.acceptance.test.ts': "asserts the 'gemini' quota route is gone (404)",
   'server/routes/credential-grants.test.ts': CREDENTIAL_UNIT,
   'server/routes/credential-grants.ts': CREDENTIAL_UNIT,
   'server/routes/share-view.test.js': 'provider-name guard regex asserts no provider names in live-share code',

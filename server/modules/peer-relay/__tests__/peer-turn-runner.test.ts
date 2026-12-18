@@ -7,8 +7,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type { PeerMessageRow } from '@/modules/database/index.js';
+import { getConnection, type PeerMessageRow } from '@/modules/database/index.js';
 
+import { HARNESS_AVAILABILITY_KEY, OWNER_TOGGLEABLE_HARNESS_IDS } from '../../../../shared/harness-availability.contract.js';
 import { createPeerDeliveryTurn, PEER_DELIVERY_TURN, readPeerDeliveryTurn } from '../peer-run.js';
 import { createPeerTurnRunner, type PeerTurnRunnerDependencies } from '../peer-turn-runner.js';
 
@@ -135,4 +136,39 @@ test('a refused launch of the run user is permanent (credential, workspace, shar
     assert.deepEqual(await run(row, turn, 'default', 1), { started: false, code, permanent: true }, code);
     assert.deepEqual(users, [1], 'one launch, as the run user only');
   }
+});
+
+// ── ADR-258 C3 (T-2231): a peer turn to a harness the owner turned off ends permanently ──
+
+function storeAvailability(value: string | null) {
+  const db = getConnection();
+  if (value === null) db.prepare('DELETE FROM app_config WHERE key = ?').run(HARNESS_AVAILABILITY_KEY);
+  else db.prepare('INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run(HARNESS_AVAILABILITY_KEY, value);
+}
+
+test('A8: a turned-off target harness ends permanently before the lease, never as update maintenance', async () => {
+  storeAvailability(JSON.stringify({
+    disabled: ['claude'], defaultHarness: OWNER_TOGGLEABLE_HARNESS_IDS.find(id => id !== 'claude'), revision: 1,
+  }));
+  try {
+    const closed = deps({ acquireWriterLease: async () => { throw new Error('update_maintenance_active'); } });
+    assert.deepEqual(await createPeerTurnRunner(closed.base)(row, newTurn(), 'bypassPermissions', 7),
+      { started: false, code: 'harness_disabled', permanent: true });
+    assert.equal(closed.calls.length, 0);
+    storeAvailability('{corrupt');
+    const open = deps();
+    assert.deepEqual(await createPeerTurnRunner(open.base)(row, newTurn(), 'bypassPermissions', 7),
+      { started: false, code: 'harness_availability_unavailable', permanent: false });
+  } finally {
+    storeAvailability(null);
+  }
+});
+
+test('A8: a harness_disabled terminal frame from dispatch is a permanent code', async () => {
+  const refused = deps({ dispatchProviderCommand: async (_t, _d, writer) => {
+    writer.send({ kind: 'complete', code: 'harness_disabled', notStarted: true });
+  } });
+  assert.deepEqual(await createPeerTurnRunner(refused.base)(row, newTurn(), 'bypassPermissions', 7),
+    { started: false, code: 'harness_disabled', permanent: true });
 });

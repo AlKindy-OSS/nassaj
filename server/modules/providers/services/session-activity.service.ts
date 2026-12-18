@@ -64,10 +64,21 @@
  * actually enforced is that no VALUE derived from the hidden session ever reaches
  * the response: an invisible session that is genuinely RUNNING still answers
  * false, which is the property the tests pin.
+ *
+ * B-213: A REPLY THAT OUTLIVED A RESTART
+ * -------------------------------------
+ * The in-memory probes see only runs this process started. A CLI orphaned by a forced
+ * server exit keeps writing its reply, so the display answer is
+ * `inMemoryProbe || isOrphanRunAlive` (the durable run ledger), here and in the
+ * `session-status` frame, after the visibility gate and only for a non-empty id. The
+ * probes themselves keep their meaning ("a run this process controls") for every
+ * control decision; `isSessionRunningInMemory` exposes that unchanged answer.
  */
 
 import { sessionsDb } from '@/modules/database/index.js';
 import { isSessionVisibleToUser } from '@/modules/websocket/index.js';
+
+import { isOrphanRunAlive } from './run-liveness-ledger.service.js';
 
 /** Answers "is a run alive for this session id?" for ONE provider. */
 export type SessionLivenessProbe = (sessionId: string) => boolean;
@@ -153,7 +164,16 @@ export function readSessionActivity(
   // Boolean() for the same reason the websocket frame coerces: a probe that
   // returns a non-boolean falsy value (claude-sdk did, until ج1) must never let
   // JSON.stringify drop the field and turn "idle" into "field absent".
-  return { isProcessing: Boolean(probe(id)) };
+  return { isProcessing: Boolean(probe(id)) || isOrphanRunAlive(id) };
+}
+
+/**
+ * B-213 (review H2): the in-memory answer alone, for the orphan watcher, which must
+ * never announce "idle" while a run of this process is live on the session.
+ */
+export function isSessionRunningInMemory(sessionId: string, provider: string): boolean {
+  const probe = livenessProbes[provider.trim().toLowerCase()];
+  return typeof probe === 'function' && Boolean(probe(sessionId));
 }
 
 /**
@@ -164,5 +184,7 @@ export function readSessionActivity(
  */
 export function probeSessionLiveness(sessionId: string, provider: string): boolean | null {
   const probe = livenessProbes[provider.trim().toLowerCase()];
+  // B-213 (review L3): a reply that outlived a restart is alive for the overlay too.
+  if (sessionId && isOrphanRunAlive(sessionId)) return true;
   return typeof probe === 'function' ? Boolean(probe(sessionId)) : null;
 }

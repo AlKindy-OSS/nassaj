@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+
 import { api } from '../../../utils/api';
 import {
   SECRET_FILE_ADMIN_ONLY,
@@ -59,16 +60,55 @@ const loadErrorFromResponse = async (response: Response): Promise<CodeEditorLoad
   return { kind: 'tooLarge', maxBytes: typeof body.maxBytes === 'number' ? body.maxBytes : null };
 };
 
+type DocumentTarget = {
+  fileProjectId?: string;
+  fileSessionId: string | null;
+  fileName: string;
+  filePath: string;
+  snapshot?: string;
+};
+
+type LoadedDocument = {
+  content: string;
+  secretAccess?: 'confirmed' | 'declined' | 'adminOnly';
+  error?: CodeEditorLoadError;
+};
+
+/** A response without a string is not a successfully loaded empty file. */
+async function readDocument(target: DocumentTarget): Promise<LoadedDocument> {
+  const { fileName, fileProjectId, filePath, fileSessionId, snapshot } = target;
+  if (getPreviewKind(fileName) || isBinaryFile(fileName)) return { content: '' };
+  if (snapshot !== undefined) return { content: snapshot };
+  if (!fileProjectId) throw new Error('Missing project identifier');
+
+  let confirmed = false;
+  const response = await requestWithSecretConfirmation(
+    (confirmSecret) => {
+      confirmed = confirmSecret;
+      return api.readFile(fileProjectId, filePath, { confirmSecret, sessionId: fileSessionId });
+    },
+    { fileName },
+  );
+  if (response === SECRET_FILE_DECLINED || response === SECRET_FILE_ADMIN_ONLY) {
+    return { content: '', secretAccess: response === SECRET_FILE_ADMIN_ONLY ? 'adminOnly' : 'declined' };
+  }
+  if (!response.ok) return { content: '', error: await loadErrorFromResponse(response) };
+  const data = await response.json();
+  if (typeof data?.content !== 'string') return { content: '', error: { kind: 'failed' } };
+  return confirmed ? { content: data.content, secretAccess: 'confirmed' } : { content: data.content };
+}
+
+/** Tracks the current document and allows writes only for its settled, editable buffer. */
 export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocumentParams) => {
   const [content, setContent] = useState('');
   // Last content that matches the disk (loaded or successfully saved); the
   // buffer is dirty when it differs from this.
   const [savedContent, setSavedContent] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [settled, setSettled] = useState<DocumentTarget | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [isBinary, setIsBinary] = useState(false);
+  const isBinary = !getPreviewKind(file.name) && isBinaryFile(file.name);
   // B-1593: whether this buffer came from a secrets file the user confirmed
   // opening ('confirmed'), declined to open ('declined'), was refused because
   // only administrators may open it ('adminOnly', B-1825), or neither.
@@ -87,113 +127,64 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
   // B-1689: read and save the chat session's overlay copy when opened from chat.
   const fileSessionId = file.sessionId ?? null;
   const fileName = file.name;
-  const fileDiffNewString = file.diffInfo?.new_string;
-  const fileDiffOldString = file.diffInfo?.old_string;
+  const snapshot = typeof file.diffInfo?.old_string === 'string' && typeof file.diffInfo.new_string === 'string'
+    ? file.diffInfo.new_string : undefined;
+  // New object even on A → B → A. The first render of each target must
+  // already be read-only before the passive load effect starts.
+  const target = useMemo(() => ({
+    fileProjectId, fileSessionId, fileName, filePath, snapshot,
+  }), [fileProjectId, fileSessionId, fileName, filePath, snapshot]);
+  const loading = settled !== target;
+  const active = useRef<DocumentTarget | null>(null);
+  useLayoutEffect(() => {
+    active.current = target;
+    return () => { active.current = null; };
+  }, [target]);
 
   useEffect(() => {
-    const loadFileContent = async () => {
-      try {
-        setLoading(true);
-        setIsBinary(false);
-        setSecretAccess('none');
-        setLoadError(null);
-
-        // Natively previewable media (image/pdf/audio/video) is rendered by
-        // CodeEditorMediaPreview, so there is nothing to read as text here.
-        // Clear any buffer left over from a previously opened text file so a
-        // stray save can't write stale content over the binary file.
-        if (getPreviewKind(file.name)) {
-          setContent('');
-          setSavedContent('');
-          setLoading(false);
-          return;
-        }
-
-        // Check if file is binary by extension
-        if (isBinaryFile(file.name)) {
-          setContent('');
-          setSavedContent('');
-          setIsBinary(true);
-          setLoading(false);
-          return;
-        }
-
-        // Diff payload may already include full old/new snapshots, so avoid disk read.
-        if (file.diffInfo && fileDiffNewString !== undefined && fileDiffOldString !== undefined) {
-          setContent(fileDiffNewString);
-          setSavedContent(fileDiffNewString);
-          setLoading(false);
-          return;
-        }
-
-        if (!fileProjectId) {
-          throw new Error('Missing project identifier');
-        }
-
-        // B-1593: a project secrets file asks the user before it is opened.
-        let readWithConfirmation = false;
-        const response = await requestWithSecretConfirmation(
-          (confirmSecret) => {
-            readWithConfirmation = confirmSecret;
-            return api.readFile(fileProjectId, filePath, { confirmSecret, sessionId: fileSessionId });
-          },
-          { fileName },
-        );
-        if (response === SECRET_FILE_DECLINED || response === SECRET_FILE_ADMIN_ONLY) {
-          setSecretAccess(response === SECRET_FILE_ADMIN_ONLY ? 'adminOnly' : 'declined');
-          setContent('');
-          setSavedContent('');
-          return;
-        }
-        if (!response.ok) {
-          setLoadError(await loadErrorFromResponse(response));
-          setContent('');
-          setSavedContent('');
-          return;
-        }
-
-        const data = await response.json();
-        setSecretAccess(readWithConfirmation ? 'confirmed' : 'none');
-        setContent(data.content);
-        setSavedContent(data.content);
-      } catch (error) {
-        console.error('Error loading file:', error);
-        setLoadError({ kind: 'failed' });
-        setContent('');
-        setSavedContent('');
-      } finally {
-        setLoading(false);
-      }
+    let cancelled = false;
+    setSaving(false);
+    setSaveError(null);
+    setSaveSuccess(false);
+    const finish = (doc: LoadedDocument) => {
+      if (cancelled || active.current !== target) return;
+      setContent(doc.content);
+      setSavedContent(doc.content);
+      setLoadError(doc.error ?? null);
+      setSecretAccess(doc.secretAccess ?? 'none');
+      setSettled(target);
     };
-
-    loadFileContent();
-  }, [file.diffInfo, file.name, fileDiffNewString, fileDiffOldString, fileName, filePath, fileProjectId, fileSessionId]);
+    readDocument(target).then(finish, () => finish({ content: '', error: { kind: 'failed' } }));
+    return () => { cancelled = true; };
+  }, [target]);
 
   // Live refresh: watch a plainly loaded text file (not a diff snapshot, a
   // secrets file, or a failed load) and reload it while it has no unsaved edits.
-  const isDiffSnapshot = Boolean(file.diffInfo) && fileDiffNewString !== undefined && fileDiffOldString !== undefined;
+  const isDiffSnapshot = snapshot !== undefined;
   const revision = useFileChangeRevision({
     projectId: fileProjectId,
     filePath,
     sessionId: fileSessionId,
     enabled: !loading && !loadError && !isBinary && !previewKind && !isDiffSnapshot && secretAccess === 'none',
   });
-  const latest = useRef({ content, savedContent, fileProjectId, filePath, fileSessionId });
-  latest.current = { content, savedContent, fileProjectId, filePath, fileSessionId };
+  const latest = useRef({ content, savedContent, target, loading });
+  latest.current = { content, savedContent, target, loading };
 
   useEffect(() => {
     if (revision === 0) return undefined;
     let cancelled = false;
-    const { content: current, savedContent: baseline, fileProjectId: projectId, ...target } = latest.current;
+    const { content: current, savedContent: baseline, target: source, loading: pending } = latest.current;
+    const projectId = source.fileProjectId;
     // Unsaved edits are never overwritten; the user's next save wins.
-    if (current !== baseline || !projectId) return undefined;
+    if (pending || current !== baseline || !projectId) return undefined;
     const reload = async () => {
-      const response = await api.readFile(projectId, target.filePath, { sessionId: target.fileSessionId });
+      const response = await api.readFile(projectId, source.filePath, { sessionId: source.fileSessionId });
       if (!response.ok) return;
       const data = await response.json();
       const now = latest.current;
       // Skip if the user started editing or saved while the reload was in flight.
-      if (cancelled || now.content !== baseline || now.savedContent !== baseline) return;
+      if (cancelled || active.current !== source || typeof data?.content !== 'string') return;
+      if (now.content !== baseline || now.savedContent !== baseline) return;
       setContent(data.content);
       setSavedContent(data.content);
     };
@@ -211,7 +202,9 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
       return true;
     }
     // B-1644: nothing was loaded, so there is nothing that may be written back.
-    if (loadError) {
+    // Chat Edit payloads are replacements, including deletions ('').
+    // No snapshot may ever stand in for the complete text from the read API.
+    if (target.snapshot !== undefined || loading || loadError || active.current !== target) {
       return false;
     }
 
@@ -226,7 +219,10 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
       // B-1593: a secrets file opened with confirmation saves with the flag;
       // any other 428 asks the user before writing.
       const response = await requestWithSecretConfirmation(
-        (confirmSecret) => api.saveFile(fileProjectId, filePath, content, { confirmSecret, sessionId: fileSessionId }),
+        (confirmSecret) => {
+          if (active.current !== target) throw new Error('Document changed before save');
+          return api.saveFile(fileProjectId, filePath, content, { confirmSecret, sessionId: fileSessionId });
+        },
         { fileName, alreadyConfirmed: secretAccess === 'confirmed' },
       );
       if (response === SECRET_FILE_DECLINED || response === SECRET_FILE_ADMIN_ONLY) {
@@ -250,19 +246,21 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
 
       await response.json();
 
+      if (active.current !== target) return false;
       setSavedContent(content);
       setSaveSuccess(true);
-      setTimeout(() => setSaveSuccess(false), 2000);
+      setTimeout(() => { if (active.current === target) setSaveSuccess(false); }, 2000);
       return true;
     } catch (error) {
+      if (active.current !== target) return false;
       const message = getErrorMessage(error);
       console.error('Error saving file:', error);
       setSaveError(message);
       return false;
     } finally {
-      setSaving(false);
+      if (active.current === target) setSaving(false);
     }
-  }, [content, filePath, fileProjectId, fileSessionId, previewKind, fileName, secretAccess, loadError]);
+  }, [target, loading, content, filePath, fileProjectId, fileSessionId, previewKind, fileName, secretAccess, loadError]);
 
   const handleDownload = useCallback(() => {
     const blob = new Blob([content], { type: 'text/plain' });
@@ -287,7 +285,8 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
     saveSuccess,
     saveError,
     isBinary,
-    isDirty: !loading && content !== savedContent,
+    isSnapshot: isDiffSnapshot,
+    isDirty: !isDiffSnapshot && !loading && content !== savedContent,
     secretDeclined: secretAccess === 'declined' || secretAccess === 'adminOnly',
     secretAdminOnly: secretAccess === 'adminOnly',
     loadError,

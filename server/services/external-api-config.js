@@ -1,4 +1,4 @@
-import { appConfigDb } from '../modules/database/index.js';
+import { appConfigDb, getConnection } from '../modules/database/index.js';
 
 /**
  * ADR-102 / T-1242 — the master switch for the PROGRAMMATIC ACCESS surface
@@ -38,13 +38,27 @@ export function isExternalApiEnabled() {
 }
 
 /**
+ * Settings must signal unreadable storage separately from the closed default.
+ * Runtime admission continues to use the fail-closed isExternalApiEnabled.
+ */
+export function readExternalApiEnabled() {
+  return appConfigDb.getStrict(EXTERNAL_API_ENABLED_KEY) === '1';
+}
+
+/**
  * Persists the switch. Callers are responsible for authorizing the change
  * (owner-only) and for recording it in the audit log.
  *
  * @param {boolean} enabled
  */
 export function setExternalApiEnabled(enabled) {
-  appConfigDb.set(EXTERNAL_API_ENABLED_KEY, enabled ? '1' : '0');
+  const value = enabled ? '1' : '0';
+  getConnection().transaction(() => {
+    appConfigDb.set(EXTERNAL_API_ENABLED_KEY, value);
+    if (appConfigDb.getStrict(EXTERNAL_API_ENABLED_KEY) !== value) {
+      throw new Error('Could not verify programmatic access update');
+    }
+  })();
 }
 
 /**

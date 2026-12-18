@@ -4,13 +4,13 @@
  *   readiness (503 DELETION_UNAVAILABLE) → typed confirmation (409
  *   DELETE_CONFIRM_MISMATCH) → busy (409 SESSION_BUSY).
  * Authorization stays with the callers (B-1647 mandate, project manage, recover =
- * platform owner) and runs first. Also: the delete preview and the one-time retention
- * run token of the Settings retention button (qa R2-M3).
+ * platform owner) and runs first. Also: the delete preview. Policy deletes (ADR-259)
+ * have no typed phrase per item: the owner's phrase arms the sweep once
+ * (retention-sweep.service.ts); the retention-run token is gone (ADR-259 D9).
  *
  * The phrase travels in the request body (`confirm`) or the header
  * `X-Nassaj-Delete-Confirm` (percent-encoded UTF-8), never in the URL.
  */
-import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 
 import type { Request } from 'express';
@@ -23,7 +23,7 @@ import { displaySessionTitle } from '@/services/session-title-text.js';
 import { AppError } from '@/shared/utils.js';
 
 import {
-  bulkDeletePhrases, confirmPhraseMatches, projectConfirmPhrase, retentionRunPhrases, sessionConfirmPhrase,
+  bulkDeletePhrases, confirmPhraseMatches, projectConfirmPhrase, sessionConfirmPhrase,
 } from '../../../../shared/delete-confirm-phrase.js';
 
 import { findBusySessions } from './session-busy.js';
@@ -31,17 +31,10 @@ import { findBusySessions } from './session-busy.js';
 /** Owner decision Q3 (default): a hard delete always removes the transcript. */
 export const HARD_DELETE_MAY_KEEP_TRANSCRIPT = false;
 export const DELETE_CONFIRM_HEADER = 'x-nassaj-delete-confirm';
-const RETENTION_PREFIX = 'retention:';
-const RETENTION_RUN_TTL_MS = 10 * 60 * 1000;
-const RETENTION_MAX_COUNT = 100_000;
-const RETENTION_MAX_DAYS = 3650;
-/** Live retention runs per user; issuing one more retires that user's oldest. */
-const RETENTION_RUNS_PER_USER = 3;
 
 export type DeleteConfirmation =
   | { kind: 'phrase'; value: string | null }
-  | { kind: 'bulk'; value: string | null; count: number }
-  | { kind: 'retention'; token: string };
+  | { kind: 'bulk'; value: string | null; count: number };
 
 type SessionLike = { session_id: string; custom_name: string | null; created_at?: string | null; updated_at?: string | null };
 type ProjectLike = { project_id: string; project_path: string; custom_project_name?: string | null };
@@ -59,11 +52,9 @@ export function readDeleteConfirm(req: Request): string | null {
   try { return decodeURIComponent(header); } catch { return null; }
 }
 
-/** The confirmation of a bulk request: a retention token or the fixed bulk phrase. */
+/** The confirmation of a bulk request: the fixed bulk phrase for N items. */
 export function readBulkConfirmation(req: Request, count: number): DeleteConfirmation {
-  const value = readDeleteConfirm(req);
-  if (value?.startsWith(RETENTION_PREFIX)) return { kind: 'retention', token: value.slice(RETENTION_PREFIX.length) };
-  return { kind: 'bulk', value, count };
+  return { kind: 'bulk', value: readDeleteConfirm(req), count };
 }
 
 /** 400 when a hard delete would keep the transcript (H6, owner decision Q3). */
@@ -140,12 +131,8 @@ export function assertSessionsIdle(sessionIds: readonly string[]): void {
   }
 }
 
-/** 409 unless the confirmation fits this session (phrase, bulk phrase or retention token). */
-export function assertSessionDeleteConfirmed(session: SessionLike, userId: number | null, confirmation: DeleteConfirmation): void {
-  if (confirmation.kind === 'retention') {
-    assertRetentionItemAllowed(confirmation.token, userId, session);
-    return;
-  }
+/** 409 unless the confirmation fits this session (phrase or bulk phrase). */
+export function assertSessionDeleteConfirmed(session: SessionLike, confirmation: DeleteConfirmation): void {
   if (confirmation.kind === 'bulk') {
     const phrases = bulkDeletePhrases(confirmation.count);
     if (!confirmPhraseMatches(confirmation.value, phrases.en) && !confirmPhraseMatches(confirmation.value, phrases.ar)) throw mismatch();
@@ -188,74 +175,4 @@ export function buildSessionDeletePreview(session: SessionLike) {
 /** What a project hard delete removes; counts from the DB only. */
 export function buildProjectDeletePreview(project: ProjectLike) {
   return { confirmPhrase: projectDeletePhrase(project), counts: countForSessions('project_path = ?', project.project_path), filesKept: true };
-}
-
-// ---------------------------------------------------------------- retention run token (qa R2-M3)
-
-type RetentionRun = { userId: number; count: number; olderThanDays: number; used: number; expiresAt: number };
-const retentionRuns = new Map<string, RetentionRun>();
-
-function invalidRun(code: string, message: string): AppError {
-  return new AppError(message, { code, statusCode: 409 });
-}
-
-function readPositiveInt(value: unknown, max: number, name: string): number {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > max) {
-    throw new AppError(`${name} must be an integer between 1 and ${max}.`, { code: 'INVALID_RETENTION_RUN', statusCode: 400 });
-  }
-  return value;
-}
-
-/**
- * Issues a one-time token for a Settings retention run after its single
- * confirmation (`delete N conversations older than D days`). Bound to the user,
- * N, D and a 10-minute expiry; each chunk then sends `{ confirm: 'retention:<token>' }`.
- */
-export function issueRetentionRun(userId: number | null, body: unknown, nowMs = Date.now()) {
-  if (userId === null) throw new AppError('Not found', { code: 'SESSION_NOT_FOUND', statusCode: 404 });
-  const input = (body ?? {}) as { count?: unknown; olderThanDays?: unknown; confirm?: unknown };
-  const count = readPositiveInt(input.count, RETENTION_MAX_COUNT, 'count');
-  const olderThanDays = readPositiveInt(input.olderThanDays, RETENTION_MAX_DAYS, 'olderThanDays');
-  const phrases = retentionRunPhrases(count, olderThanDays);
-  const typed = typeof input.confirm === 'string' ? input.confirm : null;
-  if (!confirmPhraseMatches(typed, phrases.en) && !confirmPhraseMatches(typed, phrases.ar)) throw mismatch();
-  for (const [token, run] of retentionRuns) if (run.expiresAt <= nowMs) retentionRuns.delete(token);
-  const mine = [...retentionRuns].filter(([, run]) => run.userId === userId).sort((a, b) => a[1].expiresAt - b[1].expiresAt);
-  for (const [token] of mine.slice(0, Math.max(0, mine.length - RETENTION_RUNS_PER_USER + 1))) retentionRuns.delete(token);
-  const runToken = randomBytes(24).toString('base64url');
-  const expiresAt = nowMs + RETENTION_RUN_TTL_MS;
-  retentionRuns.set(runToken, { userId, count, olderThanDays, used: 0, expiresAt });
-  return { runToken, expiresAt: new Date(expiresAt).toISOString(), count, olderThanDays };
-}
-
-function lastActivityMs(session: SessionLike): number {
-  const raw = session.updated_at || session.created_at || '';
-  const iso = raw.includes('T') ? raw : `${raw.replace(' ', 'T')}Z`;
-  return Date.parse(iso);
-}
-
-/** Checks one item of a run: same user, not expired, budget left, last activity older than D days. */
-function assertRetentionItemAllowed(token: string, userId: number | null, session: SessionLike, nowMs = Date.now()): void {
-  const run = retentionRuns.get(token);
-  if (!run || run.expiresAt <= nowMs || run.userId !== userId) {
-    throw invalidRun('RETENTION_RUN_INVALID', 'The retention run expired or is not yours. Nothing was deleted.');
-  }
-  if (run.used >= run.count) {
-    retentionRuns.delete(token);
-    throw invalidRun('RETENTION_RUN_EXHAUSTED', 'The retention run already deleted its confirmed number of conversations.');
-  }
-  const activity = lastActivityMs(session);
-  if (!Number.isFinite(activity) || activity > nowMs - run.olderThanDays * 86_400_000) {
-    throw invalidRun('RETENTION_NOT_OLD_ENOUGH', 'This conversation is newer than the confirmed retention age.');
-  }
-}
-
-/**
- * Spends one item of a run, only after its delete committed (qa round 1): a refused
- * or failed item leaves the budget intact. Chunks are sequential, so check-then-spend
- * cannot exceed N.
- */
-export function recordRetentionItemDeleted(token: string): void {
-  const run = retentionRuns.get(token);
-  if (run) run.used += 1;
 }

@@ -120,7 +120,9 @@ function buildPushBody(event) {
     'run.stopped': event.meta?.stopReason || 'Run Stopped: The run has stopped',
     'run.failed': event.meta?.error ? `Run Failed: ${event.meta.error}` : 'Run Failed: The run encountered an error',
     'agent.notification': event.meta?.message ? String(event.meta.message) : 'You have a new notification',
-    'push.enabled': 'Push notifications are now enabled!'
+    'push.enabled': 'Push notifications are now enabled!',
+    'retention.review': `${Number(event.meta?.count) || 0} conversations are past the retention period; `
+      + 'review and confirm in Storage settings'
   };
   const providerLabel = PROVIDER_LABELS[event.provider] || 'Assistant';
   const sessionName = resolveSessionName(event);
@@ -145,7 +147,7 @@ async function sendWebPush(userId, event) {
   const subscriptions = pushSubscriptionsDb.getSubscriptions(userId);
   if (!subscriptions.length) return;
 
-  const payload = JSON.stringify(buildPushBody(event));
+  const details = buildPushBody(event);
 
   const results = await Promise.allSettled(
     subscriptions.map((sub) =>
@@ -157,7 +159,15 @@ async function sendWebPush(userId, event) {
             auth: sub.keys_auth
           }
         },
-        payload
+        // Legacy workers display only these generic fields, even after an account switch.
+        // B-2029: the branded title alone; a fixed body would be one language for every device.
+        JSON.stringify({
+          title: getAppTitle(),
+          protectedPush: {
+            binding: pushSubscriptionsDb.deviceBinding(userId, sub.endpoint, sub.keys_p256dh),
+            ...details,
+          },
+        })
       )
     )
   );
@@ -167,7 +177,7 @@ async function sendWebPush(userId, event) {
     if (result.status === 'rejected') {
       const statusCode = result.reason?.statusCode;
       if (statusCode === 410 || statusCode === 404) {
-        pushSubscriptionsDb.removeSubscription(subscriptions[index].endpoint);
+        pushSubscriptionsDb.disableDevice(userId, subscriptions[index].endpoint, subscriptions[index]);
       }
     }
   });
@@ -186,8 +196,8 @@ function notifyUserIfEnabled({ userId, event }) {
     return;
   }
 
-  sendWebPush(userId, event).catch((err) => {
-    console.error('Web push send error:', err);
+  sendWebPush(userId, event).catch(() => {
+    console.error('Web push send error');
   });
 }
 
@@ -223,9 +233,30 @@ function notifyRunFailed({ userId, provider, sessionId = null, error, sessionNam
   });
 }
 
+/**
+ * ADR-259 F7: tells an owner that conversations are past the retention period and wait
+ * for review in Storage settings. Counts only; the sweep sends it once per
+ * (hold reason, retention days). Never throws.
+ */
+function notifyRetentionReview({ userId, count, retentionDays, holdReason }) {
+  notifyUserIfEnabled({
+    userId,
+    event: createNotificationEvent({
+      provider: 'system',
+      kind: 'info',
+      code: 'retention.review',
+      meta: { count, retentionDays, holdReason },
+      severity: 'warning',
+      requiresUserAction: true,
+      dedupeKey: `system:retention:${holdReason}:${retentionDays}`
+    })
+  });
+}
+
 export {
   createNotificationEvent,
   notifyUserIfEnabled,
   notifyRunStopped,
-  notifyRunFailed
+  notifyRunFailed,
+  notifyRetentionReview
 };

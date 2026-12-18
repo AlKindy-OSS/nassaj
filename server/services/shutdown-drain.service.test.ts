@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import {
   createShutdownDrain,
+  hasBlockersBeyond,
   resolveDrainTimeoutMs,
+  runDrainStartSteps,
   WS_CLOSE_GOING_AWAY,
   type ShutdownDrainDeps,
 } from './shutdown-drain.service.js';
@@ -327,4 +332,88 @@ test('ADR-257 S0: the second-signal escape hatch also ends the drain once', asyn
   release();
   await first;
   assert.deepEqual(ends, [{ waitedForSessions: true }]);
+});
+
+// ---- drain-start steps (B-1394, review M5) ---------------------------------
+
+test('B-1394 M5: a throwing drain-start step is logged and the last step (ADR-257 mark) still runs last', () => {
+  const ran: string[] = [];
+  const warnings: unknown[][] = [];
+  runDrainStartSteps([
+    ['scheduled-messages', () => { ran.push('scheduled-messages'); throw new Error('enter failed'); }],
+    ['peer-relay', () => { ran.push('peer-relay'); }],
+    ['prestage', () => { throw new Error('prestage failed'); }],
+    ['handoff-mark', () => { ran.push('drainStartedAtMs'); }],
+  ], { log: () => undefined, warn: (...args: unknown[]) => { warnings.push(args); } });
+
+  assert.deepEqual(ran, ['scheduled-messages', 'peer-relay', 'drainStartedAtMs']);
+  assert.equal(warnings.length, 2);
+  assert.match(String(warnings[0][0]), /scheduled-messages/);
+  assert.match(String(warnings[1][0]), /prestage/);
+});
+
+test('B-1394: other blockers are the drain\'s blocking sessions that are not the queue\'s own turns', () => {
+  const blockers = (sessionIds: string[], unnamed = 0) => ({ sessionIds, unnamed });
+  assert.equal(hasBlockersBeyond(blockers(['s-other']), []), true);
+  assert.equal(hasBlockersBeyond(blockers(['s-sched']), ['s-sched']), false);
+  assert.equal(hasBlockersBeyond(blockers(['s-sched', 's-other']), ['s-sched']), true);
+  assert.equal(hasBlockersBeyond(blockers([]), []), false);
+  // A turn that spawned but is not registered yet must not read as "other work".
+  assert.equal(hasBlockersBeyond(blockers([]), ['s-sched']), false);
+  // A run with no session id yet (dsh) is always someone else's work.
+  assert.equal(hasBlockersBeyond(blockers([], 1), ['s-sched']), true);
+});
+
+test('B-1394 review: ids, not counts — an unregistered own turn does not cancel another session', () => {
+  // Counts would read 1 blocker - 1 own turn = 0 and stop the queue while s-other still runs.
+  assert.equal(hasBlockersBeyond({ sessionIds: ['s-other'], unnamed: 0 }, ['s-sched']), true);
+});
+
+test('B-1394 review: a scheduled session listed by two registries is subtracted once, as one id', () => {
+  // s-sched is blocking twice (e.g. a provider registry and a second holder); counts
+  // would read 2 - 1 = 1 "other" blocker and keep claiming for a queue-only drain.
+  assert.equal(hasBlockersBeyond({ sessionIds: ['s-sched', 's-sched'], unnamed: 0 }, ['s-sched']), false);
+  // And with real other work beside it, the overlap must not hide that work.
+  assert.equal(hasBlockersBeyond({ sessionIds: ['s-sched', 's-sched', 's-other'], unnamed: 0 }, ['s-sched']), true);
+});
+
+test('B-1394: index.js wires the drain to the soft pause, the drain\'s own count and the guarded spawn', () => {
+  const index = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'index.js'), 'utf8',
+  );
+  const start = index.indexOf('onDrainStart: () => runDrainStartSteps(');
+  assert.ok(start > 0, 'onDrainStart does not run its steps through runDrainStartSteps');
+  const block = index.slice(start, index.indexOf('onDrainEnd:', start));
+  assert.match(block, /scheduledMessagesService\.enterDrainMode\(/);
+  assert.doesNotMatch(block, /scheduledMessagesService\.pause\(\)/);
+  assert.match(block, /hasBlockersBeyond\(drainBlockingSessions\(\), scheduledMessagesService\.drainSessionTurnIds\(\)\)/);
+  const steps = [...block.matchAll(/\['([a-z-]+)',/g)].map((match) => match[1]);
+  assert.equal(steps.at(-1), 'handoff-mark', 'the ADR-257 drainStartedAtMs mark is not the last step');
+  assert.match(block.slice(block.lastIndexOf("['handoff-mark'")), /recordHandoffDrainMark\('drainStartedAtMs'\)/);
+  assert.match(index, /scheduled: scheduledMessagesService\.drainBlockingDeliveries\(\)/);
+  assert.match(index, /scheduledMessagesService\.guardTurnLaunch\(/);
+  // The drain's own count (ghost-detach aware) feeds both the wait and the blocker probe.
+  assert.match(index, /countActiveSessionsByProvider: \(\) => \(\{\s*\.\.\.drainSessionCounts\(\),/);
+});
+
+test('B-1132: index.js starts the background-hold proof after the prestage step and before the ADR-257 mark', () => {
+  const index = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'index.js'), 'utf8',
+  );
+  const start = index.indexOf('onDrainStart: () => runDrainStartSteps(');
+  const block = index.slice(start, index.indexOf('onDrainEnd:', start));
+  const steps = [...block.matchAll(/\['([a-z-]+)',/g)].map((match) => match[1]);
+  assert.equal(steps.at(-1), 'handoff-mark');
+  assert.equal(steps.at(-2), 'background-holds', 'the proof step sits right before the handoff mark');
+  assert.ok(steps.indexOf('prestage') < steps.indexOf('background-holds'));
+  assert.match(block.slice(block.indexOf("['background-holds'")), /startBackgroundHoldProofForDrain\(\)/);
+});
+
+test('B-1132: a throwing background-hold step never stops the drain-start steps after it', () => {
+  const ran: string[] = [];
+  runDrainStartSteps([
+    ['background-holds', () => { throw new Error('probe exploded'); }],
+    ['handoff-mark', () => { ran.push('drainStartedAtMs'); }],
+  ], { log: () => undefined, warn: () => undefined });
+  assert.deepEqual(ran, ['drainStartedAtMs']);
 });

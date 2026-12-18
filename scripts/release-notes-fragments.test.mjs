@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { TEST_RELEASE_NODE } from './fixtures/release-node-fixture.mjs';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -165,7 +166,7 @@ function openNextCtx(box, calls) {
         log: line => calls.push({ log: line }),
         async exec(command, args, options = {}) {
             calls.push({ command, args });
-            if (command === 'node') { // the version bump script
+            if (command === TEST_RELEASE_NODE.path) { // the version bump script
                 write(box.repo, 'package.json', '{"version":"2.3.3.20"}\n');
                 write(box.repo, 'package-lock.json', '{"version":"2.3.3.20"}\n');
                 return { status: 0, stdout: '', stderr: '' };
@@ -178,7 +179,7 @@ function openNextCtx(box, calls) {
     const notes = path.join(box.root, 'release-notes.md');
     writeFileSync(notes, '# generated notes\n');
     return { runner, paths: { sourceRoot: box.repo, workRoot: box.root, worktreeRoot: path.join(box.root, 'none') },
-        frozenSha: box.G, version: '2.3.3.19', dryRun: false, notesFile: notes };
+        frozenSha: box.G, version: '2.3.3.19', dryRun: false, notesFile: notes, releaseNode: TEST_RELEASE_NODE };
 }
 
 test('T-2213: open-next removes the fragments consumed at G; a G..H fragment survives into the next version', async (t) => {

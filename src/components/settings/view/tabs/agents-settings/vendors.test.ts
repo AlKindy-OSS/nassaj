@@ -7,7 +7,7 @@
  * tests pin the invariants that would catch the same class of drift.
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   CANONICAL_VENDOR_IDS,
@@ -25,8 +25,13 @@ import {
 } from '../../../../../../shared/vendors';
 import { bodyEngineCells, engineKeySlot, type EngineAxisId } from '../../../../../../shared/bodyEngineMatrix';
 import { ELIGIBLE_ENGINE_PROVIDERS } from '../../../../../../shared/engineProviders';
+import { OWNER_TOGGLEABLE_HARNESS_IDS } from '../../../../../../shared/harness-availability.contract';
+import {
+  __resetHarnessAvailabilityStore,
+  applyHarnessAvailabilityResponse,
+} from '../../../../../stores/harnessAvailabilityStore';
 
-import { visibleSettingsAgents } from './visibleAgents';
+import { availableSettingsAgents, visibleSettingsAgents } from './visibleAgents';
 
 describe('vendor registry shape', () => {
   it('gives every vendor a unique id and at least one consumer', () => {
@@ -464,5 +469,35 @@ describe('ADR-200 unified key catalogue (S1)', () => {
       expect(consumer).toMatchObject({ harness: 'opencode', keyOwner: 'sender' });
       expect(consumer).not.toHaveProperty('sharedFallback');
     }
+  });
+});
+
+/**
+ * ADR-258 M1 (T-2231) — the T-1205 guard, run once per harness with that
+ * harness switched off by the owner. The switch narrows the agents bar only;
+ * every vendor and key surface (catalogue, writable slots, company grouping,
+ * the agent list those guards ask) must be byte-for-byte what it was.
+ */
+describe('T-1205 per harness: the owner switch never moves a key surface (ADR-258)', () => {
+  afterEach(() => __resetHarnessAvailabilityStore());
+
+  const surfaces = () => JSON.stringify({
+    catalogue: VENDOR_KEY_CATALOGUE,
+    writable: WRITABLE_VENDORS.map((vendor) => vendor.id),
+    companies: vendorsByCompany().map((company) => [company.id, company.vendors.map((vendor) => vendor.id)]),
+    agents: visibleSettingsAgents(),
+    owners: vendorsByCompany().map((company) => [company.id, agentsForCompany(company.id, visibleSettingsAgents())]),
+  });
+  const baseline = surfaces();
+
+  it.each(OWNER_TOGGLEABLE_HARNESS_IDS)('with %s off: same vendors, keys and slots; only the bar narrows', (off) => {
+    const enabled = OWNER_TOGGLEABLE_HARNESS_IDS.filter((id) => id !== off);
+    applyHarnessAvailabilityResponse({ enabled, default: enabled[0], revision: 1 });
+
+    expect(surfaces()).toBe(baseline);
+    for (const company of vendorsByCompany()) {
+      expect(company.vendors.some((vendor) => vendor.slot !== null), company.id).toBe(true);
+    }
+    expect(availableSettingsAgents()).not.toContain(off);
   });
 });

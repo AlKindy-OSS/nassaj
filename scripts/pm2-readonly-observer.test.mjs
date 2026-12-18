@@ -37,7 +37,8 @@ async function fixture(t, reply = (frame, socket) => socket.write(new Message([{
         fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o755 }); fs.writeFileSync(target, bytes, { mode: 0o644 });
         return { path: file, sha256: sha(bytes) }; });
     const scriptRoot = path.join(root, 'scripts/lib'); fs.mkdirSync(scriptRoot, { recursive: true });
-    for (const name of ['pm2-readonly-observer.mjs', 'pm2-existing-transport.mjs', 'pm2-typed-mutation.mjs', 'release-runtime-forward-child-protocol.mjs'])
+    for (const name of ['pm2-readonly-observer.mjs', 'pm2-existing-transport.mjs', 'pm2-typed-mutation.mjs',
+        'release-runtime-forward-child-protocol.mjs', 'root-python-runtime.mjs'])
         fs.copyFileSync(path.resolve('scripts/lib', name), path.join(scriptRoot, name));
     const { observePinnedPm2Runtime: observe } = await import(path.join(scriptRoot, 'pm2-readonly-observer.mjs'));
     let connections = 0, requestBytes = 0; const peers = new Set();

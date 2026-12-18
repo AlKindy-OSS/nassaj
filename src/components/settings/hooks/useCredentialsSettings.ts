@@ -5,6 +5,7 @@
  * Wave-1b, 2026-07-28) so each hook owns a single data domain.
  */
 import { useCallback, useEffect, useState } from 'react';
+
 import { authenticatedFetch } from '../../../utils/api';
 import type {
   ApiKeyItem,
@@ -29,11 +30,13 @@ export function useCredentialsSettings({
   confirmDeleteApiKeyText,
 }: UseCredentialsSettingsArgs) {
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const [showNewKeyForm, setShowNewKeyForm] = useState(false);
   const [newKeyName, setNewKeyName] = useState('');
 
+  const [copyFailed, setCopyFailed] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [newlyCreatedKey, setNewlyCreatedKey] = useState<CreatedApiKey | null>(null);
 
@@ -42,8 +45,11 @@ export function useCredentialsSettings({
       setLoading(true);
       const response = await authenticatedFetch('/api/settings/api-keys');
       const payload = await response.json() as ApiKeysResponse;
-      setApiKeys(payload.apiKeys || []);
+      if (!response.ok || !Array.isArray(payload?.apiKeys)) throw new Error('Invalid list');
+      setApiKeys(payload.apiKeys);
+      setLoadFailed(false);
     } catch (error) {
+      setLoadFailed(true);
       console.error('Error fetching API keys:', error);
     } finally {
       setLoading(false);
@@ -113,16 +119,18 @@ export function useCredentialsSettings({
   }, [fetchData, runAction]);
 
   const copyToClipboard = useCallback(async (text: string, id: string) => {
-    try {
-      await copyTextToClipboard(text);
+    setCopiedKey(null);
+    const copied = await copyTextToClipboard(text).catch(() => false);
+    setCopyFailed(!copied);
+    if (copied) {
       setCopiedKey(id);
       window.setTimeout(() => setCopiedKey(null), 2000);
-    } catch (error) {
-      console.error('Failed to copy to clipboard:', error);
     }
   }, []);
 
   const dismissNewlyCreatedKey = useCallback(() => {
+    setCopyFailed(false);
+    setCopiedKey(null);
     setNewlyCreatedKey(null);
   }, []);
 
@@ -140,11 +148,14 @@ export function useCredentialsSettings({
   return {
     apiKeys,
     loading,
+    loadFailed,
+    retry: fetchData,
     showNewKeyForm,
     setShowNewKeyForm,
     newKeyName,
     setNewKeyName,
     copiedKey,
+    copyFailed,
     newlyCreatedKey,
     createApiKey,
     deleteApiKey,

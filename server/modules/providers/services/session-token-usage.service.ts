@@ -40,6 +40,8 @@ type SessionRow = {
 export type TokenUsageDeps = {
   getSessionById: (sessionId: string) => SessionRow | null;
   getProjectPathById: (projectId: string) => string | null | Promise<string | null>;
+  /** Server clock at the start of a manual compaction, never taken from client input. */
+  codexCompactionStartedAt?: number;
   /** opencode.db files to search; defaults to {@link existingOpenCodeDatabasePaths}. */
   openCodeDatabasePaths?: () => string[];
   /**
@@ -80,7 +82,7 @@ export async function readSessionTokenUsage(
   switch (row.provider) {
     case 'cursor': return reply(200, CURSOR_UNSUPPORTED);
     case 'opencode': return readOpenCodeUsage(row, (deps.openCodeDatabasePaths ?? existingOpenCodeDatabasePaths)());
-    case 'codex': return readCodexUsage(row);
+    case 'codex': return readCodexUsage(row, deps.codexCompactionStartedAt);
     case 'claude': return readClaudeUsage(row, projectPath, deps.resolveSessionModel);
     default: return TRANSCRIPT_UNAVAILABLE;
   }
@@ -147,11 +149,13 @@ type CodexScan = { budget: Record<string, unknown> | null; settled: boolean };
  * answer is `settled` when the window already decides it: the model at the last
  * token_count is known, or a compaction after it voids it.
  */
-export function scanCodexUsage(text: string, sessionId: string, complete: boolean): CodexScan {
+export function scanCodexUsage(text: string, sessionId: string, complete: boolean, compactStart?: number): CodexScan {
   let budget: Record<string, unknown> | null = null;
   let model: string | null | typeof UNKNOWN_MODEL = complete ? null : UNKNOWN_MODEL;
   let modelKnownAtCount = false;
   let compactedAfterCount = false;
+  let boundaryAt: number | null = null;
+  let newestAfterBoundary = 0;
   for (const line of text.split('\n')) {
     let entry: any;
     try { entry = JSON.parse(line); } catch { continue; }
@@ -163,6 +167,11 @@ export function scanCodexUsage(text: string, sessionId: string, complete: boolea
       model = next;
     }
     if (entry?.type === 'event_msg' && entry.payload?.type === 'token_count') {
+      if (boundaryAt !== null) {
+        const observed = typeof entry.timestamp === 'string' ? Date.parse(entry.timestamp) : NaN;
+        if (!Number.isFinite(observed) || observed < newestAfterBoundary) continue;
+        newestAfterBoundary = observed;
+      }
       budget = extractCodexTokenBudget(entry, model === UNKNOWN_MODEL ? null : model, sessionId, 'history');
       modelKnownAtCount = model !== UNKNOWN_MODEL;
       compactedAfterCount = false;
@@ -170,7 +179,18 @@ export function scanCodexUsage(text: string, sessionId: string, complete: boolea
     if (entry?.type === 'compacted' || entry?.payload?.type === 'context_compacted') {
       budget = null;
       compactedAfterCount = true;
+      const at = typeof entry.timestamp === 'string' ? Date.parse(entry.timestamp) : NaN;
+      // B-2027: an untimed compaction only blocks later counts while a compaction
+      // is in progress; on an ordinary read it carries no ordering, so counts stay.
+      if (Number.isFinite(at)) boundaryAt = at;
+      else boundaryAt = compactStart !== undefined ? Number.POSITIVE_INFINITY : null;
+      newestAfterBoundary = boundaryAt ?? 0;
     }
+  }
+  // A count alone cannot prove this command compacted the context. Widen
+  // the bounded tail until the matching boundary and model are both known.
+  if (compactStart !== undefined && (boundaryAt === null || boundaryAt < compactStart)) {
+    return { budget: null, settled: complete || boundaryAt !== null };
   }
   return { budget, settled: complete || modelKnownAtCount || compactedAfterCount };
 }
@@ -201,7 +221,7 @@ function recordText(bytes: Buffer, startsFile: boolean): string {
  * than `maxBytes` and never reading a byte twice.
  */
 export async function latestCodexUsageFromTail(
-  fd: FileHandle, sessionId: string, maxBytes: number = TRANSCRIPT_TAIL_MAX_BYTES,
+  fd: FileHandle, sessionId: string, maxBytes: number = TRANSCRIPT_TAIL_MAX_BYTES, compactStart?: number,
 ): Promise<Record<string, unknown> | null> {
   const { size } = await fd.stat();
   const floor = Math.max(0, size - maxBytes);
@@ -212,19 +232,20 @@ export async function latestCodexUsageFromTail(
     const next = Math.max(floor, size - window);
     bytes = Buffer.concat([await readRange(fd, next, start), bytes]);
     start = next;
-    const scan = scanCodexUsage(recordText(bytes, start === 0), sessionId, start === 0);
+    const scan = scanCodexUsage(recordText(bytes, start === 0), sessionId, start === 0, compactStart);
     if (scan.settled || start === floor) return scan.budget;
     window *= 4;
   }
 }
 
-async function readCodexUsage(row: SessionRow): Promise<TokenUsageReply> {
+async function readCodexUsage(row: SessionRow, compactStart?: number): Promise<TokenUsageReply> {
   const opened = await openRecordedTranscript(
     { session_id: row.session_id, provider: 'codex', jsonl_path: row.jsonl_path ?? null }, 'token-usage',
   );
   if (!isTranscriptHandle(opened)) return TRANSCRIPT_UNAVAILABLE;
   try {
-    return reply(200, (await latestCodexUsageFromTail(opened.fd, row.session_id)) ?? EMPTY_CODEX_BUDGET);
+    const usage = await latestCodexUsageFromTail(opened.fd, row.session_id, TRANSCRIPT_TAIL_MAX_BYTES, compactStart);
+    return reply(200, usage ?? EMPTY_CODEX_BUDGET);
   } catch (error) {
     console.warn('Codex token usage read failed', {
       event: 'token_usage_read_failed', sessionId: row.session_id, code: (error as NodeJS.ErrnoException)?.code ?? null,

@@ -61,6 +61,7 @@ const m4 = asMember(userDb.createUser('outsider-four', 'hash', 'user'));
 const nativeFetch = globalThis.fetch;
 const UTILIZATION: Record<string, number> = {};
 const rejected = new Set<string>();
+let duringUsageRead: (() => void) | undefined;
 const upstream = { usage: [] as string[], refresh: 0 };
 
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -68,6 +69,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.includes('/api/oauth/usage')) {
     const token = String(new Headers(init?.headers).get('authorization') ?? '').replace(/^Bearer /, '');
     upstream.usage.push(token);
+    duringUsageRead?.();
     if (rejected.has(token)) return new Response('{}', { status: 401 });
     const pct = UTILIZATION[token] ?? 0;
     return new Response(JSON.stringify({
@@ -366,5 +368,123 @@ describe('T-2159 qa M1: an IMPLICIT choice (no PUT /use) is not silently moved e
     assert.notEqual(resolveCredentialPrincipal(grantee.id, 'claude').grantedBy, gb.id);
     assert.equal(resolveProviderEnv(grantee.id, 'claude', {}).CLAUDE_CONFIG_DIR, userConfigDir(grantee.id, '.claude'),
       'the spawn env is the grantee\'s own tree, not grantor B\'s');
+  });
+});
+
+for (const change of ['revoke', 'switch-to-own', 'switch-to-grant'] as const) {
+  it(`Claude active usage rejects an obsolete account during retrieval: ${change}`, async () => {
+    const { credentialGrantsDb } = await import('@/modules/database/index.js');
+    const owner = asMember(userDb.createUser('owner-' + change, 'hash', 'user'));
+    const member = asMember(userDb.createUser('member-' + change, 'hash', 'user'));
+    linkClaude(owner, 43);
+    linkClaude(member, 12);
+    credentialGrantsDb.grant(owner.id, member.id, 'claude');
+    const startOwn = change === 'switch-to-grant';
+    credentialGrantsDb.select(member.id, 'claude', startOwn ? null : owner.id);
+    duringUsageRead = () => {
+      if (change === 'revoke') credentialGrantsDb.revoke(owner.id, member.id, 'claude');
+      else credentialGrantsDb.select(member.id, 'claude', startOwn ? owner.id : null);
+    };
+    try {
+      const result = await call('GET', '/api/providers/claude/usage', member);
+      assert.equal(result.status, 424);
+      assert.equal(result.json.code, 'CLAUDE_USAGE_UNAVAILABLE');
+      assert.equal(result.json.session, undefined);
+    } finally {
+      duringUsageRead = undefined;
+    }
+  });
+}
+
+it('T-2225: a Claude grant revoked during retrieval cannot return its usage', async () => {
+  const { credentialGrantsDb } = await import('@/modules/database/index.js');
+  const owner = asMember(userDb.createUser('quota-owner', 'hash', 'user'));
+  linkClaude(owner, 32);
+  await call('PUT', '/api/credential-grants/claude/grantees', owner, { userIds: [m4.id] });
+  const result = await claudeUsageService.getOptions(m4.id, async effect => {
+    credentialGrantsDb.revoke(owner.id, m4.id, 'claude');
+    return effect();
+  });
+  assert.equal(optionOf(result, owner.id), undefined);
+});
+
+describe('T-2225: each incoming grant shows its own weekly and current usage', () => {
+  const route = '/api/providers/codex/quota/options';
+  const requests: string[] = [];
+  let revokeOnRead = false;
+  const give = async (owner: Member, ...members: Member[]) => {
+    const result = await call('PUT', '/api/credential-grants/codex/grantees', owner,
+      { userIds: members.map(member => member.id) });
+    assert.equal(result.status, 200, JSON.stringify(result.json));
+  };
+  before(async () => {
+    for (const { id } of [m1, m2, m3, m4]) {
+      const home = userConfigDir(id, '.codex');
+      fs.mkdirSync(home, { recursive: true });
+      fs.writeFileSync(path.join(home, 'auth.json'), JSON.stringify({
+        tokens: { access_token: 'fixture-' + id, account_id: String(id) },
+      }));
+    }
+    const { credentialGrantsDb } = await import('@/modules/database/index.js');
+    globalThis.fetch = async (input, init) => {
+      assert.equal(String(input), 'https://chatgpt.com/backend-api/wham/usage');
+      const headers = new Headers(init?.headers);
+      const id = headers.get('chatgpt-account-id')!;
+      requests.push(id);
+      if (headers.get('authorization') !== 'Bearer fixture-' + id) return new Response('{}', { status: 403 });
+      if (revokeOnRead) credentialGrantsDb.revoke(Number(id), m4.id, 'codex');
+      return new Response(JSON.stringify({ plan_type: 'hidden', rate_limit: {
+        primary_window: { used_percent: Number(id), limit_window_seconds: 604800, reset_at: 1900000000 },
+        secondary_window: { used_percent: 0, limit_window_seconds: 18000, reset_at: 1900000000 },
+      } }));
+    };
+    await give(m4, m1);
+    await give(m1, m3);
+    await give(m2, m3);
+  });
+
+  it('reads both direct owners once, never their grantors, and excludes private fields', async () => {
+    const result = await call('GET', route, m3);
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.json.options, [m1, m2].map(({ id }) => ({ ownerUserId: id, windows: [
+      { windowSeconds: 604800, usedPercent: id }, { windowSeconds: 18000, usedPercent: 0 },
+    ] })));
+    assert.deepEqual((await call('GET', route, m3)).json, result.json);
+    assert.deepEqual(requests.sort(), [String(m1.id), String(m2.id)].sort());
+    assert.deepEqual((await call('GET', route, m4)).json, { options: [] });
+    for (const provider of ['gemini', 'glm', 'kimi']) {
+      assert.equal((await call('GET', `/api/providers/${provider}/quota/options`, m3)).status, 404);
+    }
+    currentUser = null;
+    assert.equal((await nativeFetch(baseUrl + route)).status, 401);
+  });
+
+  it('switches Codex usage immediately between own and two shared accounts inside one cache TTL', async () => {
+    const start = requests.length;
+    const readings = [];
+    for (const member of [m3, m1, m2, m3]) {
+      const ownerUserId = member === m3 ? null : member.id;
+      const choice = await call('PUT', '/api/credential-grants/codex/use', m3, { ownerUserId });
+      assert.equal(choice.status, 200, JSON.stringify(choice.json));
+      const quota = await call('GET', '/api/providers/codex/quota', m3);
+      assert.equal(quota.status, 200, JSON.stringify(quota.json));
+      assert.equal(quota.json.windows[0].usedPercent, member.id);
+      readings.push(quota.json.credentialSource);
+    }
+    assert.deepEqual(readings, [
+      { kind: 'own' }, { kind: 'grant', ownerUserId: m1.id }, { kind: 'grant', ownerUserId: m2.id }, { kind: 'own' },
+    ]);
+    assert.deepEqual(requests.slice(start), [m3, m1, m2].map(member => String(member.id)));
+  });
+
+  it('drops disabled and revoked owners on cache hits and during a separate recipient read', async () => {
+    const start = requests.length;
+    await give(m2, m3, m4);
+    revokeOnRead = true;
+    assert.deepEqual((await call('GET', route, m4)).json, { options: [] });
+    assert.equal(requests.length - start, 1);
+    await give(m1);
+    getConnection().prepare('UPDATE users SET is_active = 0 WHERE id = ?').run(m2.id);
+    assert.deepEqual((await call('GET', route, m3)).json, { options: [] });
   });
 });

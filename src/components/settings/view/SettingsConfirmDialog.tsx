@@ -58,7 +58,7 @@ export default function SettingsConfirmDialog({
     <Dialog open onOpenChange={(next) => { if (!next) onCancel(); }}>
       <DialogContent
         layerClassName="z-[10000]"
-        className="max-w-md p-4"
+        className="w-[calc(100%-2rem)] max-w-md p-4"
         aria-labelledby={titleId}
         {...(alert ? { role: 'alertdialog' } : {})}
       >

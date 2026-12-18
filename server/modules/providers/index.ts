@@ -27,7 +27,9 @@ export { providerSecretsService } from './services/provider-secrets.service.js';
 // ج1: composition-root seam for the read-only session-activity route. The app
 // entry injects the provider liveness probes it already owns; nothing else in
 // the module may set them.
-export { setSessionLivenessProbes } from './services/session-activity.service.js';
+export { isSessionRunningInMemory, setSessionLivenessProbes } from './services/session-activity.service.js';
+// B-213: the durable run ledger (a reply that outlived a restart): websocket control + boot watcher.
+export { orphanRunControl, startOrphanRunWatcher, type OrphanRunControl } from './services/run-liveness-ledger.service.js';
 
 export { initializeSessionsWatcher } from './services/sessions-watcher.service.js';
 export { closeSessionsWatcher } from './services/sessions-watcher.service.js';
@@ -138,6 +140,10 @@ export {
 } from './services/session-hard-delete.service.js';
 export { removeOpenCodeSession } from './services/opencode-session-delete.js';
 export { registerActiveSessionSource } from './services/session-busy.js';
+// ADR-259: the engine retention pin at boot and the retention sweep scheduler.
+export {
+  pinEngineRetentionAtBoot, startRetentionSweepScheduler, stopRetentionSweepScheduler,
+} from './services/retention-sweep.service.js';
 export { descriptorNamed } from './shared/pinned-fd.js';
 // B-1608 T2: boot sweep of transcript park files a failed removal left behind.
 export { startParkedTranscriptSweep } from './shared/transcript-park-sweeper.js';

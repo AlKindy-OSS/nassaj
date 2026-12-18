@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { ScheduledMessage } from '../../hooks/useScheduledMessages';
 import { ScheduleMessageDialog, ScheduledMessagesPanel } from './ScheduledMessages';
 
 let testLanguage = 'en';
@@ -18,6 +19,108 @@ describe('scheduled messages UI', () => {
     testLanguage = 'en';
   });
   afterEach(cleanup);
+
+  const failed: ScheduledMessage = {
+    id: 'old', sessionId: 's1', content: 'تابع المهمة', status: 'failed',
+    scheduledFor: new Date(Date.now() - 3_600_000).toISOString(), attempts: 1, maxAttempts: 3,
+    lastErrorCode: 'unsupported_effort', sentAt: null, createdAt: '', updatedAt: '',
+    provider: 'codex', options: { effort: 'max', coordinationLevel: 'delegate_review', mode: 'agent' },
+  };
+
+  it('opens correction from the conversation instead of submitting an invalid retry', () => {
+    const onEdit = vi.fn();
+    const onRetry = vi.fn();
+    render(<ScheduledMessagesPanel messages={[failed]} loading={false} busyId={null} error={null}
+      onEdit={onEdit} onRetry={onRetry} onCancel={vi.fn()} onRefresh={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'scheduled.retry' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'scheduled.fixOptions' }));
+    expect(onEdit).toHaveBeenCalledWith(failed);
+    expect(onRetry).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['opencode', 'medium', ['auto']],
+    ['antigravity', 'medium', ['auto']],
+    ['codex', 'max', ['auto', 'low', 'medium', 'high', 'xhigh']],
+  ] as const)('only offers supported effort replacements for %s when rescheduling', async (provider, effort, choices) => {
+    const onSave = vi.fn();
+    const kept = { coordinationLevel: 'delegate_review', mode: 'agent', model: 'test-model' };
+    const message = { ...failed, provider, options: { ...kept, effort } };
+    render(<ScheduleMessageDialog open message={message} initialContent="" busy={false} onOpenChange={vi.fn()} onSave={onSave} />);
+    const select = screen.getByRole<HTMLSelectElement>('combobox', { name: 'effortMode.selector.title' });
+    expect([...select.options].map(o => o.value)).toEqual(['', ...choices]);
+    fireEvent.click(screen.getByRole('button', { name: 'scheduled.presets.15m' }));
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'scheduled.reschedule' });
+    expect(save.disabled).toBe(true);
+    const choice = choices.at(-1);
+    fireEvent.change(select, { target: { value: choice } });
+    expect(onSave).not.toHaveBeenCalled();
+    fireEvent.click(save);
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(failed.content, expect.any(String),
+      choice === 'auto' ? kept : { ...kept, effort: choice }));
+  });
+
+  // B-2043: the picker offers exactly the composer bar's modes for the harness.
+  it('asks a saved Codex plan schedule to pick one of the modes the Codex composer offers', async () => {
+    const onSave = vi.fn();
+    const kept = { mode: 'agent', model: 'test-model' };
+    const message = { ...failed, lastErrorCode: 'unsupported_permission_mode', options: { ...kept, permissionMode: 'plan' } };
+    render(<ScheduleMessageDialog open message={message} initialContent="" busy={false} onOpenChange={vi.fn()} onSave={onSave} />);
+    const select = screen.getByRole<HTMLSelectElement>('combobox', { name: 'codex.permissionMode' });
+    expect([...select.options].map(o => o.value)).toEqual(['', 'default', 'acceptEdits', 'bypassPermissions']);
+    expect(select.options[0].textContent).toBe('scheduled.replaceValue:codex.modes.plan');
+    const retry = screen.getByRole<HTMLButtonElement>('button', { name: 'scheduled.retryNow' });
+    expect(retry.disabled).toBe(true);
+    fireEvent.change(select, { target: { value: 'acceptEdits' } });
+    fireEvent.click(retry);
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(failed.content, undefined, { ...kept, permissionMode: 'acceptEdits' }));
+  });
+
+  it('blocks a pending Codex plan schedule in the panel until it is corrected', () => {
+    const pending = { ...failed, status: 'pending' as const, lastErrorCode: null,
+      scheduledFor: new Date(Date.now() + 3_600_000).toISOString(), options: { permissionMode: 'plan' } };
+    render(<ScheduledMessagesPanel messages={[pending]} loading={false} busyId={null} error={null}
+      onEdit={vi.fn()} onRetry={vi.fn()} onCancel={vi.fn()} onRefresh={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'scheduled.fixOptions' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'scheduled.edit' })).toBeNull();
+  });
+
+  it('keeps a Claude schedule saved with bypass permissions as it is', () => {
+    const message = { ...failed, provider: 'claude', options: { permissionMode: 'bypassPermissions' } };
+    render(<ScheduleMessageDialog open message={message} initialContent="" busy={false} onOpenChange={vi.fn()} onSave={vi.fn()} />);
+    expect(screen.queryByRole('combobox')).toBeNull();
+  });
+
+  it('names an unsupported permission mode when the server refuses the save', async () => {
+    const onSave = vi.fn(async () => { throw new Error('unsupported_permission_mode'); });
+    render(<ScheduleMessageDialog open message={null} initialContent="تابع" busy={false} onOpenChange={vi.fn()} onSave={onSave} />);
+    fireEvent.click(screen.getByRole('button', { name: 'scheduled.presets.1h' }));
+    fireEvent.click(screen.getByRole('button', { name: 'scheduled.schedule' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('scheduled.errors.unsupportedPermissionMode');
+  });
+
+  it('preserves supported DSH effort and only asks for coordination', () => {
+    const onSave = vi.fn();
+    const message = { ...failed, provider: 'dsh', options: { coordinationLevel: 'delegate', effort: 'high' } };
+    render(<ScheduleMessageDialog open message={message} initialContent="" busy={false} onOpenChange={vi.fn()} onSave={onSave} />);
+    const select = screen.getByRole('combobox');
+    fireEvent.change(select, { target: { value: 'direct' } });
+    fireEvent.click(screen.getByRole('button', { name: 'scheduled.retryNow' }));
+    expect(onSave).toHaveBeenCalledWith(failed.content, undefined, { coordinationLevel: 'direct', effort: 'high' });
+  });
+
+  it('keeps unreadable messages available to copy and cancel without allowing retry or edit', () => {
+    const message = { ...failed, options: {}, invalidOptions: true };
+    const onCancel = vi.fn();
+    render(<ScheduledMessagesPanel messages={[message]} loading={false} busyId={null} error={null}
+      onEdit={vi.fn()} onRetry={vi.fn()} onCancel={onCancel} onRefresh={vi.fn()} />);
+    expect(screen.getByText('scheduled.unreadableOptions')).toBeTruthy();
+    expect(screen.getByText(failed.content)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'scheduled.retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'scheduled.edit' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'scheduled.cancel' }));
+    expect(onCancel).toHaveBeenCalledWith(failed.id);
+  });
 
   it('creates a local preset as an ISO timestamp and keeps the message text', async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
@@ -96,6 +199,66 @@ describe('scheduled messages UI', () => {
     expect(dialog.getAttribute('dir')).toBe('rtl');
     expect(dialog.className).toContain('w-[calc(100vw-1rem)]');
     expect(screen.getByLabelText('scheduled.message').getAttribute('dir')).toBe('auto');
+  });
+
+  // B-2043 (owner 2026-12-17): a schedule runs unattended, so its permission mode is always shown.
+  const modeChip = (root: ParentNode = document) => root.querySelector<HTMLElement>('[data-scheduled-permission-mode]');
+
+  it.each([
+    ['bypassPermissions', true],
+    ['auto', true],
+    ['acceptEdits', false],
+    ['default', false],
+  ] as const)('shows the %s mode on the scheduled row with the composer bar label', (permissionMode, warns) => {
+    const pending = { ...failed, status: 'pending' as const, lastErrorCode: null, provider: 'claude', options: { mode: 'agent', permissionMode } };
+    render(<ScheduledMessagesPanel messages={[pending]} loading={false} busyId={null} error={null}
+      onEdit={vi.fn()} onRetry={vi.fn()} onCancel={vi.fn()} onRefresh={vi.fn()} />);
+    const chip = modeChip(screen.getByRole('article'));
+    expect(chip?.dataset.scheduledPermissionMode).toBe(permissionMode);
+    expect(chip?.textContent).toBe(`scheduled.permissionMode.label: codex.modes.${permissionMode}`);
+    expect(chip?.querySelector('.sr-only')?.textContent).toBe('scheduled.permissionMode.label: ');
+    expect(chip?.className.includes('text-warning')).toBe(warns);
+    expect(chip?.dataset.unattendedRisk).toBe(warns ? 'true' : undefined);
+  });
+
+  it('labels an older schedule without a stored mode as the default mode', () => {
+    const pending = { ...failed, status: 'pending' as const, lastErrorCode: null, provider: 'claude', options: { mode: 'agent' } };
+    render(<ScheduledMessagesPanel messages={[pending]} loading={false} busyId={null} error={null}
+      onEdit={vi.fn()} onRetry={vi.fn()} onCancel={vi.fn()} onRefresh={vi.fn()} />);
+    expect(modeChip()?.textContent).toContain('codex.modes.default');
+  });
+
+  it('shows the composer mode a new schedule will run with and warns for bypass', () => {
+    render(<ScheduleMessageDialog open message={null} initialContent="Follow up" permissionMode="bypassPermissions" busy={false} onOpenChange={vi.fn()} onSave={vi.fn()} />);
+    const dialog = screen.getByRole('dialog');
+    const chip = modeChip(dialog);
+    expect(chip?.dataset.scheduledPermissionMode).toBe('bypassPermissions');
+    expect(chip?.textContent).toContain('codex.modes.bypassPermissions');
+    expect(chip?.className).toContain('text-warning');
+    expect(screen.getByText('scheduled.permissionMode.unattendedWarning')).toBeTruthy();
+  });
+
+  it('shows a calm default-mode label without a warning on a new schedule', () => {
+    render(<ScheduleMessageDialog open message={null} initialContent="Follow up" permissionMode="default" busy={false} onOpenChange={vi.fn()} onSave={vi.fn()} />);
+    expect(modeChip()?.textContent).toContain('codex.modes.default');
+    expect(modeChip()?.className).not.toContain('text-warning');
+    expect(screen.queryByText('scheduled.permissionMode.unattendedWarning')).toBeNull();
+  });
+
+  it('shows the stored mode when editing, not the composer mode', () => {
+    const pending = { ...failed, status: 'pending' as const, lastErrorCode: null, provider: 'claude', options: { mode: 'agent', permissionMode: 'auto' } };
+    render(<ScheduleMessageDialog open message={pending} initialContent="" permissionMode="default" busy={false} onOpenChange={vi.fn()} onSave={vi.fn()} />);
+    expect(modeChip()?.dataset.scheduledPermissionMode).toBe('auto');
+    expect(screen.getByText('scheduled.permissionMode.unattendedWarning')).toBeTruthy();
+  });
+
+  it('shows the replacement mode once picked while correcting a Codex plan schedule', () => {
+    const message = { ...failed, lastErrorCode: 'unsupported_permission_mode', options: { mode: 'agent', permissionMode: 'plan' } };
+    render(<ScheduleMessageDialog open message={message} initialContent="" busy={false} onOpenChange={vi.fn()} onSave={vi.fn()} />);
+    expect(modeChip()).toBeNull();
+    fireEvent.change(screen.getByRole('combobox', { name: 'codex.permissionMode' }), { target: { value: 'bypassPermissions' } });
+    expect(modeChip()?.dataset.scheduledPermissionMode).toBe('bypassPermissions');
+    expect(screen.getByText('scheduled.permissionMode.unattendedWarning')).toBeTruthy();
   });
 
   it('describes an action failure as an action failure rather than a load failure', () => {

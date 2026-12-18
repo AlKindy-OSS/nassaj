@@ -45,7 +45,7 @@ const skill = (name: string, extra: Record<string, unknown> = {}) => ({
   name, description: `${name} description`, command: `/${name}`, scope: 'user', sourcePath: `${name}/SKILL.md`, ...extra,
 });
 
-type Provider = 'claude' | 'codex' | 'cursor';
+type Provider = 'claude' | 'codex' | 'cursor' | 'antigravity';
 // The skills cache is module-level, keyed by provider, mode and projects: each test uses its own key.
 const renderSkills = (filesMode: 'shared' | 'private', provider: Provider, projects: never[] = []) => (
   render(<ProviderSkills selectedProvider={provider} currentProjects={projects} filesMode={filesMode} />)
@@ -60,6 +60,15 @@ describe('ProviderSkills shared skills', () => {
     deleteReply = { status: 200, body: { success: true, data: {} } };
   });
   afterEach(() => cleanup());
+
+  it('labels a read-only Antigravity plugin once without inventing an invocation', async () => {
+    skills = [skill('installed', { command: '', scope: 'plugin', pluginName: 'nassaj', readOnly: true })];
+    renderSkills('shared', 'antigravity');
+    expect(await screen.findByText('skills.readOnlyHint')).toBeTruthy();
+    expect(screen.getByText('installed').classList.contains('font-mono')).toBe(true);
+    expect(screen.queryByText('/installed')).toBeNull();
+    expect(screen.queryByRole('button', { name: /skills\.(delete|addSkill)/ })).toBeNull();
+  });
 
   it('hides delete for a read-only skill and shows its origin badge', async () => {
     skills = [skill('pinned', { readOnly: true, origin: 'nassaj-shared' }), skill('mine')];

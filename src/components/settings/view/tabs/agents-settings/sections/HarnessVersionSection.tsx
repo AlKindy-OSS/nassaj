@@ -83,10 +83,8 @@ function HarnessWarningLine({ testId, children }: { testId: string; children: Re
   );
 }
 
-export default function HarnessVersionSection({ agent, viewerRole, onOpenSystemTab }: {
+export default function HarnessVersionSection({ agent, viewerRole }: {
   agent: AgentProvider; viewerRole?: string;
-  /** T-1866: opens the النظام tab, where the auto-update policy moved. Absent ⇒ plain text pointer. */
-  onOpenSystemTab?: () => void;
 }) {
   const { t } = useTranslation('settings');
   const auth = useOptionalAuth();
@@ -108,7 +106,8 @@ export default function HarnessVersionSection({ agent, viewerRole, onOpenSystemT
   useEffect(() => { previousAnnouncement.current = announcement; }, [announcement]);
 
   const carrierOnly = agent === 'glm';
-  const canStart = !carrierOnly && isOwner && (state.status === 'update-available' || state.status === 'unverified' || mayRetryAfterFreshStatus(state));
+  const lockReference = agent === 'dsh' && (state.status === 'current' || state.status === 'update-available');
+  const canStart = !carrierOnly && isOwner && (lockReference || state.status === 'update-available' || state.status === 'unverified' || mayRetryAfterFreshStatus(state));
   const needsOperator = state.reason === 'recovery_failed';
   const noRollback = state.reason === 'rollback-unavailable' || state.reason === 'rollback_unavailable';
   const needsFreshCheck = state.status === 'skipped-live' || (state.status === 'failed' && !noRollback && (needsOperator || !state.retryReady));
@@ -157,9 +156,10 @@ export default function HarnessVersionSection({ agent, viewerRole, onOpenSystemT
               {state.status === 'managed-external' && (noRollback
                 ? t('harnessVersion.rollbackUnavailableStatus', { defaultValue: 'التحديث غير متاح لأن الأداة لا تدعم الاسترجاع الآمن.' })
                 : t('harnessVersion.managedExternal', { defaultValue: 'تُدار هذه الأداة من خارج نسّاج.' }))}
-              {state.status === 'current' && t('harnessVersion.current', { defaultValue: 'تعمل بأحدث إصدار.' })}
+              {lockReference && t('harnessBatch.state.native')}
+              {!lockReference && state.status === 'current' && t('harnessVersion.current', { defaultValue: 'تعمل بأحدث إصدار.' })}
               {state.status === 'unverified' && t('harnessVersion.unverified', { defaultValue: 'تعذّر التحقق من أحدث إصدار.' })}
-              {state.status === 'update-available' && t('harnessVersion.available', { defaultValue: 'يتوفر إصدار أحدث.' })}
+              {!lockReference && state.status === 'update-available' && t('harnessVersion.available', { defaultValue: 'يتوفر إصدار أحدث.' })}
               {state.status === 'pinned-refused' && t('harnessVersion.pinned', { defaultValue: 'قفل الإصدار المفعَّل يمنع التحديث.' })}
               {state.status === 'skipped-live' && (state.reason === 'live_gate_unverifiable'
                 ? t('harnessVersion.liveGateUnverifiable', { defaultValue: 'تعذّر التحقق من خلوّ الأداة من جلسات نشطة؛ أعد المحاولة لاحقاً.' })
@@ -174,7 +174,8 @@ export default function HarnessVersionSection({ agent, viewerRole, onOpenSystemT
           </div>
           <div className="flex items-center gap-2">
             {state.version && <bdi dir="ltr" className="rounded-md bg-muted px-2 py-1 font-mono text-[13px] text-foreground">{state.version}</bdi>}
-            {state.latestVersion && state.latestVersion !== state.version && <bdi dir="ltr" className="font-mono text-[13px] text-foreground">→ {state.latestVersion}</bdi>}
+            {lockReference && state.latestVersion && <span className="text-[13px]">{t('harnessBatch.lockVersion')} <bdi dir="ltr">{state.latestVersion}</bdi></span>}
+            {agent !== 'dsh' && state.latestVersion && state.latestVersion !== state.version && <bdi dir="ltr" className="font-mono text-[13px] text-foreground">→ {state.latestVersion}</bdi>}
           </div>
         </div>
 
@@ -213,7 +214,7 @@ export default function HarnessVersionSection({ agent, viewerRole, onOpenSystemT
               {t('harnessVersion.restoreCompatible.button', { defaultValue: `استرجاع الإصدار ${state.restoreCompatible.version}`, version: state.restoreCompatible.version })}
             </Button>
           )}
-          {isOwner && !carrierOnly && state.status === 'rollback-failed' && (
+          {isOwner && !carrierOnly && (state.status === 'rollback-failed' || needsOperator) && (
             <>
               <Button type="button" size="sm" variant="outline" onClick={() => void startRecovery('retry')} disabled={submitting}>
                 {t('harnessVersion.recovery.retry', { defaultValue: 'إعادة محاولة الاسترجاع' })}
@@ -267,14 +268,6 @@ export default function HarnessVersionSection({ agent, viewerRole, onOpenSystemT
         <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement !== previousAnnouncement.current ? announcement : ''}</span>
         {carrierOnly && <p className="text-[13px] leading-relaxed text-foreground">{t('harnessVersion.glmManagedNote', { defaultValue: 'يعمل GLM عبر OpenCode ويُحدَّث معه.' })}</p>}
         {!isOwner && <p className="text-[13px] text-foreground">{t('harnessVersion.ownerOnly', { defaultValue: 'التحديث متاح للمالك وحده.' })}</p>}
-        {/* T-1866: كانت `HarnessAutoUpdateSection` (سياسة الفاصل/التفعيل) تُكرَّر
-            هنا في كل صفحة وكيل — نقلها إلى تبويب «النظام» الجديد ووحّدها في
-            مكان واحد؛ هذا المؤشّر يبقي الأثر مقروءاً من هنا. */}
-        {isOwner && !state.manualOnly && (
-          onOpenSystemTab
-            ? <button type="button" onClick={onOpenSystemTab} className="inline-flex min-h-11 items-center text-[13px] text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">{t('harnessVersion.autoUpdateMovedNote', { defaultValue: 'إعدادات التحديث التلقائي في تبويب «النظام»' })}</button>
-            : <p className="text-[13px] text-foreground">{t('harnessVersion.autoUpdateMovedNote', { defaultValue: 'إعدادات التحديث التلقائي في تبويب «النظام»' })}</p>
-        )}
         {isOwner && state.manualOnly && <p className="text-[13px] text-muted-foreground">{t('harnessVersion.manualOnlyNote', { defaultValue: 'لا يشملها التحديث التلقائي؛ تُحدَّث يدوياً.' })}</p>}
       </div>
       {confirmation && (

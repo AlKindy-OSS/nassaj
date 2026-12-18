@@ -126,3 +126,56 @@ export const COORDINATION_ENFORCEMENT: Readonly<Record<string, CoordinationEnfor
     // a second text block (dsh-acp-runtime.js promptBlocks), no depth switch.
     dsh: 'textual',
   });
+
+/** Logical choices exposed by the composer and persisted by the scheduler. */
+export const TURN_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'] as const;
+export type TurnEffort = (typeof TURN_EFFORTS)[number];
+type TurnCapabilities = Readonly<{
+  coordinationLevels: readonly CoordinationLevel[];
+  effortValues: readonly string[];
+  effortField: 'effort' | 'reasoningEffort' | null;
+}>;
+
+const NO_EFFORT: TurnCapabilities = { coordinationLevels: COORDINATION_LEVELS, effortValues: [], effortField: null };
+const CLAUDE_TURN: TurnCapabilities = {
+  coordinationLevels: COORDINATION_LEVELS, effortValues: TURN_EFFORTS, effortField: 'effort',
+};
+const CODEX_TURN: TurnCapabilities = {
+  coordinationLevels: COORDINATION_LEVELS, effortValues: ['low', 'medium', 'high', 'xhigh'], effortField: 'reasoningEffort',
+};
+const DSH_TURN: TurnCapabilities = {
+  coordinationLevels: ['direct'], effortValues: ['low', 'high', 'max'], effortField: 'reasoningEffort',
+};
+
+/** Describe the native fields for one harness, independently of its model name. */
+export function getTurnCapabilities(provider: string): TurnCapabilities {
+  switch (provider) {
+    case 'claude': return CLAUDE_TURN;
+    case 'codex': return CODEX_TURN;
+    case 'dsh': return DSH_TURN;
+    default: return NO_EFFORT;
+  }
+}
+
+type TurnOptionResult =
+  | { ok: true; options: { coordinationLevel: CoordinationLevel; effort?: string; reasoningEffort?: string } }
+  | { ok: false; code: 'unsupported_coordination' | 'unsupported_effort' };
+
+/** Translate only product selections. Native legacy inputs stay with their existing adapters. */
+export function resolveTurnOptions(provider: string, input: {
+  coordinationLevel?: unknown; effort?: unknown;
+}): TurnOptionResult {
+  const { coordinationLevels, effortField, effortValues } = getTurnCapabilities(provider);
+  const requested = input.coordinationLevel;
+  const coordinationLevel = requested == null || requested === ''
+    ? (coordinationLevels.includes('delegate') ? 'delegate' : 'direct') : requested;
+  if (!coordinationLevels.some(level => level === coordinationLevel)) {
+    return { ok: false, code: 'unsupported_coordination' };
+  }
+  const options = { coordinationLevel: coordinationLevel as CoordinationLevel };
+  if (input.effort === undefined) return { ok: true, options };
+  if (!effortField || typeof input.effort !== 'string' || !effortValues.includes(input.effort)) {
+    return { ok: false, code: 'unsupported_effort' };
+  }
+  return { ok: true, options: { ...options, [effortField]: input.effort } };
+}

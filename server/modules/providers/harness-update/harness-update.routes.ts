@@ -5,6 +5,8 @@
  *
  *   GET  /:id/version-status      (any authenticated user)
  *   GET  /version-status          (any authenticated user)
+ *   POST /update-batches          (owner, rate-limited) {requestId, retryOf?}
+ *   GET  /update-batches/current  (owner)
  *   POST /:id/update              (owner, rate-limited) {acks?}
  *   POST /:id/install             (owner, rate-limited) {acks?} — missing-CLI install (T-2062, ADR-215)
  *   POST /:id/restore-compatible  (owner, rate-limited) {acks?}   — opencode only
@@ -13,8 +15,6 @@
  *   POST /:id/integration-hold/clear (owner, rate-limited) {version?} — dsh only (T-2091)
  *   GET  /:id/snapshots           (owner, rate-limited)
  *   GET  /update-jobs/:jobId      (owner)
- *   GET  /autoupdate-settings     (owner)
- *   PUT  /autoupdate-settings     (owner)
  */
 
 import os from 'node:os';
@@ -29,6 +29,7 @@ import { AppError, asyncHandler } from '@/shared/utils.js';
 
 import type { HarnessVersionStatus } from '../../../../shared/harness-update.contract.js';
 
+import { harnessBatches } from './update-batch-runtime.js';
 import { resolveHarnessId } from './descriptors.js';
 import {
   getAllHarnessVersionStatuses,
@@ -43,9 +44,7 @@ import {
   startRecovery,
   startRestoreCompatible,
 } from './rollback.service.js';
-import { getAutoUpdateSettings, setAutoUpdateSettings } from './autoupdate-settings.js';
 import { uncheckedDetailsOf } from './snapshot/open-handles.js';
-import { startHarnessAutoUpdateScheduler } from './scheduler.js';
 
 const router = express.Router();
 
@@ -85,6 +84,7 @@ const snapshotListLimiter = createRateLimiter({
  * and `uncheckedProcessCount` are added.
  */
 const HARNESS_ACTION_CODES: ReadonlySet<string> = new Set([
+  'INVALID_BATCH_REQUEST', 'BATCH_RETRY_UNAVAILABLE',
   'HARNESS_UPDATE_IN_PROGRESS', 'HARNESS_RECOVERY_FAILED', 'HARNESS_MANUAL_ONLY', 'CONFIRMATION_REQUIRED',
   'SNAPSHOT_TAMPERED', 'ORIGIN_NAME_CONFLICT', 'SNAPSHOT_LAYOUT_MISMATCH', 'SNAPSHOT_UNSAFE_ENTRY',
   'STORE_IN_USE', 'STORE_ACCESS_UNPROVABLE', 'INSUFFICIENT_STORAGE', 'SNAPSHOT_COUNT_CAP',
@@ -165,6 +165,29 @@ router.get(
   }),
 );
 
+function batchOwner(req: Request): number {
+  const id = readUserId(req);
+  if (!id || !Number.isSafeInteger(id) || id < 1) {
+    throw new AppError('Forbidden', { code: 'FORBIDDEN', statusCode: 403 });
+  }
+  return id;
+}
+
+router.get(
+  '/update-batches/current', requireRole('owner'),
+  actionHandler(async (req, res) => {
+    res.set('Cache-Control', 'no-store').json(harnessBatches.current(batchOwner(req)));
+  }),
+);
+
+router.post(
+  '/update-batches', requireRole('owner'), ownerActionLimiter,
+  actionHandler(async (req, res) => {
+    const batch = harnessBatches.start(batchOwner(req), req.body);
+    res.set('Cache-Control', 'no-store').status(202).json(batch);
+  }),
+);
+
 // POST update (owner only). 202 | 409 {code,…} | 423 | 507.
 router.post(
   '/:id/update',
@@ -172,7 +195,8 @@ router.post(
   ownerActionLimiter,
   actionHandler(async (req: Request, res: Response) => {
     const id = requireHarnessId(req);
-    const job = await startHarnessUpdate(id, { userId: readUserId(req), trigger: 'manual', acks: bodyOf(req).acks });
+    const job = await harnessBatches.individual(() =>
+      startHarnessUpdate(id, { userId: readUserId(req), trigger: 'manual', acks: bodyOf(req).acks }));
     res.status(202).json({ jobId: job.jobId, provider: job.provider, status: job.status });
   }),
 );
@@ -184,7 +208,8 @@ router.post(
   ownerActionLimiter,
   actionHandler(async (req: Request, res: Response) => {
     const id = requireHarnessId(req);
-    const job = startHarnessInstall(id, { userId: readUserId(req), acks: bodyOf(req).acks });
+    const job = await harnessBatches.individual(() =>
+      startHarnessInstall(id, { userId: readUserId(req), acks: bodyOf(req).acks }));
     res.status(202).json({ jobId: job.jobId, provider: job.provider, status: job.status });
   }),
 );
@@ -196,7 +221,8 @@ router.post(
   ownerActionLimiter,
   actionHandler(async (req: Request, res: Response) => {
     const id = requireHarnessId(req);
-    const job = await startRestoreCompatible(id, { userId: readUserId(req), acks: bodyOf(req).acks });
+    const job = await harnessBatches.individual(() =>
+      startRestoreCompatible(id, { userId: readUserId(req), acks: bodyOf(req).acks }));
     res.status(202).json({ jobId: job.jobId, provider: job.provider, status: job.status });
   }),
 );
@@ -209,9 +235,9 @@ router.post(
   actionHandler(async (req: Request, res: Response) => {
     const id = requireHarnessId(req);
     const body = bodyOf(req);
-    const job = await startManualRollback({
+    const job = await harnessBatches.individual(() => startManualRollback({
       harness: id, jobId: body.jobId, scope: body.scope, acks: body.acks, userId: readUserId(req),
-    });
+    }));
     res.status(202).json({ jobId: job.jobId, provider: job.provider, status: job.status });
   }),
 );
@@ -223,7 +249,8 @@ router.post(
   ownerActionLimiter,
   actionHandler(async (req: Request, res: Response) => {
     const id = requireHarnessId(req);
-    const result = await startRecovery(id, { action: bodyOf(req).action, userId: readUserId(req) });
+    const result = await harnessBatches.individual(() =>
+      startRecovery(id, { action: bodyOf(req).action, userId: readUserId(req) }));
     if ('jobId' in result) {
       res.status(202).json({ jobId: result.jobId, provider: result.provider, status: result.status });
       return;
@@ -241,7 +268,9 @@ router.post(
     const id = requireHarnessId(req);
     if (id !== 'dsh') throw new AppError('No integration hold for this harness.', { code: 'UNKNOWN_HARNESS', statusCode: 404 });
     const version = bodyOf(req).version;
-    res.json({ cleared: clearDshUpdateHold(os.homedir(), typeof version === 'string' ? version : undefined) });
+    res.json(await harnessBatches.individual(() => ({
+      cleared: clearDshUpdateHold(os.homedir(), typeof version === 'string' ? version : undefined),
+    })));
   }),
 );
 
@@ -266,28 +295,6 @@ router.get(
       throw new AppError('Unknown update job.', { code: 'UNKNOWN_UPDATE_JOB', statusCode: 404 });
     }
     res.json(job);
-  }),
-);
-
-// GET/PUT auto-update settings (owner only).
-router.get(
-  '/autoupdate-settings',
-  requireRole('owner'),
-  asyncHandler(async (_req: Request, res: Response) => {
-    res.json(getAutoUpdateSettings());
-  }),
-);
-
-router.put(
-  '/autoupdate-settings',
-  requireRole('owner'),
-  asyncHandler(async (req: Request, res: Response) => {
-    const result = setAutoUpdateSettings(req.body);
-    if (!result.ok) {
-      throw new AppError(result.error, { code: 'INVALID_AUTOUPDATE_SETTINGS', statusCode: 400 });
-    }
-    startHarnessAutoUpdateScheduler();
-    res.json(result.settings);
   }),
 );
 

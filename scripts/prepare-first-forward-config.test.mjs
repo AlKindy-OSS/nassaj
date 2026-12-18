@@ -11,9 +11,11 @@ import {createBootstrapContextHarness} from './fixtures/bootstrap-context-harnes
 import {forwardValueSha256 as digest} from './lib/release-runtime-forward-child-protocol.mjs';
 import {mintCutoverApproval} from './mint-cutover-approval.mjs';
 import {preflightFirstForwardConfiguration} from './lib/release-runtime-forward-initialization.mjs';
+import {expectedHostIdentityRow,fixturePin,fixtureRootBytes,simulateExecuteOnlySudo,SUDO} from './fixtures/execute-only-sudo.mjs';
 const root=path.resolve(import.meta.dirname,'..');
 const sha=b=>createHash('sha256').update(b).digest('hex');
-const pin=file=>({path:fs.realpathSync(file),sha256:sha(fs.readFileSync(file))});
+// A simulated root caller's pins and reads; an execute-only sudo is attested, not read (ADR-265 D4).
+const pin=fixturePin;
 function fixture(t){
     const f=createBootstrapContextHarness(t,{localBuild:true});
     const generation=path.join(f.root,`local-forward-${f.descriptor.artifact.archiveSha256}`);fs.renameSync(f.releaseRoot,generation);
@@ -58,7 +60,7 @@ function fixture(t){
     const deps={observe:async()=>({privateEntries:[{pm_id:4,name:'nassaj-dev',pid:old.pid,pm2_env:{namespace:'default',status:'online'}}]}),inspectProcess:()=>old,metadata:()=>({version:'fixture',nodeVersion:process.versions.node}),
         trustedFile:file=>pin(file),inspectIngress:()=>({...old,startTicks:'12345678'}),ingressExecutable:()=>exe.path,
         maintenance:{ingressProcessIdentity:()=>({pid:old.pid,startTime:'12345678'}),readIngressProc:file=>file.endsWith('/status')?`Uid:\t${serviceIdentity.uid}\n`:'0::/system.slice/fixture-ingress.service',ingressExecutable:()=>exe.path},
-        exec:(_file,args)=>args.includes('--property=MainPID')?String(old.pid):args.includes('--value')?unitFile:Object.entries(unit).map(([k,v])=>`${k}=${v}`).join('\n'),startup:{effectiveUid:()=>0,readRootBytes:file=>fs.readFileSync(file)}};
+        exec:(_file,args)=>args.includes('--property=MainPID')?String(old.pid):args.includes('--value')?unitFile:Object.entries(unit).map(([k,v])=>`${k}=${v}`).join('\n'),startup:{effectiveUid:()=>0,readRootBytes:file=>fixtureRootBytes(file)}};
     return {f,input,deps};
 }
 test('producer feeds actual startup preparation, mint and read-only facade preflight without a hand-built host config',async t=>{
@@ -71,12 +73,12 @@ test('producer feeds actual startup preparation, mint and read-only facade prefl
     assert.equal(rows[0].path,input.hostIdentityFiles[0]);
     assert.equal(fs.statSync(rows[0].path).uid,input.serviceIdentity.uid);
     assert.equal(config.bootstrapClaim.applicationUid,input.serviceIdentity.uid);
-    for(const row of rows){assert.deepEqual(Object.keys(row),['path','sha256','size']);assert.deepEqual(row,{...pin(row.path),size:fs.statSync(row.path).size});}
+    for(const row of rows){const expected=expectedHostIdentityRow(row.path);assert.deepEqual(Object.keys(row),Object.keys(expected));assert.deepEqual(row,expected);}
     assert.equal(config.expected.hostIdentitySha256,sha(JSON.stringify(rows)));
     const privateKey=path.join(f.root,'fixture-private.pem');fs.writeFileSync(privateKey,f.keys.privateKey.export({type:'pkcs8',format:'pem'}),{mode:0o600});
     const minted=mintCutoverApproval({forwardConfig:configFile,privateKeyFile:privateKey,out:input.locations.approvalFile});
     assert.ok(minted);
-    const request=preflightFirstForwardConfiguration(config,{pin:p=>fs.readFileSync(p.path),pinnedRecord:p=>JSON.parse(fs.readFileSync(p.path)),exec:deps.exec});
+    const request=preflightFirstForwardConfiguration(config,{pin:p=>fixtureRootBytes(p.path),pinnedRecord:p=>JSON.parse(fs.readFileSync(p.path)),exec:deps.exec});
     assert.equal(request.transactionId,input.operationId);
 });
 test('B951 host identity preserves input order and rejects aliases, cycles, owners and pre-read limits',async t=>{
@@ -131,7 +133,7 @@ test('B947 producer preserves measured raw manifest in private copy without chan
             seen.push(file);assert.equal(privateFile,true);assert.equal(maximum,32*1024*1024);
             assert.equal(fs.statSync(file).mode&0o777,0o600);assert.deepEqual(fs.readFileSync(file),raw);
         }
-        return fs.readFileSync(file);
+        return fixtureRootBytes(file);
     };
     const result=await generateFirstForwardConfiguration(input,deps);
     assert.equal(result.complete,true,JSON.stringify(result.report));assert.ok(seen.length>=2);
@@ -156,7 +158,7 @@ test('B947 private manifest tamper before startup preparation never emits final 
     const {input,deps}=fixture(t);
     deps.startup.readRootBytes=file=>{
         if(path.basename(file)==='release-manifest.json')fs.appendFileSync(file,'tamper');
-        return fs.readFileSync(file);
+        return fixtureRootBytes(file);
     };
     const result=await generateFirstForwardConfiguration(input,deps);
     assert.equal(result.complete,false);assert.deepEqual(result.report.missing,['public_descriptor_pin_mismatch']);
@@ -284,7 +286,7 @@ test('B816 producer measures user and system routing independently and binds pro
         assert.throws(() => mintCutoverApproval({forwardConfig:configFile,privateKeyFile:privateKey,out:input.locations.approvalFile}));
         fs.writeFileSync(privateKey, f.keys.privateKey.export({type:'pkcs8',format:'pem'}));
         assert.ok(mintCutoverApproval({forwardConfig:configFile,privateKeyFile:privateKey,out:input.locations.approvalFile}));
-        const request = preflightFirstForwardConfiguration(config, {pin:p=>fs.readFileSync(p.path),pinnedRecord:p=>JSON.parse(fs.readFileSync(p.path)),exec:deps.exec});
+        const request = preflightFirstForwardConfiguration(config, {pin:p=>fixtureRootBytes(p.path),pinnedRecord:p=>JSON.parse(fs.readFileSync(p.path)),exec:deps.exec});
         assert.equal(request.transactionId, input.operationId);
     });
 });
@@ -300,4 +302,74 @@ test('B816 preparation rejects inactive user manager, target widening and siblin
         assert.equal(result.complete, false); assert.equal(fs.existsSync(path.join(result.outputRoot, 'release-runtime-host.forward.json')), false);
         assert.match(result.report.missing.join(','), /ingress_pid|listener_target_policy|listener_topology|manager_account_mismatch/);
     });
+});
+
+// ADR-265 D4: an execute-only sudo (Fedora ---s--x--x) is admitted by root-only metadata, the sudo key alone.
+const SUDO_KEYS=['attestation','metadata','path','sha256','size'];
+// The reviewed pins stand for a root caller's earlier review; a refused variant keeps the pre-simulation sudo pin.
+function executeOnlyFixture(t,options={}){
+    const {input,deps}=fixture(t),simulation=simulateExecuteOnlySudo(t,options);
+    if(!options.variant)input.executables.sudo=fixturePin(SUDO);
+    const cached=new Map(Object.values(input.executables).map(value=>[value.path,value]));
+    deps.trustedFile=file=>cached.get(file)||fixturePin(file);
+    return {input,deps,simulation};
+}
+test('execute-only sudo: its host identity row carries the attestation and every other row stays hashed',async t=>{
+    const {input,deps}=executeOnlyFixture(t);
+    assert.throws(()=>fs.readFileSync(SUDO),{code:'EACCES'});
+    const result=await generateFirstForwardConfiguration(input,deps);
+    assert.equal(result.complete,true,JSON.stringify(result.report));
+    const config=JSON.parse(fs.readFileSync(path.join(result.outputRoot,'release-runtime-host.forward.json')));
+    const rows=config.forwardActivation.hostIdentity.files,sudo=rows.find(row=>row.path===SUDO),info=fs.lstatSync(SUDO);
+    assert.deepEqual(Object.keys(sudo),SUDO_KEYS);
+    assert.equal(sudo.sha256,null);assert.equal(sudo.attestation,'execute-only-metadata/v1');assert.equal(sudo.size,info.size);
+    assert.deepEqual(Object.keys(sudo.metadata),['ctimeMs','dev','gid','ino','mode','mtimeMs','size','uid']);
+    assert.deepEqual(sudo.metadata,Object.fromEntries(Object.keys(sudo.metadata).map(key=>[key,info[key]])));
+    for(const row of rows.filter(row=>row.path!==SUDO)){assert.deepEqual(Object.keys(row),['path','sha256','size']);assert.match(row.sha256,/^[a-f0-9]{64}$/);}
+    assert.equal(config.expected.hostIdentitySha256,sha(JSON.stringify(rows)));
+});
+for(const [variant,reason] of [['no-setuid','forward_prepare_sudo_not_setuid'],['changed','forward_prepare_sudo_changed']])
+    test(`execute-only sudo that is ${variant} is refused and no config is emitted`,async t=>{
+        const {input,deps,simulation}=executeOnlyFixture(t,{variant});simulation.arm();
+        const result=await generateFirstForwardConfiguration(input,deps);
+        assert.equal(result.complete,false);assert.deepEqual(result.report.missing,[reason]);
+        assert.equal(fs.existsSync(path.join(result.outputRoot,'release-runtime-host.forward.json')),false);
+    });
+for(const key of ['node','dispatcher'])
+    test(`an unreadable ${key} is still refused, never attested`,async t=>{
+        const {input,deps}=fixture(t);const target=input.executables[key].path;
+        simulateExecuteOnlySudo(t,{deny:[target]});input.executables.sudo=fixturePin(SUDO);
+        const cached=new Map(Object.values(input.executables).map(value=>[value.path,value]));
+        deps.trustedFile=file=>cached.get(file)||fixturePin(file);
+        const result=await generateFirstForwardConfiguration(input,deps);
+        assert.equal(result.complete,false);
+        assert.ok(result.report.missing.every(reason=>!/sudo|attest/.test(reason)),JSON.stringify(result.report));
+        assert.equal(fs.existsSync(path.join(result.outputRoot,'release-runtime-host.forward.json')),false);
+    });
+test('production trustedFilePin attests only the sudo key and a reviewed pin must match the attestation exactly',async t=>{
+    for(const mode of ['hashed-review','attested-review','drifted-review'])await t.test(mode,async child=>{
+        const {input,deps}=fixture(child);delete deps.trustedFile;
+        simulateExecuteOnlySudo(child);
+        const info=fs.lstatSync(SUDO),metadata=Object.fromEntries(['dev','ino','mode','uid','gid','size','mtimeMs','ctimeMs'].map(key=>[key,info[key]]));
+        const attested={path:SUDO,sha256:null,attestation:'execute-only-metadata/v1',metadata:mode==='drifted-review'?{...metadata,ino:metadata.ino+1}:metadata};
+        // Sudo first, so the fixture-owned executables after it cannot decide the outcome.
+        const {sudo,...rest}=input.executables;input.executables={sudo:mode==='hashed-review'?sudo:attested,...rest};
+        const result=await generateFirstForwardConfiguration(input,deps);
+        assert.equal(result.complete,false);
+        assert.deepEqual(result.report.missing,[mode==='attested-review'?'forward_prepare_untrusted_file':'forward_prepare_reviewed_pin']);
+    });
+});
+
+// qa-critic (S5): without the execute-only simulation the host sudo is readable, so production
+// trustedFilePin hashes it and a reviewed attested pin can never match.
+const sudoReadable=(()=>{try{fs.closeSync(fs.openSync(SUDO,'r'));return true;}catch{return false;}})();
+test('attested-on-readable: a reviewed attested sudo pin is refused where sudo is readable',{skip:!sudoReadable&&'sudo is execute-only on this host'},async t=>{
+    const {input,deps}=fixture(t);delete deps.trustedFile;
+    const info=fs.lstatSync(SUDO),metadata=Object.fromEntries(['dev','ino','mode','uid','gid','size','mtimeMs','ctimeMs'].map(key=>[key,info[key]]));
+    const {sudo,...rest}=input.executables;
+    input.executables={sudo:{path:SUDO,sha256:null,attestation:'execute-only-metadata/v1',metadata},...rest};
+    const result=await generateFirstForwardConfiguration(input,deps);
+    assert.equal(result.complete,false);
+    assert.deepEqual(result.report.missing,['forward_prepare_reviewed_pin']);
+    assert.equal(fs.existsSync(path.join(result.outputRoot,'release-runtime-host.forward.json')),false);
 });

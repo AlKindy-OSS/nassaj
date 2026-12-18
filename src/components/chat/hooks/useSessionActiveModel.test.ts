@@ -306,3 +306,68 @@ describe('B-1483 — الطابع المعلَّق يمنع انقلاب الع�
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('DSH cloud selection for the open chat', () => {
+  const agentResponse = (data: unknown) => ({ ok: true, json: async () => ({ success: true, data }) });
+  const cloud = { harness: 'dsh', engine: null };
+  const flash = 'deepseek-v4-flash';
+
+  it.each([{ harness: 'dsh' }, { harness: 'codex', engine: null }, { harness: null, engine: null },
+    { ...cloud, engine: 'local' }, { ...cloud, engine: 'kimi' }, { ...cloud, engine: '' }])(
+    'does not enable a switch for an unverified or pinned chat %j', async data => {
+      mockFetch.mockResolvedValueOnce(agentResponse(data));
+      const { result } = renderHook(() => useSessionActiveModel('dsh', 'a', flash, 1));
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      expect(result.current.dshSession).toBeNull();
+    },
+  );
+
+  it('requires an owner and rejects cross-provider, local, and arbitrary model picks', async () => {
+    mockFetch.mockResolvedValueOnce(agentResponse(cloud));
+    const { result, rerender } = renderHook(({ owner }: { owner: number | null }) =>
+      useSessionActiveModel('dsh', 'a', flash, owner), { initialProps: { owner: null as number | null } });
+    expect(result.current.dshSession).toBeNull();
+    expect(mockFetch).not.toHaveBeenCalled();
+    rerender({ owner: 1 });
+    await waitFor(() => expect(result.current.dshSession).toBeTruthy());
+    const session = result.current.dshSession!;
+    await expect(session.select('gpt-5')).rejects.toThrow();
+    await expect(session.select('nassaj_local_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/m')).rejects.toThrow();
+    await expect(session.select('deepseek-v4-pro', 'local')).rejects.toThrow();
+    expect(result.current.displayModel).toBe(flash);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/sessions/a/agents');
+    rerender({ owner: null });
+    expect(result.current.dshSession).toBeNull();
+  });
+
+  it('cannot replay a prior choice into a newly open chat or retain it after reopening', async () => {
+    mockFetch.mockResolvedValue(agentResponse(cloud));
+    const { result, rerender } = renderHook((sid: string) => useSessionActiveModel('dsh', sid, flash, 1),
+      { initialProps: 'a' });
+    await waitFor(() => expect(result.current.dshSession?.sessionId).toBe('a'));
+    const previous = result.current.dshSession!;
+    await act(async () => { await previous.select('deepseek-v4-pro'); });
+    expect(result.current.displayModel).toBe('deepseek-v4-pro');
+    const oldSelect = result.current.dshSession!.select;
+    rerender('b');
+    expect(result.current.dshSession).toBeNull();
+    await waitFor(() => expect(result.current.dshSession?.sessionId).toBe('b'));
+    await act(async () => { await oldSelect('deepseek-v4-pro'); });
+    expect(result.current.displayModel).toBe(flash);
+    rerender('a');
+    await waitFor(() => expect(result.current.dshSession?.sessionId).toBe('a'));
+    expect(result.current.displayModel).toBe(flash);
+  });
+
+  it('drops the pick on a session change and ignores a late reply', async () => {
+    let resolveFirst!: (value: unknown) => void;
+    mockFetch.mockReturnValueOnce(new Promise(resolve => { resolveFirst = resolve; }))
+      .mockResolvedValueOnce(agentResponse({ ...cloud, engine: 'local' }));
+    const { result, rerender } = renderHook((sid: string) => useSessionActiveModel('dsh', sid, flash, 1),
+      { initialProps: 'cloud' });
+    rerender('local');
+    await act(async () => resolveFirst(agentResponse(cloud)));
+    expect(result.current.dshSession).toBeNull();
+  });
+});

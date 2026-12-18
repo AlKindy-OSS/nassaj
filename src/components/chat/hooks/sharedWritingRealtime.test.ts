@@ -218,10 +218,10 @@ describe('permission_request from a shared turn', () => {
     const h = harness();
     h.rerender({ controlEvents: log({
       kind: 'permission_request', sessionId: SESSION, requestId: 'r9', toolName: 'mcp__gh__x',
-      externalIdentity: true, starterUserId: 1,
+      externalIdentity: true, starterUserId: 1, provider: 'opencode',
     }) });
     const update = h.calls.permissions.at(-1) as (prev: unknown[]) => unknown[];
-    expect(update([])).toMatchObject([{ requestId: 'r9', externalIdentity: true, starterUserId: 1 }]);
+    expect(update([])).toMatchObject([{ requestId: 'r9', externalIdentity: true, starterUserId: 1, provider: 'opencode' }]);
   });
 });
 

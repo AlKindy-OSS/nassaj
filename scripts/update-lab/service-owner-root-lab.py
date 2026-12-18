@@ -12,11 +12,15 @@ import subprocess
 import sys
 import time
 
-PROJECT = '/home/operator/Project/nassaj-dev'
+# The checkout holding this helper (scripts/update-lab/..); no operator home is named in the source.
+PROJECT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 BASE = PROJECT + '/.artifacts/t1772-bridge-rehearsal'
 NOFOLLOW = os.O_NOFOLLOW | os.O_CLOEXEC
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | NOFOLLOW
 CAPTURE = ('user', 'mnt', 'net', 'pid')
+# Run-owned directories; the last is the empty mountpoint for the PM2 package (ADR-265 D5).
+FIXTURES = ('harness', 'home', 'tmp', 'var-tmp', 'pm2-package')
+PACKAGE_KEYS = {'schema', 'run', 'uid', 'gid', 'files', 'timeoutSeconds', 'node', 'nodeSha256', 'pm2'}
 DIAGNOSTIC = {'role': 'operator', 'stage': 'arguments', 'operation': None}
 
 
@@ -86,6 +90,125 @@ def read_pinned(directory, name, expected, uid, limit=2 * 1024 * 1024):
         os.close(fd)
 
 
+def trusted_ancestors(value, owners):
+    """Every directory from value up to / is a non-symlink owned by one of owners, without group/other write."""
+    while True:
+        info = os.lstat(value)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid not in owners or info.st_mode & 0o022:
+            return False
+        if value == '/':
+            return True
+        value = os.path.dirname(value)
+
+
+def descriptor_sha256(fd):
+    """Hash a held descriptor's bytes from its current offset."""
+    digest = hashlib.sha256()
+    while True:
+        piece = os.read(fd, 1024 * 1024)
+        if not piece:
+            return digest.hexdigest()
+        digest.update(piece)
+
+
+def open_release_node(value, digest):
+    """Open the package's Node without following links; bytes must match the pinned sha256."""
+    require(isinstance(value, str) and value.startswith('/usr/') and os.path.normpath(value) == value, 'node_path')
+    require(isinstance(digest, str) and re.fullmatch(r'[a-f0-9]{64}', digest) is not None, 'node_digest')
+    parent = open_directory(os.path.dirname(value))
+    try:
+        fd = os.open(os.path.basename(value), os.O_RDONLY | os.O_NONBLOCK | NOFOLLOW, dir_fd=parent)
+    finally:
+        os.close(parent)
+    try:
+        require(stat.S_ISREG(os.fstat(fd).st_mode) and descriptor_sha256(fd) == digest, 'node_bytes')
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def verify_release_node(value, digest):
+    """ADR-265 D1 in the initial namespace: a root-owned, single-link file under /usr with root ancestors."""
+    fd = open_release_node(value, digest)
+    try:
+        info = os.fstat(fd)
+        require(info.st_nlink == 1 and info.st_uid == 0 and not info.st_mode & 0o022, 'node_metadata')
+        require(trusted_ancestors(os.path.dirname(value), (0,)), 'node_ancestor')
+    finally:
+        os.close(fd)
+
+
+def pinned_which(check_owner):
+    """The real target of /usr/bin/which: a regular file under /usr without group/other write.
+
+    Fedora ships it as a regular file, Debian as a link through /etc/alternatives. Ownership by root is
+    checked in the initial namespace (check_owner); inside the lab namespace host root may be unmapped.
+    """
+    target = os.path.realpath('/usr/bin/which')
+    require(target.startswith('/usr/') and os.path.normpath(target) == target, 'which_path')
+    info = os.lstat(target)
+    require(stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022
+            and (not check_owner or info.st_uid == 0), 'which_metadata')
+    return target
+
+
+def debian_which_chain(target):
+    """True for Debian's exact /usr/bin/which -> /etc/alternatives/which -> which.debianutils chain.
+
+    The chain is recreated in the private root, so its end must be the inspected target itself; any
+    other link layout is refused. False when /usr/bin/which is a regular file (Fedora).
+    """
+    if not os.path.islink('/usr/bin/which'):
+        return False
+    require(os.readlink('/usr/bin/which') == '/etc/alternatives/which', 'which_identity')
+    require(os.readlink('/etc/alternatives/which') == '/usr/bin/which.debianutils', 'which_identity')
+    require(target == '/usr/bin/which.debianutils', 'which_identity')
+    return True
+
+
+def link_stays_inside(package, top, name, top_fd):
+    """A relative link whose lexical and resolved targets are below the package root, never the root itself.
+
+    The namespace binds the package at another path, so an absolute target (judged here on the host
+    path) would name a different file there; relative targets keep their meaning in both places.
+    """
+    link = os.readlink(name, dir_fd=top_fd)
+    lexical = os.path.normpath(os.path.join(top, link))
+    resolved = os.path.realpath(os.path.join(package, top, name))
+    return (not link.startswith('/') and lexical not in ('.', '..') and not lexical.startswith('../')
+            and resolved.startswith(package + '/'))
+
+
+def open_lab_pm2(value, uid):
+    """ADR-265 D5: a PM2 package owned by root or the lab user, no group/other write, links kept inside.
+
+    For a tree owned by uid 1000 this walk is a lint, not a boundary: that user can rewrite the tree
+    after the walk. The boundary is the probe running as uid 1000 with NoNewPrivs (ADR-265 D5), so the
+    package grants it nothing it could not already do; the walk only catches mistakes early.
+    """
+    require(isinstance(value, str) and value.startswith('/') and os.path.normpath(value) == value, 'pm2_path')
+    owners = (0, uid)
+    require(trusted_ancestors(os.path.dirname(value), owners), 'pm2_ancestor')
+    fd = open_directory(value)
+    try:
+        for top, dirs, files, top_fd in os.fwalk('.', dir_fd=fd, follow_symlinks=False):
+            for name in (*dirs, *files):
+                info = os.stat(name, dir_fd=top_fd, follow_symlinks=False)
+                require(info.st_uid in owners, 'pm2_owner')
+                if stat.S_ISLNK(info.st_mode):
+                    require(link_stays_inside(value, top, name, top_fd), 'pm2_link')
+                else:
+                    require(not info.st_mode & 0o022 and (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)), 'pm2_mode')
+        top = os.fstat(fd)
+        require(top.st_uid in owners and not top.st_mode & 0o022, 'pm2_mode')
+        require(stat.S_ISREG(os.stat('bin/pm2', dir_fd=fd, follow_symlinks=False).st_mode), 'pm2_package')
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def inspect(run, expected):
     """Read-only package validation; callable unprivileged for rejection tests."""
     require(os.path.dirname(run) == BASE and re.fullmatch(r'run-[A-Za-z0-9_]+', os.path.basename(run)), 'run_scope')
@@ -96,17 +219,20 @@ def inspect(run, expected):
         info = os.fstat(run_fd)
         require(info.st_uid == 1000 and info.st_gid == 1000 and stat.S_IMODE(info.st_mode) == 0o700, 'run_owner')
         package = json.loads(read_pinned(run_fd, 'root-lab-package.json', expected, 1000))
-        require(set(package) == {'schema', 'run', 'uid', 'gid', 'files', 'timeoutSeconds'}, 'package_schema')
+        require(set(package) == PACKAGE_KEYS, 'package_schema')
         require(package['schema'] == 'nassaj-service-owner-root-lab/v1' and package['run'] == run
                 and package['uid'] == 1000 and package['gid'] == 1000 and package['timeoutSeconds'] == 90, 'package_scope')
         require(set(package['files']) == {'service-owner-probe.mjs', 'capsule.mjs', 'idle.mjs'}, 'package_files')
-        for name in ('harness', 'home', 'tmp', 'var-tmp'):
+        for name in FIXTURES:
             fd = os.open(name, DIRECTORY, dir_fd=run_fd)
             owned.append(fd)
             item = os.fstat(fd)
             require(item.st_uid == 1000 and stat.S_IMODE(item.st_mode) == 0o700, 'fixture_owner')
         for fd in owned[2:]:
             require(not os.listdir(fd), 'fixture_not_empty')
+        verify_release_node(package['node'], package['nodeSha256'])
+        pinned_which(True)
+        owned.append(open_lab_pm2(package['pm2'], package['uid']))
         require(not set(os.listdir(run_fd)) & {'app', 'ecosystem.config.cjs', 'service-owner-probe.json', 'rootfs'}, 'previous_effects')
         for name, digest in package['files'].items():
             read_pinned(owned[1], name, digest, 1000)
@@ -188,14 +314,18 @@ def namespace_directories(package, owned):
     try:
         run = open_directory(package['run'])
         reopened.append(run)
-        for name in ('harness', 'home', 'tmp', 'var-tmp'):
+        for name in FIXTURES:
             reopened.append(os.open(name, DIRECTORY, dir_fd=run))
+        # The inspected PM2 package is reopened too: a tree held from another mount namespace cannot be bound.
+        reopened.append(open_directory(package['pm2']))
         require(len(reopened) == len(owned), 'namespace_descriptors')
         for previous, current in zip(owned, reopened):
             before, after = os.fstat(previous), os.fstat(current)
             require((before.st_dev, before.st_ino, before.st_uid, before.st_gid, before.st_mode)
                     == (after.st_dev, after.st_ino, after.st_uid, after.st_gid, after.st_mode),
                     'namespace_directory_rebound')
+        for current in reopened[:-1]:
+            after = os.fstat(current)
             require(after.st_uid == 1000 and stat.S_IMODE(after.st_mode) == 0o700,
                     'namespace_directory_metadata')
         require(os.fstat(run).st_gid == 1000, 'namespace_run_group')
@@ -220,7 +350,7 @@ def root_setup(package, owned, parent_ns, parent_fd):
     owned = namespace_directories(package, owned)
     stage('rootfs_prepare')
     run_fd = owned[0]
-    for fd in owned[2:]:
+    for fd in owned[2:len(FIXTURES) + 1]:
         require(not os.listdir(fd), 'fixture_not_empty')
     os.mkdir('rootfs', 0o700, dir_fd=run_fd)
     root_fd = os.open('rootfs', DIRECTORY, dir_fd=run_fd)
@@ -266,6 +396,12 @@ def root_setup(package, owned, parent_ns, parent_fd):
         destination = mkdir_tree(root_fd, target)
         bind(source, destination)
         os.close(destination)
+    stage('bind_pm2')
+    mountpoint = os.open('lab/' + FIXTURES[-1], DIRECTORY, dir_fd=root_fd)
+    expected, observed = os.fstat(owned[len(FIXTURES)]), os.fstat(mountpoint)
+    require((expected.st_dev, expected.st_ino) == (observed.st_dev, observed.st_ino), 'pm2_mountpoint')
+    bind(owned[-1], mountpoint, True, True)
+    os.close(mountpoint)
     stage('prepare_etc')
     etc = os.open('etc', DIRECTORY, dir_fd=root_fd)
     for name, data in [('passwd', b'root:x:0:0:root:/root:/usr/bin/bash\noperator:x:1000:1000:lab:/home/operator:/usr/bin/bash\n'),
@@ -275,10 +411,11 @@ def root_setup(package, owned, parent_ns, parent_fd):
         os.fchmod(output, 0o644)
         os.write(output, data)
         os.close(output)
-    alternatives = mkdir_tree(root_fd, 'etc/alternatives')
-    require(os.readlink('/etc/alternatives/which') == '/usr/bin/which.debianutils', 'which_identity')
-    os.symlink('/usr/bin/which.debianutils', 'which', dir_fd=alternatives)
-    os.close(alternatives)
+    if debian_which_chain(pinned_which(False)):
+        # Debian: the exact alternatives chain, recreated in the private root (only /usr is bound).
+        alternatives = mkdir_tree(root_fd, 'etc/alternatives')
+        os.symlink('/usr/bin/which.debianutils', 'which', dir_fd=alternatives)
+        os.close(alternatives)
     source = os.open('/etc/ld.so.cache', os.O_RDONLY | NOFOLLOW)
     target = os.open('ld.so.cache', os.O_CREAT | os.O_EXCL | os.O_RDWR | NOFOLLOW, 0o644, dir_fd=etc)
     bind(source, target, True)
@@ -323,11 +460,13 @@ def root_setup(package, owned, parent_ns, parent_fd):
                    'PM2_HOME': '/home/operator/.pm2', 'TMPDIR': '/var/tmp',
                    'NASSAJ_LAB_PARENT_NAMESPACES': json.dumps(parent_ns), 'NASSAJ_LAB_ROOT': '/lab'}
     os.chdir('/lab')
+    stage('verify_node')
+    os.close(open_release_node(package['node'], package['nodeSha256']))
     stage('drop_authority')
     drop_authority(parent_fd)
     os.close(parent_fd)
     stage('exec_probe')
-    os.execve('/usr/bin/node', ['node', '/reviewed-harness/service-owner-probe.mjs'], environment)
+    os.execve(package['node'], ['node', '/reviewed-harness/service-owner-probe.mjs'], environment)
 
 
 def bind_parent_death(parent_fd):

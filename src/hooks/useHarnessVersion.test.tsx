@@ -10,7 +10,7 @@ vi.mock('../components/auth/accountIdentityBarrier', () => ({
   subscribeIdentityBarrier: (listener: () => void) => { identityListener = listener; return () => { identityListener = null; }; },
 }));
 
-import { useHarnessAutoUpdateSettings, useHarnessVersion } from './useHarnessVersion';
+import { useHarnessVersion } from './useHarnessVersion';
 
 const response = (body: unknown, status = 200) => Promise.resolve({ ok: status >= 200 && status < 300, status, json: async () => body } as Response);
 const statusBody = { provider: 'codex', state: 'updatable', installedVersion: '1.0.0', latestVersion: '2.0.0', upToDate: false, updatable: true, reason: null, checkedAt: '2026-09-24T00:00:00Z', updating: false, activeJobId: null };
@@ -58,18 +58,6 @@ describe('useHarnessVersion authorization and fencing', () => {
     expect(result.current.state.log).toBeUndefined();
   });
 
-  it('does not read scheduler settings for members and never writes during owner load', async () => {
-    const member = renderHook(() => useHarnessAutoUpdateSettings(false));
-    await act(async () => Promise.resolve());
-    expect(fetchMock).not.toHaveBeenCalled();
-    member.unmount();
-    fetchMock.mockImplementation(() => response({ enabled: true, intervalMinutes: 720, lastRunAt: null, nextRunAt: null }));
-    const owner = renderHook(() => useHarnessAutoUpdateSettings(true));
-    await waitFor(() => expect(owner.result.current.settings?.intervalMinutes).toBe(720));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][1]).toBeUndefined();
-  });
-
   it('turns a 409 without activeJobId into a visible local conflict that requires GET recheck', async () => {
     fetchMock.mockImplementation((_url: string, init?: RequestInit) => init?.method === 'POST'
       ? response({}, 409)
@@ -80,42 +68,6 @@ describe('useHarnessVersion authorization and fencing', () => {
     expect(result.current.state).toMatchObject({ status: 'failed', reason: 'conflict_missing_job', retryReady: false });
     expect(fetchMock.mock.calls.filter(call => call[1]?.method === 'POST')).toHaveLength(1);
   });
-
-  it('drops delayed settings JSON after identity switch and after unmount', async () => {
-    let resolveJson!: (value: unknown) => void;
-    fetchMock.mockResolvedValue({ ok: true, status: 200, json: () => new Promise(resolve => { resolveJson = resolve; }) } as Response);
-    const first = renderHook(() => useHarnessAutoUpdateSettings(true));
-    await waitFor(() => expect(resolveJson).toBeTypeOf('function'));
-    await act(async () => { identity = { version: '2', phase: 'committed' }; identityListener?.(); });
-    await act(async () => resolveJson({ enabled: true, intervalMinutes: 720, lastRunAt: null, nextRunAt: null }));
-    expect(first.result.current.settings).toBeNull();
-    first.unmount();
-
-    identity = { version: '3', phase: 'stable' };
-    let resolveUnmounted!: (value: unknown) => void;
-    fetchMock.mockResolvedValue({ ok: true, status: 200, json: () => new Promise(resolve => { resolveUnmounted = resolve; }) } as Response);
-    const second = renderHook(() => useHarnessAutoUpdateSettings(true));
-    await waitFor(() => expect(resolveUnmounted).toBeTypeOf('function'));
-    second.unmount();
-    await act(async () => resolveUnmounted({ enabled: false, intervalMinutes: 60, lastRunAt: null, nextRunAt: null }));
-    expect(fetchMock).toHaveBeenCalled();
-  });
-
-  it('saves enabled and interval only on explicit save and preserves server state on failure', async () => {
-    fetchMock.mockImplementation((_url: string, init?: RequestInit) => init?.method === 'PUT'
-      ? response({ error: 'failed' }, 500)
-      : response({ enabled: true, intervalMinutes: 720, lastRunAt: null, nextRunAt: null }));
-    const { result } = renderHook(() => useHarnessAutoUpdateSettings(true));
-    await waitFor(() => expect(result.current.settings?.intervalMinutes).toBe(720));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    await act(async () => result.current.save({ enabled: false, intervalMinutes: 60 }));
-    expect(fetchMock).toHaveBeenLastCalledWith('/api/providers/autoupdate-settings', {
-      method: 'PUT', body: JSON.stringify({ enabled: false, intervalMinutes: 60 }),
-    });
-    expect(result.current.status).toBe('error');
-    expect(result.current.settings).toMatchObject({ enabled: true, intervalMinutes: 720 });
-  });
-
 
   it('surfaces a 409 CONFIRMATION_REQUIRED as a pending confirmation and resends with the acked tokens', async () => {
     const required = [{ kind: 'pinBreak', token: 'tok-1', expiresAt: Date.now() + 300_000, textEn: 'en', textAr: 'ar', facts: {} }];

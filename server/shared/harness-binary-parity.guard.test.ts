@@ -541,6 +541,9 @@ const SINK_ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({
   'modules/websocket/services/shell-websocket.service.ts#ptyLaunch.cmd': 'bash -c <registry-built command> (see (4))',
   'modules/websocket/services/shell-websocket.service.ts#shell': 'bash/powershell host shell',
   'services/isolation/provider-cage-wiring.js#launch.cmd': 'cage bwrap or the caller-checked cmd',
+  // B-1815: resolveCagedLaunch forwards its own `cmd` input (shorthand) to
+  // buildCagedLaunch; every caller's `cmd` is itself a checked cage sink.
+  'services/isolation/provider-cage-wiring.js#cmd': 'resolveCagedLaunch forwarding its caller-checked cmd input',
   'services/isolation/provider-cage-wiring.js#spec.command': 'SDK-composed command from pathToClaudeCodeExecutable (registry)',
   // dsh (T-2086): the sink is the verified absolute node; the harness script it
   // runs is args[0] = resolveHarnessBinary('dsh') inside prepareDshLaunch.
@@ -693,6 +696,23 @@ function traces(source: ts.SourceFile, expression: ts.Expression, seen = new Set
   return false;
 }
 
+/** Static key of an object-literal member: `cmd`, `'cmd'`, `"cmd"` or `['cmd']` (B-1815). */
+function staticPropertyName(name: ts.PropertyName): string | null {
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNoSubstitutionTemplateLiteral(name)) return name.text;
+  if (ts.isComputedPropertyName(name)) {
+    const key = name.expression;
+    if (ts.isStringLiteral(key) || ts.isNoSubstitutionTemplateLiteral(key)) return key.text;
+  }
+  return null;
+}
+
+/** The value a cage option member gives `cmd`, in any form (`cmd: x`, shorthand `cmd`, `'cmd': x`, `['cmd']: x`). */
+function cmdPropertyValue(property: ts.ObjectLiteralElementLike): ts.Expression | null {
+  if (ts.isShorthandPropertyAssignment(property)) return property.name.text === 'cmd' ? property.name : null;
+  if (ts.isPropertyAssignment(property)) return staticPropertyName(property.name) === 'cmd' ? property.initializer : null;
+  return null;
+}
+
 /** Every binary sink in a file: spawn/exec first args, SDK and cage `cmd` options. */
 function sinksOf(source: ts.SourceFile): Array<{ expression: ts.Expression; line: number }> {
   const sinks: Array<{ expression: ts.Expression; line: number }> = [];
@@ -710,9 +730,8 @@ function sinksOf(source: ts.SourceFile): Array<{ expression: ts.Expression; line
       }
       if (name && CAGE_CALLS.has(name) && node.arguments[0] && ts.isObjectLiteralExpression(node.arguments[0])) {
         for (const property of node.arguments[0].properties) {
-          if (ts.isPropertyAssignment(property) && property.name.getText(source) === 'cmd') {
-            sinks.push({ expression: property.initializer, line: lineOf(property) });
-          }
+          const value = cmdPropertyValue(property);
+          if (value) sinks.push({ expression: value, line: lineOf(property) });
         }
       }
     }
@@ -895,6 +914,30 @@ describe('(3) every harness launch site resolves through the registry', () => {
     assert.deepEqual(found, [
       'binary', "'qwen'", "env.QWEN_PATH || 'qwen'", "alias('agy')", "'codex'", "{ codexPathOverride: '/opt/codex' }",
     ]);
+  });
+
+  test('B-1815: a cage `cmd` is a sink in every property form (shorthand, quoted, computed)', () => {
+    const fixture = path.join(scratch, 'fixture-cage-cmd.ts');
+    fs.writeFileSync(fixture, [
+      "import { resolveHarnessBinary } from './harness-binaries.js';",
+      'export function a(provider: string) { const cmd = provider; return resolveCagedLaunch({ provider: \'agy\', cmd, args: [] }); }',
+      "export function b() { return resolveCagedLaunch({ 'cmd': 'agy', args: [] }); }",
+      "export function c() { return cagedLaunchFn({ ['cmd']: 'qwen', args: [] }); }",
+      "export function e() { return buildCagedLaunch({ \"cmd\": resolveHarnessBinary('qwen'), args: [] }); }",
+      '',
+    ].join('\n'));
+    const found = launchViolations([fixture], {}).map((v) => v.sink);
+    assert.deepEqual(found, ['cmd', "'agy'", "'qwen'"]);
+    const sinks = sinksOf(parse(fixture)).map((sink) => sink.expression.getText());
+    assert.deepEqual(sinks, ['cmd', "'agy'", "'qwen'", "resolveHarnessBinary('qwen')"]);
+  });
+
+  test('B-1815: agy-acp-runner\'s shorthand cage `cmd` is a checked sink that traces to the registry', () => {
+    const file = path.join(SERVER_ROOT, 'modules/providers/list/antigravity/agy-acp-runner.js');
+    const source = parse(file);
+    const cageCmds = sinksOf(source).filter((sink) => sink.expression.getText(source) === 'cmd');
+    assert.ok(cageCmds.length >= 2, `expected the launch and help cage cmd sinks, got ${cageCmds.length}`);
+    for (const sink of cageCmds) assert.ok(traces(source, sink.expression), `untraced cmd at line ${sink.line}`);
   });
 });
 

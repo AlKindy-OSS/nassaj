@@ -1,5 +1,7 @@
 import { createContext, useContext } from 'react';
 
+import { DEFAULT_IMAGE_LIMITS, getImageLimits } from '../../../utils/storagePolicy';
+
 /**
  * ComposerAttachContext — lets an image viewer hand an edited picture to the
  * chat composer without prop drilling through messages and markdown.
@@ -10,21 +12,22 @@ import { createContext, useContext } from 'react';
  */
 
 /** Per-image size limit of the composer (the paste/drop validation uses it too). */
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_IMAGE_BYTES = DEFAULT_IMAGE_LIMITS.maxMb * 1024 * 1024;
 
-/** Images one message may carry; matches the server's `upload.array('images', 15)`. */
-export const MAX_ATTACHED_IMAGES = 15;
+/** Default number of images before the owner policy loads. */
+export const MAX_ATTACHED_IMAGES = DEFAULT_IMAGE_LIMITS.maxCount;
 
 /**
  * `too-large` = the file exceeds the per-image limit; `limit` = the composer
- * already holds MAX_ATTACHED_IMAGES. In both cases nothing was added.
+ * already holds the maximum number of images. In both cases nothing was added.
  */
 export type AttachOutcome = 'attached' | 'too-large' | 'limit';
 
 /** Whether `file` may join a composer that already holds `attachedCount` images. */
 export function attachOutcomeFor(file: File, attachedCount: number): AttachOutcome {
-  if (file.size > MAX_IMAGE_BYTES) return 'too-large';
-  if (attachedCount >= MAX_ATTACHED_IMAGES) return 'limit';
+  const limits = getImageLimits();
+  if (file.size > limits.maxMb * 1024 * 1024) return 'too-large';
+  if (attachedCount >= limits.maxCount) return 'limit';
   return 'attached';
 }
 

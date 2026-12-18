@@ -4,6 +4,9 @@ import path from "path";
 
 import express from "express";
 
+import { nativeTokenCount } from "../modules/providers/list/codex/codex-token-budget.js";
+import { readSessionTokenUsage } from "../modules/providers/services/session-token-usage.service.js";
+import { isSessionId } from "../shared/session-id.js";
 import { providerModelsService } from "../modules/providers/services/provider-models.service.js";
 import { getClaudeBuiltInCommands } from "../claude-sdk.js";
 import { resolveProviderEnv } from "../services/isolation/resolve-provider-env.js";
@@ -183,6 +186,60 @@ const resolveCommandModel = async (provider, catalog, sessionId, userId) => {
   );
   return currentActiveModel?.model || catalog.DEFAULT;
 };
+
+/** Preserve a measured zero and never add missing or unsafe counts. */
+function usageCounts(inputValue, outputValue, totalValue) {
+  const input = nativeTokenCount(inputValue);
+  const output = nativeTokenCount(outputValue);
+  const total = nativeTokenCount(totalValue) ??
+    (input !== null && output !== null ? nativeTokenCount(input + output) : null);
+  return input === null && output === null && total === null ? null : { input, output, total };
+}
+
+/** Read the authorized rollout only. Client-supplied counters are not session evidence. */
+async function authorizedCodexUsage(sessionId, userId, codexCompactionStartedAt) {
+  if (!isSessionId(sessionId) || !sessionReadableBy(sessionId, userId)) return null;
+  const row = sessionsDb.getSessionById(sessionId);
+  if (row?.session_id !== sessionId || row.provider !== "codex" || !row.project_path) return null;
+  const projectId = projectsDb.getProjectPath(row.project_path)?.project_id;
+  if (!projectId) return null;
+  const { status, body } = await readSessionTokenUsage({ sessionId, projectId, provider: "codex" }, {
+    codexCompactionStartedAt,
+    getSessionById: () => row,
+    getProjectPathById: (id) => projectsDb.getProjectPathById(id),
+  });
+  if (status !== 200) return null;
+  return body;
+}
+
+/** An absent reading must not turn a successful native compaction into a failed command. */
+async function postCompactUsage(sessionId, userId, startedAt) {
+  try {
+    const usage = await authorizedCodexUsage(sessionId, userId, startedAt);
+    const sample = usage?.contextSnapshot;
+    return sample?.usageKind === "native_reported_context" && sample.sessionId === sessionId
+      && sample.modelId && sample.observedAt ? usage : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Read request and cumulative counters independently of context occupancy. */
+async function codexCostData(sessionId, userId) {
+  const body = await authorizedCodexUsage(sessionId, userId);
+  if (!body) return { sessionUsage: null, lastRequestUsage: null };
+  const sessionUsage = body.cumulativeReported === true
+    ? usageCounts(body.cumulativeInputTokens, body.cumulativeOutputTokens, body.cumulativeUsed)
+    : null;
+  const lastRequestUsage = usageCounts(body.inputTokens, body.outputTokens, body.lastRequestTotal);
+  return {
+    sessionUsage,
+    lastRequestUsage,
+    ...(sessionUsage?.total != null ? { tokenUsage: { used: sessionUsage.total } } : {}),
+    ...(sessionUsage?.input != null && sessionUsage.output != null
+      ? { tokenBreakdown: { input: sessionUsage.input, output: sessionUsage.output } } : {}),
+  };
+}
 
 export const executeModelsCommand = async (args, context) => {
   const currentProvider = readModelProvider(context?.provider);
@@ -985,6 +1042,11 @@ ${customCommandsHelp}
     ).models;
     const model = await resolveCommandModel(provider, catalog, context?.sessionId, context?.userId ?? null);
 
+    if (provider === "codex") {
+      const usage = await codexCostData(context?.sessionId, context?.userId ?? null);
+      return { type: "builtin", action: "cost", data: { provider, model, ...usage } };
+    }
+
     const reportedUsed =
       Number(
         tokenUsage.used ?? tokenUsage.totalUsed ?? tokenUsage.total_tokens ?? 0,
@@ -1168,15 +1230,19 @@ ${customCommandsHelp}
     if (provider !== "codex") {
       throw new Error("Native /compact execution is available only for Codex sessions.");
     }
+    const startedAt = Date.now();
     const result = await startCodexCompaction(context?.sessionId, context?.userId, {
       authenticatedPrincipal: context?.authenticatedPrincipal,
     });
+    const compactionCompletedAt = new Date().toISOString();
     return {
       type: "builtin",
       action: "compact",
       data: {
         provider,
         status: result.status,
+        compactionCompletedAt,
+        tokenUsage: await postCompactUsage(context.sessionId, context.userId, startedAt),
         message: result.alreadyRunning
           ? "Codex context compaction completed from the already-running request."
           : "Codex context compaction completed.",

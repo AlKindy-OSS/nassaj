@@ -135,6 +135,7 @@
       "hour": "This session is over an hour old — consider saving a continuation summary.",
       "pressure": "Proposed compaction threshold reached"
     },
+    "awaitingMeasurement": "Compaction complete, waiting for a new context measurement",
     "unavailable": "Context usage unavailable",
     "staleEstimate": "Estimate — as of the end of the previous turn",
     "cache": {
@@ -255,6 +256,9 @@
       "no_answer": "A safety check gave no usable answer, so it didn't check this action."
     },
     "hookFailed": "A hook failed while checking this step.",
+    "backgroundHoldClosed": {
+      "drain_proven_idle": "The wait for background tasks ended for a server restart: no task was still running."
+    },
     "redactionHookDrift": "Hiding secrets from the model is incomplete on this server (the protection files changed or are missing). The session continues; tell the owner.",
     "hookDetails": "Show details",
     "sessionWritesLost": {
@@ -380,18 +384,48 @@
       "plan": "Plan Mode"
     },
     "descriptions": {
-      "default": "Only trusted commands (ls, cat, grep, git status, etc.) run automatically. Other commands are skipped. Can write to workspace.",
+      "default": "Codex can ask for approval when needed. The server sets file and network access.",
       "auto": "A model classifier decides per tool call whether to approve or deny. Hands-off, but safer than Bypass — denials still happen.",
-      "acceptEdits": "All commands run automatically within the workspace. Full auto mode with sandboxed execution.",
-      "bypassPermissions": "All commands run automatically with no approval prompts. Capped to workspace-write with network OFF — same ceiling as Accept Edits — unless the operator has enabled full disk/network access for this deployment (off by default). Use with caution.",
+      "acceptEdits": "Requests automatic edits and commands without approval prompts, within the limits set by the server.",
+      "bypassPermissions": "Requests execution without approval prompts. This mode alone does not grant full file or network access.",
       "plan": "Planning mode - no commands are executed"
     },
-    "technicalDetails": "Technical details",
-    "posture": {
-      "title": "Actual sandbox ceiling",
-      "default": "sandbox: workspace-write · approvals: untrusted · network: OFF",
-      "acceptEdits": "sandbox: workspace-write · approvals: never · network: OFF",
-      "bypassPermissions": "sandbox: workspace-write · approvals: never · network: OFF — same as Accept Edits. Full disk/network access only if the operator enabled it for this deployment (off by default)."
+    "technicalDetails": "Technical details"
+  },
+  "executionLimits": {
+    "title": "Execution limits",
+    "unverified": "The server has not confirmed the limits for this message yet.",
+    "sandbox": {
+      "label": "Files",
+      "workspace-write": "Write within workspace",
+      "danger-full-access": "Full access",
+      "unknown": "Unverified"
+    },
+    "network": {
+      "label": "Network",
+      "default-off": "Off by default",
+      "enabled": "Allowed",
+      "unrestricted": "Unrestricted by the engine",
+      "unknown": "Unverified"
+    },
+    "approval": {
+      "label": "Approvals",
+      "never": "Never requested",
+      "on-request": "On request",
+      "default": "Default mode",
+      "acceptEdits": "Accept edits",
+      "plan": "Plan mode",
+      "bypassPermissions": "Bypass permissions",
+      "dontAsk": "Do not ask",
+      "auto": "Auto mode",
+      "skip": "Skipped",
+      "unknown": "Unverified"
+    },
+    "enforcement": {
+      "sdk": "Last run settings reported by the server.",
+      "tool-broker": "The tool broker applied the permission mode on the last run.",
+      "print": "The last run used print mode.",
+      "acp": "The last run used ACP."
     }
   },
   "input": {
@@ -414,7 +448,8 @@
     "scrollToBottom": "Scroll to bottom",
     "scrollToBottomAndSync": "Go to latest & refresh",
     "dropFilesHere": "Drop files here",
-    "nonClaudeAttachmentHint": "Attachments are used with Claude only",
+    "imagesOnlyAttachmentHint": "Attach images only; other files are not sent to this agent",
+    "attachmentsUnsupportedHint": "This agent does not receive attachments",
     "voice": {
       "start": "Voice dictation",
       "stop": "Stop voice dictation",
@@ -472,6 +507,18 @@
     "sendBusy": "Sending is unavailable while a reply is streaming"
   },
   "scheduled": {
+    "permissionMode": {
+      "label": "Permission mode",
+      "unattendedWarning": "This message will run unattended in this mode and will not stop to ask for your approval."
+    },
+    "fixOptions": "Fix options",
+    "replaceOptions": "{{provider}} doesn’t support the options shown. Choose replacements before sending.",
+    "replaceValue": "Replace {{value}}",
+    "unreadableOptions": "The saved options couldn’t be read. You can copy the text and cancel this message.",
+    "automatic": "Automatic",
+    "retryNow": "Retry now",
+    "reschedule": "Reschedule",
+    "retryQueued": "Message queued for retry.",
     "open": "Schedule this message",
     "title": "Schedule message",
     "editTitle": "Edit scheduled message",
@@ -544,7 +591,8 @@
       "tooSoon": "Choose a time at least one minute from now.",
       "tooLate": "Messages can be scheduled up to 30 days ahead.",
       "save": "Could not save the scheduled message. Try again.",
-      "load": "Could not load scheduled messages."
+      "load": "Could not load scheduled messages.",
+      "unsupportedPermissionMode": "This agent doesn’t offer the chosen permission mode. Choose another mode from the message bar, then try again."
     }
   },
   "fileAttachment": {
@@ -904,6 +952,8 @@
       "networkError": "Network error, the request did not reach the server",
       "timeout": "The upload timed out before the server answered",
       "unknownError": "Unknown error",
+      "imageTotalTooLarge": "Images together exceed {{maxMb}} MB. Remove or resize some images.",
+      "messageTooLarge": "Encoded images and message exceed 100 MB. Remove or resize some images.",
       "imageTooLarge": "Image exceeds the {{maxMb}} MB limit",
       "imageEmpty": "The file is empty or could not be read",
       "tooManyImages": "At most {{max}} images per message",
@@ -944,9 +994,13 @@
     "PERMISSION_EFFECTIVE_POLICY_REQUIRED": "Not started: a Claude settings file exists but cannot be read, so its permission rules cannot be applied",
     "opencode_parity_rules_invalid": "Blocked: the permission rules could not be applied, so every tool was refused",
     "opencode_parity_unavailable": "Not started: nassaj's OpenCode permission plugin is not intact",
-    "opencode_parity_not_loaded": "Marked failed: OpenCode ran without nassaj's permission plugin",
+    "opencode_parity_not_loaded": "Not sent: OpenCode did not load nassaj's permission plugin, so nothing was sent to the model",
     "opencode_parity_selftest_failed": "Not started: the installed OpenCode does not apply nassaj's permission rules",
     "opencode_parity_selftest_unavailable": "Not started: the OpenCode permission check could not run; it will be retried shortly",
+    "opencode_prompt_blocked": "Not sent: one of Claude's hooks on this server blocked this message, so nothing was sent to the model",
+    "parity_undecided_result": "Stopped: a tool ran without nassaj's approval, so OpenCode was stopped. Please report this to the server owner",
+    "opencode_policy_violation": "Stopped: OpenCode broke the rules of nassaj's permission check, so it was stopped. Please report this to the server owner",
+    "parity_hello_refused": "Stopped: OpenCode's permission plugin did not pass nassaj's check, so OpenCode was stopped. Ask the server owner to check the OpenCode install",
     "authentication_required": "Provider authentication is missing or expired. Check its connection in Settings",
     "model_not_supported": "The selected model is not supported by this provider",
     "codex_cache_incompatible": "The Codex model cache is incompatible with the installed runtime",
@@ -985,7 +1039,8 @@
     "shared_write_transcript_unavailable": "Not sent: this conversation's record can't be reached right now, so it can't be continued from your account. Try again later or branch it",
     "shared_writing_cli_unproven": "Not sent: the installed Claude version hasn't been verified for continuing another member's conversation. Ask the administrator to verify it, or branch the conversation",
     "shared_writing_forbidden": "Not sent: you don't have permission to write in this conversation",
-    "turn_stop_forbidden": "Not stopped: only the member who started this reply, the project owner or an administrator can stop it now; other members can stop it once it is stuck"
+    "turn_stop_forbidden": "Not stopped: only the member who started this reply, the project owner or an administrator can stop it now; other members can stop it once it is stuck",
+    "orphan_run_unstoppable": "This reply is still running after a server restart and cannot be stopped from here for this provider. It will appear in full when it ends"
   },
   "outbox": {
     "cardLabel": "Unsent message",
@@ -1062,6 +1117,7 @@
     "agent": "Agent"
   },
   "coordinationLevel": {
+    "retryUnsupported": "The saved options are unsupported. Copy the text into the composer and choose available settings.",
     "selectorTitle": "Coordination level",
     "appliesNextReply": "Takes effect from the next reply",
     "lockedDuringRun": "Coordination level cannot be changed during an active turn",
@@ -1105,12 +1161,15 @@
     "noModels": "No models available",
     "switching": "Switching…",
     "ariaLabel": "Switch model: {{model}}",
+    "scopeOpenChat": "While this chat is open",
+    "confirmedOpenChat": "Selected {{model}} for the next reply",
     "scopeSession": "This conversation only",
     "scopeDefault": "Default for all new conversations",
     "confirmedSession": "Applied to this conversation: {{model}}",
     "confirmedDefault": "Set as default: {{model}}",
     "followDefault": "Follow current default",
     "clearing": "Resetting…",
+    "clearFailed": "Could not confirm the switch to the default model. Try again.",
     "clearedNotice": "Conversation returned to default: {{model}}",
     "engineRunning": "Running on {{engine}} — pick another model or engine",
     "engineRunningShort": "On {{engine}}",
@@ -1235,12 +1294,20 @@
       "currentSelection": "Current selection",
       "nextResponseSelection": "Next response selection",
       "applying": "Applying…",
+      "copyFailed": "Could not copy the model ID. Select it and copy manually.",
       "copyModelId": "Copy model id {{model}}",
       "noMatch": "No models match that search.",
       "refreshAll": "Refresh from coding agents",
       "refreshingCatalogs": "Refreshing catalogs…"
     },
     "cost": {
+      "session": "Session total",
+      "lastRequest": "Last request",
+      "scope": "Scope",
+      "input": "Input",
+      "output": "Output",
+      "total": "Total",
+      "codexSubtitle": "Token counts for this session and its last request when available.",
       "provider": "Coding agent",
       "model": "Model",
       "totalTokens": "Total tokens used",
@@ -1484,7 +1551,7 @@
       "text_too_long": "That steer is too long.",
       "image_rejected": "The attached images could not be added to the steer, so it was not sent.",
       "file_rejected": "The attached files could not be added to the steer, so it was not sent.",
-      "attachments_too_long": "Too many or too long attachment paths for one steer — send fewer attachments.",
+      "attachments_too_long": "The attachments exceed the limit for one steer. Send fewer or smaller attachments.",
       "duplicate": "That steer was already sent.",
       "turn_aborted": "The turn was stopped before your steer arrived.",
       "internal_error": "Couldn't send the steer.",
@@ -1842,5 +1909,9 @@
       "omitted_other": "{{count}} older messages left out",
       "open": "Open the attached session “{{title}}”"
     }
+  },
+  "harnessDisabled": {
+    "notice": "The owner turned off {{provider}} on this server. This conversation stays readable, but new messages cannot be sent in it.",
+    "next": "To continue, start a new conversation with another agent."
   }
 }

@@ -6,6 +6,7 @@ const quota = vi.hoisted(() => ({
     status: 'success',
     data: {
       provider: 'codex',
+      credentialSource: { kind: 'own' },
       plan: null,
       windows: [],
       extraUsageCredits: { balance: 42, unlimited: false },

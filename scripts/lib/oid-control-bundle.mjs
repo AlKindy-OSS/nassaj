@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 const ENTRY = 'scripts/oid-control-capsule.source.mjs';
 export const OID_CONTROL_COMPAT_ENTRY = 'scripts/oid-control-capsule.mjs';
 const ALLOWED = [ENTRY, 'scripts/lib/local-update-policy.mjs', 'scripts/git-control-root.mjs', 'scripts/lib/client-publication-policy.mjs', 'scripts/lib/pm2-service-owner.mjs', 'scripts/lib/pm2-codec-builtins.mjs', 'scripts/lib/pm2-existing-transport.mjs',
+    'scripts/lib/release-host-profile.mjs', 'scripts/lib/root-python-runtime.mjs',
     'scripts/lib/release-runtime-forward-child-protocol.mjs',
     'scripts/vendor/pm2-codec/amp-message/index.js', 'scripts/vendor/pm2-codec/amp/index.js',
     'scripts/vendor/pm2-codec/amp/lib/encode.js', 'scripts/vendor/pm2-codec/amp/lib/decode.js', 'scripts/vendor/pm2-codec/amp/lib/stream.js', 'scripts/lib/dependency-tree-identity-v2.mjs',

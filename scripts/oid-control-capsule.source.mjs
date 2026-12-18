@@ -24,6 +24,8 @@ import {
     readBootstrapPinnedFile, readBootstrapPrivateFile, validateBootstrapApprovalChain, verifyBootstrapJournalBinding, verifyBootstrapTicket,
 } from './lib/local-source-bootstrap-ticket.mjs';
 export { inspectBootstrapQualification };
+// ADR-265: the packaged lab probe checks the same profile Python the transport pins.
+export { releaseHostProfile } from './lib/release-host-profile.mjs';
 
 import { validateClientPublicationJournal, CLIENT_PUBLICATION_JOURNAL_SCHEMA } from './lib/client-publication-journal.mjs';
 import { advanceClientServingLineageRecord } from './lib/client-publication-lineage.mjs';
@@ -1359,11 +1361,19 @@ function prepareOidNativeProbeRoot(root, nonce) {
     return directory;
 }
 
+/**
+ * Whether the probe may run this Node. A release caller passes the release Node it verified (ADR-265
+ * A1.1) and the probe requires exactly it; omitted, the production rule is the pre-S3 /usr/ prefix.
+ */
+export function oidNativeProbeNodeAccepted(nodeBinary, nodeExecutable) {
+    return nodeExecutable === undefined ? nodeBinary.startsWith('/usr/') : nodeBinary === nodeExecutable;
+}
+
 /** Run fixed native probes in a separate root with no application/database mounts or host network. */
-export function runOidTripleNativeProbe(root, dependencies, expected, { timeoutMs = 30000 } = {}) {
+export function runOidTripleNativeProbe(root, dependencies, expected, { timeoutMs = 30000, nodeExecutable } = {}) {
     assertOidTripleRuntime(expected.installRuntime);
     const nodeBinary = realpathSync(process.execPath);
-    if (!nodeBinary.startsWith('/usr/') || realpathSync(dependencies) !== dependencies
+    if (!oidNativeProbeNodeAccepted(nodeBinary, nodeExecutable) || realpathSync(dependencies) !== dependencies
         || hashDependencyTreeV2(dependencies, { requireSealed: true }).sha256 !== expected.nodeModulesTreeSha256) throw new Error('oid_native_probe_identity_invalid');
     const directory = prepareOidNativeProbeRoot(root, expected.transactionNonce);
     try {

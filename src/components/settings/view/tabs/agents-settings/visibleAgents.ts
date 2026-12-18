@@ -2,6 +2,7 @@ import {
   filterDisabledProviders,
   isProviderGloballyDisabled,
 } from '../../../../../../shared/disabledProviders';
+import { isHarnessOffered, resolveNewWorkHarness } from '../../../../../stores/harnessAvailabilityStore';
 import type { AgentProvider } from '../../../types/types';
 
 /**
@@ -72,26 +73,35 @@ export function visibleSettingsAgents(): AgentProvider[] {
   );
 }
 
-/** الوكيل الذي يُفتح عليه التبويب حين لا رابط عميق ولا افتراضي صالح. */
-export const FALLBACK_SETTINGS_AGENT: AgentProvider = 'claude';
-
 /**
- * هل يصلح المعرّف المخزَّن وكيلاً افتراضياً الآن؟ يجب أن يكون بلاطةً ظاهرة في
- * الشريط وغير معطَّل عالمياً — فمزوّدات «قريباً» لا تصلح رغم ظهورها.
+ * ADR-258 M1: the bar as the owner's switch leaves it — `visibleSettingsAgents()`
+ * minus every harness turned off on this node. `visibleSettingsAgents()` itself
+ * stays static: the vendor and key guards (T-1205) must not move with the switch.
  */
-export function isUsableDefaultSettingsAgent(agent: string): agent is AgentProvider {
-  if (!agent) return false;
-  return (visibleSettingsAgents() as string[]).includes(agent) && !isProviderGloballyDisabled(agent);
+export function availableSettingsAgents(enabled?: readonly string[]): AgentProvider[] {
+  return visibleSettingsAgents().filter((agent) => isHarnessOffered(agent, enabled));
 }
 
 /**
- * أول وكيل يُعرض: الرابط العميق (`?settingsAgent=`) يغلب دائماً، ثم الافتراضي
- * الذي اختاره المستخدم إن بقي صالحاً، ثم السلوك السابق (`claude`).
+ * هل يصلح المعرّف المخزَّن وكيلاً افتراضياً الآن؟ يجب أن يكون بلاطةً ظاهرة في
+ * الشريط وغير معطَّل عالمياً ولا أطفأه المالك — فمزوّدات «قريباً» لا تصلح رغم ظهورها.
+ */
+export function isUsableDefaultSettingsAgent(agent: string): agent is AgentProvider {
+  if (!agent) return false;
+  return (availableSettingsAgents() as string[]).includes(agent) && !isProviderGloballyDisabled(agent);
+}
+
+/**
+ * أول وكيل يُعرض: الرابط العميق (`?settingsAgent=`) يغلب ما دام وكيله لم يُطفئه
+ * المالك، ثم الافتراضي الذي اختاره المستخدم إن بقي صالحاً، ثم وكيل العقدة
+ * الافتراضي من المُحلِّل الواحد (ADR-258 D7) — لا وكيلَ ثابتاً.
  */
 export function resolveInitialSettingsAgent(
   deepLinkAgent: AgentProvider | undefined,
   storedDefault: string,
 ): AgentProvider {
-  if (deepLinkAgent) return deepLinkAgent;
-  return isUsableDefaultSettingsAgent(storedDefault) ? storedDefault : FALLBACK_SETTINGS_AGENT;
+  if (deepLinkAgent && isHarnessOffered(deepLinkAgent)) return deepLinkAgent;
+  return isUsableDefaultSettingsAgent(storedDefault)
+    ? storedDefault
+    : resolveNewWorkHarness(null) as AgentProvider;
 }

@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useAuth } from '../components/auth/context/AuthContext';
 import { resolveBearerRevocation } from '../components/auth/bearerRevocation';
 import { IS_PLATFORM } from '../constants/config';
+import { IMAGE_FRAME_BYTES } from '../../shared/image-limits.contract';
 import {
   beginSessionProcessConnectionEpoch,
   invalidateSessionProcessAuthority,
@@ -14,6 +15,7 @@ import {
 import { applyOutcomeDelta, type OutcomeState } from '../stores/sessionCompletionStore';
 import { ingestPeerMessageFrame } from '../components/peer-relay/peerMessageStore';
 import { ingestSessionNoteFrame } from '../components/chat-notes/sessionNoteStore';
+import { clearExecutionLimits, observeExecutionFrame, observeExecutionSend } from '../components/chat/hooks/useExecutionLimits';
 import { consumeOutboxIngressVerdict } from '../components/chat/utils/messageOutbox';
 import {
   acknowledgeControlCommand,
@@ -442,6 +444,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
     resetSessionProcessStates();
     // T-2093: turn keys and pending stop/approval commands belong to one identity too.
     resetControlCommandState();
+    clearExecutionLimits();
     // ADR-238 (qa M1): a mention count belongs to one identity as well.
     setNotificationsCount(null);
     // (Re)establishing the connection for a real token change: clear the
@@ -461,6 +464,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       setIsConnected(false);
       setWsStatus('disconnected');
       resetSessionProcessStates();
+      clearExecutionLimits();
       setNotificationsCount(null);
     };
     window.addEventListener('auth:identity-changing', identityChanging);
@@ -527,6 +531,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
         if (myEpoch !== connEpochRef.current) return; // ignore stale socket
         try {
           const data = JSON.parse(event.data);
+          if (observeExecutionFrame(data)) return;
           // T-2093: the receipt of a turn-scoped stop/approval — its own slice
           // (never `latestMessage`), and it settles the control outbox now.
           if (data && data.type === CONTROL_COMMAND_RECEIPT_TYPE) {
@@ -769,7 +774,14 @@ const useWebSocketProviderState = (): WebSocketContextType => {
   const sendMessage = useCallback((message: any): SendMessageResult => {
     const socket = wsRef.current;
     if (socket && socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify(message));
+      const wire = JSON.stringify(message);
+      // ws checks UTF-8 bytes after framing the whole prompt, including encoded images.
+      if ((message?.options?.images?.length || message?.images?.length)
+        && new Blob([wire]).size > IMAGE_FRAME_BYTES) {
+        return { ok: false, reason: 'message_too_large' };
+      }
+      socket.send(wire);
+      observeExecutionSend(message);
       return { ok: true };
     }
     return { ok: false, reason: 'disconnected' };

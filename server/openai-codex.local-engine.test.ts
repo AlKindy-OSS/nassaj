@@ -46,7 +46,7 @@ globalThis.setInterval = function patchedSetInterval(this: unknown, ...callArgs:
 } as unknown as typeof globalThis.setInterval;
 
 type CtorOptions = { env?: Record<string, string | undefined>; config?: Record<string, unknown> };
-type ThreadOptions = { model?: string };
+type ThreadOptions = { model?: string; sandboxMode: string; approvalPolicy: string; networkAccessEnabled?: boolean };
 const constructions: CtorOptions[] = [];
 const threads: Array<{ kind: 'start' | 'resume'; options: ThreadOptions }> = [];
 
@@ -119,7 +119,13 @@ fs.writeFileSync(path.join(memberHome, 'auth.json'), JSON.stringify({ tokens: { 
 
 function makeWs(userId: number) {
   const sent: string[] = [];
-  return { userId, sent, send: (message: unknown) => sent.push(typeof message === 'string' ? message : JSON.stringify(message)) };
+  const limits: unknown[] = [];
+  return { userId, ws: { userId }, limits, isRunOutputRevoked: () => false,
+    sendViewerFrames: (frame: unknown, _mirror: unknown, target: string | null) => {
+      assert.equal(target, null);
+      limits.push(frame);
+    },
+    sent, send: (message: unknown) => sent.push(typeof message === 'string' ? message : JSON.stringify(message)) };
 }
 
 /** One spawn; returns the ctor options (or null when none was built) and the frames. */
@@ -136,7 +142,15 @@ describe('Codex on my local model server (T-2107)', () => {
   it('switch on: a new chat runs on my server with only its key, never my ChatGPT login or OpenAI keys', async () => {
     setSwitch(true);
     nextThreadId = crypto.randomUUID();
-    const { opts, thread } = await spawn({ model: LOCAL_MODEL });
+    const { opts, thread, ws } = await spawn({ model: LOCAL_MODEL, clientMsgId: 'cmid_new', networkAccessEnabled: true });
+    assert.ok(thread);
+    const { sandboxMode, approvalPolicy, networkAccessEnabled } = thread.options;
+    assert.deepEqual(ws.limits, [{
+      type: 'execution-limits', provider: 'codex', clientMsgId: 'cmid_new', sessionId: nextThreadId,
+      enforcement: 'sdk', approval: approvalPolicy, sandbox: sandboxMode,
+      network: sandboxMode === 'danger-full-access' ? 'unrestricted' : networkAccessEnabled ? 'enabled' : 'default-off',
+    }]);
+    assert.equal(ws.sent.some((msg) => msg.includes('execution-limits')), false);
     assert.ok(opts?.env && opts.config, 'Codex was constructed');
     assert.equal(opts.config.model_provider, 'nassaj_local');
     assert.equal(opts.config['model_providers.nassaj_local.base_url'], 'http://127.0.0.1:18080/v1');
@@ -157,7 +171,9 @@ describe('Codex on my local model server (T-2107)', () => {
   it('a local chat resumes on its server; re-picking a cloud model on it is refused', async () => {
     setSwitch(true);
     const pinned = nextThreadId!;
-    const resumed = await spawn({ sessionId: pinned, model: LOCAL_MODEL });
+    const resumed = await spawn({ sessionId: pinned, model: LOCAL_MODEL, clientMsgId: 'cmid_resume' });
+    assert.equal(resumed.ws.limits.length, 1);
+    assert.equal((resumed.ws.limits[0] as { clientMsgId: string }).clientMsgId, 'cmid_resume');
     assert.equal(resumed.thread?.kind, 'resume');
     assert.equal(resumed.opts?.env?.NASSAJ_LOCAL_API_KEY, SERVER_KEY);
     const { providerModelsService } = await import('@/modules/providers/index.js');

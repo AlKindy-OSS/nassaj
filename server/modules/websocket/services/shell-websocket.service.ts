@@ -41,6 +41,7 @@ import {
   isRetiredProvider,
 } from '../../../../shared/retiredProviders.js';
 import { beginHarnessLaunch } from '@/modules/providers/harness-update/spawn-admission.js';
+import { resolveDefaultHarness } from '@/modules/harness-availability/index.js';
 import {
   acquireCodexLaunchIdentity,
   assertCodexIdentityUnchanged,
@@ -652,6 +653,20 @@ function readString(value: unknown, fallback = ''): string {
 }
 
 /**
+ * ADR-258 M2: the harness of a shell payload that names none is the node default
+ * from the one server resolver. While the setting is unreadable this is '' (no
+ * harness): the PTY takes the Claude branch below, whose spawn admission then
+ * refuses it retryably; a plain shell is unaffected.
+ */
+function defaultShellProvider(): string {
+  try {
+    return resolveDefaultHarness() ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Reads a boolean field from untyped payloads and falls back when absent.
  */
 function readBoolean(value: unknown, fallback = false): boolean {
@@ -823,7 +838,7 @@ export function buildShellCommand(
   const hasSession = readBoolean(message.hasSession);
   const sessionId = readString(message.sessionId);
   const initialCommand = readString(message.initialCommand);
-  const provider = readString(message.provider, 'claude');
+  const provider = readString(message.provider) || defaultShellProvider();
   const safeSessionIdPattern = /^[a-zA-Z0-9_.\-:]+$/;
   const isPlainShell =
     readBoolean(message.isPlainShell) ||
@@ -886,14 +901,14 @@ export function buildShellCommand(
     return agy;
   }
 
-  const command = initialCommand || 'claude';
+  // The Claude harness PTY (also any id without a PTY branch of its own).
   if (hasSession && sessionId) {
     if (os.platform() === 'win32') {
       return `claude --resume "${sessionId}"; if ($LASTEXITCODE -ne 0) { claude }`;
     }
     return `claude --resume "${sessionId}" || claude`;
   }
-  return command;
+  return initialCommand ? initialCommand : 'claude';
 }
 
 /**
@@ -1124,7 +1139,7 @@ export function handleShellConnection(
         // `let`: a free-form one-shot pins these after admission (T-2037).
         let sessionId = readString(data.sessionId) || null;
         let hasSession = readBoolean(data.hasSession);
-        let provider = readString(data.provider, 'claude');
+        let provider = readString(data.provider) || defaultShellProvider();
         // T-2037: an attachOnly init never runs a command, so its command is
         // dropped HERE — before isLoginCommand — or a crafted attachOnly carrying
         // a login command would force-restart (kill) the user's live run.

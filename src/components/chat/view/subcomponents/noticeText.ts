@@ -38,6 +38,10 @@ export function noticeText(
   if (message.noticeCode === 'hook_failed') return t('chatNotice.hookFailed');
   if (message.noticeCode === 'redaction_hook_drift') return t('chatNotice.redactionHookDrift');
   if (message.noticeCode === 'session_writes_lost') return writesLostText(message, t);
+  // B-1132: a drain proved the held background task gone and ended the wait.
+  if (message.noticeCode === 'background_hold_closed' && message.noticeReason === 'drain_proven_idle') {
+    return t('chatNotice.backgroundHoldClosed.drain_proven_idle');
+  }
   if (message.noticeCode === 'scheduled_wakeup_closed' && WAKEUP_CLOSED_REASONS.has(message.noticeReason ?? '')) {
     return t(`chatNotice.wakeupClosed.${message.noticeReason}`);
   }

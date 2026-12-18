@@ -290,7 +290,8 @@
     "scrollToBottom": "En alta git",
     "scrollToBottomAndSync": "En alta git & yenile",
     "dropFilesHere": "Dosyaları buraya bırak",
-    "nonClaudeAttachmentHint": "Ekler yalnızca Claude ile kullanılır",
+    "imagesOnlyAttachmentHint": "Yalnızca görsel ekleyin; diğer dosyalar bu ajana gönderilmez",
+    "attachmentsUnsupportedHint": "Bu ajan ekleri almaz",
     "voice": {
       "start": "Sesli yazdırma",
       "stop": "Sesli yazdırmayı durdur",
@@ -346,6 +347,10 @@
     }
   },
   "scheduled": {
+    "permissionMode": {
+      "label": "Permission mode",
+      "unattendedWarning": "This message will run unattended in this mode and will not stop to ask for your approval."
+    },
     "open": "Bu mesajı zamanla",
     "title": "Mesajı zamanla",
     "editTitle": "Zamanlanmış mesajı düzenle",
@@ -383,7 +388,8 @@
       "tooSoon": "En az bir dakika sonrasını seçin.",
       "tooLate": "Mesajlar en fazla 30 gün sonrasına zamanlanabilir.",
       "save": "Zamanlanmış mesaj kaydedilemedi.",
-      "load": "Zamanlanmış mesajlar yüklenemedi."
+      "load": "Zamanlanmış mesajlar yüklenemedi.",
+      "unsupportedPermissionMode": "This agent doesn’t offer the chosen permission mode. Choose another mode from the message bar, then try again."
     }
   },
   "fileAttachment": {
@@ -757,5 +763,9 @@
   },
   "agyMessage": {
     "to": "{{name}} için mesaj"
+  },
+  "harnessDisabled": {
+    "notice": "Sahip, bu sunucuda {{provider}} ajanını kapattı. Bu sohbet okunabilir kalır, ancak yeni mesaj gönderilemez.",
+    "next": "Devam etmek için başka bir ajanla yeni bir sohbet başlatın."
   }
 }

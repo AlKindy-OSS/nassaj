@@ -1,6 +1,13 @@
+import { Loader2 } from 'lucide-react';
+import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { isProviderGloballyDisabled } from '../../../../../shared/disabledProviders';
+import {
+  isHarnessOffered,
+  refreshHarnessAvailability,
+  useHarnessAvailabilitySnapshot,
+} from '../../../../stores/harnessAvailabilityStore';
 import type { ActiveBodyProvider } from '../../../../types/app';
 import type { ProviderAuthStatusMap } from '../../../provider-auth/types';
 
@@ -47,6 +54,16 @@ export default function AgentConnectionsStep({
   onOpenProviderLogin,
 }: AgentConnectionsStepProps) {
   const { t } = useTranslation('common');
+  const { enabled, source, error } = useHarnessAvailabilitySnapshot();
+  // Onboarding renders before AppContent, the store's other reader (B-2050):
+  // read the owner's switch here and hold the cards until an answer (live or
+  // cached) exists, so a switched-off harness never flashes a login card. A
+  // failed first read falls back to the store's documented default.
+  const awaitingFirstAnswer = source === 'initial' && error === null;
+
+  useEffect(() => {
+    void refreshHarnessAvailability();
+  }, []);
 
   return (
     <div className="space-y-6">
@@ -61,23 +78,32 @@ export default function AgentConnectionsStep({
         </p>
       </div>
 
-      <div className="space-y-3">
-        {/* Globally disabled providers (T-864) get no onboarding login card. */}
-        {providerCards
-          .filter((providerCard) => !isProviderGloballyDisabled(providerCard.provider))
-          .map((providerCard) => (
-          <AgentConnectionCard
-            key={providerCard.provider}
-            provider={providerCard.provider}
-            title={providerCard.title}
-            status={providerStatuses[providerCard.provider]}
-            connectedClassName={providerCard.connectedClassName}
-            iconContainerClassName={providerCard.iconContainerClassName}
-            loginButtonClassName={providerCard.loginButtonClassName}
-            onLogin={() => onOpenProviderLogin(providerCard.provider)}
-          />
-        ))}
-      </div>
+      {awaitingFirstAnswer ? (
+        <div role="status" className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          <span>{t('status.loading', { defaultValue: 'Loading...' })}</span>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {/* Globally disabled providers (T-864) and harnesses the owner turned
+              off (ADR-258) get no onboarding login card. */}
+          {providerCards
+            .filter((providerCard) => !isProviderGloballyDisabled(providerCard.provider))
+            .filter((providerCard) => isHarnessOffered(providerCard.provider, enabled))
+            .map((providerCard) => (
+            <AgentConnectionCard
+              key={providerCard.provider}
+              provider={providerCard.provider}
+              title={providerCard.title}
+              status={providerStatuses[providerCard.provider]}
+              connectedClassName={providerCard.connectedClassName}
+              iconContainerClassName={providerCard.iconContainerClassName}
+              loginButtonClassName={providerCard.loginButtonClassName}
+              onLogin={() => onOpenProviderLogin(providerCard.provider)}
+            />
+          ))}
+        </div>
+      )}
 
       <div className="pt-2 text-center text-sm text-muted-foreground">
         <p>

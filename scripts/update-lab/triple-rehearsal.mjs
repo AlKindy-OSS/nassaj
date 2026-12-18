@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {captureBridgeBaseline,gitObjectsRoot,prepareBridgeBaseline,prepareBridgeWorkspace,runBridgeIsolated} from './bridge-rehearsal.mjs';
 import {hashDependencyTreeV2} from '../lib/dependency-tree-identity-v2.mjs';
+import {LAB_PM2_MOUNT,labRuntime} from './lab-runtime.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const sha=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 function execute(program,args,options={}) {
@@ -79,7 +80,11 @@ export function prepareTripleRehearsal({oid,serverBuildId,clientBuildId}) {
 /** Verify the non-root private-root boundary before installing or launching any application. */
 export function probeTripleIsolation() {
     const lab=prepareBridgeWorkspace(),entry=path.join(lab,'harness/triple-isolation.mjs');
-    const whichTargetSha256=sha('/usr/bin/which.debianutils');
+    // Debian links which through /etc/alternatives; Fedora ships a regular file. Pin whichever the host has.
+    const whichTarget=fs.realpathSync('/usr/bin/which'),whichTargetSha256=sha(whichTarget);
+    const whichLink=fs.lstatSync('/usr/bin/which').isSymbolicLink()?fs.readlinkSync('/usr/bin/which'):null;
+    // ADR-265 D5: the release Node runs the PM2 package bound read-only at <lab>/pm2-package.
+    const runtime=labRuntime(),pm2Version=JSON.parse(fs.readFileSync(path.join(runtime.pm2,'package.json'),'utf8')).version;
     const outside=fs.mkdtempSync(path.join(root,'.artifacts/t1772-private-root-proof-'));
     fs.writeFileSync(path.join(outside,'sentinel'),'host-only synthetic sentinel',{mode:0o600});
     fs.writeFileSync(entry,`import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import {createHash} from 'node:crypto';import {spawnSync} from 'node:child_process';
@@ -97,9 +102,12 @@ fs.writeFileSync(lab+'/app/node_modules/private-write','owned');fs.writeFileSync
 assert.deepEqual(Object.keys(os.networkInterfaces()),['lo']);
 for(const name of fs.readdirSync('/proc/self/fd')){if(Number(name)<=2)continue;let link;try{link=fs.readlinkSync('/proc/self/fd/'+name);}catch{continue;}if(link.startsWith('/'))assert.ok(link==='/dev/null'||link.startsWith(lab+'/'),'external FD: '+link);}
 const npm=spawnSync('/usr/bin/npm',['--version'],{encoding:'utf8'});assert.equal(npm.status,0,npm.stderr);
-assert.equal(fs.readlinkSync('/usr/bin/which'),'/etc/alternatives/which');assert.equal(fs.realpathSync('/usr/bin/which'),'/usr/bin/which.debianutils');
-assert.equal(createHash('sha256').update(fs.readFileSync('/usr/bin/which.debianutils')).digest('hex'),${JSON.stringify(whichTargetSha256)});
-const which=spawnSync('/usr/bin/which',['pm2'],{encoding:'utf8'});assert.equal(which.status,0,which.stderr);assert.equal(fs.realpathSync(which.stdout.trim()),fs.realpathSync('/usr/bin/pm2'));
+assert.equal(fs.lstatSync('/usr/bin/which').isSymbolicLink()?fs.readlinkSync('/usr/bin/which'):null,${JSON.stringify(whichLink)});assert.equal(fs.realpathSync('/usr/bin/which'),${JSON.stringify(whichTarget)});
+assert.equal(createHash('sha256').update(fs.readFileSync(${JSON.stringify(whichTarget)})).digest('hex'),${JSON.stringify(whichTargetSha256)});
+assert.equal(process.execPath,${JSON.stringify(runtime.node.path)});assert.equal(createHash('sha256').update(fs.readFileSync(process.execPath)).digest('hex'),${JSON.stringify(runtime.node.sha256)});
+const pm2Package=lab+'/${LAB_PM2_MOUNT}';assert.equal(JSON.parse(fs.readFileSync(pm2Package+'/package.json','utf8')).version,${JSON.stringify(pm2Version)});
+assert.throws(()=>fs.writeFileSync(pm2Package+'/forbidden','x'),error=>error.code==='EROFS');
+const pm2=spawnSync(process.execPath,[pm2Package+'/bin/pm2','--version'],{encoding:'utf8',timeout:20000});assert.equal(pm2.status,0,pm2.stderr);assert.equal(pm2.stdout.trim().split(String.fromCharCode(10)).at(-1),${JSON.stringify(pm2Version)});
 const mountinfo=fs.readFileSync('/proc/self/mountinfo','utf8');assert.equal(mountinfo.includes('/put_old'),false);assert.equal(fs.existsSync('/put_old'),false);
 const mounts=mountinfo.trim().split(String.fromCharCode(10)).map(line=>line.split(' '));
 const procMount=mounts.find(fields=>fields[4]==='/proc');assert.ok(procMount);for(const flag of ['rw','nosuid','nodev','noexec'])assert.ok(procMount[5].split(',').includes(flag));
@@ -117,11 +125,11 @@ for(const pid of fs.readdirSync('/proc').filter(name=>/^[0-9]+$/.test(name))) {
   const cwd=fs.readlinkSync('/proc/'+pid+'/cwd');assert.ok(cwd==='/'||cwd.startsWith(lab));
 }
 const nsKeys=['user','mnt','net','pid'];const previous=nsKeys.map(key=>fs.readlinkSync('/proc/self/ns/'+key));
-const nested=spawnSync('/usr/bin/unshare',['--user','--map-root-user','--mount','--net','--pid','--fork','--kill-child=SIGKILL','/usr/bin/node','--input-type=module','-e',"import fs from 'node:fs';console.log(JSON.stringify(['user','mnt','net','pid'].map(key=>fs.readlinkSync('/proc/self/ns/'+key))));"],{encoding:'utf8'});
+const nested=spawnSync('/usr/bin/unshare',['--user','--map-root-user','--mount','--net','--pid','--fork','--kill-child=SIGKILL',process.execPath,'--input-type=module','-e',"import fs from 'node:fs';console.log(JSON.stringify(['user','mnt','net','pid'].map(key=>fs.readlinkSync('/proc/self/ns/'+key))));"],{encoding:'utf8'});
 assert.equal(nested.status,0,nested.stderr);const created=JSON.parse(nested.stdout);created.forEach((value,index)=>assert.notEqual(value,previous[index]));
 const remount=spawnSync('/usr/bin/unshare',['--user','--map-root-user','--mount','--fork','--kill-child=SIGKILL','/usr/bin/mount','-o','remount,rw','/proc-reference'],{encoding:'utf8'});assert.notEqual(remount.status,0);assert.ok(remount.stderr.includes('permission denied')||remount.stderr.includes('Operation not permitted'));
 fs.writeFileSync(lab+'/pivot-mountinfo-after-detach.txt',mountinfo);
-console.log(JSON.stringify({state:'isolated',uid:process.getuid(),pid:process.pid,node:process.version,npm:npm.stdout.trim(),capabilities:'all-zero',noNewPrivs:true,hostDataAbsent:true,hostModulesReadOnly:true,privateModulesWritable:true,oldRootDetached:true,processRootsContained:true,which:{status:which.status,target:fs.realpathSync('/usr/bin/which'),sha256:createHash('sha256').update(fs.readFileSync('/usr/bin/which')).digest('hex'),pm2CanonicalMatched:true},nestedNamespaces:{previous,created}}));`);
+console.log(JSON.stringify({state:'isolated',uid:process.getuid(),pid:process.pid,node:process.version,npm:npm.stdout.trim(),capabilities:'all-zero',noNewPrivs:true,hostDataAbsent:true,hostModulesReadOnly:true,privateModulesWritable:true,oldRootDetached:true,processRootsContained:true,which:{target:fs.realpathSync('/usr/bin/which'),sha256:createHash('sha256').update(fs.readFileSync('/usr/bin/which')).digest('hex')},node:{path:process.execPath,sha256Matched:true},pm2:{package:pm2Package,version:${JSON.stringify(pm2Version)},readOnly:true,runByReleaseNode:true},nestedNamespaces:{previous,created}}));`);
     const hostMounts=fs.readFileSync('/proc/self/mountinfo','utf8');
     try {const result=runBridgeIsolated(lab,entry,{privateDependencies:true,timeout:30000});if(fs.readFileSync('/proc/self/mountinfo','utf8')!==hostMounts)throw Error('triple_host_mounts_changed');return {lab,status:result.status,signal:result.signal,stdout:result.stdout,stderr:result.stderr};}
     finally {fs.rmSync(outside,{recursive:true,force:true});}

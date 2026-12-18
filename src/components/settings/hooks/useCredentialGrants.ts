@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { filterDisabledProviders } from '../../../../shared/disabledProviders';
 import { api } from '../../../utils/api';
@@ -83,6 +83,7 @@ export type ReceivedGrant = {
 export type GrantMember = { id: number; username: string };
 
 export type CredentialGrantsOverview = {
+  selections?: Record<string, { ownerUserId: number | null; lost: boolean }>;
   providers: string[];
   given: GivenGrant[];
   received: ReceivedGrant[];
@@ -106,6 +107,7 @@ async function readOverview(response: Response): Promise<CredentialGrantsOvervie
   const payload = (await response.json()) as { data?: Partial<CredentialGrantsOverview> };
   const data = payload?.data ?? {};
   return {
+    selections: data.selections,
     providers: Array.isArray(data.providers) ? data.providers : [],
     given: Array.isArray(data.given) ? data.given : [],
     received: Array.isArray(data.received) ? data.received : [],
@@ -122,30 +124,35 @@ async function readOverview(response: Response): Promise<CredentialGrantsOvervie
  */
 export function useCredentialGrants(enabled: boolean) {
   const [overview, setOverview] = useState<CredentialGrantsOverview>(EMPTY);
-  const [loading, setLoading] = useState(false);
+  const request = useRef(0);
+  const [loading, setLoading] = useState(enabled);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
+    const id = ++request.current;
     setLoading(true);
     setError(null);
     try {
       const res = await api.credentialGrants.overview();
       if (!res.ok) {
-        setError(await readError(res, 'Failed to load credential sharing'));
+        const message = await readError(res, 'Failed to load credential sharing');
+        if (id === request.current) setError(message);
         return;
       }
-      setOverview(await readOverview(res));
+      const next = await readOverview(res);
+      if (id === request.current) setOverview(next);
     } catch {
-      setError('Network error');
+      if (id === request.current) setError('Network error');
     } finally {
-      setLoading(false);
+      if (id === request.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     if (enabled) {
       void refresh();
+      return () => { request.current += 1; };
     }
   }, [enabled, refresh]);
 
@@ -180,5 +187,5 @@ export function useCredentialGrants(enabled: boolean) {
     [applyWrite],
   );
 
-  return { overview, loading, saving, error, refresh, setGrantees, selectGrant };
+  return { overview, receivedOverview: overview !== EMPTY, loading, saving, error, refresh, setGrantees, selectGrant };
 }

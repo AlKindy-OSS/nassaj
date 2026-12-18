@@ -118,6 +118,7 @@ test('Codex /btw uses an ephemeral read-only native thread fork and streams only
   const requests: Record<string, any>[] = [];
   const chunks: string[] = [];
   let spawnArgs: string[] = [];
+  let spawnEnv: NodeJS.ProcessEnv | undefined;
   let completed = '';
   const child = createRpcChild((request) => {
     requests.push(request);
@@ -155,6 +156,7 @@ test('Codex /btw uses an ephemeral read-only native thread fork and streams only
       spawnImpl: (command: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
         assertPackagedSpawn(command, options);
         spawnArgs = args;
+        spawnEnv = options.env;
         return child;
       },
       authorizeImpl: () => ({ project_path: '/authorized/project', provider: 'codex' }),
@@ -166,7 +168,9 @@ test('Codex /btw uses an ephemeral read-only native thread fork and streams only
   assert.deepEqual(requests.map((request) => request.method), [
     'initialize', 'initialized', 'thread/fork', 'turn/start',
   ]);
-  assert.deepEqual(spawnArgs, ['app-server'], 'the side query must leave project instructions enabled');
+  // B-2045: no MCP servers of its own (as the main turn); project instructions stay enabled.
+  assert.deepEqual(spawnArgs, ['--config', 'mcp_servers={}', 'app-server'], 'the side query must leave project instructions enabled');
+  assert.equal(spawnEnv?.CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED, '1', 'B-2044: the remote-control lever');
   const fork = requests.find((request) => request.method === 'thread/fork')?.params;
   assert.equal(fork.threadId, 'source-thread');
   assert.equal(fork.ephemeral, true);
@@ -359,9 +363,12 @@ test('bounded App Server RPC uses authorized session cwd and read access', async
     'skills/list',
     { cwds: ['/attacker/path'], forceReload: false },
     {
-      spawnImpl: (command: string, _args: string[], options: { env: NodeJS.ProcessEnv }) => {
+      spawnImpl: (command: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
         assertPackagedSpawn(command, options);
         assert.ok(options.env.PATH?.endsWith('/untrusted/path'));
+        // B-2044 / B-2045: the remote-control lever and no MCP servers of its own.
+        assert.equal(options.env.CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED, '1');
+        assert.deepEqual(args, ['--config', 'mcp_servers={}', 'app-server']);
         return child;
       },
       authorizeImpl: (_sessionId: string, _userId: number, mode: string) => {
@@ -381,6 +388,22 @@ test('bounded App Server RPC uses authorized session cwd and read access', async
   ]);
   assert.deepEqual(requests.at(-1)?.params.cwds, ['/authorized/project']);
   assert.equal(child.killed, true);
+});
+
+test('B-2045: the MCP status listing keeps the member\'s MCP config (its answer); the lever still applies', async () => {
+  const child = createRpcChild(() => ({ data: [] }));
+  let seen: { args: string[]; env: NodeJS.ProcessEnv } | null = null;
+  await callCodexAppServer('thread-mcp', 7, 'mcpServerStatus/list', {}, {
+    spawnImpl: (command: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
+      assertPackagedSpawn(command, options);
+      seen = { args, env: options.env };
+      return child;
+    },
+    authorizeImpl: () => ({ project_path: '/authorized/project', provider: 'codex' }),
+    envResolver: () => ({ PATH: '/untrusted/path' }),
+  });
+  assert.deepEqual(seen!.args, ['app-server']);
+  assert.equal(seen!.env.CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED, '1');
 });
 
 test('thread mutations require write access and bind the authorized thread id', async () => {
@@ -545,8 +568,11 @@ test('manual compaction uses the native App Server RPC sequence', async () => {
   const methods: string[] = [];
   let childKilled = false;
 
-  const spawnImpl = (command: string, _args: string[], options: { env: NodeJS.ProcessEnv }) => {
+  const spawnImpl = (command: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
     assertPackagedSpawn(command, options);
+    // B-2044 / B-2045: the remote-control lever and no MCP servers of its own.
+    assert.equal(options.env.CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED, '1');
+    assert.deepEqual(args, ['--config', 'mcp_servers={}', 'app-server']);
     const child = new EventEmitter() as EventEmitter & {
       stdin: PassThrough;
       stdout: PassThrough;

@@ -19,6 +19,8 @@ export const UPDATE_RUNTIME_BUNDLE_ENTRIES = Object.freeze([
     // instead of depending on a hand-written wrapper nobody reviews.
     'scripts/pm2-entry.mjs',
     'scripts/lib/local-reviewed-build-identity.mjs',
+    // ADR-265 D4: server/bootstrap-startup-context.js imports it, like the build identity above.
+    'scripts/lib/root-executable-attestation.mjs',
     'scripts/lib/release-runtime-startup-admission.mjs',
     'scripts/lib/release-runtime-managed-admission.mjs',
     'scripts/build-provenance.mjs',

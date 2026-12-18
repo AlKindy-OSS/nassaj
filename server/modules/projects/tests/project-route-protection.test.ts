@@ -106,6 +106,7 @@ async function mountRouters(target: express.Express): Promise<void> {
     scheduled.createScheduledMessagesService({
       repository: scheduledMessagesDb,
       getActiveUser: (userId: number) => userDb.getUserById(userId),
+      getSessionProvider: (sessionId: string) => sessionsDb.getSessionById(sessionId)?.provider,
       sessionExists: (sessionId: string) => Boolean(sessionsDb.getSessionById(sessionId)),
       canWriteSession: (sessionId: string, userId: number) => isSessionWritableByUser(sessionId, userId),
       audit: () => {},

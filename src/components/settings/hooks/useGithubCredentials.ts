@@ -10,6 +10,7 @@
  * ADR-076 Wave-1b — moved from api-settings to git-settings (2026-07-28).
  */
 import { useCallback, useEffect, useState } from 'react';
+
 import { authenticatedFetch } from '../../../utils/api';
 import { confirmDialog } from '../../../shared/dialogs/dialogService';
 import type {
@@ -26,6 +27,7 @@ const getApiError = (payload: { error?: string } | undefined, fallback: string) 
 
 export function useGithubCredentials({ confirmDeleteText }: UseGithubCredentialsArgs) {
   const [githubCredentials, setGithubCredentials] = useState<GithubCredentialItem[]>([]);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const [showNewGithubForm, setShowNewGithubForm] = useState(false);
@@ -39,8 +41,11 @@ export function useGithubCredentials({ confirmDeleteText }: UseGithubCredentials
       setLoading(true);
       const response = await authenticatedFetch('/api/settings/credentials?type=github_token');
       const payload = await response.json() as GithubCredentialsResponse;
-      setGithubCredentials(payload.credentials || []);
+      if (!response.ok || !Array.isArray(payload?.credentials)) throw new Error('Invalid list');
+      setGithubCredentials(payload.credentials);
+      setLoadFailed(false);
     } catch (error) {
+      setLoadFailed(true);
       console.error('Error fetching GitHub credentials:', error);
     } finally {
       setLoading(false);
@@ -144,6 +149,8 @@ export function useGithubCredentials({ confirmDeleteText }: UseGithubCredentials
   return {
     githubCredentials,
     loading,
+    loadFailed,
+    retry: fetchData,
     showNewGithubForm,
     setShowNewGithubForm,
     newGithubName,

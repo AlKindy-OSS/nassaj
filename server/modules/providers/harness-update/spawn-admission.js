@@ -61,9 +61,12 @@
  *      not provider harnesses.
  */
 
+import { RUN_PROVIDER_TO_HARNESS } from '../../../../shared/harness-availability.contract.js';
 import { createNormalizedMessage } from '../../../shared/utils.js';
 // eslint-disable-next-line boundaries/dependencies -- synchronous admission must read the durable recovery marker without importing the database barrel graph.
 import { appConfigDb } from '../../database/repositories/app-config.js';
+// eslint-disable-next-line boundaries/dependencies -- synchronous admission reads availability without the database barrel graph.
+import { launchAvailabilityRefusal } from '../../harness-availability/harness-availability.service.js';
 
 import { isHarnessLeased } from './lease.js';
 import { sharedSpawnLedger } from './spawn-ledger.js';
@@ -93,21 +96,11 @@ export function clearHarnessRecoveryBlocked(harnessId) {
 
 /**
  * Run-registry provider id → the canonical harness id whose lease governs it.
- * Frozen; MUST mirror the descriptor `runProviders` (asserted in the test).
+ * ADR-258 D3: the ONE mapping, shared with the availability gates; it MUST
+ * mirror the descriptor `runProviders` (asserted in the test).
  * @type {Readonly<Record<string,string>>}
  */
-export const RUN_PROVIDER_TO_HARNESS = Object.freeze({
-  claude: 'claude',
-  codex: 'codex',
-  antigravity: 'antigravity',
-  agy: 'antigravity',
-  cursor: 'cursor',
-  opencode: 'opencode',
-  glm: 'opencode',
-  deepseek: 'deepseek',
-  // T-2086 S4: a dsh update/rollback holds the dsh lease, so launches refuse.
-  dsh: 'dsh',
-});
+export { RUN_PROVIDER_TO_HARNESS };
 
 /**
  * Harnesses whose boot reconcile (T-1871 §8) has not resolved yet. Spawns of
@@ -126,13 +119,19 @@ export function clearHarnessReconcilePending(harnessId) {
   reconcilePending.delete(harnessId);
 }
 
+const HARNESS_UPDATING = Object.freeze({ code: 'harness_updating', retryable: true });
+
 /**
- * THE single admission path (T-1871 qa condition 2): every spawn guard —
- * `refuseSpawnIfHarnessUpdating`, `assertHarnessNotUpdating`,
+ * THE single admission path (T-1871 qa condition 2, ADR-258 C2): every spawn
+ * guard — `refuseSpawnIfHarnessUpdating`, `assertHarnessNotUpdating`,
  * `beginHarnessLaunch` and the boolean form used by writer-less sites — ends
- * here. True when a spawn of `runProviderId` must be refused because its
- * harness is mid-update, recovery-blocked or not yet reconciled at boot.
- * Unknown run ids (no updatable harness) are never blocked.
+ * here. Returns null when a spawn of `runProviderId` is admitted, else the
+ * typed refusal, checked in this order:
+ *   1. availability (`harness_disabled`, not retryable, or the retryable
+ *      `harness_availability_unavailable`) — BEFORE the lease and the ledger;
+ *   2. the harness is mid-update, recovery-blocked or not yet reconciled at
+ *      boot (`harness_updating`, retryable).
+ * Unknown run ids (no updatable harness, outside the body axis) are admitted.
  *
  * An ADMITTED spawn is noted in the durable spawn ledger BEFORE the caller
  * creates the child (the first spawn after an update success is fsynced). A
@@ -141,16 +140,28 @@ export function clearHarnessReconcilePending(harnessId) {
  * the owner might not strictly need, never the reverse. The ledger never
  * throws; a write failure marks the run unknown (= spawned).
  * @param {string} runProviderId
- * @returns {boolean}
+ * @returns {{ code: string, retryable: boolean } | null}
  */
-export function isSpawnBlockedForRunProvider(runProviderId) {
+export function admissionRefusal(runProviderId) {
+  const availability = launchAvailabilityRefusal(runProviderId);
+  if (availability) return availability;
   const harnessId = RUN_PROVIDER_TO_HARNESS[runProviderId];
-  if (!harnessId) return false;
+  if (!harnessId) return null;
   const blocked = isHarnessLeased(harnessId)
     || reconcilePending.has(harnessId)
     || isHarnessRecoveryBlocked(harnessId);
-  if (!blocked) sharedSpawnLedger().noteSpawn(harnessId);
-  return blocked;
+  if (blocked) return HARNESS_UPDATING;
+  sharedSpawnLedger().noteSpawn(harnessId);
+  return null;
+}
+
+/**
+ * Boolean form of {@link admissionRefusal}: true when the spawn must be refused.
+ * @param {string} runProviderId
+ * @returns {boolean}
+ */
+export function isSpawnBlockedForRunProvider(runProviderId) {
+  return admissionRefusal(runProviderId) !== null;
 }
 
 /** User-facing (generic, retryable) refusal message. */
@@ -158,11 +169,20 @@ export function harnessUpdatingMessage(runProviderId) {
   return `The ${runProviderId} runtime is being updated right now. Please try again in a moment.`;
 }
 
+/** User-facing message for a typed admission refusal. */
+export function admissionRefusalMessage(runProviderId, refusal) {
+  if (refusal.code === 'harness_disabled') return `The ${runProviderId} runtime is turned off on this node.`;
+  if (refusal.code === 'harness_availability_unavailable') {
+    return 'Runtime availability cannot be read right now. Please try again in a moment.';
+  }
+  return harnessUpdatingMessage(runProviderId);
+}
+
 /**
- * The one call every spawn entry point makes. When the harness is mid-update it
- * sends a terminal, retryable "complete" frame through `writer` (if provided)
- * and returns true so the caller can `return` without spawning. Returns false
- * (and does nothing) when the spawn is allowed.
+ * The one call every spawn entry point makes. When admission refuses it sends a
+ * terminal "complete" frame with the typed code and its `retryable` flag
+ * through `writer` (if provided) and returns true so the caller can `return`
+ * without spawning. Returns false (and does nothing) when the spawn is allowed.
  *
  * @param {string} runProviderId run-registry provider id of the spawn
  * @param {{ send?: (m: unknown) => void } | null | undefined} writer
@@ -170,7 +190,8 @@ export function harnessUpdatingMessage(runProviderId) {
  * @returns {boolean} true when the spawn was refused
  */
 export function refuseSpawnIfHarnessUpdating(runProviderId, writer, options = {}) {
-  if (!isSpawnBlockedForRunProvider(runProviderId)) {
+  const refusal = admissionRefusal(runProviderId);
+  if (!refusal) {
     return false;
   }
   if (writer && typeof writer.send === 'function') {
@@ -183,9 +204,10 @@ export function refuseSpawnIfHarnessUpdating(runProviderId, writer, options = {}
       sessionId: options.sessionId ?? null,
       exitCode: 1,
       success: false,
-      code: 'harness_updating',
-      retryable: true,
-      error: harnessUpdatingMessage(runProviderId),
+      code: refusal.code,
+      retryable: refusal.retryable,
+      error: admissionRefusalMessage(runProviderId, refusal),
+      ...(refusal === HARNESS_UPDATING ? {} : { notStarted: true }),
       ...clientMsgIdField,
     }));
   }
@@ -260,19 +282,21 @@ export function _resetHarnessLaunches() {
  * Throwing form of the guard for spawn sites that have NO websocket writer
  * (probes, supervisor adapters, managed terminal launcher, headless runners).
  * Callers surface the thrown error through their own error channel; the error
- * carries the same `harness_updating` code and `retryable` flag as the frame
+ * carries the same typed code and `retryable` flag as the frame
  * `refuseSpawnIfHarnessUpdating` sends.
  *
  * @param {string} runProviderId
  * @returns {void}
- * @throws {Error & { code: string, retryable: boolean }} when mid-update
+ * @throws {Error & { code: string, retryable: boolean }} when admission refuses
  */
 export function assertHarnessNotUpdating(runProviderId) {
-  if (!isSpawnBlockedForRunProvider(runProviderId)) {
+  const refusal = admissionRefusal(runProviderId);
+  if (!refusal) {
     return;
   }
-  const error = new Error(harnessUpdatingMessage(runProviderId));
-  error.code = 'harness_updating';
-  error.retryable = true;
+  const error = new Error(admissionRefusalMessage(runProviderId, refusal));
+  error.code = refusal.code;
+  error.retryable = refusal.retryable;
+  if (refusal !== HARNESS_UPDATING) error.notStarted = true;
   throw error;
 }

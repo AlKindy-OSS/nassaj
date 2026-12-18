@@ -327,15 +327,18 @@ describe('SystemStats CPU core count', () => {
     fetchMock.mockReset();
   });
 
-  it('shows the host core count after the CPU percent when the server sends it', async () => {
-    fetchMock.mockResolvedValue(okResponse({ ...statsPayload(80.05), cpu: { percent: 80.05, cores: 8 } }));
+  it.each([
+    [12, 'CPU 12 cores 18.72%'],
+    [1, 'CPU 1 core 18.72%'],
+  ] as const)('shows %i cores before the colored percentage in one LTR run', async (cores, expected) => {
+    fetchMock.mockResolvedValue(okResponse({ ...statsPayload(18.72), cpu: { percent: 18.72, cores } }));
     render(<SystemStatsFooter t={tCount} />);
     await flushMicrotasks();
 
-    expect(screen.getAllByText(rowText(/^CPU 80\.05%$/)).length).toBeGreaterThan(0);
-    const cores = screen.getByText('· 8 cores');
-    // Visible panel text is English in every locale, so the count is LTR too.
-    expect(cores.getAttribute('dir')).toBe('ltr');
+    const cpu = screen.getByText(rowText(expected));
+    const percent = screen.getByText('18.72%');
+    expect(percent.parentElement).toBe(cpu);
+    expect(percent.classList.contains('text-emerald-500')).toBe(true);
   });
 
   it('renders exactly as before when an older server omits cores', async () => {

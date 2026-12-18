@@ -189,6 +189,7 @@ export function useProviderQuota(
             provider: typeof body.provider === 'string' ? body.provider : provider,
             plan: typeof body.plan === 'string' ? body.plan : null,
             windows: body.windows,
+            credentialSource: body.credentialSource,
             ...(extraUsageCredits ? { extraUsageCredits } : {}),
             observedAt: typeof body.observedAt === 'string' ? body.observedAt : undefined,
           },

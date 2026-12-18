@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type {
-  HarnessAutoUpdateSettings,
   HarnessConfirmationRequired,
   HarnessRequiredAck,
   HarnessSnapshotSummary,
@@ -227,99 +226,4 @@ export function useHarnessVersion(agent: AgentProvider, isOwner: boolean) {
     startRestoreCompatible, startRollback, startRecovery,
     snapshots, loadSnapshots,
   };
-}
-
-const MIN_AUTO_UPDATE_MINUTES = 30;
-const MAX_AUTO_UPDATE_MINUTES = 7 * 24 * 60;
-
-function parseAutoUpdateSettings(value: unknown): HarnessAutoUpdateSettings | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const candidate = value as Partial<HarnessAutoUpdateSettings>;
-  if (typeof candidate.enabled !== 'boolean'
-    || !Number.isSafeInteger(candidate.intervalMinutes)
-    || Number(candidate.intervalMinutes) < MIN_AUTO_UPDATE_MINUTES
-    || Number(candidate.intervalMinutes) > MAX_AUTO_UPDATE_MINUTES
-    || !(candidate.lastRunAt === null || typeof candidate.lastRunAt === 'string')
-    || !(candidate.nextRunAt === null || typeof candidate.nextRunAt === 'string')) return null;
-  return candidate as HarnessAutoUpdateSettings;
-}
-
-export type HarnessAutoUpdateDraft = Pick<HarnessAutoUpdateSettings, 'enabled' | 'intervalMinutes'>;
-
-export function useHarnessAutoUpdateSettings(isOwner: boolean) {
-  const [settings, setSettings] = useState<HarnessAutoUpdateSettings | null>(null);
-  const [status, setStatus] = useState<'idle' | 'loading' | 'saving' | 'error'>('idle');
-  const epoch = useRef(0);
-  const valid = useCallback((request: number, identity: string) => (
-    request === epoch.current && identity === identityKey()
-  ), []);
-
-  const load = useCallback(async () => {
-    if (!isOwner) return;
-    const request = ++epoch.current;
-    const identity = identityKey();
-    setStatus('loading');
-    try {
-      const response = await authenticatedFetch('/api/providers/autoupdate-settings');
-      if (!valid(request, identity)) return;
-      if (!response.ok) throw new Error('read_failed');
-      const body = await response.json() as unknown;
-      if (!valid(request, identity)) return;
-      const parsed = parseAutoUpdateSettings(body);
-      if (!parsed) throw new Error('invalid_settings');
-      setSettings(parsed);
-      setStatus('idle');
-    } catch (error) {
-      if (valid(request, identity) && (error as Error).name !== 'AbortError') setStatus('error');
-    }
-  }, [isOwner, valid]);
-
-  const save = useCallback(async (draft: HarnessAutoUpdateDraft) => {
-    if (!isOwner || !settings) return;
-    if (!Number.isSafeInteger(draft.intervalMinutes)
-      || draft.intervalMinutes < MIN_AUTO_UPDATE_MINUTES
-      || draft.intervalMinutes > MAX_AUTO_UPDATE_MINUTES) {
-      setStatus('error');
-      return;
-    }
-    const request = ++epoch.current;
-    const identity = identityKey();
-    setStatus('saving');
-    try {
-      const response = await authenticatedFetch('/api/providers/autoupdate-settings', {
-        method: 'PUT', body: JSON.stringify(draft),
-      });
-      if (!valid(request, identity)) return;
-      if (!response.ok) throw new Error('write_failed');
-      const body = await response.json() as unknown;
-      if (!valid(request, identity)) return;
-      const parsed = parseAutoUpdateSettings(body);
-      if (!parsed) throw new Error('invalid_settings');
-      setSettings(parsed);
-      setStatus('idle');
-    } catch (error) {
-      if (valid(request, identity) && (error as Error).name !== 'AbortError') setStatus('error');
-    }
-  }, [isOwner, settings, valid]);
-
-  useEffect(() => {
-    if (!isOwner) {
-      epoch.current += 1;
-      setSettings(null);
-      setStatus('idle');
-      return;
-    }
-    void load();
-    const unsubscribe = subscribeIdentityBarrier(() => {
-      epoch.current += 1;
-      setSettings(null);
-      setStatus('idle');
-      if (getIdentityBarrierSnapshot().phase === 'stable') void load();
-    });
-    return () => {
-      epoch.current += 1;
-      unsubscribe();
-    };
-  }, [isOwner, load]);
-  return { settings, status, save, reload: load };
 }

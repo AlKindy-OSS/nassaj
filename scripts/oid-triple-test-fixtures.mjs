@@ -30,6 +30,8 @@ export async function attachOidTripleSocketFixture(supervisor) {
     const { inspectForwardChildIdentity } = await import('./lib/release-runtime-forward-child-protocol.mjs');
     const { serviceOwnerSlotControls } = await import('./lib/pm2-service-owner.mjs');
     const { makeShortSocketDir } = await import('./lib/short-socket-dir.mjs');
+    // Capture the reader before any child or directory exists: a host that cannot pin it leaks nothing.
+    const peerCredentialReader = capturePm2PeerCredentialReader();
     const directory = makeShortSocketDir('triple-rpc-', 'rpc.sock'), socketPath = path.join(directory, 'rpc.sock');
     const codec = new URL('./vendor/pm2-codec/amp-message/index.js', import.meta.url).href;
     const program = `import fs from 'node:fs';import net from 'node:net';import Message from ${JSON.stringify(codec)};
@@ -37,17 +39,23 @@ const server=net.createServer(socket=>{socket.on('error',()=>{});socket.on('data
 if(request.method!=='getMonitorData')return socket.destroy();const rows=JSON.parse(fs.readFileSync(process.argv[2]));
 socket.write(new Message([{args:[rows]},id]).toBuffer());});});server.listen(process.argv[1],()=>process.stdout.write('ready\\n'));`;
     const child = spawn(process.execPath, ['--input-type=module', '-e', program, socketPath, path.join(supervisor.pm2Home, 'slots.json')], { stdio: ['ignore', 'pipe', 'ignore'] });
-    await once(child.stdout, 'data');
-    const identity = inspectForwardChildIdentity(child.pid), stat = fs.lstatSync(socketPath, { bigint: true });
-    const row = fs.readFileSync('/proc/net/unix', 'utf8').split('\n').map(line => line.trim().split(/\s+/)).find(value => value[7] === socketPath && value[3] === '00010000');
-    supervisor.daemon = { pid: child.pid, startTime: identity.startTicks, bootId: identity.bootId };
-    supervisor.observer = { socketPath, daemon: { pid: child.pid, startTicks: identity.startTicks, bootId: identity.bootId,
-        uid: process.getuid(), exeSha256: sha(fs.readFileSync(process.execPath)) }, socketIdentity: { device: String(stat.dev), inode: String(stat.ino), uid: process.getuid(), listenerInode: row[6], networkNamespace: fs.readlinkSync('/proc/self/ns/net') },
-        ss: { path: '/usr/bin/ss', sha256: sha(fs.readFileSync('/usr/bin/ss')) }, peerCredentialReader: capturePm2PeerCredentialReader() };
-    const slot = JSON.parse(fs.readFileSync(path.join(supervisor.pm2Home, 'slots.json')))[0];
-    supervisor.controlsSha256 = sha(canonical(serviceOwnerSlotControls(slot)));
-    const bytes = Buffer.from(JSON.stringify([{ ...slot.pm2_env, name: slot.name }]));
-    fs.writeFileSync(path.join(supervisor.pm2Home, 'dump.pm2'), bytes, { mode: 0o600 });
-    supervisor.dumpSha256 = sha(bytes);
-    return async () => { const closed = once(child, 'close'); child.kill('SIGTERM'); await closed; fs.rmSync(directory, { recursive: true, force: true }); };
+    const close = async () => {
+        if (child.exitCode === null && child.signalCode === null) { const closed = once(child, 'close'); child.kill('SIGTERM'); await closed; }
+        fs.rmSync(directory, { recursive: true, force: true });
+    };
+    try {
+        await once(child.stdout, 'data');
+        const identity = inspectForwardChildIdentity(child.pid), stat = fs.lstatSync(socketPath, { bigint: true });
+        const row = fs.readFileSync('/proc/net/unix', 'utf8').split('\n').map(line => line.trim().split(/\s+/)).find(value => value[7] === socketPath && value[3] === '00010000');
+        supervisor.daemon = { pid: child.pid, startTime: identity.startTicks, bootId: identity.bootId };
+        supervisor.observer = { socketPath, daemon: { pid: child.pid, startTicks: identity.startTicks, bootId: identity.bootId,
+            uid: process.getuid(), exeSha256: sha(fs.readFileSync(process.execPath)) }, socketIdentity: { device: String(stat.dev), inode: String(stat.ino), uid: process.getuid(), listenerInode: row[6], networkNamespace: fs.readlinkSync('/proc/self/ns/net') },
+            ss: { path: '/usr/bin/ss', sha256: sha(fs.readFileSync('/usr/bin/ss')) }, peerCredentialReader };
+        const slot = JSON.parse(fs.readFileSync(path.join(supervisor.pm2Home, 'slots.json')))[0];
+        supervisor.controlsSha256 = sha(canonical(serviceOwnerSlotControls(slot)));
+        const bytes = Buffer.from(JSON.stringify([{ ...slot.pm2_env, name: slot.name }]));
+        fs.writeFileSync(path.join(supervisor.pm2Home, 'dump.pm2'), bytes, { mode: 0o600 });
+        supervisor.dumpSha256 = sha(bytes);
+    } catch (error) { await close(); throw error; }
+    return close;
 }

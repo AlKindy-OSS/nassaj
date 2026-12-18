@@ -648,3 +648,11 @@ describe('useSessionSteer', () => {
     expect(view.result.current.canSteer).toBe(false);
   });
 });
+
+it('reports oversized image frames as an attachment refusal, without reconnecting', async () => {
+  const sendMessage = vi.fn(() => ({ ok: false, reason: 'message_too_large' }));
+  const view = renderHook(() =>
+    useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage: null, controlEvents: logOf(turnState()), sendMessage }),
+  );
+  expect(await view.result.current.sendSteer('hi', [{ data: 'image' }])).toEqual({ ok: false, code: 'attachments_too_long' });
+});

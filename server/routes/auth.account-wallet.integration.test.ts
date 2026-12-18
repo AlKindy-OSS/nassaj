@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -7,7 +8,7 @@ import test, { after, before, mock } from 'node:test';
 import express from 'express';
 
 import {
-  closeConnection, deviceAccountSessionsDb, getConnection, initializeDatabase, userDb, userIdentitiesDb,
+  closeConnection, deviceAccountSessionsDb, getConnection, initializeDatabase, userDb, userIdentitiesDb, pushSubscriptionsDb,
 } from '../modules/database/index.js';
 import { bindDeviceHttpResponseLifetime, connectionRevocationRegistry, SSEStreamWriter } from '../modules/account-wallet/index.js';
 import { hashPassword } from '../services/password.service.js';
@@ -883,4 +884,81 @@ test('T-2035: a correct add-account password clears the counter even when the ad
   }, 'POST', '198.18.0.9');
   assert.equal(refused.status, 409, 'stale generation: the add itself is refused');
   assert.equal(row(), undefined, 'the proven password cleared the counter');
+});
+
+function registerTestPush(userId: number, device: string) {
+  const endpoint = 'https://push.example/' + device;
+  pushSubscriptionsDb.enableDevice(userId, endpoint, { p256dh: 'fixture', auth: 'test-key' });
+  return createHash('sha256').update(JSON.stringify([userId, endpoint, 'fixture'])).digest('hex');
+}
+
+test('a successful switch detaches the departing browser only and preserves push preferences', async () => {
+  const f = fixture();
+  const owner = f.device.principal.userId;
+  const pushBinding = registerTestPush(owner, 'wallet');
+  registerTestPush(owner, 'second');
+  const added = await f.mutate('/accounts/add', 'add', {
+    identifier: f.email, password: 'correct horse battery staple', expectedGeneration: 1,
+  });
+  const wallet = await added.json();
+  const slotId = wallet.accounts.find((a: { isActive: boolean }) => !a.isActive).slotId;
+  const switchTo = (expectedGeneration: number) => f.mutate('/accounts/switch', 'switch', { slotId, expectedGeneration, pushBinding });
+  assert.equal((await switchTo(1)).status, 409);
+  assert.equal(pushSubscriptionsDb.getSubscriptions(owner).length, 2);
+  assert.equal((await switchTo(2)).status, 200);
+  assert.deepEqual(pushSubscriptionsDb.getSubscriptions(owner).map(s => s.endpoint), ['https://push.example/second']);
+  const next = deviceAccountSessionsDb.resolve(f.device.secret)!.principal.userId;
+  const binding = registerTestPush(next, 'wallet');
+  assert.equal((await f.mutate('/logout', 'logout', { expectedGeneration: 3, pushBinding: binding })).status, 200);
+  assert.deepEqual(pushSubscriptionsDb.getDeviceState(next, 'https://push.example/wallet'), { subscribed: false, webPush: true });
+});
+
+test('logout-all ignores another account’s binding without deleting either subscription', async () => {
+  const f = fixture();
+  const owner = f.device.principal.userId;
+  const other = fixture().device.principal.userId;
+  const pushBinding = registerTestPush(other, 'unrelated');
+  registerTestPush(owner, 'unrelated-owner');
+  assert.equal((await f.mutate('/logout-all', 'logout_all', { expectedGeneration: 1, pushBinding })).status, 204);
+  for (const id of [owner, other]) assert.equal(pushSubscriptionsDb.getSubscriptions(id).length, 1);
+});
+
+test('bearer logout detaches the same browser while preserving the account preference', async () => {
+  const userId = fixture().device.principal.userId;
+  const pushBinding = registerTestPush(userId, 'bearer');
+  const token = generateTokenForTest(userDb.getUserById(userId));
+  const response = await fetch(origin + '/api/auth/logout', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+    body: JSON.stringify({ pushBinding }),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(pushSubscriptionsDb.getDeviceState(userId, 'https://push.example/bearer'), { subscribed: false, webPush: true });
+});
+
+test('a push cleanup failure cannot prevent sign-out or revoke an unrelated device', async () => {
+  const f = fixture();
+  const owner = f.device.principal.userId;
+  const pushBinding = registerTestPush(owner, 'cleanup');
+  registerTestPush(owner, 'cleanup-other');
+  const db = getConnection();
+  db.exec("CREATE TEMP TRIGGER push_cleanup_fail BEFORE DELETE ON push_subscriptions BEGIN SELECT RAISE(ABORT,'test'); END;");
+  try {
+    const response = await f.mutate('/logout-all', 'logout_all', { expectedGeneration: 1, pushBinding });
+    assert.equal(response.status, 204);
+    assert.equal((await f.request('/accounts')).status, 401);
+    assert.equal(pushSubscriptionsDb.getSubscriptions(owner).length, 2);
+  } finally {
+    db.exec('DROP TRIGGER push_cleanup_fail');
+  }
+});
+
+test('a stale logout binding cannot detach a browser that rotated its public key', async () => {
+  const f = fixture();
+  const owner = f.device.principal.userId;
+  const pushBinding = registerTestPush(owner, 'rotated');
+  const endpoint = 'https://push.example/rotated';
+  pushSubscriptionsDb.enableDevice(owner, endpoint, { p256dh: 'new-key', auth: 'new-auth' });
+  const response = await f.mutate('/logout-all', 'logout_all', { expectedGeneration: 1, pushBinding });
+  assert.equal(response.status, 204);
+  assert.equal(pushSubscriptionsDb.getSubscriptions(owner)[0].keys_p256dh, 'new-key');
 });

@@ -45,6 +45,8 @@ vi.mock('../../../utils/api', () => ({
 // Limit fan-out to exactly ONE provider ('claude') so fetch counts are unambiguous.
 vi.mock('../../../../shared/disabledProviders', () => ({
   filterDisabledProviders: <T>(arr: T[]): T[] => (arr as T[]).slice(0, 1),
+  // Read at import time by the ADR-258 contract (the harness availability store).
+  isProviderGloballyDisabled: () => false,
 }));
 
 vi.mock('../../provider-auth/vendorProviders', () => ({

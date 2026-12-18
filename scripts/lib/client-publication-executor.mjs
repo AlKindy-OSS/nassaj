@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import * as publisher from '../client-build-atomic.mjs';
 import { clientPublicationDigest as digest, createClientAssetManifest, validateClientAssetManifest,
     proveClientCompatibility, readClientPublicationFile, assertClientPublicationSnapshot } from './client-publication-artifacts.mjs';
-import { runIsolatedClientBuild } from './client-publication-isolation.mjs';
+import { clientTypecheckCommand, runIsolatedClientBuild } from './client-publication-isolation.mjs';
 import { CLIENT_PUBLICATION_JOURNAL_SCHEMA, writeClientPublicationIntent, advanceClientPublicationJournal,
     writeClientPublicationOutcome, validateClientPublicationJournal } from './client-publication-journal.mjs';
 
@@ -58,7 +58,7 @@ async function buildCandidate(options, context) {
         NASSAJ_CLIENT_OUT_DIR: staging, NASSAJ_CLIENT_PREVIEW_ROOT: root, NASSAJ_CLIENT_GENERATION_ID: generationId };
     const vite = publisher.viteBuildInvocation(root);
     await runIsolatedClientBuild({ sourceRoot, dependenciesRoot: path.join(root, 'node_modules'), outputRoot: staging, scratchRoot: scratch,
-        commands: [{ command: '/usr/bin/node', args: [path.join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '-p', path.join(sourceRoot, 'tsconfig.preview.json')] },
+        nodeExecutable: options.nodeExecutable, commands: [clientTypecheckCommand(root, sourceRoot, options.nodeExecutable),
             { ...vite, env }] });
     if (assertClientPublicationSnapshot(root, sourceRoot, sourceOid) !== sourceDigest) throw new Error('client_snapshot_changed_during_build');
     const version = JSON.parse(readClientPublicationFile(path.join(sourceRoot, 'package.json'))).version;

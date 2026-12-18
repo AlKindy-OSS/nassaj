@@ -17,7 +17,9 @@
 import express, { type Request, type Response } from 'express';
 
 import { closedSessionsDb, projectsDb, sessionOutcomesDb, sessionsDb, starredSessionsDb } from '@/modules/database/index.js';
+import { sessionProviderOrLegacy } from '@/modules/harness-availability/index.js';
 import { participantsService } from '@/modules/providers/services/participants.service.js';
+import { assertUnstarAllowed } from '@/modules/providers/services/retention-sweep.service.js';
 import { notifySessionMetadataChanged } from '@/modules/providers/services/sessions-watcher.service.js';
 import { assertSessionAccessible } from '@/modules/providers/services/sessions.service.js';
 import { getSessionAgentsSnapshot } from '@/modules/providers/services/session-agents/session-agents.service.js';
@@ -48,12 +50,12 @@ function parseExpectedOutcomeAt(value: unknown): string | null {
 /**
  * Provider of a session, for the refresh broadcast only. The broadcast payload
  * carries it as a hint; a session whose row has vanished still deserves the
- * refresh, so an unknown provider falls back to 'claude' rather than skipping
+ * refresh, so an unknown provider reads as the legacy label rather than skipping
  * the notification and leaving every sidebar stale.
  */
 function sessionProviderForBroadcast(sessionId: string) {
   const provider = sessionsDb.getSessionById(sessionId)?.provider;
-  return (provider ?? 'claude') as Parameters<typeof notifySessionMetadataChanged>[0];
+  return sessionProviderOrLegacy(provider) as Parameters<typeof notifySessionMetadataChanged>[0];
 }
 
 /** Optional projectName from a request body; null when absent, validated when present. */
@@ -129,6 +131,10 @@ router.post(
     // lost, and always answers 200 rather than becoming an existence oracle.
     if (body.starred) {
       assertSessionAccessible(sessionId, userId, 'read');
+    } else {
+      // ADR-259 D8: 409 UNSTAR_WOULD_EXPIRE keeps the star of an expired conversation
+      // until the client resends with `acknowledgeExpiry: true`. No existence oracle.
+      assertUnstarAllowed(sessionId, userId, body.acknowledgeExpiry === true);
     }
     const starred = starredSessionsDb.setStarred(userId, sessionId, body.starred, projectName);
     // A star lives only in the DB, so no file watcher will ever notice it — the

@@ -35,6 +35,7 @@ import { WikiPanel } from '../../wiki';
 import TerminalsPanel from '../../terminals/view/TerminalsPanel';
 import { canUseTerminals } from '../../terminals/utils/canUseTerminals';
 import { useAuth } from '../../auth';
+import { resolveHarness } from '../../../stores/harnessAvailabilityStore';
 
 import MainContentHeader from './subcomponents/MainContentHeader';
 import MainContentStateView from './subcomponents/MainContentStateView';
@@ -231,7 +232,7 @@ function MainContent({
   mountedOneShotRef.current = mountOneShotShell && activeOneShot ? activeOneShot.runId : null;
 
   const agentProviderName = getProviderDisplayName(
-    selectedSession?.__provider || localStorage.getItem('selected-provider') || 'claude',
+    resolveHarness(selectedSession?.__provider),
   );
 
   if (isLoading) {

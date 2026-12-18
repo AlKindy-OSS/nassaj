@@ -10,10 +10,13 @@ import SettingsSection from '../../../../SettingsSection';
 import StatusBadge from '../../../../StatusBadge';
 import {
   agentToGrantProvider,
-  useCredentialGrants,
+  type useCredentialGrants,
   type GrantMember,
   type GrantProvider,
 } from '../../../../../hooks/useCredentialGrants';
+import { useGrantQuotas, type GrantQuota } from '../../../../../hooks/useGrantQuotas';
+import { westernDigitsLocale } from '../../../../../../credential-switch/claudeCredentialOptions';
+import { formatPercent } from '../../../../../../quick-settings-panel/claudeUsageHelpers';
 import type { AgentProvider } from '../../../../../types/types';
 
 import { CREDENTIAL_GRANTS_SECTION_ID } from './credentialGrantsAnchor';
@@ -32,8 +35,34 @@ function GrantorModeBadge({ mode }: { mode: 'subscription' | 'api_key' | null | 
   );
 }
 
+function GrantUsage({ quota }: { quota?: GrantQuota }) {
+  const { t, i18n } = useTranslation('settings');
+  const locale = westernDigitsLocale(i18n?.language);
+  const percent = (value?: number) => typeof value === 'number' && Number.isFinite(value)
+    ? formatPercent(value, locale)
+    : null;
+  const weekly = percent(quota?.weekly);
+  const session = percent(quota?.session);
+  const unknown = t('credentialGrants.switcher.unknown');
+  const description = t('credentialGrants.switcher.ariaQuota', {
+    weekly: weekly ?? unknown,
+    session: session ?? unknown,
+  });
+  return (
+    <span className="text-[13px] tabular-nums text-foreground/80" title={description}>
+      <span aria-hidden="true" dir="ltr" className="inline-block whitespace-nowrap">
+        {`W ${weekly ?? '—'} - C ${session ?? '—'}`}
+      </span>
+      <span className="sr-only">{description}</span>
+      {quota?.stale && <span className="ms-1">{t('credentialGrants.switcher.stale')}</span>}
+    </span>
+  );
+}
+
 type CredentialGrantsSectionProps = {
   agent: AgentProvider;
+  grants: ReturnType<typeof useCredentialGrants>;
+  onSelected?: () => void;
 };
 
 /**
@@ -51,12 +80,13 @@ type CredentialGrantsSectionProps = {
  *
  * Saves on change; the server answers with the fresh picture.
  */
-export default function CredentialGrantsSection({ agent }: CredentialGrantsSectionProps) {
+export default function CredentialGrantsSection({ agent, grants, onSelected }: CredentialGrantsSectionProps) {
   const { t } = useTranslation('settings');
   const { user } = useAuth();
   const provider = agentToGrantProvider(agent);
-  const { overview, loading, saving, error, setGrantees, selectGrant } =
-    useCredentialGrants(provider !== null && Boolean(user));
+  const { overview, loading, saving, error, setGrantees, selectGrant } = grants;
+  const received = overview.received.filter((g) => g.provider === provider);
+  const quotas = useGrantQuotas(provider, user?.id, received);
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
@@ -78,7 +108,6 @@ export default function CredentialGrantsSection({ agent }: CredentialGrantsSecti
   }
 
   const given = overview.given.filter((g) => g.provider === provider);
-  const received = overview.received.filter((g) => g.provider === provider);
   // ADR-248 Decision 10: the consent text for a Claude grant follows the server switch.
   const ownDirMode = provider === 'claude' && overview.claudeGrantOwnDir;
   const grantedIds = new Set(given.map((g) => g.userId));
@@ -89,6 +118,9 @@ export default function CredentialGrantsSection({ agent }: CredentialGrantsSecti
     (m) => !grantedIds.has(m.id) && m.username.toLowerCase().includes(query.trim().toLowerCase()),
   );
 
+  const switchTo = async (owner: number | null) => {
+    if (await selectGrant(provider, owner)) onSelected?.();
+  };
   const applyGrantees = (next: Set<number>) => {
     void setGrantees(provider as GrantProvider, [...next]);
   };
@@ -154,10 +186,10 @@ export default function CredentialGrantsSection({ agent }: CredentialGrantsSecti
                   <input
                     type="radio"
                     name={`credential-grant-use-${provider}`}
-                    className="h-4 w-4"
+                    className="h-4 w-4 shrink-0"
                     checked={inUse === null}
                     disabled={busy}
-                    onChange={() => { void selectGrant(provider as GrantProvider, null); }}
+                    onChange={() => { void switchTo(null); }}
                   />
                   <UserRound className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span>{t('credentialGrants.received.ownOption')}</span>
@@ -169,14 +201,19 @@ export default function CredentialGrantsSection({ agent }: CredentialGrantsSecti
                     <input
                       type="radio"
                       name={`credential-grant-use-${provider}`}
-                      className="h-4 w-4"
+                      className="h-4 w-4 shrink-0"
                       checked={grant.inUse}
                       disabled={busy}
-                      onChange={() => { void selectGrant(provider as GrantProvider, grant.ownerUserId); }}
+                      onChange={() => { void switchTo(grant.ownerUserId); }}
                     />
                     <Share2 className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <span>{t('credentialGrants.received.grantOption', { owner: grant.ownerUsername })}</span>
-                    <GrantorModeBadge mode={grant.grantorLinkMode} />
+                    <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="[overflow-wrap:anywhere]">
+                        {t('credentialGrants.received.grantOption', { owner: grant.ownerUsername })}
+                      </span>
+                      <GrantorModeBadge mode={grant.grantorLinkMode} />
+                      <GrantUsage quota={quotas.get(grant.ownerUserId)} />
+                    </span>
                   </label>
                 </li>
               ))}

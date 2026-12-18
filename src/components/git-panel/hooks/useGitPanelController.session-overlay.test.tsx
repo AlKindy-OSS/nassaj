@@ -31,6 +31,49 @@ describe('Git panel isolated-session commits', () => {
 
   afterEach(cleanup);
 
+  it.each(['handlePublish', 'handlePush', 'discardChanges', 'deleteUntrackedFile'] as const)(
+    'shows a rejected %s operation',
+    async key => {
+      const { result } = renderHook(() => useGitPanelController({ selectedProject: project, activeView: 'changes' }));
+      await waitFor(() => expect(result.current.gitStatus?.branch).toBe('main'));
+      authenticatedFetch.mockResolvedValueOnce(Response.json({ error: 'Denied' }, { status: 403 }));
+      await act(async () => { await result.current[key]('file.ts'); });
+      expect(result.current.operationError).toBeTruthy();
+    },
+  );
+
+  it.each(['discardChanges', 'deleteUntrackedFile'] as const)('binds %s to the displayed workspace', async key => {
+    rememberSessionWorkspaceGeneration('session-1', 'generation-1');
+    const { result } = renderHook(() => useGitPanelController({
+      selectedProject: project, selectedSession: { id: 'session-1' }, activeView: 'changes',
+    }));
+    await waitFor(() => expect(result.current.gitStatus?.branch).toBe('main'));
+    await act(async () => { await result.current[key]('file.ts'); });
+    const [endpoint, options] = authenticatedFetch.mock.calls.find(([, opts]) => opts?.method === 'POST')!;
+    expect(endpoint).toBe(key === 'discardChanges' ? '/api/git/discard-session-overlay' : '/api/git/delete-untracked-session-overlay');
+    expect(JSON.parse(options.body)).toMatchObject({ sessionId: 'session-1', generation: 'generation-1', file: 'file.ts' });
+  });
+
+  it.each(['modified', 'added', 'untracked', 'deleted'])('reports a remaining %s file after discard', async group => {
+    const { result } = renderHook(() => useGitPanelController({ selectedProject: project, activeView: 'changes' }));
+    await waitFor(() => expect(result.current.gitStatus?.branch).toBe('main'));
+    authenticatedFetch.mockImplementation(async (url: string) => Response.json(url.startsWith('/api/git/status?')
+      ? { branch: 'main', [group]: ['file.ts'] } : responseFor(url)));
+    await act(async () => { await result.current.discardChanges('file.ts'); });
+    expect(result.current.operationError).toBeTruthy();
+  });
+
+  it('explains a folder refused because it holds ignored files (B-2030)', async () => {
+    const { result } = renderHook(() => useGitPanelController({ selectedProject: project, activeView: 'changes' }));
+    await waitFor(() => expect(result.current.gitStatus?.branch).toBe('main'));
+    authenticatedFetch.mockResolvedValueOnce(Response.json(
+      { error: 'Folder contains ignored files that would be lost', code: 'UNTRACKED_FOLDER_HAS_IGNORED_FILES' },
+      { status: 409 },
+    ));
+    await act(async () => { await result.current.deleteUntrackedFile('cache/'); });
+    expect(result.current.operationError).toBe('git.operations.folderHasIgnoredFiles');
+  });
+
   it('reads the project root when no session is requested, even if a binding exists in storage', async () => {
     rememberSessionWorkspaceGeneration('session-1', 'generation-1');
     renderHook(() => useGitPanelController({ selectedProject: project, activeView: 'changes' }));

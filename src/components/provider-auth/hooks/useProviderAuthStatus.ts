@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
 import { authenticatedFetch } from '../../../utils/api';
 import type { ActiveBodyProvider } from '../../../types/app';
@@ -79,6 +79,7 @@ export function useProviderAuthStatus(
     createInitialProviderAuthStatusMap(initialLoading)
   ));
 
+  const latest = useRef(new Map<ActiveBodyProvider, symbol>());
   const setProviderLoading = useCallback((provider: ActiveBodyProvider) => {
     setProviderAuthStatus((previous) => ({
       ...previous,
@@ -98,6 +99,8 @@ export function useProviderAuthStatus(
   }, []);
 
   const checkProviderAuthStatus = useCallback(async (provider: ActiveBodyProvider): Promise<ProviderAuthStatus> => {
+    const request = Symbol();
+    latest.current.set(provider, request);
     setProviderLoading(provider);
 
     try {
@@ -113,13 +116,13 @@ export function useProviderAuthStatus(
           error: FALLBACK_STATUS_ERROR,
           checkFailed: true, // HTTP request did not succeed — use fail-open
         };
-        setProviderStatus(provider, status);
+        if (latest.current.get(provider) === request) setProviderStatus(provider, status);
         return status;
       }
 
       const payload = (await response.json()) as ProviderAuthStatusApiResponse;
       const status = toProviderAuthStatus(payload.data);
-      setProviderStatus(provider, status);
+      if (latest.current.get(provider) === request) setProviderStatus(provider, status);
       return status;
     } catch (caughtError) {
       console.error(`Error checking ${provider} auth status:`, caughtError);
@@ -132,7 +135,7 @@ export function useProviderAuthStatus(
         error: toErrorMessage(caughtError),
         checkFailed: true, // network/fetch failure — use fail-open
       };
-      setProviderStatus(provider, status);
+      if (latest.current.get(provider) === request) setProviderStatus(provider, status);
       return status;
     }
   }, [setProviderLoading, setProviderStatus]);

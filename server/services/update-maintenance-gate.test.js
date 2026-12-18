@@ -6,6 +6,8 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import test from 'node:test';
 
+import Database from 'better-sqlite3';
+
 import { hashTree } from '../../scripts/source-update-candidate.mjs';
 import { captureDatabaseSnapshot } from '../../scripts/lib/source-update-database-snapshot.mjs';
 
@@ -182,7 +184,10 @@ test('bootstrap claims a handoff using only the canonical 0600 token file', asyn
     const previous = process.env.DATABASE_PATH;
     process.env.DATABASE_PATH = path.join(root, 'fixture.sqlite');
     t.after(() => { if (previous === undefined) delete process.env.DATABASE_PATH; else process.env.DATABASE_PATH = previous; });
-    execFileSync('/usr/bin/sqlite3', [process.env.DATABASE_PATH, 'CREATE TABLE rows(id INTEGER);']);
+    // In-process driver, not a sqlite3 CLI at a fixed path: hosts ship it elsewhere or not at all.
+    const database = new Database(process.env.DATABASE_PATH);
+    database.exec('CREATE TABLE rows(id INTEGER);');
+    database.close();
     fs.chmodSync(process.env.DATABASE_PATH, 0o600);
     captureDatabaseSnapshot({ databasePath: process.env.DATABASE_PATH, snapshotRoot: path.join(root, 'nassaj-update-db-snapshots'),
         transactionId: identity().transactionId, targetCommit: identity().targetCommit });

@@ -16,6 +16,8 @@
 import { useState, useCallback } from 'react';
 import { Copy, Check } from 'lucide-react';
 
+import { alertDialog } from '../../../shared/dialogs/dialogService';
+import { copyTextToClipboard } from '../../../utils/clipboard';
 import { useWikiLabels } from '../useWikiLabels';
 import WikiMermaidDiagram from '../view/WikiMermaidDiagram';
 
@@ -27,12 +29,15 @@ export function CopyButton({ code }: { code: string }) {
   const [copied, setCopied] = useState(false);
   const { t } = useWikiLabels();
 
-  const handleCopy = useCallback(() => {
-    void navigator.clipboard.writeText(code).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    });
-  }, [code]);
+  const handleCopy = useCallback(async () => {
+    setCopied(false);
+    if (!await copyTextToClipboard(code)) {
+      void alertDialog(t('code.copyFailed'));
+      return;
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  }, [code, t]);
 
   return (
     <button
