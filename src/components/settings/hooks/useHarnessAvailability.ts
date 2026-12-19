@@ -33,6 +33,8 @@ export type HarnessSaveFailure =
 export type HarnessAvailabilityChange = {
   disabled: BodyAxisId[];
   defaultHarness: BodyAxisId | null;
+  /** Also records that the owner chose the default agent (T-2237); needs a named default. */
+  confirmDefault?: true;
 };
 
 const REASONS = new Set<string>(['malformed', 'last_enabled', 'default_disabled']);

@@ -80,7 +80,7 @@ describe('OpenCode child session tools — real backup capture', () => {
       session_id: childId, part_id: 'scrubbed_part',
       part_data: JSON.stringify(childFixture.childTool),
     }] }) } as any;
-    const toolsByChild = readChildTools(db, parentId);
+    const toolsByChild = readChildTools(db, parentId, { sessions: 'session', messages: 'message', parts: 'part' });
     const metadata = childFixture.parentTask.state.metadata;
     assert.equal(metadata.sessionId, childId);
     assert.equal(metadata.parentSessionId, parentId);

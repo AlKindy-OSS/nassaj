@@ -92,8 +92,6 @@ import { notifyClaudeUsageTurnEnd } from '../../quick-settings-panel/hooks/useCl
 import { useInternalSessionChatCapability } from '../../../stores/serverCapabilitiesStore';
 import { harnessComposerMode } from '../utils/harnessComposerMode';
 import {
-  isHarnessSwitchedOff,
-  readMemberHarnessChoice,
   resolveHarness,
   useHarnessAvailabilitySnapshot,
 } from '../../../stores/harnessAvailabilityStore';
@@ -293,6 +291,7 @@ function ChatInterface({
   } = useChatProviderState({
     selectedSession,
     selectedProject,
+    newSessionTrigger,
   });
 
   // Sanitize selected provider after auth status resolves: if the current
@@ -306,7 +305,7 @@ function ChatInterface({
     const currentStatus = providerAuthStatus[provider as ActiveBodyProvider];
     if (!currentStatus || !shouldResetProvider(currentStatus)) return;
 
-    // Find first qualified provider (installed===true), defaulting to 'claude'.
+    // Find the first qualified provider (installed), server default first.
     // Derived from PROVIDER_UI_CAPABILITIES (Record<ActiveBodyProvider, …>, so
     // TS enforces every provider is a key) instead of a hand-maintained literal —
     // the previous hard-coded list omitted deepseek/glm (and sakana),
@@ -321,10 +320,6 @@ function ChatInterface({
     );
 
     setProvider(fallback);
-    // ADR-258 D7: a choice the owner switched off is kept for when it returns.
-    if (!isHarnessSwitchedOff(readMemberHarnessChoice())) {
-      localStorage.setItem('selected-provider', fallback);
-    }
   }, [providerAuthStatus, provider, setProvider]);
 
   // Provider used for in-conversation display (message logos, status badge).

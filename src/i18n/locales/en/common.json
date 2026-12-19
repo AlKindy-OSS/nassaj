@@ -1060,6 +1060,12 @@
     }
   },
   "onboarding": {
+    "harnesses": {
+      "title": "Choose this server's agents",
+      "description": "Turn on the agents your members will work with, then mark the one every new chat starts on.",
+      "legend": "Available agents and the default agent",
+      "footerNote": "You can change this later in Settings, under System."
+    },
     "agents": {
       "title": "Connect Your AI Agents",
       "subtitle": "Login to one or more AI coding assistants. All are optional.",
@@ -1081,6 +1087,7 @@
     "login": "Login",
     "required": "Required",
     "steps": {
+      "harnesses": "Choose agents",
       "git": "Git configuration",
       "agents": "Connect agents"
     },

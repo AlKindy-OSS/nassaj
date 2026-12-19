@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 
 import crossSpawn from 'cross-spawn';
-import Database from 'better-sqlite3';
 
 import { sendExecutionLimits } from './services/execution-limits.js';
 import { withRuntimeInstructions as withCoordinationDirective } from './services/runtime-instructions.js';
@@ -13,7 +12,6 @@ import { messageAuthorsDb, participantsDb, sessionsDb } from './modules/database
 // Namespace import: a test that mocks the barrel without auditLogDb still links.
 import * as databaseModule from './modules/database/index.js';
 import { providerSecretsService } from './modules/providers/services/provider-secrets.service.js';
-import { sessionsService } from './modules/providers/services/sessions.service.js';
 import { createTurnTimer, settleTurnTiming } from './modules/providers/services/turn-timing.service.js';
 import { providerAuthService } from './modules/providers/services/provider-auth.service.js';
 import { providerModelsService } from './modules/providers/services/provider-models.service.js';
@@ -29,6 +27,8 @@ import { withDesignSkill } from './services/design-skill.js';
 import { assertModelRunActor } from './services/isolation/credential-actor.js';
 import { beginProviderRun } from './services/provider-run-presence.js';
 import { refuseSpawnIfHarnessUpdating } from './modules/providers/harness-update/spawn-admission.js';
+import { defaultRunVersion } from './modules/providers/harness-update/run-command.js';
+import { resolveOpenCodeAdapter } from './modules/providers/list/opencode/opencode-version-gate.js';
 import { resolvedKnob } from './services/isolation/resolved-knob.js';
 import { sanitizeVendorAgentEnv } from './services/isolation/sanitize-vendor-agent-env.js';
 import {
@@ -41,28 +41,12 @@ import {
   assertOpenCodeProjectConfigAllowed,
   resolveOpenCodeConfigPath,
 } from './services/isolation/opencode-baseurl-guard.js';
-import {
-  isOpenCodeSessionOnlyOnGrantTree,
-  resolveOpenCodeDatabasePathForUser,
-} from './modules/providers/list/opencode/opencode-home.js';
+import { isOpenCodeSessionOnlyOnGrantTree } from './modules/providers/list/opencode/opencode-home.js';
 import { collectOpenCodeTurnSecrets } from './modules/providers/list/opencode/opencode-redaction-secrets.js';
-import {
-  createOpenCodeStderrReader,
-  resolveOpenCodePermissionParity,
-} from './modules/providers/list/opencode/opencode-run-permissions.js';
-import {
-  PARITY_ERROR_TEXT,
-  applyOpenCodeParityEnv,
-  configuredOpenCodeMcpServers,
-  ensureParityPluginDir,
-  parityToolErrorCode,
-} from './modules/providers/list/opencode/opencode-parity-launch.js';
 import {
   OPENCODE_RUNTIME_CODES,
   OPENCODE_RUNTIME_TEXT,
   auditProviderCageNotApplied,
-  prepareOpenCodeParityTurn,
-  startOpenCodeParityTurn,
 } from './modules/providers/list/opencode/opencode-parity-runtime.js';
 import {
   LOCAL_MIN_WORKING_MARGIN_TOKENS,
@@ -84,7 +68,6 @@ import {
   withLocalTierClaudeDenies,
 } from './services/isolation/opencode-local-tier-material.js';
 import { prepareOpenCodeLocalTier } from './modules/providers/list/opencode/opencode-local-tier.js';
-import { lastOpenCodeFill } from './modules/context-guard/adapters/opencode.adapter.js';
 import { watchLocalModelProgress } from './services/isolation/local-model-timeout.js';
 import {
   OPENCODE_GOVERNANCE_MISSING_MESSAGE,
@@ -289,77 +272,6 @@ const spawnFunction = process.platform === 'win32' ? crossSpawn : spawn;
 
 const activeOpenCodeProcesses = new Map();
 
-function readOpenCodeSessionId(event) {
-  if (!event || typeof event !== 'object') {
-    return null;
-  }
-
-  return event.sessionID || event.sessionId || null;
-}
-
-function readOpenCodeTokenUsage(sessionId, userId = null, options = {}) {
-  // OC-07: read the token totals from the SPAWNING user's opencode.db (their
-  // isolated XDG data dir under isolation, the operator dir when shared).
-  // B-1551 M1: a spawn-vendor turn passes honorGrants:false — its own tree.
-  const dbPath = resolveOpenCodeDatabasePathForUser(userId, options);
-  if (!sessionId || !fsSync.existsSync(dbPath)) {
-    return null;
-  }
-
-  let db = null;
-  try {
-    db = new Database(dbPath, { readonly: true, fileMustExist: true });
-    const columns = db.prepare('PRAGMA table_info(session)').all();
-    const columnNames = new Set(columns.map((column) => column.name));
-    const requiredColumns = ['tokens_input', 'tokens_output', 'tokens_reasoning', 'tokens_cache_read', 'tokens_cache_write'];
-    if (!requiredColumns.every((column) => columnNames.has(column))) {
-      return null;
-    }
-
-    const row = db.prepare(`
-      SELECT
-        tokens_input AS inputTokens,
-        tokens_output AS outputTokens,
-        tokens_reasoning AS reasoningTokens,
-        tokens_cache_read AS cacheReadTokens,
-        tokens_cache_write AS cacheWriteTokens
-      FROM session
-      WHERE id = ?
-    `).get(sessionId);
-
-    if (!row) {
-      return null;
-    }
-
-    const inputTokens = Number(row.inputTokens || 0) + Number(row.cacheReadTokens || 0);
-    const outputTokens = Number(row.outputTokens || 0);
-    const used = Number(row.inputTokens || 0)
-      + outputTokens
-      + Number(row.reasoningTokens || 0)
-      + Number(row.cacheReadTokens || 0)
-      + Number(row.cacheWriteTokens || 0);
-    if (used <= 0) {
-      return null;
-    }
-
-    return {
-      used,
-      inputTokens,
-      outputTokens,
-      breakdown: {
-        input: inputTokens,
-        output: outputTokens,
-      },
-    };
-  } catch {
-    return null;
-  } finally {
-    if (db) {
-      db.close();
-    }
-  }
-}
-
 /**
  * OC-22: prepares attachment file paths for `opencode run --file`.
  *
@@ -448,6 +360,13 @@ async function spawnOpenCode(command, options = {}, ws) {
     }
   }
 
+  // B-2078 / ADR-268: the installed generation picks the adapter; an unsupported one is
+  // refused below, before any process starts.
+  const { adapter: openCode, refusal: majorRefusal } = await resolveOpenCodeAdapter({
+    resolveBinary: resolveOpenCodeBinaryPath,
+    runVersion: defaultRunVersion,
+  });
+
   return new Promise((resolve, reject) => {
     const { sessionId, projectPath, cwd, model, sessionSummary, images, files } = options;
     const workingDir = cwd || projectPath || process.cwd();
@@ -470,8 +389,11 @@ async function spawnOpenCode(command, options = {}, ws) {
     let localProgressWatch = null;
     // B-1751: the `--model` value this turn launched with, stamped onto live frames.
     let launchedModel = null;
-    // B-1754: set once a context overflow stopped the child; later output is dropped.
-    let overflowStopped = false;
+    // B-1754 / ADR-268 S3: set once a terminal provider error (context overflow, retry cap)
+    // stopped the child; later output is dropped.
+    let terminalStopped = false;
+    // ADR-268 S3: the vendor's retry loop, capped per turn by the installed generation.
+    const retryGate = openCode.events.createRetryGate();
     // B-1298(b): the most recent specific provider error code (auth / context
     // overflow) seen on this run. Carried onto the terminal rejection so the WS
     // layer can surface it instead of only the generic dispatch fallback. It is a
@@ -606,19 +528,17 @@ async function spawnOpenCode(command, options = {}, ws) {
     };
 
     /**
-     * B-1754: opencode answers a context overflow by compacting and retrying forever
-     * (events keep flowing, so the local-model watchdog never fires). Stop the child
-     * at the first overflow frame and send exactly one plain terminal error.
-     * @param {{ id?: string }} msg the normalized overflow error frame
+     * Ends the turn with exactly one terminal error frame and stops the child's whole tree.
+     * @param {{ id?: string, code: string, content: string }} frame the error to show
      */
-    const stopOnContextOverflow = (msg) => {
-      overflowStopped = true;
-      lastProviderErrorCode = CONTEXT_OVERFLOW_CODE;
+    const stopWithTerminalError = (frame) => {
+      terminalStopped = true;
+      lastProviderErrorCode = frame.code;
       ws.send(createNormalizedMessage({
-        ...(msg.id ? { id: msg.id } : {}),
+        ...(frame.id ? { id: frame.id } : {}),
         kind: 'error',
-        code: CONTEXT_OVERFLOW_CODE,
-        content: CONTEXT_OVERFLOW_TEXT,
+        code: frame.code,
+        content: frame.content,
         sessionId: capturedSessionId || sessionId || null,
         provider: 'opencode',
       }));
@@ -629,8 +549,18 @@ async function spawnOpenCode(command, options = {}, ws) {
       parityTurn?.stop();
     };
 
+    /**
+     * B-1754: opencode answers a context overflow by compacting and retrying forever
+     * (events keep flowing, so the local-model watchdog never fires). Stop the child
+     * at the first overflow frame and send exactly one plain terminal error.
+     * @param {{ id?: string }} msg the normalized overflow error frame
+     */
+    const stopOnContextOverflow = (msg) => {
+      stopWithTerminalError({ id: msg.id, code: CONTEXT_OVERFLOW_CODE, content: CONTEXT_OVERFLOW_TEXT });
+    };
+
     const processOpenCodeOutputLine = (rawLine) => {
-      if (!rawLine || !rawLine.trim() || overflowStopped || ws?.isRunOutputRevoked?.()) {
+      if (!rawLine || !rawLine.trim() || terminalStopped || ws?.isRunOutputRevoked?.()) {
         return;
       }
       // T-1906: redact on the ASSEMBLED line, before parse/send/persist.
@@ -640,6 +570,8 @@ async function spawnOpenCode(command, options = {}, ws) {
       try {
         response = JSON.parse(line);
       } catch {
+        // ADR-268 S3: gen 2 prints only its usage dump as non-JSON stdout; stderr says why.
+        if (openCode.events.nonJsonStdout === 'drop') return;
         // Coordinator attribution (B-MU-UX-FIX-ASSISTANT-AUTHOR).
         ws.send(stampCoordinatorId(createNormalizedMessage({
           kind: 'stream_delta',
@@ -652,14 +584,15 @@ async function spawnOpenCode(command, options = {}, ws) {
 
       try {
         parityTurn?.onStdoutEvent(response);
-        registerSession(readOpenCodeSessionId(response));
-        const normalized = sessionsService.normalizeMessage(
-          'opencode',
-          response,
-          capturedSessionId || sessionId || null,
-        );
+        registerSession(openCode.events.sessionIdOf(response));
+        const retryStop = retryGate.observe(response, capturedSessionId || sessionId || null);
+        if (retryStop) {
+          stopWithTerminalError(retryStop);
+          return;
+        }
+        const normalized = openCode.events.normalize(response, capturedSessionId || sessionId || null);
         for (const msg of normalized) {
-          if (overflowStopped) return;
+          if (terminalStopped) return;
           if (msg.kind === 'error' && msg.code === CONTEXT_OVERFLOW_CODE) {
             stopOnContextOverflow(msg);
             return;
@@ -683,14 +616,14 @@ async function spawnOpenCode(command, options = {}, ws) {
           }
           // ADR-221: a tool call the parity plugin refused → one honest error per code.
           const parityCode = msg.kind === 'tool_use' && msg.toolResult?.isError
-            ? parityToolErrorCode(msg.toolResult.content) : null;
+            ? openCode.events.parityToolErrorCode(msg.toolResult.content) : null;
           if (parityCode && !reportedParityCodes.has(parityCode)) {
             reportedParityCodes.add(parityCode);
             lastProviderErrorCode = parityCode;
             ws.send(createNormalizedMessage({
               kind: 'error',
               code: parityCode,
-              content: PARITY_ERROR_TEXT[parityCode],
+              content: openCode.events.parityErrorText[parityCode],
               sessionId: capturedSessionId || sessionId || null,
               provider: 'opencode',
             }));
@@ -749,12 +682,13 @@ async function spawnOpenCode(command, options = {}, ws) {
       let permissionLaunch;
       let parityPlugin;
       try {
-        permissionLaunch = resolveOpenCodePermissionParity(options, {
+        if (majorRefusal) throw majorRefusal;
+        permissionLaunch = openCode.permissions.resolveLaunch(options, {
           userId: ws?.userId ?? null,
           cwd: workingDir,
         });
         // ADR-226: the channel-client plugin; its digest is what the hello must carry.
-        parityPlugin = ensureParityPluginDir();
+        parityPlugin = openCode.parityPlugin.ensure();
       } catch (permissionError) {
         const parityCode = typeof permissionError?.code === 'string' ? permissionError.code : null;
         console.error('[OpenCode] launch refused by the permission resolver', {
@@ -786,22 +720,12 @@ async function spawnOpenCode(command, options = {}, ws) {
       const spawnVendor = spawnVendorRunOf(resolvedModel);
       ownDataTreeRun = spawnVendor !== null;
       const launchModel = spawnVendor ? canonicalSpawnVendorModel(resolvedModel) : resolvedModel;
-      const args = ['run', '--format', 'json'];
-      if (sessionId) {
-        args.push('--session', sessionId);
-      }
       if (launchModel) {
-        args.push('--model', launchModel);
         launchedModel = launchModel;
       }
-      // ADR-226: plan → `--agent plan`, else nothing (never OpenCode's skip flag).
-      args.push(...permissionLaunch.args);
-      // OC-22: attach images (materialized) and files via -f/--file, one per path.
-      // ADR-226: the prompt goes over stdin (written only after the plugin's hello), so
-      // the array option `--file` (B-1753) has no word after it to swallow.
-      for (const attachmentPath of attachments.filePaths) {
-        args.push('--file', attachmentPath);
-      }
+      const args = openCode.launch.buildRunArgs({
+        sessionId, model: launchModel, permissionArgs: permissionLaunch.args, filePaths: attachments.filePaths,
+      });
       // T-1315 (الموجة الثانية): مستوى تنسيق الجولة يُحقن في المطالبة — القناة
       // الوحيدة التي يملكها opencode (لا مفتاح عمقٍ موثَّقاً، فلا يُضبط اسمٌ بلا
       // قارئ). الحقن هنا عند بناء argv، بعد recordUserMessage أعلاه، فيبقى نصّ
@@ -912,7 +836,7 @@ async function spawnOpenCode(command, options = {}, ws) {
               outputReserveTokens: localModelOutputReserve(callerId, resolvedModel),
               prompt: promptToSend,
               governancePath: governance?.governancePath,
-              storedFillTokens: sessionId ? readStoredSessionFill(callerId, sessionId) : null,
+              storedFillTokens: sessionId ? openCode.store.readStoredFill(callerId, sessionId) : null,
             });
           }
           if (localRun && sessionId) sessionsDb.setSessionEnginePin(sessionId, 'local', 'server_verdict');
@@ -999,21 +923,21 @@ async function spawnOpenCode(command, options = {}, ws) {
       // ADR-226: applied last, after every sanitize and endpoint guard: L1, the channel-client
       // plugin FIRST in the inline config, lsp/formatter off, experimental flags stripped.
       // `--pure`, `--command`, `--attach` and `--port` are never passed.
-      if (args.some((arg) => OPENCODE_FORBIDDEN_ARGS.has(arg))) {
-        throw new Error('opencode argv carries a flag that bypasses the nassaj parity plugin');
-      }
-      const mcpServers = configuredOpenCodeMcpServers(openCodeConfigHomeOf(childEnv), childEnv.OPENCODE_CONFIG_CONTENT);
+      openCode.launch.assertArgsAllowed(args);
+      const mcpServers = openCode.launch.configuredMcpServers(openCodeConfigHomeOf(childEnv), childEnv.OPENCODE_CONFIG_CONTENT);
       // A local-tier turn: the same L1 with the local block (task allow-list, webfetch deny)
       // moved last. opencode merges L1 in the config FILE's key order, so this protects only
       // keys the local opencode.json lacks; the task list rests on that file's leading "*".
       // A tool Claude's own rules deny stays denied to the researcher, whose card allows it.
       const l1Text = localTierRun ? localTierL1(permissionLaunch.permission) : permissionLaunch.permission;
       if (localTierRun) childEnv = withLocalTierClaudeDenies(childEnv, permissionLaunch.permission);
-      childEnv = applyOpenCodeParityEnv(childEnv, { l1Text, pluginFile: parityPlugin.file });
+      childEnv = openCode.launch.applyParityEnv(childEnv, { l1Text, pluginFile: parityPlugin.file });
       let parityPrepared;
       try {
         const mirrorHome = resolvedKnob(childEnv, 'XDG_DATA_HOME');
-        parityPrepared = prepareOpenCodeParityTurn({
+        // ADR-268 §5: a store migrated by a newer OpenCode than the installed one is refused.
+        openCode.store.assertTurnStore(path.join(mirrorHome, 'opencode', 'opencode.db'));
+        parityPrepared = openCode.launch.prepareParityTurn({
           mirrorHome, sessionId: sessionId || null, cwd: workingDir,
           createEngine: (turn) => permissionLaunch.createEngine({
             ...turn, home: childEnv.HOME || os.homedir(), mcpServers, harnessEnv: childEnv,
@@ -1034,17 +958,17 @@ async function spawnOpenCode(command, options = {}, ws) {
 
       // ADR-226 L4: NASSAJ_PROVIDER_CAGE no longer wraps OpenCode (Claude is not caged).
       auditProviderCageNotApplied(process.env, ws?.userId ?? null);
-      // Detached: its own process group; fd 3 is the parity channel.
-      opencodeProcess = spawnFunction(opencodeBinary, args, {
-        cwd: workingDir,
-        stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-        env: childEnv,
-        detached: true,
-      });
-      parityTurn = startOpenCodeParityTurn(parityPrepared, {
-        child: opencodeProcess, pluginDigest: parityPlugin.hash, prompt: promptToSend,
-        userText: command && command.trim() ? command.trim() : '', userId: ws?.userId ?? null, writer: ws,
-      });
+      // Detached: its own process group; fd 3 is the parity channel. The adapter lays out the
+      // turn's processes; the prompt reaches OpenCode only after an accepted hello.
+      ({ process: opencodeProcess, parityTurn } = openCode.launch.spawnTurn({
+        spawn: spawnFunction, binary: opencodeBinary, args, cwd: workingDir, env: childEnv, prepared: parityPrepared,
+        turn: {
+          pluginDigest: parityPlugin.hash, prompt: promptToSend,
+          userText: command && command.trim() ? command.trim() : '', userId: ws?.userId ?? null, writer: ws,
+          // B-2081: a fence revoked during the hello wait or the hooks keeps the prompt back.
+          isRevoked: () => ws?.runFenceRevoked === true,
+        },
+      }));
       void parityTurn.released.then((outcome) => {
         // A child that died before its plugin loaded and already said why (a usage dump)
         // needs no second error.
@@ -1054,6 +978,8 @@ async function spawnOpenCode(command, options = {}, ws) {
           return;
         }
         if (outcome.code === OPENCODE_RUNTIME_CODES.notLoaded && lastProviderErrorCode) return;
+        // B-2081: nassaj stopped the turn itself (Stop, or a revoked fence); no error to show.
+        if (outcome.code === OPENCODE_RUNTIME_CODES.stopped) return;
         lastProviderErrorCode = outcome.code;
         ws.send(createNormalizedMessage({
           kind: 'error', code: outcome.code, content: outcome.message,
@@ -1092,10 +1018,10 @@ async function spawnOpenCode(command, options = {}, ws) {
       const stderrLines = createRedactingLineAssembler(ingestSecrets);
       // B-1707: one honest error per auto-rejected permission per turn, and one for a
       // usage dump (refused argv), instead of unclassified stderr cards.
-      const stderrReader = createOpenCodeStderrReader();
+      const stderrReader = openCode.events.createStderrReader();
       const sendStderrLines = (lines) => {
-        // B-1754: after an overflow stop the one terminal error has been sent.
-        if (overflowStopped) return;
+        // B-1754 / ADR-268 S3: after a terminal stop the one terminal error has been sent.
+        if (terminalStopped) return;
         const plainLines = [];
         for (const line of lines) {
           const verdict = stderrReader.read(line);
@@ -1131,8 +1057,8 @@ async function spawnOpenCode(command, options = {}, ws) {
 
       opencodeProcess.on('close', async (code) => {
         if (opencodeProcess.nassajAborted && code === 0) code = 1;
-        // B-1754: a child stopped for context overflow is a failed turn, not a missing CLI.
-        if (overflowStopped) code = 1;
+        // B-1754 / ADR-268 S3: a child stopped by a terminal error is a failed turn, not a missing CLI.
+        if (terminalStopped) code = 1;
         const finalSessionId = capturedSessionId || sessionId || processKey;
         activeOpenCodeProcesses.delete(finalSessionId);
         activeOpenCodeProcesses.delete(processKey);
@@ -1163,7 +1089,7 @@ async function spawnOpenCode(command, options = {}, ws) {
           }));
         }
 
-        const tokenBudget = readOpenCodeTokenUsage(finalSessionId, ws?.userId ?? null, {
+        const tokenBudget = openCode.store.readTokenUsage(finalSessionId, ws?.userId ?? null, {
           honorGrants: !ownDataTreeRun,
         });
         if (tokenBudget) {
@@ -1259,9 +1185,6 @@ async function spawnOpenCode(command, options = {}, ws) {
   });
 }
 
-/** ADR-226 H4: argv flags that would bypass the parity plugin or open another client surface. */
-const OPENCODE_FORBIDDEN_ARGS = new Set(['--pure', '--command', '--attach', '--port', '--dangerously-skip-permissions']);
-
 /** `$XDG_CONFIG_HOME/opencode` of the env the child actually runs with (throws when it has none). */
 function openCodeConfigHomeOf(env) {
   return path.join(resolvedKnob(env, 'XDG_CONFIG_HOME'), 'opencode');
@@ -1325,31 +1248,6 @@ function estimateLocalBasePromptTokens(prompt, governancePath) {
   }
   return estimatePromptTokens(prompt) + estimatePromptTokens(instructions)
     + OPENCODE_SYSTEM_PROMPT_TOKENS[LOCAL_INSTRUCTION_TIER];
-}
-
-/**
- * I8: the fill of a resumed session — input + cache-read tokens of its last assistant
- * message with usage, read-only from the caller's own opencode.db. Null when unknown
- * (no db, no usage yet, a compaction summary last, or any read failure).
- * @param {string|number} callerId
- * @param {string} sessionId
- * @returns {number|null}
- */
-function readStoredSessionFill(callerId, sessionId) {
-  const dbPath = resolveOpenCodeDatabasePathForUser(callerId);
-  if (!fsSync.existsSync(dbPath)) return null;
-  let db = null;
-  try {
-    db = new Database(dbPath, { readonly: true, fileMustExist: true });
-    const rows = db.prepare(
-      'SELECT data FROM message WHERE session_id = ? ORDER BY time_created DESC, id DESC LIMIT 50',
-    ).all(sessionId);
-    return lastOpenCodeFill(rows).usedTokens;
-  } catch {
-    return null;
-  } finally {
-    db?.close();
-  }
 }
 
 /**

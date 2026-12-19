@@ -9,8 +9,14 @@
 
 /** Upper bound on offered options; more than this is treated as plain code. */
 export const MAX_CHOICES = 5;
-/** Upper bound (in code points) on a single option's length. */
-export const MAX_CHOICE_LEN = 60;
+/**
+ * Tolerant hard cap (in code points) on a single option's length. The system
+ * prompt asks the model for options of at most 60 characters; models overshoot
+ * that slightly in practice, and one overshoot must not turn the whole list
+ * back into a raw code block. So the parser accepts up to twice the requested
+ * length and only treats a longer (pathological) option as plain code.
+ */
+export const MAX_CHOICE_LEN = 120;
 
 const MIN_CHOICES = 2;
 

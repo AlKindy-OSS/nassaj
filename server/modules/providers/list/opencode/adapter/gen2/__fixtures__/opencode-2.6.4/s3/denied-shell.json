@@ -1,0 +1,123 @@
+{
+ "code": 0,
+ "seconds": 0,
+ "modelRequests": 2,
+ "events": [
+  {
+   "type": "step_start",
+   "timestamp": 1797698912399,
+   "sessionID": "ses_fixture0000000000000000001",
+   "part": {
+    "id": "prt_28f34808f001mQVWBqhybKKwXm",
+    "sessionID": "ses_fixture0000000000000000001",
+    "messageID": "msg_fixture0000000000000000042",
+    "type": "step-start"
+   }
+  },
+  {
+   "type": "tool_use",
+   "timestamp": 1797698912425,
+   "sessionID": "ses_fixture0000000000000000001",
+   "part": {
+    "partID": "prt_28f3480a1001N7Edx03SbCttI0",
+    "sessionID": "ses_fixture0000000000000000001",
+    "messageID": "msg_fixture0000000000000000042",
+    "type": "tool",
+    "id": "call_16",
+    "tool": "shell",
+    "state": {
+     "status": "error",
+     "input": {
+      "command": "echo should-not-run"
+     },
+     "error": "No tool named \"shell\" is currently available. Please use a tool from the available tool list.",
+     "metadata": {
+      "providerCall": {
+       "executed": false
+      },
+      "providerResult": {
+       "executed": false
+      },
+      "rawInput": "{\"command\":\"echo should-not-run\"}"
+     },
+     "time": {
+      "start": 1797698912417,
+      "end": 1797698912425
+     }
+    }
+   }
+  },
+  {
+   "type": "step_finish",
+   "timestamp": 1797698912427,
+   "sessionID": "ses_fixture0000000000000000001",
+   "part": {
+    "id": "prt_28f3480ab001Zv0Gk6wwiUmT3d",
+    "sessionID": "ses_fixture0000000000000000001",
+    "messageID": "msg_fixture0000000000000000042",
+    "type": "step-finish",
+    "reason": "tool-calls",
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "type": "step_start",
+   "timestamp": 1797698912445,
+   "sessionID": "ses_fixture0000000000000000001",
+   "part": {
+    "id": "prt_28f3480bd001fRjCsNSsE6xCbW",
+    "sessionID": "ses_fixture0000000000000000001",
+    "messageID": "msg_fixture0000000000000000043",
+    "type": "step-start"
+   }
+  },
+  {
+   "type": "text",
+   "timestamp": 1797698912449,
+   "sessionID": "ses_fixture0000000000000000001",
+   "part": {
+    "id": "prt_28f3480bf00100trhydBthZp3v",
+    "sessionID": "ses_fixture0000000000000000001",
+    "messageID": "msg_fixture0000000000000000043",
+    "type": "text",
+    "text": "ok",
+    "time": {
+     "start": 1797698912447,
+     "end": 1797698912449
+    }
+   }
+  },
+  {
+   "type": "step_finish",
+   "timestamp": 1797698912450,
+   "sessionID": "ses_fixture0000000000000000001",
+   "part": {
+    "id": "prt_28f3480c2002kEqxFDVXbOL8X4",
+    "sessionID": "ses_fixture0000000000000000001",
+    "messageID": "msg_fixture0000000000000000043",
+    "type": "step-finish",
+    "reason": "stop",
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  }
+ ],
+ "stderr": ""
+}

@@ -631,3 +631,81 @@ test('live preview: a conditional request never bypasses visibility, path or sec
   assert.equal(secret.headers.etag, undefined, 'secret files carry no ETag');
   assert.equal(secret.headers['cache-control'], 'no-store');
 });
+
+// ── B-1581 / B-1507 acceptance (owner terms) ─────────────────────────────────
+// "A project member who is not an owner/admin can never read the project's
+// secret files through any project file endpoint, whatever the name, link or
+// path trick; the owner/admin still can (after confirming)."
+
+/** DER-encoded (unarmoured) private key bytes: no PEM line for a content scan to find. */
+const DER_KEY_BYTES = Buffer.from([0x30, 0x82, 0x04, 0xa4, 0x02, 0x01, 0x00, 0x02, 0x82, 0x01, 0x01, 0x00, 0xc3]);
+/** A PuTTY private key file: its own text format, no PEM armour. */
+const PUTTY_KEY = 'PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nPrivate-Lines: 1\nAAAAIQ\n';
+
+/** Writes the B-1581 fixtures under `b1581/` (idempotent). */
+function writeB1581Fixtures() {
+  const base = path.join(project, 'b1581');
+  const write = (relative, content) => {
+    fs.mkdirSync(path.dirname(path.join(base, relative)), { recursive: true });
+    fs.writeFileSync(path.join(base, relative), content);
+  };
+  write('.env', 'DB_PASSWORD=hunter2\n');
+  write('.env.bak', 'DB_PASSWORD=hunter2\n');
+  write('.env.production', 'DB_PASSWORD=hunter2\n');
+  write('keys/server.key', DER_KEY_BYTES);
+  write('keys/tls.pem', DER_KEY_BYTES);
+  write('keys/id_rsa', DER_KEY_BYTES);
+  write('keys/id_ed25519', PUTTY_KEY);
+  write('keys/deploy.ppk', PUTTY_KEY);
+  write('keys/client.p12', DER_KEY_BYTES);
+  write('keys/id_rsa.pub', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI public@host\n');
+  write('data/app.db', Buffer.concat([Buffer.from('SQLite format 3\0', 'latin1'), Buffer.alloc(16)]));
+  write('data/app.db-wal', Buffer.from([0x37, 0x7f, 0x06, 0x82, 0, 0, 0, 1]));
+  write('data/app.db-shm', Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]));
+  write('README.md', 'public readme\n');
+  const link = path.join(base, 'docs', 'notes.txt');
+  if (!fs.existsSync(link)) {
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(path.join(base, '.env.bak'), link);
+  }
+}
+
+const B1581_SECRET_PATHS = ['.env', '.env.bak', '.env.production', 'keys/server.key', 'keys/tls.pem',
+  'keys/id_rsa', 'keys/id_ed25519', 'keys/deploy.ppk', 'keys/client.p12', 'data/app.db',
+  'data/app.db-wal', 'data/app.db-shm', 'docs/notes.txt', 'sub/../.env.bak', './.env.bak']
+  .map((relative) => `b1581/${relative}`);
+
+test('B-1581 acceptance: a member gets 403 for every project secret file on /file and /files/content',
+  async () => {
+    writeB1581Fixtures();
+    const paths = [...B1581_SECRET_PATHS, path.join(project, 'b1581', '.env.bak')];
+    for (const filePath of paths) {
+      for (const confirm of [false, true]) {
+        for (const via of [read, rawRead]) {
+          const refused = await via(filePath, { confirm, user: member });
+          assert.equal(refused.status, 403, `${via.name} ${filePath} confirm=${confirm}`);
+          assert.equal(JSON.stringify(refused.payload).includes('hunter2'), false, filePath);
+          assert.equal(JSON.stringify(refused.payload).includes('PuTTY'), false, filePath);
+        }
+      }
+    }
+  });
+
+test('B-1581 acceptance: the admin and the owner still open a project secret file after confirming',
+  async () => {
+    writeB1581Fixtures();
+    for (const user of [admin, owner]) {
+      assert.equal((await read('b1581/.env.bak', { user })).status, 428, 'confirmation first');
+      const opened = await read('b1581/.env.bak', { confirm: true, user });
+      assert.equal(opened.status, 200);
+      assert.equal(opened.payload.content, 'DB_PASSWORD=hunter2\n');
+      assert.equal((await rawRead('b1581/keys/server.key', { confirm: true, user })).status, 200);
+    }
+  });
+
+test('B-1581: a member still reads ordinary files and public key halves', async () => {
+  writeB1581Fixtures();
+  for (const filePath of ['b1581/README.md', 'b1581/keys/id_rsa.pub']) {
+    assert.equal((await read(filePath, { user: member })).status, 200, filePath);
+  }
+});

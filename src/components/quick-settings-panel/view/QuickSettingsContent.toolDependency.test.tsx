@@ -30,6 +30,7 @@ const base: QuickSettingsPreferences = {
   showThinking: true,
   showToolCalls: true,
   hideErrors: false,
+  hideSchedulingTools: false,
   autoScrollToBottom: true,
   showHardwareUsage: true,
 };

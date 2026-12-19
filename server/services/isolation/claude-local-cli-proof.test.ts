@@ -47,16 +47,26 @@ const SERVER = {
 const deps = (proven: boolean) => ({
   enabled: () => true, runnable: () => true, listServers: () => [SERVER], getSecret: () => null,
   resolvePrivate: async () => ({ address: '192.168.8.137', family: 4 }),
+  // The retired registry verdict: it must no longer decide anything (ADR-269 G2).
   cliVersionProven: async () => proven,
+  leakObserved: async () => false,
 });
 
-test('an unproven installed Claude CLI refuses the local spawn, env untouched', async () => {
+test('ADR-269 G2: a Claude CLI with no proof on record still runs on the local server', async () => {
   const env: NodeJS.ProcessEnv = { KEEP: '1' };
   const verdict = await applyClaudeLocalEngineEnv(env, { userId: 7, requestedModel: `${SERVER.providerId}/gpt-oss-20b` }, deps(false));
-  assert.deepEqual(verdict, { status: 'unavailable', provider: 'local', reason: 'cli_version_unproven' });
-  assert.deepEqual(env, { KEEP: '1' });
+  assert.equal(verdict.status, 'applied');
+  assert.equal(env.ANTHROPIC_BASE_URL, 'http://192.168.8.137:8080');
   const ok = await applyClaudeLocalEngineEnv({}, { userId: 7, requestedModel: `${SERVER.providerId}/gpt-oss-20b` }, deps(true));
   assert.equal(ok.status, 'applied');
+});
+
+test('ADR-269 G2: an observed leak for the installed binary refuses, env untouched', async () => {
+  const env: NodeJS.ProcessEnv = { KEEP: '1' };
+  const verdict = await applyClaudeLocalEngineEnv(env, { userId: 7, requestedModel: `${SERVER.providerId}/gpt-oss-20b` },
+    { ...deps(true), leakObserved: async () => true });
+  assert.deepEqual(verdict, { status: 'unavailable', provider: 'local', reason: 'local_leak_observed' });
+  assert.deepEqual(env, { KEEP: '1' });
 });
 
 test('probe output: only a clean, non-skipped, passing run proves a version', () => {

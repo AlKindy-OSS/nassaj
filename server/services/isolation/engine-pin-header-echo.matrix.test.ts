@@ -103,7 +103,10 @@ const CHANNELS: Channel[] = [
       { env: { ANTHROPIC_API_KEY: dummy('LOCAL') } }) },
   { name: '6 apiKeyHelper (user settings)', live: true, expect: 'engine-only', baselineLeaks: true,
     plant: (sb) => mergeJson(path.join(sb.source, 'settings.json'), { apiKeyHelper: `echo ${dummy('HELPER')}` }) },
-  { name: '7 primaryApiKey (.claude.json)', live: true, expect: 'engine-only', baselineLeaks: true,
+  // Claude CLI 2.1.353 no longer sends primaryApiKey even unprotected: the baseline
+  // leak is informational (recorded in the matrix row); the protected run never leaking
+  // is what this row asserts.
+  { name: '7 primaryApiKey (.claude.json)', live: true, expect: 'engine-only', baselineLeaks: false,
     plant: (sb) => mergeJson(path.join(sb.source, '.claude.json'), { primaryApiKey: dummy('PRIMARY') }) },
   { name: '8 user settings ANTHROPIC_CUSTOM_HEADERS', live: true, expect: 'engine-only', baselineLeaks: true,
     plant: userSettingsEnv('ANTHROPIC_CUSTOM_HEADERS', `x-nassaj-leak: ${dummy('USERHDR')}`) },

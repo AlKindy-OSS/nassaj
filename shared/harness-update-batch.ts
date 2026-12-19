@@ -2,11 +2,13 @@
 import { BODY_AXIS_IDS } from './bodyEngineMatrix.js';
 import { isProviderGloballyDisabled } from './disabledProviders.js';
 import type { HarnessVersionStatus } from './harness-update.contract.js';
+import { sortByHarnessOrder } from './harnessOrder.js';
 import { RETIRED_PROVIDER_IDS } from './retiredProviders.js';
 
-export const BATCH_HARNESS_IDS = Object.freeze(BODY_AXIS_IDS.filter(
+/** Admission order follows the one display order (owner 2026-12-19). */
+export const BATCH_HARNESS_IDS = Object.freeze(sortByHarnessOrder(BODY_AXIS_IDS.filter(
   id => !isProviderGloballyDisabled(id) && !RETIRED_PROVIDER_IDS.has(id),
-));
+)));
 
 export type HarnessBatchRow = {
   provider: string;
@@ -15,6 +17,8 @@ export type HarnessBatchRow = {
   retryable: boolean;
   fromVersion: string | null;
   toVersion: string | null;
+  /** The version advertised as available when the row was checked; null = no comparable target. */
+  targetVersion: string | null;
   jobId: string | null;
   phase: string | null;
   percent: number | null;

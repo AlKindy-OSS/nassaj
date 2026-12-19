@@ -1,0 +1,20 @@
+{
+ "$comment": "ADR-268 §4a (S2): the reviewed OpenCode 2.6.4 built-in tools, from the tool schemas the real binary sends to the model (adapter/gen2/__fixtures__/opencode-2.6.4/tool-catalog.json). Same contract as opencode-tool-map.json: `fields` are read by the adapter (opencode2-claude-tools.js) with their JSON type; `ignored` are declared properties reviewed as unable to change what or where the tool touches (read offset/limit; glob hidden/limit and grep literal/caseSensitive/limit: matching options over the same path; shell timeout; shell background: the same command, decided the same way, ends with `serve`; webfetch format/timeout; subagent sessionID: resumes a subagent session whose calls pass the same hook). A field outside fields + ignored is denied per call. A tool absent here is denied: the catalog tools (automation_*, opencode_*, classify, generate_*) and tools of other plugins. `execute` (Code Mode) and `question` are listed only to carry their denial text. MCP tools (`<server>_<tool>`) are not listed.",
+ "opencode": "opencode@2.6.4",
+ "catalog": ["automation_create", "automation_delete", "automation_list", "automation_pause", "automation_resume", "automation_update", "classify", "generate_image", "generate_video", "opencode_list_mcp_events", "opencode_list_mcp_resources", "opencode_models", "opencode_read_mcp_resource", "opencode_session_create", "opencode_session_interrupt", "opencode_session_move", "opencode_session_prompt", "opencode_session_rename", "opencode_worktree_create", "opencode_worktree_list", "opencode_worktree_remove"],
+ "tools": {
+  "shell": { "claude": "Bash", "cls": "bash", "fields": { "command": "string", "workdir": "string" }, "ignored": ["timeout", "background"] },
+  "read": { "claude": "Read", "cls": "read", "fields": { "path": "string" }, "ignored": ["offset", "limit"] },
+  "glob": { "claude": "Glob", "cls": "read", "fields": { "pattern": "string", "path": "string" }, "ignored": ["hidden", "limit"] },
+  "grep": { "claude": "Grep", "cls": "read", "fields": { "pattern": "string", "path": "string", "include": "string" }, "ignored": ["literal", "caseSensitive", "limit"] },
+  "edit": { "claude": "Edit", "cls": "edit", "fields": { "path": "string", "oldString": "string", "newString": "string", "replaceAll": "boolean" }, "ignored": [] },
+  "write": { "claude": "Write", "cls": "edit", "fields": { "path": "string", "content": "string" }, "ignored": [] },
+  "patch": { "claude": "Edit", "cls": "edit", "fields": { "patchText": "string" }, "ignored": [] },
+  "subagent": { "claude": "Task", "cls": "tool", "fields": { "agent": "string", "description": "string", "prompt": "string", "model": "string" }, "ignored": ["sessionID"] },
+  "webfetch": { "claude": "WebFetch", "cls": "fetch", "fields": { "url": "string" }, "ignored": ["format", "timeout"] },
+  "websearch": { "claude": "WebSearch", "cls": "tool", "fields": { "query": "string" }, "ignored": [] },
+  "skill": { "claude": "Skill", "cls": "tool", "fields": { "id": "string" }, "ignored": [] },
+  "question": { "claude": "AskUserQuestion", "cls": "denied", "fields": {}, "ignored": ["questions"], "denial": "Nassaj: the question tool is not available in this session; ask the user in plain text instead." },
+  "execute": { "claude": "Execute", "cls": "denied", "fields": {}, "ignored": [], "denial": "Nassaj: Code Mode (execute) is not available under Nassaj; call the tools directly." }
+ }
+}

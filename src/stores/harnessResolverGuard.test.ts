@@ -4,9 +4,10 @@
  *
  * There is no hard-coded default harness. The default for new work comes from
  * `resolveHarness()` / `resolveNewWorkHarness()` in `harnessAvailabilityStore.ts`,
- * which is also the only place that reads the member's `selected-provider` key.
- * This guard fails on a new `|| 'claude'`, `?? 'claude'` or direct read of that
- * key anywhere else under `src/`.
+ * Owner 2026-12-19 (T-2236): the member's last-used agent no longer exists as a
+ * stored preference, so no file under `src/` may read or write the old
+ * `selected-provider` key. This guard fails on a new `|| 'claude'`,
+ * `?? 'claude'` or any use of that key.
  *
  * Comments are stripped before the scan so a file may explain the rule.
  *
@@ -22,8 +23,8 @@ const RESOLVER = 'stores/harnessAvailabilityStore.ts';
 
 /** `|| 'claude'` / `?? "claude"` / `|| \`claude\``, across line breaks. */
 const FIXED_DEFAULT = /(\|\||\?\?)\s*(['"`])claude\2/g;
-/** A direct read of the member's choice key, by literal or by its constant. */
-const DIRECT_CHOICE_READ = /getItem\(\s*(?:(['"`])selected-provider\1|MEMBER_HARNESS_CHOICE_KEY)\s*\)/g;
+/** Any storage use of the retired member-choice key. */
+const DIRECT_CHOICE_READ = /(?:get|set|remove)Item\(\s*(['"`])selected-provider\1/g;
 
 /**
  * Sites outside the ADR-258 client file list that use the literal for a reason
@@ -69,9 +70,8 @@ describe('one client resolver for the default harness (ADR-258 D7)', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('no direct read of `selected-provider` outside the resolver', () => {
+  it('no read or write of the retired `selected-provider` key', () => {
     const offenders = FILES
-      .filter(({ rel }) => rel !== RESOLVER)
       .flatMap(({ rel, code }) => (code.match(DIRECT_CHOICE_READ) ?? []).map((hit) => `${rel}: ${hit}`));
     expect(offenders).toEqual([]);
   });
@@ -88,7 +88,7 @@ describe('one client resolver for the default harness (ADR-258 D7)', () => {
       'x ?? "claude"',
       "x ||\n      'claude'",
       "localStorage.getItem('selected-provider')",
-      'localStorage.getItem(MEMBER_HARNESS_CHOICE_KEY)',
+      'localStorage.setItem("selected-provider", p)',
     ];
     const hits = samples.filter((sample) => {
       FIXED_DEFAULT.lastIndex = 0;
@@ -97,6 +97,6 @@ describe('one client resolver for the default harness (ADR-258 D7)', () => {
     });
     expect(hits).toEqual(samples);
     expect("x === 'claude'".match(FIXED_DEFAULT)).toBeNull();
-    expect("localStorage.setItem('selected-provider', p)".match(DIRECT_CHOICE_READ)).toBeNull();
+    expect("localStorage.setItem('selected-provider-x', p)".match(DIRECT_CHOICE_READ)).toBeNull();
   });
 });

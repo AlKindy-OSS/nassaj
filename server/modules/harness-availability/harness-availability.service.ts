@@ -27,6 +27,7 @@ import {
   INVALID_HARNESS_AVAILABILITY_CODE,
   OWNER_TOGGLEABLE_HARNESS_IDS,
   availabilityHarnessOfRunProvider,
+  confirmsDefaultHarness,
   deriveDefaultHarness,
   enabledHarnessIds,
   parseStoredHarnessAvailability,
@@ -80,9 +81,15 @@ function readStored(): StoredHarnessAvailability {
   return stored;
 }
 
+/** The answer for a stored row; reads the default-confirmed marker beside it (T-2237). */
 function responseOf(stored: StoredHarnessAvailability): HarnessAvailabilityResponse {
   const enabled = enabledHarnessIds(stored.disabled);
-  return { enabled, default: deriveDefaultHarness(enabled, stored.defaultHarness), revision: stored.revision };
+  return {
+    enabled,
+    default: deriveDefaultHarness(enabled, stored.defaultHarness),
+    revision: stored.revision,
+    defaultConfirmed: harnessAvailabilityDb.isDefaultConfirmed(),
+  };
 }
 
 /** The GET answer: the same for every role. Throws the retryable refusal when unreadable. */
@@ -211,9 +218,11 @@ function writeInTransaction(body: unknown, actor: HarnessAvailabilityActor): Har
   if (!validation.ok) return { ok: false, status: 400, code: INVALID_HARNESS_AVAILABILITY_CODE, reason: validation.reason };
   const next: StoredHarnessAvailability = { ...validation.value, revision: sentRevision + 1 };
   harnessAvailabilityDb.writeRaw(JSON.stringify(next));
+  const confirmsDefault = confirmsDefaultHarness(body);
+  if (confirmsDefault) harnessAvailabilityDb.markDefaultConfirmed(new Date().toISOString());
   recordStrictAuditOnConnection(getConnection(), HARNESS_AVAILABILITY_AUDIT_ACTION, {
     userId: actor.userId,
-    metadata: { from: current, to: next },
+    metadata: { from: current, to: next, ...(confirmsDefault ? { defaultConfirmed: true } : {}) },
     ipAddress: actor.ipAddress ?? null,
     userAgent: actor.userAgent ?? null,
   });
@@ -223,7 +232,8 @@ function writeInTransaction(body: unknown, actor: HarnessAvailabilityActor): Har
 /**
  * The owner's save (ADR-258 D9). The caller has checked the owner role. A
  * stale revision answers the current state; a corrupt row counts as revision 0
- * so the owner can overwrite it. Row and audit commit in one transaction.
+ * so the owner can overwrite it. Row, default-confirmed marker (when the body
+ * carries `confirmDefault`) and audit commit in one transaction.
  */
 export function writeAvailability(body: unknown, actor: HarnessAvailabilityActor): HarnessAvailabilityWriteResult {
   return getConnection().transaction(() => writeInTransaction(body, actor)).immediate();

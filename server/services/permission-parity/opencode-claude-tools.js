@@ -70,7 +70,16 @@ const jsonType = (value) => (Array.isArray(value) ? 'array' : value === null ? '
 
 /** Denies a field outside fields + ignored, or a reviewed field of another JSON type. */
 export function validateOpencodeArgs(tool, args) {
-  const entry = TOOLS[tool];
+  validateArgsAgainst(TOOLS, tool, args);
+}
+
+/**
+ * validateOpencodeArgs against another reviewed map (ADR-268: the gen-2 map).
+ * @param {Record<string, { fields: Record<string, string>, ignored: string[] }>} tools
+ * @param {string} tool @param {Record<string, unknown>} args
+ */
+export function validateArgsAgainst(tools, tool, args) {
+  const entry = tools[tool];
   for (const [field, value] of Object.entries(args)) {
     const want = entry.fields[field];
     if (want === undefined && !entry.ignored.includes(field)) {
@@ -177,11 +186,22 @@ const bodyLines = (body, prefixes) => body.filter((line) => prefixes.includes(li
  * move edits the target too); Delete is an Edit with empty strings (Claude has no delete).
  */
 function patchInputs(hunk, ctx) {
-  const file = opencodeAbsolutePath(hunk.path, ctx);
+  const resolve = ctx.resolvePath ?? ((value) => opencodeAbsolutePath(value, ctx));
+  const file = resolve(hunk.path);
   if (hunk.type === 'add') return [{ toolName: 'Write', file_path: file, content: bodyLines(hunk.body, ['+']).join('\n') }];
   if (hunk.type === 'delete') return [{ file_path: file, old_string: '', new_string: '' }];
   const edit = { old_string: bodyLines(hunk.body, [' ', '-']).join('\n'), new_string: bodyLines(hunk.body, [' ', '+']).join('\n') };
-  return [{ file_path: file, ...edit }, ...(hunk.movePath ? [{ file_path: opencodeAbsolutePath(hunk.movePath, ctx), ...edit }] : [])];
+  return [{ file_path: file, ...edit }, ...(hunk.movePath ? [{ file_path: resolve(hunk.movePath), ...edit }] : [])];
+}
+
+/**
+ * The Claude inputs of an apply_patch text (ADR-268: gen 2's `patch` tool takes the same
+ * `patchText` grammar), paths resolved with `ctx.resolvePath` or OpenCode 1's resolution.
+ * @param {unknown} patchText
+ * @param {{ cwd: string, resolvePath?: (value: unknown) => string }} ctx
+ */
+export function applyPatchClaudeInputs(patchText, ctx) {
+  return readApplyPatch(patchText).flatMap((hunk) => patchInputs(hunk, ctx));
 }
 
 /** Claude inputs of one reviewed built-in call (paths absolute, OpenCode's resolution). */
@@ -195,7 +215,7 @@ function builtinInputs(tool, args, ctx) {
     case 'edit': return [{ file_path: file(), old_string: args.oldString, new_string: args.newString,
       ...(args.replaceAll === undefined ? {} : { replace_all: args.replaceAll }) }];
     case 'write': return [{ file_path: file(), content: args.content }];
-    case 'apply_patch': return readApplyPatch(args.patchText).flatMap((hunk) => patchInputs(hunk, ctx));
+    case 'apply_patch': return applyPatchClaudeInputs(args.patchText, ctx);
     case 'task': return [{ description: args.description, prompt: args.prompt, subagent_type: args.subagent_type }];
     case 'webfetch': return [{ url: args.url }];
     case 'websearch': return [{ query: args.query }];

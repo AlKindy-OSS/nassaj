@@ -22,7 +22,6 @@ export const SERVER_ERROR_CODE_KEYS: Record<string, string> = {
   shared_writing_unsupported: 'serverError.shared_writing_unsupported',
   shared_write_transcript_conflict: 'serverError.shared_write_transcript_conflict',
   shared_write_transcript_unavailable: 'serverError.shared_write_transcript_unavailable',
-  shared_writing_cli_unproven: 'serverError.shared_writing_cli_unproven',
   shared_writing_forbidden: 'serverError.shared_writing_forbidden',
   turn_stop_forbidden: 'serverError.turn_stop_forbidden',
   // B-213 (M4): a reply that outlived a restart, on a provider not proven to stop on SIGINT.
@@ -70,6 +69,8 @@ export const SERVER_ERROR_CODE_KEYS: Record<string, string> = {
   opencode_parity_rules_invalid: 'serverError.opencode_parity_rules_invalid',
   opencode_parity_unavailable: 'serverError.opencode_parity_unavailable',
   opencode_parity_not_loaded: 'serverError.opencode_parity_not_loaded',
+  // B-2078: the installed OpenCode is major 2, which this nassaj release cannot run.
+  opencode_major_unsupported: 'serverError.opencode_major_unsupported',
   opencode_parity_selftest_failed: 'serverError.opencode_parity_selftest_failed',
   opencode_parity_selftest_unavailable: 'serverError.opencode_parity_selftest_unavailable',
   // B-1776 (ADR-226): runtime refusals of a running OpenCode turn and the parity broker.
@@ -101,7 +102,6 @@ export const SELF_EXPLAINING_REFUSAL_CODES: ReadonlySet<string> = new Set([
   'shared_writing_unsupported',
   'shared_write_transcript_conflict',
   'shared_write_transcript_unavailable',
-  'shared_writing_cli_unproven',
   'shared_writing_forbidden',
   'turn_stop_forbidden',
   'orphan_run_unstoppable',

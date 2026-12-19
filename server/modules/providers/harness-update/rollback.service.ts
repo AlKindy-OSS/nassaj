@@ -21,6 +21,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { isOpenCodeCrossed } from '@/modules/providers/list/opencode/adapter/install-layout.js';
 import { AppError } from '@/shared/utils.js';
 
 import type {
@@ -35,6 +36,11 @@ import { releaseHarnessFileLock } from './harness-lock.js';
 import { activeHarnessJobId, releaseHarnessLease } from './lease.js';
 import { completeRestore } from './restore-engine.js';
 import { listNpmLockRollbackOffers, startNpmLockRollback } from './npm-lock/npm-lock-jobs.js';
+import {
+  assertCrossingRollbackScope,
+  crossingDataRestoreManifest,
+  memberDataRestoreFacts,
+} from './opencode-crossing/crossing-rollback.js';
 import { assertNoOriginConflict, verifyBinarySnapshot } from './snapshot/binary-snapshot.js';
 import { snapshotError } from './snapshot/errors.js';
 import {
@@ -147,11 +153,16 @@ export async function startManualRollback(req: ManualRollbackRequest, perCall: P
   const target = loadRollbackTarget(rt, d, req.jobId);
   verifyBinarySnapshot(target.m.binary!, target.dir);
   assertNoOriginConflict(target.m.binary!);
+  // ADR-268: a crossing restores member stores only with their own permission, every time.
+  const crossing = target.m.kind === 'crossing';
+  if (crossing) assertCrossingRollbackScope(target.m, scope, rt.home);
+  const withData = scope === 'binary+data';
   verifyActionAcks(rt, d, {
     action: 'rollback',
     userId: req.userId,
     pinBreak: pinBreakFacts(rt, d, target.m.from.version),
-    dataLoss: scope === 'binary+data' ? dataLossFacts(rt, d, target.m) : null,
+    dataLoss: withData && !crossing ? dataLossFacts(rt, d, target.m) : null,
+    memberDataRestore: withData && crossing ? memberDataRestoreFacts(target.m, rt.home) : null,
     acks: req.acks,
   });
   const trackingId = randomUUID();
@@ -163,12 +174,23 @@ export async function startManualRollback(req: ManualRollbackRequest, perCall: P
       hold.release();
       return skippedLiveSessionJob(rt, d, trackingId, req.userId, 'manual', blocker);
     }
-    if (scope === 'binary+data' && target.m.stores) rt.assertNoHolders(storeCheckPaths(target.m.stores));
-    return beginManualRestore(rt, d, { ...target, scope, trackingId, hold, userId: req.userId });
+    const m = crossing ? heldCrossingTarget(target.m, scope, rt.home) : target.m;
+    if (scope === 'binary+data' && m.stores) rt.assertNoHolders(storeCheckPaths(m.stores));
+    return beginManualRestore(rt, d, { dir: target.dir, m, scope, trackingId, hold, userId: req.userId });
   } catch (error) {
     hold.release();
     throw error;
   }
+}
+
+/**
+ * B-2083: under the lease and after the drain no OpenCode turn can start, so the stores are
+ * judged again here (a turn may have migrated one while the rollback waited), and a data
+ * restore takes its coverage from the homes that exist now.
+ */
+function heldCrossingTarget(m: HarnessSnapshotManifest, scope: RollbackScope, home: string): HarnessSnapshotManifest {
+  assertCrossingRollbackScope(m, scope, home);
+  return scope === 'binary+data' ? crossingDataRestoreManifest(m, home) : m;
 }
 
 /** Fence first, then `manual_restoring` + restore journal, then the async restore. */
@@ -226,8 +248,23 @@ function judgeCompat(pin: { version: string; sha256: string }) {
 }
 
 /**
+ * B-2083: on OpenCode 2 the gen-1 asset would leave every migrated member store unreadable
+ * (`opencode_store_ahead_of_binary`); going back is the crossing rollback, with its data rules.
+ * An install that does not answer `--version` is left to the asset's own verification.
+ */
+async function assertNotCrossed(rt: SnapshotRuntime, d: HarnessDescriptor): Promise<void> {
+  let version: string | null = null;
+  try {
+    version = parseVersionOutput(await rt.runVersion(resolveDescriptorBinary(d), d.versionArgs));
+  } catch {
+    return;
+  }
+  if (isOpenCodeCrossed(version)) throw snapshotError('RESTORE_COMPATIBLE_CROSSED');
+}
+
+/**
  * "Restore compatible version" (opencode only; 404 NOT_RESTORE_COMPATIBLE
- * otherwise). The fixed release asset is verified (size, tarball sha, single
+ * otherwise; 409 RESTORE_COMPATIBLE_CROSSED on OpenCode 2). The fixed release asset is verified (size, tarball sha, single
  * entry, binary sha == pin, --version == pin) before it replaces the live
  * binary; any failure rolls back from the snapshot.
  */
@@ -239,6 +276,7 @@ export async function startRestoreCompatible(
   const d = getHarnessDescriptor(harness);
   if (!d?.snapshot || !d.restoreCompatible) throw snapshotError('NOT_RESTORE_COMPATIBLE');
   const rt = resolveSnapshotRuntime(perCall);
+  await assertNotCrossed(rt, d);
   verifyActionAcks(rt, d, { action: 'restore-compatible', userId: opts.userId, pinBreak: null, dataLoss: null, acks: opts.acks });
   return startSnapshotJob(d, {
     rt,
@@ -247,6 +285,8 @@ export async function startRestoreCompatible(
     mutation: {
       kind: 'restore-compatible',
       mutate: async (ctx) => {
+        // Read again under the lease: a crossing may have finished since the request was checked.
+        if (isOpenCodeCrossed(ctx.manifest.from.version)) return assetResult(1);
         try {
           await rt.installCompatAsset({
             jobId: ctx.job.jobId,

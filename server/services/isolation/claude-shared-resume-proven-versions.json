@@ -26,6 +26,33 @@
         "model": "haiku"
       },
       "recordedAt": "2026-11-14T21:47:15.406Z"
+    },
+    "2.1.353": {
+      "modes": {
+        "file_link": {
+          "three_turns": "pass",
+          "compaction": "pass",
+          "subagent": "pass",
+          "tool_result": "fail",
+          "inode_stable": "pass",
+          "link_preserved": "pass",
+          "cleanup_safe": "pass"
+        },
+        "dir_link": {
+          "three_turns": "pass",
+          "compaction": "pass",
+          "subagent": "pass",
+          "tool_result": "fail",
+          "inode_stable": "pass",
+          "link_preserved": "pass",
+          "cleanup_safe": "pass"
+        }
+      },
+      "evidence": {
+        "probe": "prove-claude-shared-resume.mjs",
+        "model": "haiku"
+      },
+      "recordedAt": "2026-12-19T15:05:41.383Z"
     }
   }
 }

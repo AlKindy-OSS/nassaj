@@ -140,6 +140,48 @@ describe('HarnessVersionSection update/rollback/recovery (T-1871 stage 4)', () =
     expect(screen.getByText('لم يُجرَّب هذا الاسترجاع على هذا الخادم بعد.')).toBeTruthy();
   });
 
+  it('offers the OpenCode 2 crossing as its own button and confirms the server warning (ADR-268)', async () => {
+    const required = [{ kind: 'crossing', token: 'tok-x', expiresAt: Date.now() + 300_000, textEn: 'en', textAr: 'نص العبور', facts: {} }];
+    let confirmedBody: unknown;
+    mockRoutes({
+      '/cross': async (init) => {
+        const parsed = init?.body ? JSON.parse(init.body as string) : {};
+        if (!parsed.acks) return { ok: false, status: 409, json: async () => ({ code: 'CONFIRMATION_REQUIRED', required }) } as Response;
+        confirmedBody = parsed;
+        return { ok: true, status: 202, json: async () => ({ jobId: 'job-c', provider: 'opencode', status: 'queued' }) } as Response;
+      },
+    }, { ...baseWire, provider: 'opencode', crossing: { toVersion: '2.6.4', available: true, reason: null } });
+    render(<HarnessVersionSection agent="opencode" viewerRole="owner" />);
+    await screen.findByText(baseWire.installedVersion ?? '');
+    expect(screen.queryByTestId('harness-crossing-wait')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'الانتقال إلى OpenCode 2.6.4' }));
+    await screen.findByText('نص العبور');
+    fireEvent.click(screen.getByRole('checkbox'));
+    const confirmButton = screen.getByRole('button', { name: 'تأكيد' });
+    await waitFor(() => expect(confirmButton.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(confirmButton);
+    await waitFor(() => expect(confirmedBody).toEqual({ acks: [{ kind: 'crossing', token: 'tok-x' }] }));
+  });
+
+  it('shows why the crossing waits, without a button, when the server says it is not available', async () => {
+    mockRoutes({}, { ...baseWire, provider: 'opencode', crossing: { toVersion: '2.6.4', available: false, reason: 'release_unsupported' } });
+    render(<HarnessVersionSection agent="opencode" viewerRole="owner" />);
+    await screen.findByText(baseWire.installedVersion ?? '');
+    expect(screen.getByTestId('harness-crossing-wait').textContent).toContain('OpenCode 2.6.4');
+    expect(screen.queryByRole('button', { name: /^الانتقال إلى OpenCode/ })).toBeNull();
+  });
+
+  it('shows a crossing refusal as an error, not as a conflict', async () => {
+    mockRoutes({
+      '/cross': async () => ({ ok: false, status: 409, json: async () => ({ code: 'CROSSING_UNAVAILABLE' }) } as Response),
+    }, { ...baseWire, provider: 'opencode', crossing: { toVersion: '2.6.4', available: true, reason: null } });
+    render(<HarnessVersionSection agent="opencode" viewerRole="owner" />);
+    await screen.findByText(baseWire.installedVersion ?? '');
+    fireEvent.click(screen.getByRole('button', { name: 'الانتقال إلى OpenCode 2.6.4' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe('الانتقال إلى OpenCode 2 غير متاح الآن.');
+  });
+
   it('does not offer "restore compatible" when the server sends no offer (codex)', async () => {
     mockRoutes();
     await renderSection();

@@ -1,0 +1,7 @@
+{
+ "config": {
+  "lsp": false
+ },
+ "editedFile": "a.ts",
+ "languageServerFiles": []
+}

@@ -8,7 +8,7 @@
  *      local model is refused, never moved, and a local chat never moves to cloud);
  *   2. prepareDshLocalLaunch — the launch seam without the deepseek credential, and
  *      the vetted local engine (switch, own server, literal address, context fit,
- *      the version gate bound to the exact dsh entry this launch runs);
+ *      the observed-leak check bound to the exact dsh entry this launch runs);
  *   3. openDshLocalTurn — only after Claude's prompt hooks admitted the turn: the
  *      turn's corrector, its generated layer and the final env (token, no key).
  *      `close()` removes the layer and closes the corrector; the runtime calls it
@@ -17,10 +17,11 @@
 
 import { resolveDshLocalEngineOrThrow } from '../../../../services/isolation/apply-dsh-local-engine-env.js';
 import { openDshLocalCorrector } from '../../../../services/isolation/dsh-local-corrector.js';
+import { assertLocalLaunchCredentialFree } from '../../../../services/isolation/local-engine-credential-free.js';
 import { localEnginePathOrThrow } from '../../../../services/isolation/local-engine-pin-writer.js';
 
 import { assertDshOverrideSemantics } from './dsh-dump-config-check.js';
-import { dshInstalledVersion, finalizeDshLocalLaunch, prepareDshLaunch } from './dsh-launch.js';
+import { finalizeDshLocalLaunch, prepareDshLaunch } from './dsh-launch.js';
 import { buildDshLocalLayer, dshLocalRunsRoot, removeDshLocalRun, writeDshLocalLayer } from './dsh-local-layer.js';
 
 /**
@@ -45,7 +46,7 @@ export function dshLocalPath(input, model) {
 export async function prepareDshLocalLaunch({ userId, storedEngine, requestedModel, recordedModel = null }, deps = {}) {
   const launch = prepareDshLaunch({ userId }, { local: true, serverEnv: deps.serverEnv });
   const resolved = await resolveDshLocalEngineOrThrow({
-    userId, requestedModel, recordedModel, storedPin: storedEngine, cliVersion: dshInstalledVersion(launch.script),
+    userId, requestedModel, recordedModel, storedPin: storedEngine, cliBin: launch.script,
   }, deps.localDeps);
   if (!resolved) throw Object.assign(new Error('The local engine path resolved no local engine.'), { code: 'ENGINE_PROVIDER_UNAVAILABLE' });
   return { launch, resolved };
@@ -72,6 +73,8 @@ export async function openDshLocalTurn({ launch, resolved, runId }, deps = {}) {
     const serverEnv = deps.serverEnv ?? process.env;
     const final = finalizeDshLocalLaunch(launch, { token: corrector.token, layerPath: written.file, serverEnv });
     assertDshOverrideSemantics(final, serverEnv, { localBaseURL: corrector.origin });
+    // ADR-269 G2: every dsh version runs, so the launch itself must hold no DeepSeek credential.
+    assertLocalLaunchCredentialFree('dsh', { env: final.env });
     let closing = null;
     const close = () => {
       closing ??= Promise.resolve().then(() => removeDshLocalRun(written.dir)).finally(() => corrector.close());

@@ -340,6 +340,15 @@
     }
   },
   "onboarding": {
+    "harnesses": {
+      "title": "Pilih agen server ini",
+      "description": "Aktifkan agen yang akan dipakai anggota Anda, lalu tandai agen yang memulai setiap obrolan baru.",
+      "legend": "Agen yang tersedia dan agen default",
+      "footerNote": "Anda dapat mengubahnya nanti di Pengaturan, bagian Sistem."
+    },
+    "steps": {
+      "harnesses": "Pilih agen"
+    },
     "agents": {
       "title": "Hubungkan Agen AI Anda",
       "subtitle": "Masuk ke satu atau beberapa asisten koding AI. Semuanya opsional.",

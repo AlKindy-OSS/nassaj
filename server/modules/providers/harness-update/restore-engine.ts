@@ -33,9 +33,14 @@ export type RestoreKind = 'auto' | 'manual';
 
 const UNSETTLED = new Set(['staging', 'asiding', 'swapping']);
 
-/** True when this restore must (re)apply the store backup. */
+/**
+ * True when this restore must (re)apply the store backup. A crossing's data restore runs even
+ * with no database in the snapshot: a store OpenCode 2 created since must still go aside (B-2083).
+ */
 function needsDataRestore(m: HarnessSnapshotManifest, kind: RestoreKind): boolean {
-  if (!m.stores || m.stores.sets.length === 0) return false;
+  if (!m.stores) return false;
+  if (kind === 'manual' && m.kind === 'crossing') return m.restore?.scope === 'binary+data';
+  if (m.stores.sets.length === 0) return false;
   if (kind === 'manual') return m.restore?.scope === 'binary+data';
   return storesFingerprint(m.stores.coverage) !== m.stores.preFingerprint;
 }

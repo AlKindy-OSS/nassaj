@@ -46,7 +46,7 @@ initializeDatabase();
 const { claudeUsageService } = await import('./claude-usage.service.js');
 // B-1915: the refresher runs only next to a proven CLI; pin one so the refresh
 // path is exercised (the unproven path is pinned in claude-usage.credential-write).
-claudeUsageService.setRefreshDepsForTests({ cliVersion: async () => '2.1.325', lockWaitMs: 2_000 });
+claudeUsageService.setRefreshDepsForTests({ lockProtocol: async () => ({ verified: true, fingerprint: '1:2:3:4', missing: [] }), lockWaitMs: 2_000 });
 
 const ORIGINAL_FETCH = globalThis.fetch;
 

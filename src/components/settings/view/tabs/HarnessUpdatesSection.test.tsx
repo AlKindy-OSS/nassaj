@@ -159,3 +159,96 @@ describe('System owner updates', () => {
     expect(calls()).toHaveLength(0);
   });
 });
+
+describe('Compact harness rows (owner 2026-12-19)', () => {
+  it('keeps each row to two lines and folds the static caveats into a details disclosure', async () => {
+    const noticed = versions.map(entry => entry.provider === 'codex'
+      ? { ...entry, notices: { dataNotBackedUp: true, selfUpdating: true } } : entry);
+    fetchMock.mockImplementation(async (url: string) => reply(url.endsWith('/current') ? null : noticed));
+    render(<SystemSettingsTab />);
+    await all();
+    const row = screen.getByRole('heading', { name: 'Codex' }).closest('li') as HTMLElement;
+    const details = row.querySelector('details') as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    for (const text of [arSettings.harnessVersion.notices.dataNotBackedUp,
+      arSettings.harnessVersion.notices.selfUpdating, arSettings.harnessBatch.vendor]) {
+      expect(details.textContent).toContain(text);
+    }
+    expect(details.textContent).toContain(arSettings.harnessBatch.checked);
+    const outside = [...row.querySelectorAll('p')].filter(line => !details.contains(line));
+    expect(outside.length).toBeLessThanOrEqual(1);
+    expect(row.textContent).toMatch(/1\.0\.0 → (المتاح )?2\.0\.0/);
+  });
+  it('shows the batch result on the second line and one short intro sentence', async () => {
+    render(<SystemSettingsTab />);
+    fireEvent.click(await all());
+    await screen.findByRole('button', { name: 'إعادة محاولة الفاشل فقط' });
+    const row = screen.getByRole('heading', { name: 'Claude Code' }).closest('li') as HTMLElement;
+    const outside = [...row.querySelectorAll('p')].filter(line => !line.closest('details'));
+    expect(outside).toHaveLength(1);
+    expect(outside[0].textContent).toContain(arSettings.harnessBatch.state.updated);
+    expect(screen.queryByText(/يعيد الاسترجاع ملف التشغيل فقط عادةً/)).toBeNull();
+    expect(arSettings.harnessBatch.description.split(/[.؛]/).filter(Boolean)).toHaveLength(1);
+  });
+});
+
+describe('Honest batch result (B-2076, owner 2026-12-19)', () => {
+  it('names the version reached and the advertised one it did not reach', async () => {
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/version-status')) return reply(versions);
+      if (url.endsWith('/current')) return reply(current);
+      if (init?.method === 'POST') {
+        current = { ...result(JSON.parse(String(init.body)).requestId), rows: [{
+          provider: 'claude', status: 'updated', reason: 'target_not_reached',
+          fromVersion: '1.19.5', toVersion: '1.19.6', targetVersion: '2.6.4',
+        }] };
+        return reply(current);
+      }
+      throw new Error(url);
+    });
+    render(<SystemSettingsTab />);
+    fireEvent.click(await all());
+    const row = (await screen.findByRole('heading', { name: 'Claude Code' })).closest('li') as HTMLElement;
+    await waitFor(() => expect(row.textContent).toContain('2.6.4'));
+    const line = [...row.querySelectorAll('p')].find(p => p.textContent?.includes('2.6.4'))!;
+    expect(line.textContent).toContain('1.19.6');
+    expect(line.className).toContain('text-warning');
+  });
+});
+
+describe('Parallel batch progress (ADR-267)', () => {
+  it('counts the rows running now instead of naming one harness', async () => {
+    current = { ...result('r1'), status: 'running', rows: [
+      { provider: 'claude', status: 'running' }, { provider: 'codex', status: 'running' },
+      { provider: 'opencode', status: 'updated' }, { provider: 'antigravity', status: 'queued' },
+    ] };
+    render(<SystemSettingsTab />);
+    const status = await screen.findByText('اكتمل 1 من 4 · يعمل الآن 2');
+    expect(status.textContent).not.toMatch(/Claude Code|Codex/);
+  });
+});
+
+describe('One harness order (owner 2026-12-19)', () => {
+  it('lists the rows in the shared display order, not the server order', async () => {
+    render(<SystemSettingsTab />);
+    await all();
+    const names = screen.getAllByRole('heading', { level: 4 }).map(node => node.textContent);
+    expect(names).toEqual(['Antigravity', 'Codex', 'Claude Code', 'DeepSeek Harness', 'OpenCode']);
+  });
+});
+
+describe('Section caveats (nothing removed)', () => {
+  it('keeps per-agent review and data-restore caveats in one collapsed details block', async () => {
+    render(<SystemSettingsTab />);
+    await all();
+    const notes = screen.getByTestId('harness-batch-notes') as HTMLDetailsElement;
+    expect(notes.tagName).toBe('DETAILS');
+    expect(notes.open).toBe(false);
+    expect(notes.textContent).toContain(arSettings.harnessBatch.notes.reviewEach);
+    expect(notes.textContent).toContain(arSettings.harnessBatch.notes.rollback);
+    expect(arSettings.harnessBatch.notes.reviewEach).toContain('لكل وكيل على حدة');
+    expect(arSettings.harnessBatch.notes.rollback).toContain('نسخة');
+    expect(arSettings.harnessBatch.description).not.toContain('بدوره');
+    expect(arSettings.harnessBatch.error.unknown).toContain('دون إعادة تشغيله');
+  });
+});

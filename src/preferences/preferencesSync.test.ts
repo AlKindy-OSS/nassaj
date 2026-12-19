@@ -117,7 +117,6 @@ describe('synced key registry', () => {
       'claude-settings',
       'cursor-tools-settings',
       'codex-settings',
-      'selected-provider',
       'claude-model',
       'antigravity-model',
     ]) {

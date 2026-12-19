@@ -48,6 +48,8 @@ vi.mock('./sections/AgentCategoryContentSection', () => ({
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
+import { resolveNewWorkHarness } from '../../../../../stores/harnessAvailabilityStore';
+
 import AgentsSettingsTab from './AgentsSettingsTab';
 import type { AgentsSettingsTabProps } from './types';
 
@@ -86,9 +88,9 @@ describe('B-256 SettingsDeepLink type shape', () => {
 });
 
 describe('B-256 AgentsSettingsTab initialAgent/initialCategory', () => {
-  it('defaults to claude and account when no initial props given', () => {
+  it('defaults to the server default agent and account when no initial props given', () => {
     render(<AgentsSettingsTab {...baseProps} />);
-    expect(screen.getByTestId('agent-selector').dataset.agent).toBe('claude');
+    expect(screen.getByTestId('agent-selector').dataset.agent).toBe(resolveNewWorkHarness());
     expect(screen.getByTestId('category-tabs').dataset.category).toBe('account');
   });
 

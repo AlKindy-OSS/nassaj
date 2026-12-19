@@ -12,9 +12,7 @@ import { isolateBidi } from '../../../../quick-settings-panel/subscriptionHelper
 import SettingsCollapsible from '../../SettingsCollapsible';
 import SettingsConfirmDialog from '../../SettingsConfirmDialog';
 
-import { harnessName } from './vendorFeeds';
-
-const HARNESSES: readonly BackupHarness[] = ['claude', 'codex', 'opencode'];
+import { BACKUP_HARNESSES, harnessName } from './vendorFeeds';
 
 type PendingRestore = { harness: BackupHarness; mode: RestoreMode };
 
@@ -98,7 +96,7 @@ export default function BackupRestoreSection() {
   return (
     <SettingsCollapsible summary={t('vendors.restore.title')}>
       <ul className="space-y-2">
-        {HARNESSES.map((harness) => {
+        {BACKUP_HARNESSES.map((harness) => {
           const outcome = outcomes[harness];
           return (
             <li key={harness} className="space-y-1">

@@ -27,6 +27,18 @@ const terminal = new Set(['succeeded', 'failed', 'skipped-live', 'pinned-refused
 const ACTION_ERROR_DEFAULTS: Record<string, string> = {
   STORE_IN_USE: 'الأداة تستخدم ملفات بياناتها الآن؛ أغلقها ثم أعد المحاولة.',
   INSUFFICIENT_STORAGE: 'المساحة المتاحة لا تكفي لتحديث آمن.',
+  CROSSING_UNAVAILABLE: 'الانتقال إلى OpenCode 2 غير متاح الآن.',
+  CROSSING_ROLLBACK_NEEDS_DATA: 'رُحِّلت بيانات عضو إلى OpenCode 2؛ اختر «مع البيانات».',
+  OPENCODE_GEN2_UPDATE_PINNED: 'OpenCode 2 مثبّت على نسخة مراجَعة، ويُحدَّث مع إصدار نسّاج.',
+  RESTORE_COMPATIBLE_CROSSED: 'OpenCode 2 مثبّت؛ للعودة إلى OpenCode 1 استرجع الانتقال إلى OpenCode 2.',
+};
+
+/** ADR-268: why the OpenCode 2 crossing is shown but not offered (other reasons show nothing). */
+const CROSSING_REASON_DEFAULTS: Record<string, string> = {
+  release_unsupported: 'هذا الإصدار من نسّاج لا يشغّله بعد.',
+  bridge_missing: 'ينتظر تحديث nassaj-core.',
+  platform_unsupported: 'لا توجد نسخة مثبّتة لهذا الجهاز.',
+  data_home_override: 'يضبط الخادم XDG_DATA_HOME خاصاً به؛ أزِله أولاً.',
 };
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
@@ -93,7 +105,7 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
     state, checkNow, startUpdate,
     confirmation, confirmPending, refreshConfirmation, cancelConfirmation,
     actionError, submitting,
-    startRestoreCompatible, startRollback, startRecovery,
+    startRestoreCompatible, startCrossing, startRollback, startRecovery,
     snapshots, loadSnapshots,
   } = useHarnessVersion(agent, isOwner);
   const previousAnnouncement = useRef('');
@@ -126,6 +138,9 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
       return next;
     });
   };
+
+  const crossing = isOwner && !carrierOnly ? state.crossing : undefined;
+  const crossingWaitReason = crossing && !crossing.available && crossing.reason ? CROSSING_REASON_DEFAULTS[crossing.reason] : undefined;
 
   const latestSnapshot = snapshots && snapshots.length > 0
     ? snapshots.reduce((newest, entry) => (entry.createdAt >= newest.createdAt ? entry : newest))
@@ -214,6 +229,11 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
               {t('harnessVersion.restoreCompatible.button', { defaultValue: `استرجاع الإصدار ${state.restoreCompatible.version}`, version: state.restoreCompatible.version })}
             </Button>
           )}
+          {crossing?.available && (
+            <Button type="button" size="sm" variant="outline" onClick={() => void startCrossing()} disabled={submitting}>
+              {t('harnessVersion.crossing.button', { defaultValue: `الانتقال إلى OpenCode ${crossing.toVersion}`, version: crossing.toVersion })}
+            </Button>
+          )}
           {isOwner && !carrierOnly && (state.status === 'rollback-failed' || needsOperator) && (
             <>
               <Button type="button" size="sm" variant="outline" onClick={() => void startRecovery('retry')} disabled={submitting}>
@@ -234,6 +254,13 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
         {isOwner && !carrierOnly && state.restoreCompatible && !state.restoreCompatible.verified && (
           <p className="text-[12px] leading-snug text-muted-foreground">
             {t('harnessVersion.restoreCompatible.unverified', { defaultValue: 'لم يُجرَّب هذا الاسترجاع على هذا الخادم بعد.' })}
+          </p>
+        )}
+
+        {crossingWaitReason && (
+          <p className="text-[12px] leading-snug text-muted-foreground" data-testid="harness-crossing-wait">
+            {t('harnessVersion.crossing.available', { defaultValue: `OpenCode ${crossing!.toVersion} متاح.`, version: crossing!.toVersion })}{' '}
+            {t(`harnessVersion.crossing.reason.${crossing!.reason}`, { defaultValue: crossingWaitReason })}
           </p>
         )}
 

@@ -12,8 +12,8 @@ export { composeCodexLaunchConfig } from './list/codex/codex-launch-config.js';
 export { codexMultiAgentConfig } from './list/codex/codex-multi-agent.js';
 export { codexTurnDeveloperInstructions } from './list/codex/codex-helpers-switch.js';
 export { participantsService } from './services/participants.service.js';
-// ADR-227 / T-2098: the local-engine CLI version gate reads the installed Claude version.
-export { readInstalledHarnessVersion } from './harness-update/version-status.service.js';
+// ADR-269 G2: the local-engine leak check fingerprints the installed Claude binary.
+export { getHarnessDescriptor } from './harness-update/descriptors.js';
 // ADR-173 rev.3 P3: the transcript bridge; the composition root wires its writer authority.
 export { configureClaudeResumeBridge, ensureClaudeResumeReachable } from './list/claude/claude-resume-bridge.js';
 // ADR-173 rev.3 P5: non-starter approvals and stop rights; the composition root wires the authority.

@@ -1,13 +1,15 @@
 /**
- * B-1915 — the evidence behind claude-refresh-lock-proven-versions.json.
+ * B-1915 / ADR-269 G3 — evidence for the refresh-lock protocol Nassaj mirrors
+ * (claude-refresh-lock.ts). Diagnostics only: no version gates a refresh.
  *
- * Nassaj may refresh a Claude `/login` credential only next to a CLI whose
- * refresh-lock protocol it mirrors (claude-refresh-lock.ts). For every listed
- * version whose bundle is installed on this host, the bundle must still carry
- * the protocol the refresher copies: the two lock paths, the 60 s stale / 5 s
- * update timings, the re-read inside the lock, the legacy-lock contention exit
- * and the owner-record rule. A version that is listed but not installed here is
- * skipped (CI has no CLI). Read-only. Runner: node:test.
+ * The general check, every installed CLI against the runtime capability probe,
+ * is in claude-refresh-lock-capability.test.ts. Here: for every version in claude-refresh-lock-proven-versions.json (the live-probe
+ * record) that is installed here, its readable-source bundle still carries the
+ * full protocol: the two lock paths, the 60 s stale / 5 s update timings, the
+ * re-read inside the lock, the legacy-lock contention exit and the owner-record
+ * rule. Bytecode builds (2.1.353) keep only the string table; the live probe
+ * proves their timings.
+ * Versions not installed here are skipped (CI has no CLI). Read-only. Runner: node:test.
  */
 
 import assert from 'node:assert/strict';
@@ -16,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { isRefreshLockVersionProven, readRefreshLockProvenVersions } from './claude-refresh-lock-proof.js';
+import { readRefreshLockProvenVersions } from './claude-refresh-lock-proof.js';
 
 const MARKERS = [
   '".oauth_refresh.lock"',
@@ -40,15 +42,6 @@ async function markersIn(file: string): Promise<Set<string>> {
   }
   return found;
 }
-
-test('only well-formed versions are proven; anything else never refreshes', () => {
-  assert.equal(isRefreshLockVersionProven('9.9.9'), false);
-  assert.equal(isRefreshLockVersionProven(null), false);
-  assert.equal(isRefreshLockVersionProven('2.1.325; rm -rf'), false);
-  for (const version of Object.keys(readRefreshLockProvenVersions())) {
-    assert.equal(isRefreshLockVersionProven(version), true);
-  }
-});
 
 for (const version of Object.keys(readRefreshLockProvenVersions())) {
   const bundle = path.join(os.userInfo().homedir, '.local', 'share', 'claude', 'versions', version);

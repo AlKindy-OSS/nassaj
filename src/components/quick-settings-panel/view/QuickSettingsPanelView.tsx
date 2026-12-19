@@ -43,6 +43,7 @@ export default function QuickSettingsPanelView() {
     showThinking: preferences.showThinking,
     showToolCalls: preferences.showToolCalls,
     hideErrors: preferences.hideErrors,
+    hideSchedulingTools: preferences.hideSchedulingTools,
     autoScrollToBottom: preferences.autoScrollToBottom,
     showHardwareUsage: preferences.showHardwareUsage,
   }), [
@@ -50,6 +51,7 @@ export default function QuickSettingsPanelView() {
     preferences.autoScrollToBottom,
     preferences.showToolCalls,
     preferences.hideErrors,
+    preferences.hideSchedulingTools,
     preferences.showRawParameters,
     preferences.showThinking,
     preferences.showHardwareUsage,

@@ -51,6 +51,7 @@ process.env.DATABASE_PATH = path.join(ROOT, 'probe-db.sqlite');
 const database = await import('../../../server/modules/database/index.js');
 await database.initializeDatabase();
 const { refreshClaudeCredential } = await import('../../../server/modules/providers/services/claude-credential-refresher.js');
+const { probeRefreshLockProtocol } = await import('../../../server/modules/providers/services/claude-refresh-lock-capability.js');
 
 const stub = await startStubProxy(fs.mkdtempSync(path.join(ROOT, 'certs-')));
 const children = new Set<ChildProcess>();
@@ -138,7 +139,7 @@ async function nassajRefresh(run: Run, lockWaitMs = 30_000) {
   const started = Date.now();
   try {
     const result = await refreshClaudeCredential(run.cred, { ...run.seeded, expiresAt: null }, {
-      cliVersion: async () => '2.1.325', exchange: exchangeViaStub, lockWaitMs, pollMs: 100,
+      lockProtocol: () => probeRefreshLockProtocol(CLI_BIN), exchange: exchangeViaStub, lockWaitMs, pollMs: 100,
     });
     const credential = 'credential' in result ? result.credential : null;
     return { outcome: result.outcome, ms: Date.now() - started, rt: stub.book.idOf(credential?.refreshToken ?? ''), at: stub.book.idOf(credential?.accessToken ?? '') };

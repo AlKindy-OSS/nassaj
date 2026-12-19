@@ -17,7 +17,7 @@
 import assert from 'node:assert/strict';
 
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, it } from 'vitest';
+import { describe, it } from 'vitest';
 
 import { useChatSessionState } from './useChatSessionState';
 
@@ -93,9 +93,6 @@ function mountWithProject(sessionStore: any, pendingViewSessionRef: { current: a
   );
 }
 
-beforeEach(() => {
-  localStorage.setItem('selected-provider', 'claude');
-});
 
 describe('رسالة المسوّدة لا تنتقل إلى محادثة أخرى', () => {
   it('فتحُ محادثة أخرى أثناء إرسالٍ طائر لا يحقن المسوّدة في مخزنها', async () => {

@@ -11,9 +11,14 @@
  * writer's CLI. Both modes are recorded in the P0 proof; only `file_link` is used.
  * An existing different node is refused (`shared_write_transcript_conflict`): nothing is
  * ever replaced, and no existing link is followed for writing. Links are created only
- * for a server-computed `sharedResume` the bridge re-checks itself (qa condition 1), and
- * only with a CLI version whose link mode the P0 proof admits. The link section is one
- * synchronous block (the lock: the server is a single Node process).
+ * for a server-computed `sharedResume` the bridge re-checks itself (qa condition 1). The
+ * link section is one synchronous block (the lock: the server is a single Node process).
+ *
+ * ADR-269: every CLI version is admitted; the P0 proof registry is diagnostics only. The
+ * risk it covered (a CLI writing by rename replaces the writer's link with a private file)
+ * is checked at run time instead: {@link checkClaudeResumeBridgeAfterTurn}; a stray such a
+ * CLI left before that check ran (crash, drain) is repaired at the next turn start, only
+ * when it is a copy of the intact recorded transcript (repairStrayBeforeTurn).
  */
 
 import fs from 'node:fs';
@@ -22,9 +27,9 @@ import path from 'node:path';
 
 import * as database from '@/modules/database/index.js';
 import { canonicalFileSync, openPinnedSync } from '@/modules/providers/shared/pinned-fd.js';
-import { isSharedResumeModeProven } from '@/services/isolation/claude-shared-resume-proof.js';
 
 import { encodeClaudeProjectDir } from './claude-project-dir.js';
+import { auditLinkReplaced, repairStrayBeforeTurn, type LinkRepairAudit } from './claude-resume-bridge-turn-check.js';
 import { isSharedSessionWritingEnabled } from './shared-session-writing-flag.js';
 
 const SESSION_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/u;
@@ -32,13 +37,11 @@ const SESSION_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/u;
 export type SharedResumeRefusalCode =
   | 'shared_write_transcript_conflict'
   | 'shared_write_transcript_unavailable'
-  | 'shared_writing_cli_unproven'
   | 'shared_writing_forbidden';
 
 const REFUSAL_MESSAGES: Record<SharedResumeRefusalCode, string> = {
   shared_write_transcript_conflict: 'Your Claude history already holds a different copy of this conversation.',
   shared_write_transcript_unavailable: 'This conversation\'s transcript cannot be reached for shared writing.',
-  shared_writing_cli_unproven: 'The installed Claude CLI version is not yet proven for shared writing.',
   shared_writing_forbidden: 'You can no longer write in this conversation.',
 };
 
@@ -54,7 +57,6 @@ export class SharedResumeRefusal extends Error {
 }
 
 export type BridgeMode = 'same_tree' | 'file_link';
-type LinkMode = Exclude<BridgeMode, 'same_tree'>;
 
 export type ResumeBridgeInput = {
   sessionId: string;
@@ -72,14 +74,20 @@ export type ResumeBridgeResult = {
   mode?: BridgeMode;
   /** Config home whose projects tree holds the transcript the resume replays (repair target). */
   transcriptHome: string | null;
+  /** `file_link` only: the writer's link and the recorded file as they were before the turn. */
+  link?: BridgeLinkSnapshot;
 };
+
+/** The writer's `<sid>.jsonl` link and the recorded file's identity before the turn (ADR-269). */
+export type BridgeLinkSnapshot = { link: string; file: string; ino: number; size: number };
 
 export type ResumeBridgeDeps = {
   sharedWritingEnabled: () => boolean;
   isSharedWriter: (sessionId: string, userId: number | string | null) => Promise<boolean> | boolean;
-  cliVersion: () => Promise<string | null>;
-  isModeProven: (version: string | null, mode: LinkMode) => boolean;
   audit: (event: 'shared_write_turn', payload: { userId: number | string | null; sessionId: string; mode: BridgeMode; linksCreated: number }) => void;
+  /** ADR-269 G1: audit of a stray repaired at turn start (`shared_write_link_replaced`). */
+  linkRepairAudit: (payload: LinkRepairAudit) => void;
+  now: () => number;
 };
 
 type Recorded = { file: string; dir: string; encDir: string; sidecar: string; home: string };
@@ -280,14 +288,25 @@ export async function ensureClaudeResumeReachable(
   const existingRoot = realOrNull(projects);
   const found = existingRoot ? inspectWriterDir(path.join(existingRoot, recorded.encDir), recorded) : 'absent';
   const mode: BridgeMode = found === 'same_tree' ? 'same_tree' : 'file_link';
-  if (mode !== 'same_tree' && !deps.isModeProven(await deps.cliVersion(), mode)) {
-    throw new SharedResumeRefusal('shared_writing_cli_unproven');
-  }
   const root = existingRoot ?? ensureWriterProjectsRoot(projects);
   if (!root) throw new SharedResumeRefusal('shared_write_transcript_unavailable');
+  if (mode === 'file_link') {
+    repairStrayBeforeTurn(path.join(root, recorded.encDir, `${input.sessionId}.jsonl`), recorded.file,
+      { userId: input.userId, sessionId: input.sessionId }, { audit: deps.linkRepairAudit, now: deps.now });
+  }
   const linksCreated = linkSection(root, recorded, mode, input.sessionId);
   deps.audit('shared_write_turn', { userId: input.userId, sessionId: input.sessionId, mode, linksCreated });
-  return { state: linksCreated > 0 ? 'linked' : 'reachable', mode, transcriptHome: recorded.home };
+  const link = mode === 'file_link' ? snapshotLink(root, recorded, input.sessionId) : undefined;
+  return { state: linksCreated > 0 ? 'linked' : 'reachable', mode, transcriptHome: recorded.home, ...(link ? { link } : {}) };
+}
+
+function snapshotLink(root: string, recorded: Recorded, sessionId: string): BridgeLinkSnapshot | undefined {
+  try {
+    const { ino, size } = fs.statSync(recorded.file);
+    return { link: path.join(root, recorded.encDir, `${sessionId}.jsonl`), file: recorded.file, ino, size };
+  } catch {
+    return undefined;
+  }
 }
 
 /** Removes `link` only when it IS a symlink whose target is `expected` (lstat, never followed). */
@@ -378,9 +397,10 @@ export function configureClaudeResumeBridge({ isSharedWriter }: Pick<ResumeBridg
 const DEFAULT_DEPS: ResumeBridgeDeps = {
   sharedWritingEnabled: () => isSharedSessionWritingEnabled(),
   isSharedWriter: (sessionId, userId) => sharedWriterCheck(sessionId, userId),
-  cliVersion: async () => (
-    await import('@/modules/providers/harness-update/version-status.service.js')
-  ).readInstalledHarnessVersion('claude'),
-  isModeProven: (version, mode) => isSharedResumeModeProven(version, mode),
   audit: auditSharedWriteTurn,
+  linkRepairAudit: auditLinkReplaced,
+  now: Date.now,
 };
+
+export { checkClaudeResumeBridgeAfterTurn } from './claude-resume-bridge-turn-check.js';
+export type { BridgeTurnCheck, SharedWriteLinkNotice } from './claude-resume-bridge-turn-check.js';

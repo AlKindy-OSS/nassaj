@@ -4,7 +4,9 @@ import type {
   CompanySlotStatus,
   ProjectionState,
 } from '../../../../provider-auth/hooks/useCompanyKey';
+import { sortByHarnessOrder } from '../../../../../../shared/harnessOrder';
 import type { Vendor } from '../../../../../../shared/vendors';
+import type { BackupHarness } from '../../../../provider-auth/hooks/useVendorBackups';
 
 /**
  * Pure derivation of the «يغذّي:» badge row (ADR-200 S9, brief §1). No React, so
@@ -59,6 +61,11 @@ const HARNESS_NAME: Record<string, string> = {
 
 /** Slots that live only in the encrypted store: the engine pin reads them. */
 const ENGINE_PIN_PROVIDERS: readonly string[] = ['kimi', 'glm', 'deepseek'];
+
+/** Backup and restore rows, in the one harness order (`shared/harnessOrder.ts`). */
+export const BACKUP_HARNESSES: readonly BackupHarness[] = Object.freeze(
+  sortByHarnessOrder<BackupHarness>(['claude', 'codex', 'opencode']),
+);
 
 export function harnessName(provider: string): string {
   return HARNESS_NAME[provider] ?? provider;

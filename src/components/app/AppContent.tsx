@@ -18,7 +18,7 @@ import { useWebSocket } from '../../contexts/WebSocketContext';
 import { PaletteOpsProvider, usePaletteOpsRegister } from '../../contexts/PaletteOpsContext';
 import { canOpenPush, useWebPush } from '../../hooks/useWebPush';
 import { useDeviceSettings } from '../../hooks/useDeviceSettings';
-import { useVersionCheck } from '../../hooks/useVersionCheck';
+import { UNKNOWN_VERSION, useVersionCheck } from '../../hooks/useVersionCheck';
 import { useSessionProtection } from '../../hooks/useSessionProtection';
 import { useProjectsState } from '../../hooks/useProjectsState';
 import {
@@ -44,11 +44,11 @@ import {
 
 import BuildUpdateBanner from './BuildUpdateBanner';
 import ProjectAccessRevokedNotice from './ProjectAccessRevokedNotice';
+import StartupDialogs from './StartupDialogs';
 import RetirementNoticeBanner from '../credential-link/RetirementNoticeBanner';
 import { useUpdateCompletionNotice } from '../version-upgrade/useUpdateCompletionNotice';
 import { UpdateCompletionBanner } from '../version-upgrade/view/UpdateCompletionBanner';
 import { useWhatsNew } from '../version-upgrade/whatsNew/useWhatsNew';
-import { WhatsNewDialog } from '../version-upgrade/whatsNew/WhatsNewDialog';
 import { useSessionOutcomeAcknowledgement } from './hooks/useSessionOutcomeAcknowledgement';
 import { getShellVisualViewportGeometry } from './visualViewportGeometry';
 import {
@@ -501,10 +501,6 @@ function AppContentInner() {
       }
 
       if (!user?.id || !await canOpenPush(message.binding, message.generation, user.id) || cancelled) return;
-      if (typeof message.provider === 'string' && message.provider.trim()) {
-        localStorage.setItem('selected-provider', message.provider);
-      }
-
       setActiveTab('chat');
       setSidebarOpen(false);
       void refreshProjectsSilently();
@@ -673,9 +669,11 @@ function AppContentInner() {
           <ProjectAccessRevokedNotice names={revokedAccessNotice.names} onDismiss={dismissRevokedAccessNotice} />
         )}
       </div>
-      {whatsNew.version && whatsNew.items && (
-        <WhatsNewDialog version={whatsNew.version} items={whatsNew.items} onDismiss={whatsNew.dismiss} />
-      )}
+      {/* "What's new", then the ONE-TIME default-agent prompt (T-2237) once it has decided. */}
+      <StartupDialogs
+        whatsNew={whatsNew}
+        versionSettled={updateCurrentVersion !== UNKNOWN_VERSION}
+      />
       {!isMobile ? (
         <div className="sidebar-host-panel h-full flex-shrink-0">
           <Sidebar

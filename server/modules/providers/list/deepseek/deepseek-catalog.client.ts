@@ -5,7 +5,7 @@ import { VendorCatalogClient } from '@/modules/providers/shared/vendor/vendor-ca
 /**
  * DeepSeek live model-catalog client. Hard-coded Anthropic-compatible base URL
  * (`api.deepseek.com/anthropic`); the only per-user value is the API key, read
- * from DEEPSEEK_API_KEY (operator env) or the single-user secrets store. Never
+ * from the asking user's secrets store only (B-487). Never
  * reads or sets any variable under the ANTHROPIC or CLAUDE namespace.
  */
 export const deepseekCatalogClient = new VendorCatalogClient({
@@ -16,6 +16,6 @@ export const deepseekCatalogClient = new VendorCatalogClient({
   // per-user stores it found nothing and the live catalog silently never ran.
   // B-436: عضو بلا مفتاح شخصي يُشغَّل بمفتاح المؤسسة، فيجب أن يُسرَد به أيضاً
   // — التفاوت بين المسارين كان يعرض نموذجاً واحداً بينما المزوّد يخدم ثمانية.
-  getApiKey: (identity) => process.env.DEEPSEEK_API_KEY ?? resolveVendorCatalogKey(identity, 'deepseek'),
+  getApiKey: (identity) => resolveVendorCatalogKey(identity, 'deepseek'),
   fallback: VENDOR_RUNTIME.deepseek.fallbackModels,
 });

@@ -13,7 +13,7 @@ import {
   type HistoryTranscript, type SessionTranscriptHandle,
 } from '../../shared/session-transcript-reader.js';
 
-import { isCodexBootstrapContext, isCodexGoalContext } from './codex-receipt-proof.js';
+import { codexBootstrapKind, isCodexBootstrapContext, isCodexGoalContext } from './codex-receipt-proof.js';
 import { createCodexFinalResponseTracker } from './codex-fork-cutoff.js';
 import { extractCodexBranchCommand } from './codex-branch-context.js';
 import { extractCodexTokenBudget } from './codex-token-budget.js';
@@ -37,7 +37,7 @@ import { createCodexReceiptCollector, codexHistoryIdentity, setCodexHistoryIdent
 import { resolveCodexLinkedRollouts } from './codex-rollout-links.js';
 
 const PROVIDER = 'codex';
-const CURSOR_VERSION = 2;
+const CURSOR_VERSION = 3; // v2 totals may include generated project instructions.
 const MAX_HISTORY_IMAGES_PER_MESSAGE = 15;
 const MAX_HISTORY_IMAGE_DATA_URL_LENGTH = 7 * 1024 * 1024;
 const MAX_HISTORY_IMAGE_CHARS_PER_MESSAGE = 16 * 1024 * 1024;
@@ -459,17 +459,6 @@ function extractCodexEmbeddedImages(
   }));
 }
 
-function isLegacyCodexBootstrapContext(item: unknown): boolean {
-  const record = readObjectRecord(item);
-  if (record?.type !== 'input_text' || typeof record.text !== 'string') return false;
-  const text = record.text.trim();
-  // Native CLI persists these generated context blocks as user-role records.
-  // Match complete wrappers only; mentions inside a human prompt remain visible.
-  return /^<recommended_plugins>[\s\S]*<\/recommended_plugins>$/.test(text)
-    || /^<environment_context>[\s\S]*<\/environment_context>$/.test(text)
-    || /^# AGENTS\.md instructions\s*<INSTRUCTIONS>[\s\S]*<\/INSTRUCTIONS>$/.test(text);
-}
-
 function visibleCodexResponseItemText(content: unknown, lease?: HistoryReadLease): string {
   const raw = extractCodexTextContent(content);
   const hasImage = Array.isArray(content)
@@ -642,7 +631,7 @@ async function getCodexSessionMessages(
           const legacyBootstrap = !seenUserRecord
             && entry.payload.internal_chat_message_metadata_passthrough?.content_item_kinds === undefined
             && Array.isArray(content) && content.length >= 2
-            && content.every(isLegacyCodexBootstrapContext);
+            && content.every((item) => codexBootstrapKind(item) !== null);
           const bootstrap = attestedBootstrap || legacyBootstrap;
           seenUserRecord = true;
           if (bootstrap) continue;

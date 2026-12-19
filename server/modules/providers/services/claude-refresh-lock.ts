@@ -1,8 +1,8 @@
 /**
  * claude-refresh-lock — the Claude CLI's cross-process OAuth refresh locks,
  * taken by Nassaj the same way the CLI takes them (B-1915, ADR-248 Decision 3;
- * protocol read from the CLI 2.1.325 bundle, pinned per version in
- * claude-refresh-lock-proven-versions.json):
+ * protocol read from the CLI 2.1.325 bundle; since ADR-269 G3 the installed CLI is
+ * checked by the capability probe claude-refresh-lock-capability.ts, never by version):
  *
  *   1. `<CLAUDE_CONFIG_DIR>/.oauth_refresh.lock`, then
  *   2. the legacy `<realpath(CLAUDE_CONFIG_DIR)>.lock`.

@@ -28,6 +28,7 @@ import { fileURLToPath } from 'node:url';
 import {
   assertRecorderCatches, netnsAvailable, packetRecorderAvailable, recordInNetns, type Attempt,
 } from './netns-recorder.fixture-helper.js';
+import { assertNoCredentialLeak } from './local-leak-assertion.fixture-helper.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HARNESS = path.join(HERE, 'dsh-local-header-echo.fixture.mjs');
@@ -94,6 +95,8 @@ function runRecorded(tag: string, serverKey: string | null): Result {
 
 /** The proof: a full write-then-read turn, only my key, nothing else contacted. */
 function assertSealed(result: Result, expectedAuth: 'engine' | 'none'): void {
+  // ADR-269 G2: the only assertion that feeds the leak kill switch (a vendor credential on the wire).
+  assertNoCredentialLeak('dsh', 'dsh-local-engine.header-echo.test.ts', result.requests);
   assert.equal(result.failed, undefined, `turn failed: ${result.failed}`);
   assert.equal(result.handshake, true, `policy handshake: ${result.stderrTail}`);
   assert.equal(result.stopReason, 'end_turn', JSON.stringify(result));

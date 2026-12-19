@@ -23,7 +23,7 @@ import { LOCAL_ENGINE } from '../../../../shared/localEngine';
 // انعكاس المزوّد العام في متجر قراءة-فقط ليستهلكه الهيدر (وغيره) تفاعلياً بلا
 // prop-drilling؛ الكتابة تبقى هنا لا في المتجر (انظر selectedProviderStore.ts).
 import { setSelectedProvider as mirrorSelectedProvider } from '../../../stores/selectedProviderStore';
-import { readMemberHarnessChoice, useResolvedNewWorkHarness } from '../../../stores/harnessAvailabilityStore';
+import { useResolvedNewWorkHarness } from '../../../stores/harnessAvailabilityStore';
 import { getProviderCapabilities } from '../constants/providerCapabilities';
 
 import { pickStoredOrCurrent } from './normalizeProviderModel';
@@ -62,6 +62,8 @@ export const getPermissionModesForProvider = (provider: LLMProvider | string): P
 interface UseChatProviderStateArgs {
   selectedSession: ProjectSession | null;
   selectedProject: Project | null;
+  /** Bumped on every user "new chat" (useProjectsState); resets the chat-local pick. */
+  newSessionTrigger?: number;
 }
 
 type ProviderModelsApiResponse = {
@@ -99,21 +101,26 @@ type ClearActiveModelApiResponse = {
   };
 };
 
-export function useChatProviderState({ selectedSession, selectedProject }: UseChatProviderStateArgs) {
+export function useChatProviderState({
+  selectedSession,
+  selectedProject,
+  newSessionTrigger = 0,
+}: UseChatProviderStateArgs) {
   const [permissionMode, setPermissionMode] = useState<PermissionMode>('default');
   const [pendingPermissionRequests, setPendingPermissionRequests] = useState<PendingPermissionRequest[]>([]);
-  // ADR-258 D7: state holds the member's raw choice; `provider` is that choice
-  // resolved against the owner's harness switch on every render (choice if
-  // enabled, else the node default). The stored choice is never rewritten, so
-  // re-enabling a harness brings it back without a click.
-  const [memberProvider, setProvider] = useState<string | null>(readMemberHarnessChoice);
-  const provider = useResolvedNewWorkHarness(memberProvider) as LLMProvider;
+  // Owner 2026-12-19 (T-2236): a new chat starts on the server default. State
+  // holds a pick made inside THIS chat (null = none); `provider` is that pick
+  // resolved against the owner's switch on every render (pick if enabled, else
+  // the server default). The pick is never persisted, so it cannot leak into
+  // the next new chat.
+  const [chatProvider, setProvider] = useState<string | null>(null);
+  const provider = useResolvedNewWorkHarness(chatProvider) as LLMProvider;
   // "Claude engine on a vendor endpoint" (ADR-037, m-FE-9). When set to a vendor
   // id (kimi/deepseek/glm) the Claude engine is driven through that vendor's
   // Anthropic-compatible endpoint: the chat keeps provider='claude' but sends
   // options.engineProvider=<p> + the vendor model id. null = the normal Claude
-  // path (official Anthropic). Persisted next to selected-provider; only ever
-  // meaningful while provider==='claude'.
+  // path (official Anthropic). Persisted in its own key (the old selected-provider
+  // key is retired, T-2236); only ever meaningful while provider==='claude'.
   const [engineProvider, setEngineProvider] = useState<EngineProvider>(() => {
     return readStoredEngineProvider();
   });
@@ -212,7 +219,6 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
   const selectClaudeEngineProvider = useCallback(
     (vendor: VendorProvider | typeof LOCAL_ENGINE, model: string) => {
       setProvider('claude');
-      localStorage.setItem('selected-provider', 'claude');
       persistEngineProvider(vendor);
       setClaudeModel(model);
       localStorage.setItem('claude-model', model);
@@ -440,13 +446,10 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
     return () => window.removeEventListener('local-models-changed', refreshLocalModels);
   }, [loadProviderModels]);
 
-  // Reflect account-sourced provider/model selections live after sign-in. The
+  // Reflect account-sourced model selections live after sign-in. The
   // sync layer has already written localStorage; we refresh React state and let
   // the per-provider reconcile effects above re-validate against the catalog.
   useEffect(() => {
-    const offProvider = onApplyServerPreference('selected-provider', (raw) => {
-      setProvider(raw);
-    });
     const offClaude = onApplyServerPreference('claude-model', (raw) => {
       // B-235: same rule as the boot read — the slot is governed by the engine
       // when one is engaged. Read through the ref because this subscription is
@@ -464,7 +467,6 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
       setAntigravityModel(sanitizeStoredModel('antigravity', raw));
     });
     return () => {
-      offProvider();
       offClaude();
       offCodex();
       offOpencode();
@@ -586,6 +588,15 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
     }
   }, [providerModelCatalog.glm, glmModel]);
 
+  // T-2236: opening a new chat (no session) drops the previous chat's pick, so
+  // every new chat starts on the server default. A new chat that never sent
+  // keeps the session id undefined and the view is not remounted, so the
+  // trigger and the project are what tell a fresh new chat began (M1).
+  const projectKey = selectedProject?.fullPath ?? selectedProject?.name ?? null;
+  useEffect(() => {
+    if (!selectedSession?.id) setProvider(null);
+  }, [selectedSession?.id, newSessionTrigger, projectKey]);
+
   useEffect(() => {
     // B-472: the Settings panel's Codex mode is the INITIAL composer mode, so
     // the composer shows what will run. A new chat re-seeds on provider change
@@ -620,9 +631,9 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
     setEngineProvider(sessionProvider === 'claude' ? readSessionEngineProvider(selectedSession.id) : null);
   }, [selectedSession?.id, selectedSession?.__provider, provider]);
 
-  // Provider is driven solely by explicit user selection (localStorage).
+  // A new chat's provider is the server default or this chat's own pick.
   // Session's __provider is informational only — we never auto-override the
-  // user's active choice when navigating to a project that has old sessions.
+  // pick when navigating to a project that has old sessions.
 
   useEffect(() => {
     if (lastProviderRef.current === provider) {

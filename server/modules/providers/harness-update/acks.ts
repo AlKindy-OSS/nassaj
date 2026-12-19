@@ -9,7 +9,9 @@ import path from 'node:path';
 
 import { PINNED_VENDOR_DIGESTS } from '@/services/isolation/vendor-binary-integrity.js';
 
-import type { AckAction, AckContext, DataLossFacts, PinBreakFacts, SuppliedAck } from './confirmation.js';
+import type {
+  AckAction, AckContext, CrossingFacts, DataLossFacts, MemberDataRestoreFacts, PinBreakFacts, SuppliedAck,
+} from './confirmation.js';
 import type { HarnessDescriptor } from './descriptors.js';
 import { hashFile } from './snapshot/durable-fs.js';
 import type { HarnessSnapshotManifest, StoreBackupRecord } from './snapshot/manifest.js';
@@ -101,9 +103,12 @@ export function dataLossFacts(rt: SnapshotRuntime, d: HarnessDescriptor, m: Harn
 export function verifyActionAcks(
   rt: SnapshotRuntime,
   d: HarnessDescriptor,
-  input: { action: AckAction; userId: number | null; pinBreak: PinBreakFacts | null; dataLoss: DataLossFacts | null; acks: unknown },
+  input: {
+    action: AckAction; userId: number | null; pinBreak: PinBreakFacts | null; dataLoss: DataLossFacts | null; acks: unknown;
+    crossing?: CrossingFacts | null; memberDataRestore?: MemberDataRestoreFacts | null;
+  },
 ): void {
-  if (!input.pinBreak && !input.dataLoss) return;
+  if (!input.pinBreak && !input.dataLoss && !input.crossing && !input.memberDataRestore) return;
   const ctx: AckContext = {
     userId: input.userId ?? -1,
     harness: d.id,
@@ -111,6 +116,8 @@ export function verifyActionAcks(
     action: input.action,
     pinBreak: input.pinBreak,
     dataLoss: input.dataLoss,
+    crossing: input.crossing ?? null,
+    memberDataRestore: input.memberDataRestore ?? null,
   };
   rt.acks().verifyAcks(ctx, Array.isArray(input.acks) ? (input.acks as SuppliedAck[]) : undefined);
 }

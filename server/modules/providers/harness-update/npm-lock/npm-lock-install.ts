@@ -60,6 +60,8 @@ export interface NpmLockContext {
   stagingParent: string;
   log: (line: string) => void;
   onLine?: (line: string) => void;
+  /** The owner pressed update (manual trigger with a user): the dsh 72 h age hold is skipped (ADR-269). */
+  ownerExplicit?: boolean;
 }
 
 /** Result of a version switch. */
@@ -67,6 +69,8 @@ export interface NpmLockSwitch {
   fromVersion: string | null;
   toVersion: string;
   pruned: string[];
+  /** A recorded note about the switch (e.g. dsh_update_age_hold_bypassed); absent = none. */
+  note?: string;
 }
 
 /** The verified node + npm CLI that run the install. */

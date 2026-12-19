@@ -1,8 +1,8 @@
 /**
  * codex-local-run — the local-engine launch of a Codex chat (ADR-227 "Codex and
  * DSH bodies", T-2107), called from the one Codex spawn chokepoint
- * (openai-codex.js). Two steps, because the CLI version gate needs the launch
- * identity that is acquired between them:
+ * (openai-codex.js). Two steps, because the leak check needs the launch identity
+ * (its executable) that is acquired between them:
  *
  *   1. codexLocalPathOrThrow — does this launch take the local path? (a session
  *      pinned to a local server, or a NEW chat naming a local model; a cloud chat
@@ -14,11 +14,12 @@
  * Nothing here runs for a cloud Codex chat.
  */
 
-import { applyCodexLocalEngineEnvOrThrow } from './apply-codex-local-engine-env.js';
+import { CODEX_LOCAL_REASON_DETAIL, applyCodexLocalEngineEnvOrThrow } from './apply-codex-local-engine-env.js';
 import { materializeCodexHomeHooks } from './codex-home-hooks.js';
 import { readCompleteCodexHookTrust } from './codex-hook-trust.js';
 import { prepareCodexLocalHome } from './codex-local-home.js';
 import { assertModelRunActor } from './credential-actor.js';
+import { assertLocalLaunchCredentialFree } from './local-engine-credential-free.js';
 import { parseLocalEnginePin } from './local-engine-pin.js';
 import { localEnginePathOrThrow } from './local-engine-pin-writer.js';
 import { resolveProviderEnv } from './resolve-provider-env.js';
@@ -34,9 +35,9 @@ export const codexLocalPathOrThrow = localEnginePathOrThrow;
 /**
  * Step 2. The complete local launch, or a typed refusal (never a cloud fallback).
  * @param {{ userId: string|number|null|undefined, storedEngine: string|null,
- *   requestedModel?: string|null, cliVersion: string|null|undefined, codexBin: string,
- *   cwd: string, baseEnv?: NodeJS.ProcessEnv }} input `cliVersion` and `codexBin` are the
- *   launch identity's version and executable (the hook-trust read runs that CLI); `cwd`
+ *   requestedModel?: string|null, codexBin: string, cwd: string, baseEnv?: NodeJS.ProcessEnv }}
+ *   input `codexBin` is the launch identity's executable (the hook-trust read and the
+ *   leak check use it); `cwd`
  *   is the chat's working directory; `qualifyBareModel` is true when the chat's model
  *   was not explicitly re-picked (resolveLocalEngine)
  * @param {Record<string, Function>} [deps] test seam of applyCodexLocalEngineEnvOrThrow
@@ -44,12 +45,12 @@ export const codexLocalPathOrThrow = localEnginePathOrThrow;
  *   local: import('./apply-claude-local-engine-env.js').LocalEngine }>}
  */
 export async function resolveCodexLocalRunOrThrow(input, deps = {}) {
-  const { userId, storedEngine, requestedModel = null, cliVersion, codexBin, cwd, qualifyBareModel = false } = input;
+  const { userId, storedEngine, requestedModel = null, codexBin, cwd, qualifyBareModel = false } = input;
   const baseEnv = input.baseEnv ?? process.env;
   const env = { ...resolveProviderEnv(assertModelRunActor(userId), 'codex', baseEnv) };
   const storedPin = parseLocalEnginePin(storedEngine) ? storedEngine : null;
   const applied = await applyCodexLocalEngineEnvOrThrow(env, {
-    userId, requestedModel, storedPin, cliVersion, qualifyBareModel: Boolean(storedPin) && qualifyBareModel,
+    userId, requestedModel, storedPin, cliBin: codexBin, qualifyBareModel: Boolean(storedPin) && qualifyBareModel,
   }, deps);
   if (!applied) throw Object.assign(new Error('The local engine path resolved no local engine.'), { code: 'ENGINE_PROVIDER_UNAVAILABLE' });
   // T-2128: the member's hooks.json gets every guard of the server's nassaj-core first, so the
@@ -59,6 +60,8 @@ export async function resolveCodexLocalRunOrThrow(input, deps = {}) {
   env.CODEX_HOME = await prepareCodexLocalHome(env.CODEX_HOME, applied.local.serverId, {
     hookTrust: (codexHome) => readCompleteCodexHookTrust({ codexBin, codexHome, cwd }),
   });
+  // ADR-269 G2: every Codex version runs, so the launch itself must hold no OpenAI credential.
+  assertLocalLaunchCredentialFree('codex', { env, configDir: env.CODEX_HOME }, CODEX_LOCAL_REASON_DETAIL);
   return { env, config: applied.config, local: applied.local };
 }
 

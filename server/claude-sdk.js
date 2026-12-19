@@ -60,7 +60,7 @@ import { auditSharedTurn, boundNonStarterDecision, decideTurnStop, hashDecisionT
   shouldAnnounceUserTurn } from './modules/providers/list/claude/claude-shared-turn-authority.js';
 import { isSharedSessionWritingEnabled } from './modules/providers/list/claude/shared-session-writing-flag.js';
 import { createClaudeLaunchTranscriptRecorder } from './modules/providers/list/claude/claude-launch-transcript.js';
-import { ensureClaudeResumeReachable, recordedClaudeTranscriptPath } from './modules/providers/list/claude/claude-resume-bridge.js';
+import { checkClaudeResumeBridgeAfterTurn, ensureClaudeResumeReachable, recordedClaudeTranscriptPath } from './modules/providers/list/claude/claude-resume-bridge.js';
 import { readAgentMeta } from './modules/providers/list/claude/agent-transcript.reader.js';
 import {
   isTranscriptHandle,
@@ -3521,6 +3521,8 @@ function claudeSnapshotModelId(pickerModel, nativeModelId) {
  *
  * `inputTokens` reflects the FULL input (raw input + cache read + cache
  * creation) so the budget counter is accurate under prompt caching.
+ * T-2241: the context estimate adds `outputTokens` (the next request carries the
+ * reply); `inputTokens`, `breakdown` and the cache snapshot stay input-only.
  * @param {Object} sdkMessage - SDK stream message
  * @returns {Object|null} Token budget object or null
  */
@@ -3540,7 +3542,7 @@ function extractTokenBudget(sdkMessage, sessionId = null, identityModelId = null
     used: null, total: null, inputTokens: full, outputTokens,
     breakdown: { input: full, output: outputTokens, cacheRead, cacheCreation },
     contextSnapshot: claudeLiveContextSnapshot(sessionId || sdkMessage.session_id || null,
-      sdkMessage.message.model || null, full, identityModelId || sdkMessage.message.model || null),
+      sdkMessage.message.model || null, full, identityModelId || sdkMessage.message.model || null, outputTokens),
   };
 }
 
@@ -4235,6 +4237,8 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
   // Agent-progress P0 (N3): this run's progress fold, reachable from the catch so
   // the process-exit settlement runs on every end of the CLI process.
   let exitProgressFold = null;
+  // ADR-173 P3 bridge result; out here so the finally runs the ADR-269 link check.
+  let resumeBridge = null;
 
   try {
     // B-1399: a new turn on a session whose previous run already ended must not
@@ -4629,7 +4633,6 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     // ADR-173 rev.3 P3: on the FINAL config dir (engine pin / grant applied), make this
     // resume replay the conversation's one recorded transcript. A shared writer's resume
     // is re-authorized and bridged, or refused before anything spawns; others: no-op.
-    let resumeBridge = null;
     if (sdkOptions.resume) {
       try {
         resumeBridge = await ensureClaudeResumeReachable({
@@ -6135,6 +6138,11 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     return { ok: false };
   } finally {
     if (peerDelivery) for (const sid of [sessionId, capturedSessionId]) if (sid) peerDeliverySessions.delete(sid);
+    // ADR-269 G1: the CLI has exited; a replaced writer link is repaired and the writer told.
+    checkClaudeResumeBridgeAfterTurn(resumeBridge, {
+      userId: ws?.userId ?? null, sessionId: capturedSessionId || sessionId || '',
+      notify: (notice) => bufferThenSend(ws, notice.sessionId || null, createNormalizedMessage(notice)),
+    });
     await agentSidecars.close().catch(() => undefined);
     if (permissionExecution && permissionConsumed) {
       try {

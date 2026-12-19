@@ -86,6 +86,7 @@ function Sidebar({
   const prestageReady = prestageReadyFromCheck && !updatePrepared;
   const { preferences, setPreference } = useUiPreferences();
   const { sidebarVisible, showSidebarSearch } = preferences;
+  const showScheduledMessages = scheduledMessagesEnabled && !preferences.hideSchedulingTools;
   const paletteOps = usePaletteOps();
 
   const {
@@ -332,7 +333,7 @@ function Sidebar({
           onProjectSelect={handleProjectSelect}
           sessionProvider={selectedSession?.__provider ?? null}
           scheduledMessagesCount={scheduledMessagesCount}
-          scheduledMessagesEnabled={scheduledMessagesEnabled}
+          scheduledMessagesEnabled={showScheduledMessages}
           scheduledMessagesActive={scheduledMessagesActive}
           onOpenScheduledMessages={onOpenScheduledMessages}
           t={t}
@@ -392,7 +393,7 @@ function Sidebar({
             onShowVersionModal={() => setShowVersionModal(true)}
             onShowSettings={onShowSettings}
         scheduledMessagesCount={scheduledMessagesCount}
-        scheduledMessagesEnabled={scheduledMessagesEnabled}
+        scheduledMessagesEnabled={showScheduledMessages}
         scheduledMessagesActive={scheduledMessagesActive}
         onOpenScheduledMessages={onOpenScheduledMessages}
         projectListProps={projectListProps}

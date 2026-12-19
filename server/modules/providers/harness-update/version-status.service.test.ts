@@ -17,7 +17,6 @@ import {
   deriveHarnessNotices,
   HARNESS_IDS,
   HARNESS_UPDATE_DESCRIPTORS,
-  OPENCODE_LATEST_RELEASE_URL,
 } from './descriptors.js';
 import { recordJobVersionChange, type SeenMap, type VersionLedger } from './version-drift.js';
 
@@ -40,7 +39,6 @@ const baseDeps = (over: Partial<VersionStatusDeps> = {}): VersionStatusDeps => (
   pinEnabled: () => false,
   runVersion: async () => null,
   fetchNpmLatest: async () => null,
-  fetchGithubLatest: async () => null,
   versionLedger: memoryLedger(),
   driftAudit: () => {},
   compatVerified: () => false,
@@ -172,6 +170,17 @@ test('every status row carries exactly the derived notices (none when nothing is
   }
 });
 
+// B-2038 G4b: the offer follows the descriptor cell `majorCrossing`, not an opencode literal.
+test('only opencode carries the OpenCode 2 crossing offer, for every installed harness', async () => {
+  for (const id of HARNESS_IDS) {
+    _resetLatestCache();
+    const row = await getHarnessVersionStatus(id, baseDeps({ runVersion: async () => '1.19.6' }));
+    const hasOffer = row !== null && 'crossing' in row;
+    assert.equal(hasOffer, id === 'opencode', id);
+    if (id === 'opencode') assert.equal(row?.crossing?.toVersion, '2.6.4');
+  }
+});
+
 test('binary missing → no-cli/not-installed, never a crash', async () => {
   _resetLatestCache();
   const s = await getHarnessVersionStatus('codex', baseDeps({ runVersion: async () => null }));
@@ -285,7 +294,7 @@ test('opencode on its pinned 1.18.32 is offered a newer release (flag off, no co
   _resetLatestCache();
   const s = await getHarnessVersionStatus('opencode', baseDeps({
     runVersion: async () => '1.18.32',
-    fetchGithubLatest: async () => '1.18.40',
+    fetchNpmLatest: async () => '1.18.40',
   }));
   assert.equal(s!.state, 'updatable');
   assert.equal(s!.updatable, true, 'T-1871 stage 3: snapshot-backed, manual only');
@@ -296,15 +305,19 @@ test('opencode on its pinned 1.18.32 is offered a newer release (flag off, no co
   assert.equal('targetCompatibility' in s!, false);
 });
 
-test('opencode latest probe uses the fixed GitHub URL', async () => {
+// B-2076 (owner 2026-12-19): GitHub releases/latest moved to OpenCode 2 (2.6.4), which
+// `opencode upgrade` never installs (it stays on major 1, package opencode-ai). "Available"
+// must come from that same channel, so 1.19.6 installed reads as up to date.
+test('opencode available comes from the OpenCode 1 channel its updater installs, not GitHub latest', async () => {
   _resetLatestCache();
-  const urls: string[] = [];
-  await getHarnessVersionStatus('opencode', baseDeps({
-    runVersion: async () => '1.18.33',
-    fetchGithubLatest: async (url) => { urls.push(url); return '1.18.33'; },
+  const pkgs: string[] = [];
+  const s = await getHarnessVersionStatus('opencode', baseDeps({
+    runVersion: async () => '1.19.6',
+    fetchNpmLatest: async (pkg) => { pkgs.push(pkg); return '1.19.6'; },
   }));
-  assert.deepEqual(urls, [OPENCODE_LATEST_RELEASE_URL]);
-  assert.match(OPENCODE_LATEST_RELEASE_URL, /^https:\/\/api\.github\.com\/repos\/anomalyco\/opencode\/releases\/latest$/);
+  assert.deepEqual(pkgs, ['opencode-ai']);
+  assert.equal(s!.latestVersion, '1.19.6');
+  assert.equal(s!.upToDate, true);
 });
 
 test('restore-compatible offer turns verified only from the durable flag', async () => {

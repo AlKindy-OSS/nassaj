@@ -1,0 +1,170 @@
+{
+ "kind": "context",
+ "agent": "build",
+ "messages": [
+  {
+   "id": "msg_fixture0000000000000000001",
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "capture turn"
+    }
+   ]
+  },
+  {
+   "id": "msg_fixture0000000000000000002",
+   "role": "assistant",
+   "content": [
+    {
+     "type": "tool-call",
+     "id": "call_1",
+     "name": "shell",
+     "input": {
+      "command": "echo captured-output"
+     },
+     "providerExecuted": false
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": [
+    {
+     "type": "tool-result",
+     "id": "call_1",
+     "name": "shell",
+     "result": {
+      "type": "text",
+      "value": "captured-output\n"
+     },
+     "providerExecuted": false
+    }
+   ]
+  },
+  {
+   "id": "msg_fixture0000000000000000003",
+   "role": "assistant",
+   "content": [
+    {
+     "type": "tool-call",
+     "id": "call_2",
+     "name": "read",
+     "input": {
+      "path": "missing-file.txt"
+     },
+     "providerExecuted": false
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": [
+    {
+     "type": "tool-result",
+     "id": "call_2",
+     "name": "read",
+     "result": {
+      "type": "error",
+      "value": {
+       "error": {
+        "type": "tool.execution",
+        "message": "File not found: missing-file.txt"
+       },
+       "content": []
+      }
+     },
+     "providerExecuted": false
+    }
+   ]
+  },
+  {
+   "id": "msg_fixture0000000000000000004",
+   "role": "assistant",
+   "content": [
+    {
+     "type": "tool-call",
+     "id": "call_3",
+     "name": "echo_echo",
+     "input": {
+      "text": "hi"
+     },
+     "providerExecuted": false
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": [
+    {
+     "type": "tool-result",
+     "id": "call_3",
+     "name": "echo_echo",
+     "result": {
+      "type": "text",
+      "value": "echo:hi"
+     },
+     "providerExecuted": false
+    }
+   ]
+  },
+  {
+   "id": "msg_fixture0000000000000000005",
+   "role": "assistant",
+   "content": [
+    {
+     "type": "tool-call",
+     "id": "call_4",
+     "name": "subagent",
+     "input": {
+      "agent": "general",
+      "description": "probe",
+      "prompt": "subagent task"
+     },
+     "providerExecuted": false
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": [
+    {
+     "type": "tool-result",
+     "id": "call_4",
+     "name": "subagent",
+     "result": {
+      "type": "text",
+      "value": "The subagent is working in the background (sessionID: ses_fixture0000000000000000010). You will receive a <background-result kind=\"subagent\"> message when it goes idle, and again after each later round of work.\nDO NOT sleep, poll, proactively check on its progress, or duplicate this subagent's work.\nWork on non-overlapping tasks, or briefly tell the user what you launched and end your response.\nTo send it follow-ups or change its instructions while it runs, call subagent again with this sessionID."
+     },
+     "providerExecuted": false
+    }
+   ]
+  },
+  {
+   "id": "msg_fixture0000000000000000007",
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "all done"
+    }
+   ]
+  },
+  {
+   "id": "msg_fixture0000000000000000006",
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<background-result kind=\"subagent\" sessionID=\"ses_fixture0000000000000000010\" state=\"completed\" description=\"probe\">\nsubagent done\n</background-result>"
+    }
+   ],
+   "metadata": {
+    "source": "subagent",
+    "childID": "ses_fixture0000000000000000010",
+    "agent": "General",
+    "state": "completed"
+   }
+  }
+ ]
+}

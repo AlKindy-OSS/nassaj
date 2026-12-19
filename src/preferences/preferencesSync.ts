@@ -91,8 +91,8 @@ const SYNCED_STORAGE_KEYS: string[] = [
   'claude-settings',
   'cursor-tools-settings',
   'codex-settings',
-  // provider selection + per-provider models (useChatProviderState.ts)
-  'selected-provider',
+  // per-provider models (useChatProviderState.ts); the agent of a new chat is
+  // the server default, not a member preference (T-2236)
   'claude-model',
   'cursor-model',
   'codex-model',

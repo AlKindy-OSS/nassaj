@@ -5,9 +5,9 @@
  *  - fed by GET /api/harness-availability, the last good answer cached;
  *  - refetched on the `{ kind, revision }` broadcast and on demand (reconnect);
  *  - `resolveHarness()` is the one client resolver (D7): the session's own
- *    provider, then the member's stored choice if enabled, then the node
- *    default, then the first enabled harness. The stored choice is never
- *    rewritten, so re-enabling a harness brings it back (A15).
+ *    provider, else the server default if enabled, else the first enabled
+ *    harness in body-axis order (claude first). The member's last-used agent plays
+ *    no part (owner 2026-12-19, T-2236).
  *
  * RUNNER: NODE_ENV=test npx vitest run --configLoader runner src/stores/harnessAvailabilityStore.test.ts
  */
@@ -56,10 +56,11 @@ afterEach(() => {
 });
 
 describe('initial state (no answer yet) = every harness enabled, like an absent row', () => {
-  it('offers the whole closed list and resolves the first one in axis order', () => {
+  it('offers the whole closed list and resolves claude, the first in body-axis order', () => {
     const snapshot = getHarnessAvailabilitySnapshot();
     expect(snapshot.enabled).toEqual([...OWNER_TOGGLEABLE_HARNESS_IDS]);
     expect(snapshot.source).toBe('initial');
+    expect(resolveNewWorkHarness(null)).toBe('claude');
     expect(resolveNewWorkHarness(null)).toBe(OWNER_TOGGLEABLE_HARNESS_IDS[0]);
   });
 });
@@ -137,30 +138,23 @@ describe('resolveHarness — the one client resolver (D7, M2)', () => {
     expect(resolveHarness('kimi')).toBe('kimi');
   });
 
-  it("then the member's stored choice when it is enabled", () => {
+  it("owner 2026-12-19: the server default wins over the member's last-used agent", () => {
     window.localStorage.setItem('selected-provider', 'dsh');
-    expect(resolveHarness(null)).toBe('dsh');
-    expect(resolveNewWorkHarness()).toBe('dsh');
+    expect(resolveHarness(null)).toBe('codex');
+    expect(resolveNewWorkHarness()).toBe('codex');
   });
 
-  it('then the node default when the choice is switched off — and the choice is NOT rewritten', () => {
-    window.localStorage.setItem('selected-provider', 'claude');
-    expect(resolveHarness(undefined)).toBe('codex');
-    expect(window.localStorage.getItem('selected-provider')).toBe('claude');
-    // A15: turning it back on brings the member's choice back.
-    applyHarnessAvailabilityResponse({ enabled: ['claude', 'codex'], default: 'codex', revision: 2 });
-    expect(resolveHarness(undefined)).toBe('claude');
-  });
-
-  it('then the first enabled harness when the default is gone', () => {
-    applyHarnessAvailabilityResponse({ enabled: ['antigravity', 'dsh'], default: null, revision: 3 });
-    expect(resolveNewWorkHarness(null)).toBe('antigravity');
-  });
-
-  it('an explicit member choice overrides the stored one', () => {
-    window.localStorage.setItem('selected-provider', 'dsh');
+  it('a chat-local pick resolves while it is enabled, else the server default', () => {
     expect(resolveNewWorkHarness('opencode')).toBe('opencode');
+    expect(resolveNewWorkHarness('claude')).toBe('codex');
     expect(resolveNewWorkHarness(null)).toBe('codex');
+  });
+
+  it('no usable server default: the first enabled harness in body-axis order (claude first)', () => {
+    applyHarnessAvailabilityResponse({ enabled: ['claude', 'codex'], default: null, revision: 3 });
+    expect(resolveNewWorkHarness()).toBe('claude');
+    applyHarnessAvailabilityResponse({ enabled: ['antigravity', 'codex'], default: null, revision: 4 });
+    expect(resolveNewWorkHarness()).toBe('codex');
   });
 
   it('runs once per harness: whichever harness is off is never resolved for new work', () => {
@@ -195,7 +189,7 @@ describe('React subscription', () => {
 });
 
 describe('useResolvedNewWorkHarness', () => {
-  it('follows the switch and another tab writing the choice', () => {
+  it('follows the server default; another tab writing the old member key changes nothing', () => {
     applyHarnessAvailabilityResponse({ enabled: ['opencode', 'codex'], default: 'codex', revision: 1 });
     const { result } = renderHook(() => useResolvedNewWorkHarness());
     expect(result.current).toBe('codex');
@@ -203,8 +197,8 @@ describe('useResolvedNewWorkHarness', () => {
       window.localStorage.setItem('selected-provider', 'opencode');
       window.dispatchEvent(new StorageEvent('storage', { key: 'selected-provider', newValue: 'opencode' }));
     });
-    expect(result.current).toBe('opencode');
-    act(() => applyHarnessAvailabilityResponse({ enabled: ['codex'], default: 'codex', revision: 2 }));
     expect(result.current).toBe('codex');
+    act(() => applyHarnessAvailabilityResponse({ enabled: ['opencode', 'codex'], default: 'opencode', revision: 2 }));
+    expect(result.current).toBe('opencode');
   });
 });

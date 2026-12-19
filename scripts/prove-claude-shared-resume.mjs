@@ -6,7 +6,8 @@
  * server/services/isolation/claude-shared-resume-proof.js). Per mode: 4 resumed
  * turns (plain, large tool result, subagent, auto-compaction) with the recorded
  * file's inode and the writer's link checked after each; then one retention
- * sweep (cleanupPeriodDays=1) in a scratch config dir over aged linked files.
+ * sweep (cleanupPeriodDays=1) in a scratch config dir over linked files aged past any managed
+ * cleanupPeriodDays (ADR-259 D1 pins 3650 in /etc/claude-code, which outranks the scratch settings).
  *
  * The writer runs on its own config dir and login (never copied or read); the
  * "creator" home is a scratch projects/ tree. Every CLI run uses a fresh cwd
@@ -26,7 +27,8 @@ import path from 'node:path';
 import { SHARED_RESUME_MODES, recordSharedResumeProof } from '../server/services/isolation/claude-shared-resume-proof.js';
 
 import {
-  encodeProjectDir, expectedLinks, filesUnder, lineCount, linksIntact, modeVerdict, turnInvariants,
+  encodeProjectDir, expectedLinks, filesUnder, lineCount, linksIntact, managedCleanupPeriodDays, modeVerdict, sweepAgeDays,
+  turnInvariants,
 } from './prove-claude-shared-resume-lib.mjs';
 
 const TURNS = Object.freeze([
@@ -158,8 +160,9 @@ function verdictOf(record) {
 
 const DAY_MS = 86_400_000;
 
+/** Ages entries past the retention the CLI applies (a managed policy outranks the scratch settings). */
 function ageTree(entries) {
-  const old = new Date(Date.now() - 40 * DAY_MS);
+  const old = new Date(Date.now() - sweepAgeDays(managedCleanupPeriodDays()) * DAY_MS);
   for (const entry of entries) fs.lutimesSync(entry, old, old);
 }
 

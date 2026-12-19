@@ -15,7 +15,8 @@
  *
  * "Obtainable" (Decision 5) is the grantor predicate the gate, the principal and
  * the usage sources share: a settings value, or a `/login` token with at least the
- * copy floor left, or one the proven refresher may renew now. A grantor whose
+ * copy floor left, or one with a refresh token the refresher may renew now. Any
+ * installed CLI version qualifies (ADR-269 G3: no version gate). A grantor whose
  * refresh just failed is marked unavailable for a short cooldown, so the very next
  * resolution falls back to the grantee's own credential (m1 `selectionLost`).
  */
@@ -24,7 +25,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { CLAUDE_BEARER_PRECEDENCE, CLAUDE_SETTINGS_KEYS, KEYS_ABOVE_API_KEY_HELPER } from './claude-credential-keys.js';
-import { isRefreshLockVersionProven } from './claude-refresh-lock-proof.js';
 import { GRANT_COPY_FLOOR_MS } from './claude-grant-own-dir.js';
 import { userConfigDir } from './provision-user-dirs.js';
 
@@ -41,9 +41,6 @@ const UNAVAILABLE_COOLDOWN_MS = 5 * 60_000;
 
 /** @type {Map<number, number>} owner id → time until which the bearer counts as unavailable */
 const unavailableUntil = new Map();
-
-/** The installed CLI version last read by the obtainer (null until read). */
-let cachedCliVersion = null;
 
 const nonEmpty = (value) => typeof value === 'string' && value.trim() !== '';
 
@@ -127,11 +124,6 @@ export function bearerRemainingMs(bearer, now = Date.now()) {
   return bearer.expiresAt === null ? Infinity : bearer.expiresAt - now;
 }
 
-/** True when Nassaj may refresh a grantor `/login` token next to the installed CLI. */
-export function grantorRefreshEligible() {
-  return isRefreshLockVersionProven(cachedCliVersion);
-}
-
 /**
  * Decision 5: a usable bearer can be obtained for this grantor now.
  * @param {number|string} ownerId
@@ -144,7 +136,7 @@ export function grantorBearerObtainable(ownerId, now = Date.now()) {
   if (bearer.source === 'settings') return true;
   if (bearerRemainingMs(bearer, now) >= GRANT_COPY_FLOOR_MS) return true;
   if ((unavailableUntil.get(Number(ownerId)) ?? 0) > now) return false;
-  return bearer.refreshToken !== null && grantorRefreshEligible();
+  return bearer.refreshToken !== null;
 }
 
 /**
@@ -158,17 +150,7 @@ export function setGrantorBearerUnavailable(ownerId, unavailable) {
   else unavailableUntil.delete(Number(ownerId));
 }
 
-/**
- * Records the installed CLI version the obtainer just read (the predicate is
- * synchronous and reads this copy).
- * @param {string|null} version
- */
-export function noteInstalledClaudeCliVersion(version) {
-  cachedCliVersion = typeof version === 'string' ? version : null;
-}
-
-/** Test seam: forget marks and the cached version. */
+/** Test seam: forget the unavailable marks. */
 export function resetGrantorBearerMarksForTests() {
   unavailableUntil.clear();
-  cachedCliVersion = null;
 }

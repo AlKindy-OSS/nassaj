@@ -29,7 +29,7 @@ import { broadcastToSessionMirrors, countLiveMirrors, createWebSocketServer } fr
 import { isSessionRunningInMemory, orphanRunControl, startOrphanRunWatcher } from '@/modules/providers/index.js';
 import {
     abortSessionTurn, dispatchProviderCommand, isModelActivityFrame,
-    isSessionWritableByUser, isSharedSessionWriter, isSharedSessionWritingEnabled, stopSessionTurnForUser,
+    isProjectPathWritableByUser, isSessionWritableByUser, isSharedSessionWriter, isSharedSessionWritingEnabled, stopSessionTurnForUser,
 } from '@/modules/websocket/services/chat-websocket.service.js';
 import { terminateAllShellSessionsForUpdate } from '@/modules/websocket/services/shell-websocket.service.js';
 import { WebSocketWriter } from '@/modules/websocket/services/websocket-writer.service.js';
@@ -282,6 +282,7 @@ import {
 import { startSsoAttestationSweep } from './services/sso-attestation-sweep.js';
 import { ssoAttestationFresh } from './services/sso-attestation.js';
 import { reconcileHarnessSnapshots } from './modules/providers/harness-update/boot-reconcile.js';
+import { reconcileOpenCodeServeSurvivors } from './modules/providers/list/opencode/adapter/gen2/serve.js';
 import { startVendorKeyMigrationSweep } from './modules/providers/services/vendor-key-migration.runtime.js';
 import { logUnresolvedHarnessBinaries, resolveHarnessBinary } from './shared/harness-binaries.js';
 import governancePreferencesRoutes from './modules/providers/governance-preferences.routes.js';
@@ -323,6 +324,7 @@ import { wireAgyAcpLifecycle } from './modules/providers/list/antigravity/agy-ac
 import { shutdownAgyAcp } from './modules/providers/list/antigravity/agy-acp-runner.js';
 import { stopCodexAppServerRuns } from './modules/providers/list/codex/codex-app-server-run.js';
 import { isProjectVisible, coerceUserId } from './modules/projects/index.js';
+import { filterBrowsableWorkspaceDirs, isWorkspaceDirBrowsable } from './modules/projects/services/workspace-browse-visibility.service.js';
 import { configureWebPush } from './services/vapid-keys.js';
 import { createPrestageCandidateBuilder, createSourceUpdater, defaultGitCheckoutProbe, defaultSourceUpdateControlRoot, evaluateUpdateStorage, publicStorageFigures, resolveUpdateHostCapability, runFile, sourceUpdateErrorPayload } from './services/source-updater.js';
 import { createPrestageSlot } from './services/update-prestage-slot.js';
@@ -353,6 +355,7 @@ import { readRuntimeIdentity } from './services/runtime-identity.js';
 import { assertLegacyTransitionAllowed, requireStartupAdmission, confirmStartupServing } from './bootstrap-startup-context.js';
 import { createUpdateMaintenanceGate } from './services/update-maintenance-gate.js';
 import { pruneSourceUpdateCandidates } from './services/source-update-candidate-retention.js';
+import { startDbBackupScheduler, dbBackupHealth } from './services/db-backup-scheduler.js';
 import { resolveLeftoverSettings } from './services/update-leftover-retention.js';
 import {
     publicUpdateWriters, readUpdateWriters, startSourceUpdateWriters, startWhenUpdateWritersEnabled,
@@ -1168,19 +1171,20 @@ const scheduledMessagesService = createScheduledMessagesService({
     // B-1390: resolves at provider acceptance, not at the end of the turn, so a
     // long turn in one session no longer blocks every other due message.
     dispatch: createScheduledTurnDispatcher({
+        canWriteProject: isProjectPathWritableByUser,
         getSession: (sessionId) => sessionsDb.getSessionById(sessionId),
         // A real writer preserves the normal mirror fan-out and durable outcome
         // side effects; its primary sink is intentionally inert because this
         // server-owned turn has no originating browser socket.
         createWriter: (userId, sessionId) => {
             const writer = new WebSocketWriter({ readyState: 1, send() {} }, userId);
-            writer.setSessionId(sessionId);
+            if (sessionId) writer.setSessionId(sessionId);
             return writer;
         },
         // B-1394 (H1): the spawn is the guard's last step; after a drain stopped the
         // queue it refuses, and the row is refunded instead of launched.
-        dispatchProviderCommand: (messageType, data, writer, userId, principal) => (
-            scheduledMessagesService.guardTurnLaunch(data.sessionId, () => dispatchProviderCommand(
+        dispatchProviderCommand: (messageType, data, writer, userId, principal, sourceSessionId) => (
+            scheduledMessagesService.guardTurnLaunch(sourceSessionId, () => dispatchProviderCommand(
                 messageType, data, writer, chatDependencies, userId, principal,
             ))
         ),
@@ -1565,6 +1569,9 @@ app.get('/health', sourceVersionHealthMiddleware, async (req, res) => {
         schemaCatchup: schemaCatchupStatus(),
         // ADR-241 D12: the secure_delete read-back of the app connection.
         secureDeleteActive: isSecureDeleteActive(),
+        // ADR-266 (B-855): one status word for the scheduled database backup; detail is owner-only
+        // at GET /api/system/db-backup. Informational: it does not feed `degraded`.
+        ...(() => { const dbBackup = dbBackupHealth(); return dbBackup ? { dbBackup } : {}; })(),
         // B-1699: CLI pids of claude runs held ONLY for a scheduled wake-up, so the
         // safe-restart scan does not count a `/loop` as live work (the drain releases
         // them). Direct local callers only, with this server's pid for the scan to match.
@@ -2811,6 +2818,12 @@ app.get('/api/browse-filesystem', authenticateToken, async (req, res) => {
         if (isSecretPath(resolvedPath)) {
             return res.status(403).json({ error: 'Path is not allowed' });
         }
+        // ADR-233: in 'members' mode a project hidden from the caller answers as
+        // a missing directory, and its folder is dropped from listings below.
+        const browserId = coerceUserId(req.user?.id);
+        if (!isWorkspaceDirBrowsable(resolvedPath, browserId)) {
+            return res.status(404).json({ error: 'Directory not accessible' });
+        }
 
         // Security check - ensure path is accessible
         try {
@@ -2828,8 +2841,8 @@ app.get('/api/browse-filesystem', authenticateToken, async (req, res) => {
         const fileTree = await getFileTree(resolvedPath, 1, 0, false); // maxDepth=1, showHidden=false
 
         // Filter only directories and format for suggestions
-        const directories = fileTree
-            .filter(item => item.type === 'directory')
+        const directories = filterBrowsableWorkspaceDirs(
+            fileTree.filter(item => item.type === 'directory'), browserId)
             .map(item => ({
                 path: item.path,
                 name: item.name,
@@ -2892,6 +2905,11 @@ app.post('/api/create-folder', authenticateToken,
             return res.status(403).json({ error: 'Path is not allowed' });
         }
         const parentDir = path.dirname(targetPath);
+        // ADR-233: a parent inside a project hidden from the caller answers as a
+        // missing one, before any existence probe (404 vs 409 would name folders).
+        if (!isWorkspaceDirBrowsable(parentDir, coerceUserId(req.user?.id))) {
+            return res.status(404).json({ error: 'Parent directory does not exist' });
+        }
         try {
             await fs.promises.access(parentDir);
         } catch (err) {
@@ -4715,6 +4733,10 @@ async function startServer() {
         warnDshPathOverride();
         // T-2108: per-turn layer directories left by a server that died mid local DSH turn.
         sweepStaleDshLocalRuns();
+        // ADR-268 S2: an OpenCode 2 serve left by a server that died mid turn. Never fatal.
+        await reconcileOpenCodeServeSurvivors().then((killed) => {
+            if (killed > 0) console.warn('[OpenCode] serve survivors of a dead server killed at boot', { killed });
+        }, (error) => console.error('[OpenCode] boot reconcile of serve survivors failed:', error?.message || error));
         const harnessReconcile = await startupTimer.step('reconcile_harness_snapshots', () => reconcileHarnessSnapshots());
         if (harnessReconcile.blocked.length > 0 || harnessReconcile.rollbackFailed > 0) {
             console.error('[harness-update] boot reconcile left harnesses blocked', {
@@ -4970,6 +4992,16 @@ async function startServer() {
             // still settling); retry once a few minutes later. Never keeps the process alive.
             const retentionBootRetryMs = 5 * 60_000;
             setTimeout(() => { void sweepCandidates(); }, retentionBootRetryMs).unref();
+        }
+        // ADR-266 (B-855): scheduled database backup, primary process only (same
+        // condition as the sweep above). Skips while the update gate is closed or
+        // unreadable; unref timers; a failure is logged and audited, never thrown.
+        if (!forwardStartup && !OID_PAIR_BOOTSTRAP && !globalThis[SOURCE_UPDATE_OWNERSHIP]) {
+            startDbBackupScheduler({
+                databasePath: resolveDatabaseFilePath(),
+                isMaintenanceActive: () => requestMaintenanceGate.readPublicStatus().gateClosed !== false,
+                audit: (action, metadata) => auditLogDb.record(action, { metadata }),
+            });
         }
         // B-1837: only the main worktree runs update writers; a linked worktree
         // (session overlay) shares the common git dir that holds the candidates.

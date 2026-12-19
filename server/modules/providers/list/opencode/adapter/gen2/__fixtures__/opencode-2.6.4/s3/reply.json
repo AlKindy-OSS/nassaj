@@ -1,0 +1,57 @@
+{
+ "code": 0,
+ "seconds": 0,
+ "modelRequests": 1,
+ "events": [
+  {
+   "type": "step_start",
+   "timestamp": 1797698829350,
+   "sessionID": "ses_fixture0000000000000000005",
+   "part": {
+    "id": "prt_28f333c26001qoLDoIIOu6nQ4h",
+    "sessionID": "ses_fixture0000000000000000005",
+    "messageID": "msg_fixture0000000000000000036",
+    "type": "step-start"
+   }
+  },
+  {
+   "type": "text",
+   "timestamp": 1797698829358,
+   "sessionID": "ses_fixture0000000000000000005",
+   "part": {
+    "id": "prt_28f333c2a002REk0SZtTuuQiZV",
+    "sessionID": "ses_fixture0000000000000000005",
+    "messageID": "msg_fixture0000000000000000036",
+    "type": "text",
+    "text": "whole reply text",
+    "time": {
+     "start": 1797698829354,
+     "end": 1797698829358
+    }
+   }
+  },
+  {
+   "type": "step_finish",
+   "timestamp": 1797698829360,
+   "sessionID": "ses_fixture0000000000000000005",
+   "part": {
+    "id": "prt_28f333c300014km7yFDeqzX8eq",
+    "sessionID": "ses_fixture0000000000000000005",
+    "messageID": "msg_fixture0000000000000000036",
+    "type": "step-finish",
+    "reason": "stop",
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  }
+ ],
+ "stderr": ""
+}

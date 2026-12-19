@@ -293,6 +293,19 @@ describe('scheduled turn capabilities', () => {
     }
   });
 
+  it('opts into a new session per message without losing composer settings', () => {
+    createScheduled.mockClear();
+    render(<ChatComposer {...props(true)} sessionId="s" input="hello" hasInput
+      displayProvider="claude" permissionMode="plan" thinkingMode="high" />);
+    fireEvent.click(screen.getByRole('button', { name: 'scheduled.open' }));
+    const checkbox = screen.getByRole<HTMLInputElement>('checkbox', { name: 'scheduled.newSession' });
+    expect(checkbox.checked).toBe(false);
+    fireEvent.click(checkbox);
+    fireEvent.click(screen.getByRole('button', { name: 'scheduled.schedule' }));
+    expect(createScheduled).toHaveBeenCalledWith('hello', expect.any(String),
+      expect.objectContaining({ permissionMode: 'plan', effort: 'high', sessionTarget: 'new' }));
+  });
+
   // B-2043 / B-1709: the schedule carries the composer bar's own mode, never a narrower one.
   it.each([
     ['claude', 'auto'],

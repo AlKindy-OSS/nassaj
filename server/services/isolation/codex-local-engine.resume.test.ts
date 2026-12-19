@@ -18,10 +18,10 @@ const SERVER = {
 const PIN = formatLocalEnginePin({ serverId: SERVER.id, ownerId: 7, origin: 'http://127.0.0.1:18080' });
 const deps = {
   enabled: () => true, runnable: () => true, listServers: () => [SERVER], getSecret: () => null,
-  resolvePrivate: async () => ({ address: '127.0.0.1', family: 4 }), isVersionProven: () => true,
+  resolvePrivate: async () => ({ address: '127.0.0.1', family: 4 }), leakObserved: async () => false,
 };
 const resume = (requestedModel: string, qualifyBareModel: boolean) => applyCodexLocalEngineEnvOrThrow({},
-  { userId: 7, requestedModel, storedPin: PIN, cliVersion: '0.166.0', qualifyBareModel }, deps);
+  { userId: 7, requestedModel, storedPin: PIN, qualifyBareModel }, deps);
 
 test('no re-pick: the bare rollout model listed on the pinned server resumes there', async () => {
   const applied = await resume('second', true);

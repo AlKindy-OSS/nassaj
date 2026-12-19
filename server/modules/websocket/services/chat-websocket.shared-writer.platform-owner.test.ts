@@ -31,7 +31,6 @@ const ADMIN = 3;
 const PLAIN = 4;
 const DISABLED_OWNER = 5;
 const SESSION_ID = 'shared-writer-owner-1';
-const PROVEN_CLI = '2.1.325';
 
 const roles = new Map<number, string>([
   [OWNER, 'owner'], [CREATOR, 'user'], [ADMIN, 'admin'], [PLAIN, 'user'], [DISABLED_OWNER, 'owner'],
@@ -95,7 +94,7 @@ function emulatedClaude(userId: number, seen: Seen) {
       await bridge.ensureClaudeResumeReachable({
         sessionId: SESSION_ID, recordedJsonlPath: sessionRow?.jsonl_path ?? null, runCwd: String(options.cwd),
         configDir: configDirOf(userId), sharedResume: options.sharedResume === true, userId,
-      }, { cliVersion: async () => PROVEN_CLI });
+      });
     } catch (error) {
       seen.refusal = (error as { code?: string }).code;
       return;

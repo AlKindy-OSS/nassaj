@@ -157,8 +157,7 @@ describe('DeepSeek Harness on my local model server — T-2108 acceptance', () =
     mod.appConfigDb.set('local_models.enabled', 'true');
     mod.appConfigDb.set('local_models.consent_version', '1');
     await startUpstream();
-    // The fake dsh is no dsh package, so its version is unproven; the version gate has its own case.
-    rt = mod.createDshRuntime({ managedSettingsDir: managedDir, localDeps: { isVersionProven: () => true } });
+    rt = mod.createDshRuntime({ managedSettingsDir: managedDir });
   });
 
   after(async () => {
@@ -179,13 +178,24 @@ describe('DeepSeek Harness on my local model server — T-2108 acceptance', () =
     assert.equal(launchesFor(member.home).length, 0);
   });
 
-  it('(6) a dsh version without the local proof: a clear refusal, nothing spawned', async () => {
+  it('(6) ADR-269 G2: after updating DSH to any version (9.9.9), the turn runs and no DeepSeek key reaches it', async () => {
     switchDsh(true);
-    const member = await newMember(false);
+    const member = await newMember(true);
     const server = registerServer(member.id);
-    const unproven = mod.createDshRuntime({ managedSettingsDir: managedDir });
-    refusedWith(await turn(unproven, member, 'hello', { model: `${server.providerId}/qwen3:30b` }), /not passed the local-server credential proof/u);
-    assert.equal(launchesFor(member.home).length, 0);
+    // The fake dsh's package reports a version no proof was ever recorded for.
+    const manifest = path.join(sandbox, 'package.json');
+    fs.writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh', version: '9.9.9' }));
+    try {
+      const anyVersion = mod.createDshRuntime({ managedSettingsDir: managedDir });
+      const frames = await turn(anyVersion, member, 'hello', { model: `${server.providerId}/qwen3:30b` });
+      assert.equal(complete(frames)?.exitCode, 0, JSON.stringify(frames));
+      const launch = launchesFor(member.home)[0];
+      assert.ok(launch, 'dsh was launched');
+      assert.equal(launch.env.DEEPSEEK_API_KEY, undefined);
+      assert.ok(!JSON.stringify(launch).includes(`sk-member-${member.id}-deepseek`), 'no subscription key in env or argv');
+    } finally {
+      fs.rmSync(manifest, { force: true });
+    }
   });
 
   describe('with the switch on, on my own server, without any DeepSeek key', () => {

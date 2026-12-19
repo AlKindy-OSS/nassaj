@@ -115,6 +115,8 @@ export function useWhatsNew(currentVersion: string | null | undefined, language:
   version: string | null;
   items: readonly string[] | null;
   dismiss: () => void;
+  /** The account preferences are loaded, so `version` is a decision, not a wait. */
+  settled: boolean;
 } {
   const hydrated = useSyncExternalStore(
     subscribePreferencesHydrated,
@@ -141,5 +143,5 @@ export function useWhatsNew(currentVersion: string | null | undefined, language:
     setBrowserSeen(readLastSeen());
   }, [version, setBrowserSeen]);
 
-  return { version, items: version ? getReleaseWhatsNew(version, language) : null, dismiss };
+  return { version, items: version ? getReleaseWhatsNew(version, language) : null, dismiss, settled: hydrated };
 }

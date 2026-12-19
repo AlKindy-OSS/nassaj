@@ -4,8 +4,11 @@
  * refresher, whose in-process single-flight ignored the CLI and whose mtime
  * guard discarded a refresh token the server had already rotated (logout).
  *
- *   1. Only next to a CLI version proven for the lock protocol
- *      (claude-refresh-lock-proven-versions.json); otherwise no refresh at all.
+ *   1. Probe the installed CLI file for the lock protocol Nassaj mirrors
+ *      (claude-refresh-lock-capability.ts, cached per file fingerprint). The
+ *      verdict never stops a refresh (ADR-269 G3, owner choice a): a CLI that
+ *      no longer names the locks is still refreshed under the known locks, and
+ *      `refresh_lock_protocol_unverified` is recorded once per CLI file.
  *   2. Take the CLI's two refresh locks (claude-refresh-lock.ts); give up after
  *      `lockWaitMs` (default 30 s) without refreshing.
  *   3. Re-read the file inside the lock. A token another writer already
@@ -40,8 +43,8 @@ import path from 'node:path';
 // Namespace import: this module is on the claude-usage import graph, whose
 // tests mock the database barrel with a partial export set.
 import * as database from '@/modules/database/index.js';
-import { isRefreshLockVersionProven } from '@/services/isolation/claude-refresh-lock-proof.js';
 
+import { probeInstalledClaudeLockProtocol, type RefreshLockProtocol } from './claude-refresh-lock-capability.js';
 import { acquireRefreshLock } from './claude-refresh-lock.js';
 
 export { REFRESH_LOCK_NAME } from './claude-refresh-lock.js';
@@ -59,8 +62,8 @@ export type ClaudeTokens = {
 export type ExchangedTokens = ClaudeTokens & { refreshToken: string };
 
 export type RefresherDeps = {
-  /** The installed Claude CLI version, or null when unreadable. */
-  cliVersion: () => Promise<string | null>;
+  /** The installed CLI's lock-protocol verdict; defaults to probing the resolved Claude binary. */
+  lockProtocol?: () => Promise<RefreshLockProtocol>;
   /** One refresh-token exchange with Anthropic; throws on failure. Never persists. */
   exchange: (refreshToken: string) => Promise<ExchangedTokens>;
   /** Member the credential belongs to, for the audit row; null when unknown. */
@@ -70,7 +73,7 @@ export type RefresherDeps = {
 };
 
 export type RefreshResult =
-  | { outcome: 'unproven_cli' | 'lock_timeout' | 'cleared' }
+  | { outcome: 'lock_timeout' | 'cleared' }
   | { outcome: 'refreshed' | 'adopted' | 'preserved_in_sidecar'; credential: ClaudeTokens };
 
 type PreserveReason = 'disk_refresh_token_changed' | 'disk_cleared' | 'main_write_failed';
@@ -136,7 +139,7 @@ export async function refreshClaudeCredential(
   held: ClaudeTokens,
   deps: RefresherDeps,
 ): Promise<RefreshResult> {
-  if (!isRefreshLockVersionProven(await deps.cliVersion().catch(() => null))) return { outcome: 'unproven_cli' };
+  await noteLockProtocol(deps);
   const lock = await acquireRefreshLock(path.dirname(credPath), {
     waitMs: deps.lockWaitMs ?? 30_000,
     pollMs: deps.pollMs ?? 250,
@@ -147,6 +150,33 @@ export async function refreshClaudeCredential(
   } finally {
     await lock.release();
   }
+}
+
+/** CLI files already reported as unverified in this process (one row per file, not per refresh). */
+const reportedUnverified = new Set<string>();
+
+/** Step 1: probe, and record an unverified protocol once. Never blocks the refresh. */
+async function noteLockProtocol(deps: RefresherDeps): Promise<void> {
+  const verdict = await (deps.lockProtocol ?? probeInstalledClaudeLockProtocol)().catch(() => null);
+  if (verdict?.verified) return;
+  const key = verdict?.fingerprint ?? 'unresolved';
+  if (reportedUnverified.has(key)) return;
+  reportedUnverified.add(key);
+  const missing = verdict?.missing ?? [];
+  const userId = deps.auditUserId ?? null;
+  console.warn(JSON.stringify({
+    level: 'warn', scope: 'claude-refresh', code: 'refresh_lock_protocol_unverified', missing, userId,
+    message: 'The installed Claude CLI no longer names the refresh locks Nassaj mirrors; refreshing under the known locks.',
+  }));
+  database.auditLogDb?.record?.('refresh_lock_protocol_unverified', {
+    userId,
+    metadata: { missing, cliFile: verdict?.fingerprint ? 'present' : 'unresolved' },
+  });
+}
+
+/** Test seam: forget which CLI files were reported. */
+export function resetRefreshLockReportsForTests(): void {
+  reportedUnverified.clear();
 }
 
 /** Steps 3–5, with both locks held. */

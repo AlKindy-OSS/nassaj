@@ -281,6 +281,10 @@ test('browse-filesystem refuses a hidden home entry and allows a normal folder',
     fs,
     fsPromises: fs.promises,
     getFileTree: async (dir) => { listed.push(dir); return []; },
+    // ADR-233 member filtering is covered by workspace-browse-visibility.acceptance.test.ts.
+    coerceUserId: () => null,
+    isWorkspaceDirBrowsable: () => true,
+    filterBrowsableWorkspaceDirs: (entries) => entries,
   });
   const secret = makeResponseDouble();
   await handler({ query: { path: path.join(fakeHome, '.ssh') } }, secret.res);
@@ -302,6 +306,8 @@ test('create-folder refuses to create inside a hidden home entry', async () => {
     isSecretPath,
     pathHasGitDirSegment,
     fs,
+    coerceUserId: () => null,
+    isWorkspaceDirBrowsable: () => true,
   });
   const target = path.join(fakeHome, '.ssh', 'planted');
   const refused = makeResponseDouble();
@@ -331,6 +337,8 @@ test('B-1691 (qa F5): create-folder refuses a .git segment, lexically or through
     isSecretPath,
     pathHasGitDirSegment,
     fs,
+    coerceUserId: () => null,
+    isWorkspaceDirBrowsable: () => true,
   });
   const repo = path.join(fakeHome, 'Project', 'repo');
   fs.mkdirSync(path.join(repo, '.git', 'hooks'), { recursive: true });

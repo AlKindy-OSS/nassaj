@@ -58,7 +58,7 @@ const spawnDeps = () => ({
   listServers: (userId: number) => db.localModelServersDb.list(Number(userId)),
   getSecret: () => null,
   resolvePrivate: async () => answer,
-  cliVersionProven: () => true,
+  leakObserved: async () => false,
 });
 
 let server: { id: string; providerId: string };

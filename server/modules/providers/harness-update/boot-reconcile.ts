@@ -43,6 +43,7 @@ import {
   type VersionFacts,
 } from './snapshot/manifest.js';
 import { resolveDescriptorBinary, resolveSnapshotRuntime, type SnapshotRuntime } from './snapshot-runtime.js';
+import { snapshotViewFor } from './opencode-crossing/install-root.js';
 import { readLiveFacts } from './snapshot-update.js';
 import { clearHarnessReconcilePending, markHarnessReconcilePending } from './spawn-admission.js';
 
@@ -137,8 +138,9 @@ async function restoreAtBoot(
  * updater group must be proven dead.
  */
 async function reconcileOne(
-  rt: SnapshotRuntime, d: HarnessDescriptor, dir: string, m: HarnessSnapshotManifest, report: ReconcileReport,
+  rt: SnapshotRuntime, harness: HarnessDescriptor, dir: string, m: HarnessSnapshotManifest, report: ReconcileReport,
 ): Promise<Outcome> {
+  const d = snapshotViewFor(harness, m);
   if (UNMUTATED.has(m.state)) {
     return (await liveEquals(rt, d, m.from)) ? abandonAtBoot(rt, dir, m, report) : blockAtBoot(rt, d, dir, m, report);
   }
@@ -160,7 +162,7 @@ async function settleOrphanFence(rt: SnapshotRuntime, d: HarnessDescriptor, foun
   if (!found.every((f) => f.manifest && TERMINAL.has(f.manifest.state))) return 'none';
   const newest = found.at(-1)!.manifest!;
   const expected = newest.state === 'succeeded' ? newest.to : newest.from;
-  return (await liveEquals(rt, d, expected)) ? 'resolved' : 'blocked';
+  return (await liveEquals(rt, snapshotViewFor(d, newest), expected)) ? 'resolved' : 'blocked';
 }
 
 function safeIsSet(rt: SnapshotRuntime, harness: string): boolean {

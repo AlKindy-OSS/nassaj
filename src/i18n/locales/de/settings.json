@@ -114,6 +114,7 @@
     "showThinking": "Denken anzeigen",
     "showToolCalls": "Tool-Aufrufe anzeigen",
     "hideErrors": "Fehler ausblenden",
+    "hideSchedulingTools": "Planungswerkzeuge ausblenden",
     "autoScrollToBottom": "Automatisch nach unten scrollen",
     "showHardwareUsage": "Hardwarenutzung anzeigen",
     "dragHandle": {
@@ -1297,6 +1298,12 @@
     "defaultHelp": "Nur ein eingeschalteter Agent kann Standard sein.",
     "isDefault": "Standard",
     "toggleLabel": "{{name}} für neue Arbeit verfügbar",
+    "defaultPrompt": {
+      "title": "Standard-Agent wählen",
+      "description": "Ab dieser Version startet jede neue Unterhaltung für alle Mitglieder mit einem Agenten, den der Server festlegt. Wähle ihn jetzt; du kannst ihn später in den Einstellungen ändern.",
+      "confirm": "Bestätigen",
+      "close": "Schließen"
+    },
     "state": {
       "on": "An: Mitglieder können damit neue Arbeit starten",
       "off": "Aus: bleibt installiert und wird aktualisiert; alte Unterhaltungen bleiben lesbar"

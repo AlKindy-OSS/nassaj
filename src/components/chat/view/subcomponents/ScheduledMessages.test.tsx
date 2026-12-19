@@ -2,7 +2,23 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ScheduledMessage } from '../../hooks/useScheduledMessages';
-import { ScheduleMessageDialog, ScheduledMessagesPanel } from './ScheduledMessages';
+import { useUiPreferences } from '../../../../hooks/useUiPreferences';
+import QuickSettingsContent from '../../../quick-settings-panel/view/QuickSettingsContent';
+import { ScheduleMessageButton, ScheduleMessageDialog, ScheduledMessagesPanel } from './ScheduledMessages';
+
+vi.mock('../../../quick-settings-panel/view/ClaudeUsageSection', () => ({ default: () => null }));
+vi.mock('../../../quick-settings-panel/view/SubscriptionsSection', () => ({ default: () => null }));
+vi.mock('../../../../contexts/ThemeContext', () => ({ useTheme: () => ({ themeMode: 'light' }) }));
+vi.mock('../../../../shared/view/ui/LanguageSelector', () => ({ default: () => null }));
+
+function ScheduleControls() {
+  const { preferences, setPreference } = useUiPreferences();
+  return <>
+    <QuickSettingsContent isDarkMode={false} isOpen preferences={preferences}
+      onPreferenceChange={setPreference} enterBehavior="auto" onEnterBehaviorChange={vi.fn()} enterAutoSends />
+    <ScheduleMessageButton disabled={false} onClick={vi.fn()} />
+  </>;
+}
 
 let testLanguage = 'en';
 
@@ -20,12 +36,34 @@ describe('scheduled messages UI', () => {
   });
   afterEach(cleanup);
 
+  it('hides and restores the schedule button from quick settings and saves the choice', () => {
+    render(<ScheduleControls />);
+    const button = () => screen.queryByRole('button', { name: 'scheduled.open' });
+    expect(button()).toBeTruthy();
+    const toggle = screen.getByText('quickSettings.hideSchedulingTools');
+    fireEvent.click(toggle);
+    expect(button()).toBeNull();
+    expect(JSON.parse(localStorage.getItem('uiPreferences')!).hideSchedulingTools).toBe(true);
+    fireEvent.click(toggle);
+    expect(button()).toBeTruthy();
+  });
+
   const failed: ScheduledMessage = {
     id: 'old', sessionId: 's1', content: 'تابع المهمة', status: 'failed',
     scheduledFor: new Date(Date.now() - 3_600_000).toISOString(), attempts: 1, maxAttempts: 3,
     lastErrorCode: 'unsupported_effort', sentAt: null, createdAt: '', updatedAt: '',
     provider: 'codex', options: { effort: 'max', coordinationLevel: 'delegate_review', mode: 'agent' },
   };
+
+  it('allows an existing schedule to return to the current session without losing settings', () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const message = { ...failed, status: 'pending' as const, scheduledFor: new Date(Date.now() + 3600000).toISOString(),
+      options: { sessionTarget: 'new', model: 'saved', excerptInclude: ['id'] } };
+    render(<ScheduleMessageDialog open message={message} initialContent="" onOpenChange={vi.fn()} busy={false} onSave={onSave} />);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'scheduled.newSession' }));
+    fireEvent.click(screen.getByRole('button', { name: 'scheduled.saveChanges' }));
+    expect(onSave).toHaveBeenCalledWith(message.content, expect.any(String), { ...message.options, sessionTarget: 'current' });
+  });
 
   it('opens correction from the conversation instead of submitting an invalid retry', () => {
     const onEdit = vi.fn();

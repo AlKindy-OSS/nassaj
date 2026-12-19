@@ -1,0 +1,160 @@
+{
+ "code": 0,
+ "seconds": 0,
+ "modelRequests": 2,
+ "events": [
+  {
+   "type": "step_start",
+   "timestamp": 1797698911759,
+   "sessionID": "ses_fixture0000000000000000002",
+   "part": {
+    "id": "prt_28f347e0f0013k4UMgVwoe2Qpg",
+    "sessionID": "ses_fixture0000000000000000002",
+    "messageID": "msg_fixture0000000000000000040",
+    "type": "step-start"
+   }
+  },
+  {
+   "type": "tool_use",
+   "timestamp": 1797698911770,
+   "sessionID": "ses_fixture0000000000000000002",
+   "part": {
+    "partID": "prt_28f347e11001yEVIKckU83wWCR",
+    "sessionID": "ses_fixture0000000000000000002",
+    "messageID": "msg_fixture0000000000000000040",
+    "type": "tool",
+    "id": "call_14",
+    "tool": "edit",
+    "state": {
+     "status": "completed",
+     "input": {
+      "path": "a.ts",
+      "oldString": "= 1",
+      "newString": "= 2"
+     },
+     "output": "Edited a.ts (1 replacement)",
+     "title": "edit",
+     "metadata": {
+      "metadata": {
+       "files": [
+        {
+         "file": "a.ts",
+         "patch": "Index: a.ts\n===================================================================\n--- a.ts\n+++ a.ts\n@@ -1,1 +1,1 @@\n-export const a: number = 1;\n+export const a: number = 2;\n",
+         "status": "modified",
+         "additions": 1,
+         "deletions": 1
+        }
+       ],
+       "truncated": false
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "Edited a.ts (1 replacement)"
+       }
+      ],
+      "providerCall": {
+       "executed": false
+      },
+      "providerResult": {
+       "executed": false
+      },
+      "rawInput": "{\"path\":\"a.ts\",\"oldString\":\"= 1\",\"newString\":\"= 2\"}"
+     },
+     "time": {
+      "start": 1797698911761,
+      "end": 1797698911770
+     }
+    }
+   }
+  },
+  {
+   "type": "step_finish",
+   "timestamp": 1797698911772,
+   "sessionID": "ses_fixture0000000000000000002",
+   "part": {
+    "id": "prt_28f347e1c00135wS7jfbxa7kh0",
+    "sessionID": "ses_fixture0000000000000000002",
+    "messageID": "msg_fixture0000000000000000040",
+    "type": "step-finish",
+    "reason": "tool-calls",
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "type": "step_start",
+   "timestamp": 1797698911786,
+   "sessionID": "ses_fixture0000000000000000002",
+   "part": {
+    "id": "prt_28f347e2a001XxrpdD5kOF3wFm",
+    "sessionID": "ses_fixture0000000000000000002",
+    "messageID": "msg_fixture0000000000000000041",
+    "type": "step-start"
+   }
+  },
+  {
+   "type": "text",
+   "timestamp": 1797698911790,
+   "sessionID": "ses_fixture0000000000000000002",
+   "part": {
+    "id": "prt_28f347e2c001RNGhePxFxHjwb3",
+    "sessionID": "ses_fixture0000000000000000002",
+    "messageID": "msg_fixture0000000000000000041",
+    "type": "text",
+    "text": "seen",
+    "time": {
+     "start": 1797698911788,
+     "end": 1797698911790
+    }
+   }
+  },
+  {
+   "type": "step_finish",
+   "timestamp": 1797698911791,
+   "sessionID": "ses_fixture0000000000000000002",
+   "part": {
+    "id": "prt_28f347e2f002UB8gXzb4vk1jJn",
+    "sessionID": "ses_fixture0000000000000000002",
+    "messageID": "msg_fixture0000000000000000041",
+    "type": "step-finish",
+    "reason": "stop",
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  }
+ ],
+ "stderr": "",
+ "context": [
+  {
+   "id": "msg_fixture0000000000000000039",
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "capture turn\n\n<file name=\"notes.txt\">\nfirst line\nATTACHED-MARKER-7f3a\n\n</file>"
+    }
+   ]
+  }
+ ],
+ "firstModelUserMessage": {
+  "role": "user",
+  "content": "capture turn\n\n<file name=\"notes.txt\">\nfirst line\nATTACHED-MARKER-7f3a\n\n</file>"
+ }
+}

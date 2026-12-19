@@ -24,8 +24,8 @@ import { ensurePrivateDir, harnessDataHome, nassajDataDir } from './snapshot/pat
 export const ACK_TOKEN_TTL_MS = 5 * 60 * 1000;
 const KEY_BYTES = 32;
 
-export type AckKind = 'pinBreak' | 'dataLoss' | 'systemCopy' | 'npmRemoval';
-export type AckAction = 'update' | 'restore-compatible' | 'rollback' | 'install';
+export type AckKind = 'pinBreak' | 'dataLoss' | 'systemCopy' | 'npmRemoval' | 'crossing' | 'memberDataRestore';
+export type AckAction = 'update' | 'restore-compatible' | 'rollback' | 'install' | 'cross';
 
 /** pinBreak facts: the opt-in pin is armed, so every mode refuses a non-pinned binary. */
 export interface PinBreakFacts {
@@ -54,7 +54,20 @@ export interface NpmRemovalFacts {
   packageDir: string;
 }
 
-export type AckFacts = PinBreakFacts | DataLossFacts | SystemCopyFacts | NpmRemovalFacts;
+/** crossing facts (ADR-268 §6): the OpenCode 1 → 2 move of this node. */
+export interface CrossingFacts {
+  from: string;
+  to: string;
+}
+
+/** memberDataRestore facts (ADR-268 rollback): member stores returned to the crossing snapshot. */
+export interface MemberDataRestoreFacts {
+  storeCount: number;
+  migratedStores: number;
+  backupAt: number;
+}
+
+export type AckFacts = PinBreakFacts | DataLossFacts | SystemCopyFacts | NpmRemovalFacts | CrossingFacts | MemberDataRestoreFacts;
 
 /** Everything the server knows about the requested action. */
 export interface AckContext {
@@ -66,6 +79,8 @@ export interface AckContext {
   dataLoss: DataLossFacts | null;
   systemCopy?: SystemCopyFacts | null;
   npmRemoval?: NpmRemovalFacts | null;
+  crossing?: CrossingFacts | null;
+  memberDataRestore?: MemberDataRestoreFacts | null;
 }
 
 /** One entry of the 409 CONFIRMATION_REQUIRED `required` list. */
@@ -180,10 +195,36 @@ export function npmRemovalTexts(f: NpmRemovalFacts): { en: string; ar: string } 
   };
 }
 
+/** Server-built crossing texts: the three consequences ADR-268 §6 requires, kept short. */
+export function crossingTexts(f: CrossingFacts): { en: string; ar: string } {
+  return {
+    en: `Moving OpenCode ${f.from} to ${f.to}. Conversations made on OpenCode 2 cannot be resumed after a rollback. `
+      + 'Restoring member databases needs the owner\'s separate permission each time. '
+      + 'Rolling Nassaj back without the binary leaves OpenCode refused until the binary is rolled back too.',
+    ar: `نقل OpenCode من ${f.from} إلى ${f.to}. محادثات OpenCode 2 لا تُستأنف بعد التراجع. `
+      + 'استعادة قواعد بيانات الأعضاء تحتاج إذناً مستقلاً في كل مرة. '
+      + 'إن تراجعتَ عن نسّاج دون الملف التنفيذي يبقى OpenCode موقوفاً حتى تتراجع عنه أيضاً.',
+  };
+}
+
+/** Server-built memberDataRestore texts (ADR-268 rollback): one permission per restore. */
+export function memberDataRestoreTexts(f: MemberDataRestoreFacts): { en: string; ar: string } {
+  const at = iso(f.backupAt);
+  return {
+    en: `Returns ${f.storeCount} OpenCode store(s) and keys to the copy taken before OpenCode 2 at ${at} `
+      + `(${f.migratedStores} already migrated). Conversations made on OpenCode 2 cannot be opened after this. `
+      + 'This is a separate permission, asked for every restore.',
+    ar: `يعيد ${f.storeCount} من مخازن OpenCode ومفاتيحها إلى النسخة المأخوذة قبل OpenCode 2 في ${at} `
+      + `(رُحِّل منها ${f.migratedStores}). لن تُفتح بعدها محادثات OpenCode 2. هذا إذن مستقل يُطلب عند كل استعادة.`,
+  };
+}
+
 function textsOf(ctx: AckContext, kind: AckKind, facts: AckFacts): { en: string; ar: string } {
   if (kind === 'pinBreak') return pinBreakTexts(ctx.harnessName, facts as PinBreakFacts);
   if (kind === 'dataLoss') return dataLossTexts(ctx.harnessName, facts as DataLossFacts);
   if (kind === 'systemCopy') return systemCopyTexts(facts as SystemCopyFacts);
+  if (kind === 'crossing') return crossingTexts(facts as CrossingFacts);
+  if (kind === 'memberDataRestore') return memberDataRestoreTexts(facts as MemberDataRestoreFacts);
   return npmRemovalTexts(facts as NpmRemovalFacts);
 }
 
@@ -193,6 +234,8 @@ function requiredFacts(ctx: AckContext): { kind: AckKind; facts: AckFacts }[] {
   if (ctx.dataLoss) out.push({ kind: 'dataLoss', facts: ctx.dataLoss });
   if (ctx.systemCopy) out.push({ kind: 'systemCopy', facts: ctx.systemCopy });
   if (ctx.npmRemoval) out.push({ kind: 'npmRemoval', facts: ctx.npmRemoval });
+  if (ctx.crossing) out.push({ kind: 'crossing', facts: ctx.crossing });
+  if (ctx.memberDataRestore) out.push({ kind: 'memberDataRestore', facts: ctx.memberDataRestore });
   return out;
 }
 

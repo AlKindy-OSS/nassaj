@@ -175,6 +175,7 @@ import {
 } from '../services/attachment-limits.js';
 import { IMAGE_MB, IMAGE_COUNT, IMAGE_MB_KEY, IMAGE_COUNT_KEY, readImageLimits } from '../services/image-limits.js';
 import { appendGateStderr, gateReasonFromStderr } from '../shared/action-gate-reason.js';
+import { getDbBackupScheduler } from '../services/db-backup-scheduler.js';
 import { parseRetentionDays, RETENTION_DAYS_BOUNDS, RETENTION_DAYS_KEY } from '../modules/providers/shared/retention-policy.js';
 import {
     confirmRetentionSweep, disarmRetentionSweep, getRetentionSweepStatus, onRetentionDaysSaved,
@@ -2722,6 +2723,22 @@ router.get('/runtime-identity', statsLimiter, (req, res) => {
         () => createUpdateMaintenanceGate({ projectPath: APP_ROOT }).readPublicStatus(),
     );
     return res.json({ success: true, ...readRuntimeIdentity(APP_ROOT), ...maintenance });
+});
+
+// ADR-266 (B-855): owner-only detail of the scheduled database backup. No
+// paths and no key bytes: counts, sizes, times, the last error code, and
+// whether the provider secrets key file (needed with any restore, and backed up
+// separately) is present. 503 in a process that does not schedule backups.
+router.get('/db-backup', statsLimiter, requireRole('owner'), (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const scheduler = getDbBackupScheduler();
+    if (!scheduler) return res.status(503).json({ success: false, code: 'db_backup_unavailable' });
+    try {
+        return res.json({ success: true, ...scheduler.ownerStatus() });
+    } catch (error) {
+        console.error('[db-backup] status read failed:', error?.message || 'unknown error');
+        return res.status(500).json({ success: false, code: 'db_backup_status_failed' });
+    }
 });
 
 router.get('/security-posture', statsLimiter, requireRole('owner', 'admin'), (req, res) => {

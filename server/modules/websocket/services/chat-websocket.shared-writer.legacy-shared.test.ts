@@ -33,7 +33,6 @@ process.env.WORKSPACES_ROOT = BASE;
 const CREATOR = 1;
 const MEMBER = 2;
 const SESSION_ID = 'shared-writer-legacy-1';
-const PROVEN_CLI = '2.1.325';
 
 type SessionRow = { session_id: string; project_path: string; provider: string; jsonl_path: string | null };
 let sessionRow: SessionRow | null = null;
@@ -94,7 +93,7 @@ function emulatedClaude(userId: number, seen: Seen) {
       await bridge.ensureClaudeResumeReachable({
         sessionId: SESSION_ID, recordedJsonlPath: sessionRow?.jsonl_path ?? null, runCwd: String(options.cwd),
         configDir: configDirOf(userId), sharedResume: options.sharedResume === true, userId,
-      }, { cliVersion: async () => PROVEN_CLI });
+      });
     } catch (error) {
       seen.refusal = (error as { code?: string }).code;
       return;

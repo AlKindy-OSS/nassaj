@@ -8,7 +8,6 @@ import {
 
 import {
   availableSettingsAgents,
-  isUsableDefaultSettingsAgent,
   resolveInitialSettingsAgent,
   visibleSettingsAgents,
 } from './visibleAgents';
@@ -48,17 +47,15 @@ describe('availableSettingsAgents / resolveInitialSettingsAgent — owner switch
     expect(visibleSettingsAgents()).toContain(off);
   });
 
-  it.each(OWNER_TOGGLEABLE_HARNESS_IDS)('a link or stored default naming switched-off %s falls to the node default', (off) => {
+  it.each(OWNER_TOGGLEABLE_HARNESS_IDS)('a link naming switched-off %s falls to the server default', (off) => {
     const enabled = OWNER_TOGGLEABLE_HARNESS_IDS.filter((id) => id !== off);
     const nodeDefault = enabled[enabled.length - 1];
     applyHarnessAvailabilityResponse({ enabled, default: nodeDefault, revision: 1 });
-    expect(resolveInitialSettingsAgent(off, '')).toBe(nodeDefault);
-    expect(resolveInitialSettingsAgent(undefined, off)).toBe(nodeDefault);
-    expect(isUsableDefaultSettingsAgent(off)).toBe(false);
+    expect(resolveInitialSettingsAgent(off)).toBe(nodeDefault);
   });
 
-  it('with no stored default the node default opens, not a fixed agent', () => {
+  it('with no link the server default opens, not a fixed agent', () => {
     applyHarnessAvailabilityResponse({ enabled: ['opencode', 'dsh'], default: 'dsh', revision: 1 });
-    expect(resolveInitialSettingsAgent(undefined, '')).toBe('dsh');
+    expect(resolveInitialSettingsAgent(undefined)).toBe('dsh');
   });
 });

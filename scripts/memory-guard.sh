@@ -23,27 +23,27 @@
 #   Worker تماماً — انظر أدناه)، ويحلّ محلّه هذا الحارس الدوري (cron) الذي:
 #     1) يقيس RSS من `pm2 jlist` (قراءة فقط).
 #     2) دون العتبة → لا شيء (يحدّث ملف حالة خفيف فقط).
-#     3) عند/فوق العتبة → يعيد التشغيل **فقط إن كان آمناً**: لا عمليات مزوّد
-#        ابنة حيّة (= لا جلسات حيّة) **و** لا workflow حيّ. التنفيذ يُفوَّض دائماً
-#        إلى بوّابة scripts/safe-restart.sh --exec المُصلّبة (تفحص الـworkflows
-#        وتنفّذ restart آمناً)؛ إن وُجد عملٌ حيّ → تأجيل (لا قطع)، يُعاد المحاولة
-#        في الدورة التالية.
+#     3) عند/فوق العتبة → **تنبيه فقط** (B-846، المالك 2026-12-19 «موافق على
+#        الحارس فقط»): يضع طلب safe-restart على لوحة الأوامر عبر
+#        scripts/request-server-action.mjs (ADR-066) مرة واحدة لكل نوبة تجاوز،
+#        فيضغط المالك الزرّ إن شاء. **لا يُنفّذ restart بنفسه أبداً** (لا عادي ولا
+#        قسري). حدث 2026-09-28 أن نفّذ الحارس safe-restart --exec تلقائياً بلا
+#        نقرة المالك؛ هذا ما أُلغي. autorestart عند الانهيار وresurrect من
+#        pm2-nassaj.service لم يتغيّرا.
 #
-#   لماذا فحص العمليات الأبناء هنا (لا فحص workflow في safe-restart وحده)؟
-#   لأن الـdrain يُبقي العملية القديمة حيّة حتى countActiveSessions==0، وهذا
+#   عدّ العمليات الأبناء (جلسات المزوّد الحيّة) يبقى معلومةً في نصّ الطلب للمالك:
+#   الـdrain يُبقي العملية القديمة حيّة حتى countActiveSessions==0، وهذا
 #   يقابل عمليات المزوّد الابنة (claude/agy/codex/cursor/opencode)
-#   تحت PID العملية. safe-restart يفحص journals الـworkflows فقط، فأضفنا هنا
-#   بوّابة العمليات الأبناء كي لا نُطلق restart أثناء جلسة تفاعلية حيّة (وهو ما
-#   يعيد إنتاج عطل 502 بالضبط).
+#   تحت PID العملية؛ فيعرف المالك قبل الضغط هل سيقطع restart جلسات حيّة.
 #
-# ⚠️ قراءة فقط ما لم يقرّر restart، وحتى حينها **فقط عبر safe-restart.sh**. لا
+# ⚠️ قراءة فقط: أثره الوحيد صفّ طلب في لوحة الأوامر. لا safe-restart ولا
 #    pm2 restart/stop/reload خام إطلاقاً. Idempotent، محميّ بـflock ضد التداخل.
 #
 # ── التشغيل / Run ────────────────────────────────────────────────────────────
 #   يُشغَّل من cron كل بضع دقائق. مثال (كل 3 دقائق):
 #     */3 * * * * /usr/bin/env bash /path/to/nassaj/scripts/memory-guard.sh >/dev/null 2>&1
-#   ملاحظة: cron يعمل خارج عميل Claude Code، فحارس الأوامر لا يعترض pm2 هناك —
-#   لذا safe-restart.sh --exec ينفّذ pm2 restart فعلياً عند نافذة آمنة.
+#   ملاحظة: cron يعمل خارج عميل Claude Code فلا حارس أوامر هناك؛ لذا لا يستدعي
+#   هذا السكربت أي restart، والطلب يمرّ بزرّ المالك (B-846).
 #   السكربت يثبّت HOME/PM2_HOME/PATH بنفسه (B-177)، فلا حاجة لتزيين سطر cron بها.
 #
 #   للتحقّق اليدوي بلا أي أثر (لا restart، لا قفل):
@@ -75,23 +75,20 @@
 #
 # ── متغيّرات البيئة / Env vars ────────────────────────────────────────────────
 #   PROC_NAME               اسم عملية PM2                (افتراضي: nassaj-dev)
-#   MEM_GUARD_THRESHOLD_MB  عتبة RSS بالميغابايت لبدء محاولة إعادة تشغيل آمنة
-#                           (افتراضي: 850؛ الحدّ القديم كان 768MiB وأطلق فعلياً
-#                           عند 916MB. النظام يملك ~10GB فالتأجيل حتى الخمول آمن
-#                           من OOM بهامش واسع).
-#   MEM_GUARD_FORCE_MB      سقف حرج اختياري (غير مضبوط افتراضياً = معطَّل). فوقه
-#                           يُسجَّل سطر CRITICAL للتنبيه. لا restart قسري إلا إذا
-#                           ضُبط أيضاً MEM_GUARD_FORCE_RESTART=1 (يقبل المالك حينها
-#                           drain قصيراً محتمَلاً بدل نموّ لا محدود نحو OOM). القرار
-#                           السياسي (تنبيه فقط أم قطع قسري) متروك للمالك — انظر
-#                           triage B-130 (فصل خدمة الجلسات ADR-021 هو الحلّ الجذري).
+#   MEM_GUARD_THRESHOLD_MB  عتبة RSS بالميغابايت لبدء التنبيه وطلب safe-restart
+#                           (افتراضي: 850؛ الحيّ يضبطها 1600 في سطر cron).
+#   MEM_GUARD_FORCE_MB      سقف حرج اختياري: فوقه سطر CRITICAL إضافي فقط.
+#                           (MEM_GUARD_FORCE_RESTART أُلغي أثره في B-846.)
+#   MEM_GUARD_PROVENANCE    ملف هوية بناء الخادم لطلب safe-restart
+#                           (افتراضي: <repo>/dist-server/BUILD_PROVENANCE.json)
+#   MEM_GUARD_ALERT_STATE   علامة نوبة التجاوز (افتراضي: <state>.alert)
 #   MEM_GUARD_PROVIDERS_RE  regex لأسماء/وسائط عمليات المزوّد الابنة
 #                           (افتراضي أدناه).
 #   MEM_GUARD_PM2_HOME      PM2_HOME المُثبَّت (افتراضي: $PM2_HOME أو $HOME/.pm2)
 #   MEM_GUARD_PM2_BIN       مسار pm2 صراحةً   (افتراضي: command -v pm2)
 #   MEM_GUARD_NODE_BIN      مسار node صراحةً  (افتراضي: command -v node)
 #   MEM_GUARD_FAIL_ESCALATE_AT  عدد الدورات العمياء المتتالية قبل CRITICAL (5)
-#   MEM_GUARD_DRY_RUN=1     لا تنفيذ restart إطلاقاً + طباعة القرار على stdout
+#   MEM_GUARD_DRY_RUN=1     لا طلب على اللوحة + طباعة القرار على stdout
 #                           (نفس أثر الوسيط --check / --dry-run). للتحقّق الميداني.
 #   MEM_GUARD_LOG           ملف السجل (افتراضي: $PM2_HOME/logs/nassaj-memory-guard.log)
 #   MEM_GUARD_STATE         ملف الحالة الخفيف (افتراضي: نفس المجلد/.state)
@@ -129,11 +126,12 @@ done
 PROC_NAME="${PROC_NAME:-${NASSAJ_PROCESS_NAME:-nassaj-dev}}"
 THRESHOLD_MB="${MEM_GUARD_THRESHOLD_MB:-850}"
 FORCE_MB="${MEM_GUARD_FORCE_MB:-}"
-FORCE_RESTART="${MEM_GUARD_FORCE_RESTART:-0}"
 PROVIDERS_RE="${MEM_GUARD_PROVIDERS_RE:-claude|agy|codex|cursor|opencode}"
 LOG_FILE="${MEM_GUARD_LOG:-$PM2_HOME/logs/nassaj-memory-guard.log}"
 STATE_FILE="${MEM_GUARD_STATE:-$PM2_HOME/logs/nassaj-memory-guard.state}"
 FAIL_FILE="${MEM_GUARD_FAIL_STATE:-$STATE_FILE.fail}"
+ALERT_FILE="${MEM_GUARD_ALERT_STATE:-$STATE_FILE.alert}"
+PROVENANCE_FILE="${MEM_GUARD_PROVENANCE:-$REPO_DIR/dist-server/BUILD_PROVENANCE.json}"
 FAIL_ESCALATE_AT="${MEM_GUARD_FAIL_ESCALATE_AT:-5}"
 LOCK_FILE="${MEM_GUARD_LOCK:-/tmp/nassaj-memory-guard.lock}"
 
@@ -180,7 +178,7 @@ sighted() {
 }
 
 # ── قفل ضد التداخل (best-effort) ─────────────────────────────────────────────
-# لو دورة سابقة ما زالت تعمل (مثلاً safe-restart ينتظر)، نتخطّى هذه الدورة.
+# لو دورة سابقة ما زالت تعمل (مثلاً تسجيل الطلب ينتظر القاعدة)، نتخطّى هذه الدورة.
 # --check لا يأخذ القفل: فحصٌ قراءة-فقط لا ينفّذ شيئاً، ويجب أن يعمل بأي وقت.
 if [ "$DRY_RUN" != "1" ] && command -v flock >/dev/null 2>&1; then
   exec 9>"$LOCK_FILE" 2>/dev/null || true
@@ -270,6 +268,7 @@ fi
 if [ "$RSS_MB" -lt "$THRESHOLD_MB" ]; then
   [ "$DRY_RUN" = "1" ] && log INFO \
     "فحص: $PROC_NAME pid=$PID rss=${RSS_MB}MB < ${THRESHOLD_MB}MB (PM2_HOME=$PM2_HOME، daemon=$DAEMON_PID) → لا إجراء."
+  rm -f "$ALERT_FILE" 2>/dev/null || true
   state "$RSS_MB" "ok"
   exit 0
 fi
@@ -309,47 +308,54 @@ LIVE_SESSIONS="$(
 )"
 [ -z "$LIVE_SESSIONS" ] && LIVE_SESSIONS="?"
 
-# ── سقف حرج اختياري (opt-in) ─────────────────────────────────────────────────
+# ── سقف حرج اختياري: سطر CRITICAL إضافي فقط ───────────────────────────────────
+# MEM_GUARD_FORCE_RESTART لم يعد له أثر (B-846): لا restart قسري ولا عادي من هنا.
 if [ -n "$FORCE_MB" ] && [ "$RSS_MB" -ge "$FORCE_MB" ]; then
   log CRITICAL "RSS=${RSS_MB}MB بلغ السقف الحرج ${FORCE_MB}MB (جلسات حيّة=$LIVE_SESSIONS). خطر نموّ نحو OOM."
-  if [ "$FORCE_RESTART" = "1" ]; then
-    if [ "$DRY_RUN" = "1" ]; then
-      log INFO "[dry-run] كان سيُنفَّذ: safe-restart.sh --force --exec (rss=${RSS_MB}MB ≥ ${FORCE_MB}MB)."
-      state "$RSS_MB" "dry-run:force-restart"
-      exit 0
-    fi
-    log CRITICAL "MEM_GUARD_FORCE_RESTART=1 → restart قسري عبر safe-restart --force --exec (قد يسبّب drain قصيراً)."
-    ( cd "$REPO_DIR" && bash scripts/safe-restart.sh --force --exec ) >>"$LOG_FILE" 2>&1
-    rc=$?
-    log CRITICAL "safe-restart --force --exec انتهى برمز=$rc"
-    state "$RSS_MB" "force-restart:rc=$rc"
-    exit 0
-  fi
-  # بلا FORCE_RESTART: تنبيه فقط، لا قطع — نكمل لمنطق التأجيل العادي أدناه.
 fi
 
-# ── جلسات حيّة → تأجيل (لا قطع) ────────────────────────────────────────────────
-if [ "$LIVE_SESSIONS" != "0" ]; then
-  log INFO "RSS=${RSS_MB}MB ≥ ${THRESHOLD_MB}MB لكن $LIVE_SESSIONS جلسة مزوّد حيّة → تأجيل (سيُعاد الفحص لاحقاً)."
-  state "$RSS_MB" "defer:sessions=$LIVE_SESSIONS"
+# ── فوق العتبة → تنبيه فقط (B-846): طلب safe-restart على لوحة الأوامر ─────────
+# الحارس لا يُنفّذ restart بنفسه أبداً. يضع طلباً واحداً لكل نوبة تجاوز في طابور
+# لوحة الأوامر (ADR-066) فيظهر للمالك زرّ safe-restart؛ التنفيذ قراره وحده.
+# علامة النوبة (ALERT_FILE) تمنع إغراق اللوحة كل 3 دقائق، وتُمسح عند العودة
+# دون العتبة. فشل الطلب لا يكتب العلامة → يُعاد في الدورة التالية.
+server_build_id() {
+  "$NODE_BIN" -e '
+    try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
+      const id=(j&&(j.buildId||(j.build&&j.build.serverBuildId)))||"";
+      if(/^[0-9a-f]{64}$/.test(id))process.stdout.write(id);}catch(_){}' \
+    "$PROVENANCE_FILE" 2>/dev/null
+}
+
+if [ -f "$ALERT_FILE" ]; then
+  state "$RSS_MB" "alert:pending-owner:sessions=$LIVE_SESSIONS"
   exit 0
 fi
 
-# ── لا جلسات حيّة → نافذة آمنة: فوّض التنفيذ إلى safe-restart المُصلّبة ──────────
-# safe-restart يفحص الـworkflows بنفسه ويؤجّل (exit 3) إن وُجد عملٌ حيّ، وينفّذ
-# restart آمناً وإلا. لا نمرّر --force: نحترم أي workflow حيّ يكشفه.
+REASON="حارس الذاكرة: RSS=${RSS_MB}MB ≥ ${THRESHOLD_MB}MB لـ$PROC_NAME (جلسات حيّة=$LIVE_SESSIONS). memory guard: RSS over threshold — owner approval needed for safe-restart."
 if [ "$DRY_RUN" = "1" ]; then
-  log INFO "[dry-run] rss=${RSS_MB}MB ≥ ${THRESHOLD_MB}MB ولا جلسات حيّة → كان سيُنفَّذ: safe-restart.sh --exec"
-  state "$RSS_MB" "dry-run:restart"
+  log INFO "[dry-run] rss=${RSS_MB}MB ≥ ${THRESHOLD_MB}MB → كان سيُطلب على لوحة الأوامر: request-server-action.mjs --action safe-restart (بلا restart)."
+  state "$RSS_MB" "dry-run:alert"
   exit 0
 fi
-log INFO "RSS=${RSS_MB}MB ≥ ${THRESHOLD_MB}MB ولا جلسات حيّة → نافذة آمنة: تفويض safe-restart.sh --exec"
-( cd "$REPO_DIR" && bash scripts/safe-restart.sh --exec ) >>"$LOG_FILE" 2>&1
+
+BUILD_ID="$(server_build_id)"
+if [ -z "$BUILD_ID" ]; then
+  log CRITICAL "RSS=${RSS_MB}MB ≥ ${THRESHOLD_MB}MB ولا هوية بناء خادم صالحة في $PROVENANCE_FILE (BUILD_PROVENANCE) → تعذّر طلب safe-restart؛ يلزم تدخّل المالك."
+  state "$RSS_MB" "alert:no-build-id"
+  exit 0
+fi
+
+log ALERT "RSS=${RSS_MB}MB ≥ ${THRESHOLD_MB}MB (جلسات حيّة=$LIVE_SESSIONS) → طلب safe-restart على لوحة الأوامر بانتظار المالك (لا restart تلقائي)."
+( cd "$REPO_DIR" && "$NODE_BIN" scripts/request-server-action.mjs --action safe-restart \
+    --expected-server-build-id "$BUILD_ID" --requested-by memory-guard --reason "$REASON" ) \
+  >>"$LOG_FILE" 2>&1
 rc=$?
-case "$rc" in
-  0) log INFO  "safe-restart: أُعيد التشغيل بنجاح (rc=0)." ; state "$RSS_MB" "restarted" ;;
-  3) log INFO  "safe-restart: أُجّل (workflow حيّ اكتشفه، rc=3)." ; state "$RSS_MB" "defer:workflow" ;;
-  4) log WARN  "safe-restart: العملية غير مسجّلة في PM2 (rc=4)." ; state "$RSS_MB" "error:not-in-pm2" ;;
-  *) log WARN  "safe-restart: رمز خروج غير متوقّع rc=$rc." ; state "$RSS_MB" "error:rc=$rc" ;;
-esac
+if [ "$rc" -eq 0 ]; then
+  printf '%s rss=%sMB\n' "$(ts)" "$RSS_MB" >"$ALERT_FILE" 2>/dev/null || true
+  state "$RSS_MB" "alert:requested"
+else
+  log ERROR "تعذّر تسجيل طلب safe-restart على لوحة الأوامر (rc=$rc) — سيُعاد في الدورة التالية."
+  state "$RSS_MB" "alert:request-failed:rc=$rc"
+fi
 exit 0

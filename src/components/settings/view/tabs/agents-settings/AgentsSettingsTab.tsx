@@ -11,21 +11,15 @@ import type { AgentContext, AgentsSettingsTabProps } from './types';
 import AgentCategoryContentSection from './sections/AgentCategoryContentSection';
 import AgentCategoryTabsSection from './sections/AgentCategoryTabsSection';
 import AgentSelectorSection from './sections/AgentSelectorSection';
-import AgentDefaultsSection from './sections/AgentDefaultsSection';
 import { visibleCategoriesFor } from './agentCategories';
 import { normalizeHarnessProvider } from '../../../../../hooks/harnessVersionMapping';
 import { useHarnessUpdateAvailability } from '../../../../../hooks/useHarnessUpdateAvailability';
-import { useUiPreferences } from '../../../../../hooks/useUiPreferences';
 import {
   isHarnessSwitchedOff,
   resolveNewWorkHarness,
   useHarnessAvailabilitySnapshot,
 } from '../../../../../stores/harnessAvailabilityStore';
-import {
-  availableSettingsAgents,
-  isUsableDefaultSettingsAgent,
-  resolveInitialSettingsAgent,
-} from './visibleAgents';
+import { availableSettingsAgents, resolveInitialSettingsAgent } from './visibleAgents';
 
 export default function AgentsSettingsTab({
   providerAuthStatus,
@@ -49,19 +43,22 @@ export default function AgentsSettingsTab({
   // بلا بلاطة في الشريط تبقى صفحته قابلة للفتح بالرابط، وفيها اعتماد Z.AI —
   // وحجبُه كان سيحوّل زرّ «أضِف مفتاحاً» في منتقي النماذج إلى طريق مسدود.
   //
-  // بلا رابط عميق يُفتح التبويب على الوكيل الافتراضي الذي اختاره المستخدم إن
-  // بقي صالحاً (ظاهراً وغير معطَّل)، وإلّا على `claude` كما كان.
-  const { preferences, setPreference } = useUiPreferences();
-  const storedDefaultAgent = preferences.defaultSettingsAgent;
+  // بلا رابط عميق يُفتح التبويب على وكيل الخادم الافتراضي («الوكيل الافتراضي
+  // للمحادثات الجديدة»)، وعليه علامة «الافتراضي» (المالك 2026-12-19، T-2236).
+  // ADR-258 M1: الشريط سطحُ اختيار وكيل، فيقرأ مفتاح المالك ويُسقط ما أطفأه.
+  const availability = useHarnessAvailabilitySnapshot();
   const [selectedAgent, setSelectedAgent] = useState<AgentProvider>(
-    () => resolveInitialSettingsAgent(initialAgent, storedDefaultAgent),
+    () => resolveInitialSettingsAgent(initialAgent),
   );
-  const defaultAgent = isUsableDefaultSettingsAgent(storedDefaultAgent) ? storedDefaultAgent : null;
+  const defaultAgent = resolveNewWorkHarness() as AgentProvider;
   const [selectedCategory, setSelectedCategory] = useState<AgentCategory>(initialCategory ?? 'account');
   // بطاقة «النماذج المحلية» منفصلة عن selectedAgent: اختيارها يُخفي الفئات
   // ويعرض LocalModelsSettingsTab بدلاً من لوح الوكيل.
   const [localModelsSelected, setLocalModelsSelected] = useState<boolean>(Boolean(initialLocalModels));
   const appliedInitialDestinationRef = useRef<string | null>(null);
+  // M4: true once the member clicked an agent here (or a link named one); until
+  // then the tab follows the server default, which may arrive after it opened.
+  const agentChosenRef = useRef<boolean>(Boolean(initialAgent));
 
   // ‏B-414 — الحساب انتقل إلى `agentCategories.ts`: الفئة تظهر ⟺ لها لوحٌ يُصيَّر،
   // والحارس الآلي يسأل نفس الدالّة. كان هنا نسخةٌ يدوية تضع «الأذونات» لكل وكيل
@@ -109,16 +106,17 @@ export default function AgentsSettingsTab({
     }
     setLocalModelsSelected(false);
     // ADR-258 A14: a link to a harness the owner turned off lands on the list.
-    const agent = resolveInitialSettingsAgent(initialAgent ?? selectedAgent, storedDefaultAgent);
+    const agent = resolveInitialSettingsAgent(initialAgent ?? selectedAgent);
     const categories = visibleCategoriesFor(agent);
     const requested = initialCategory ?? selectedCategory;
     const category = categories.includes(requested) ? requested : categories[0] ?? 'account';
     setSelectedAgent(agent);
     setSelectedCategory(category);
     if (requested !== category || (initialAgent && agent !== initialAgent)) onDestinationChange?.(agent, category, { replace: true });
-  }, [initialAgent, initialCategory, initialLocalModels, onDestinationChange, selectedAgent, selectedCategory, storedDefaultAgent]);
+  }, [initialAgent, initialCategory, initialLocalModels, onDestinationChange, selectedAgent, selectedCategory]);
 
   const selectAgent = (agent: AgentProvider) => {
+    agentChosenRef.current = true;
     setLocalModelsSelected(false);
     setSelectedAgent(agent);
     const category = visibleCategoriesFor(agent).includes(selectedCategory)
@@ -140,17 +138,23 @@ export default function AgentsSettingsTab({
 
   // القائمة ومبرّرات ترتيبها انتقلت إلى `visibleAgents.ts` (T-1205): الحارس
   // الآلي الذي يمنع «شركة يتيمة» بعد حذف تبويب المورّدين يسأل نفس المصدر.
-  // ADR-258 M1: الشريط سطحُ اختيار وكيل، فيقرأ مفتاح المالك ويُسقط ما أطفأه.
-  const availability = useHarnessAvailabilitySnapshot();
   const visibleAgents = useMemo<AgentProvider[]>(
     () => availableSettingsAgents(availability.enabled),
     [availability.enabled],
   );
 
+  // M4: the live server default answered after this tab opened; follow it.
+  useEffect(() => {
+    if (agentChosenRef.current || initialAgent || localModelsSelected || selectedAgent === defaultAgent) return;
+    const categories = visibleCategoriesFor(defaultAgent);
+    setSelectedAgent(defaultAgent);
+    setSelectedCategory(categories.includes(selectedCategory) ? selectedCategory : categories[0] ?? 'account');
+  }, [defaultAgent, initialAgent, localModelsSelected, selectedAgent, selectedCategory]);
+
   // ADR-258 A14: the owner turned the open agent off while this tab is open.
   useEffect(() => {
     if (localModelsSelected || !isHarnessSwitchedOff(selectedAgent, availability.enabled)) return;
-    const agent = resolveNewWorkHarness(null) as AgentProvider;
+    const agent = resolveNewWorkHarness() as AgentProvider;
     const category = visibleCategoriesFor(agent)[0] ?? 'account';
     setSelectedAgent(agent);
     setSelectedCategory(category);
@@ -245,13 +249,7 @@ export default function AgentsSettingsTab({
             localModelsLabel={t('mainTabs.localModels')}
             onSelectLocalModels={selectLocalModels}
             defaultAgent={defaultAgent}
-            defaultLabel={t('agents.defaults.agent.indicator')}
-          />
-          <AgentDefaultsSection
-            selectedAgent={localModelsSelected ? null : selectedAgent}
-            canMakeDefault={isUsableDefaultSettingsAgent(selectedAgent)}
-            isDefault={defaultAgent === selectedAgent}
-            onMakeDefault={() => setPreference('defaultSettingsAgent', selectedAgent)}
+            defaultLabel={t('harnessAvailability.isDefault')}
           />
         </SettingsSection>
       </div>

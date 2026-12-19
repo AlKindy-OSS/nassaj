@@ -11,7 +11,8 @@
  *     (/logout), is left as it is and ours goes to a sidecar with a critical
  *     audit (qa B1) — never restored into a cleared file (qa B2);
  *   • after a failed exchange the file is re-read and a newer token adopted;
- *   • on a CLI version not proven for the lock protocol, Nassaj does not refresh.
+ *   • ADR-269 G3: any CLI version is refreshed; a CLI whose file no longer names
+ *     the lock protocol is refreshed under the known locks and recorded once.
  *
  * Exercises the real lock directories on disk. Runner: node:test.
  */
@@ -62,7 +63,7 @@ function deps(overrides: Record<string, unknown> = {}) {
   return {
     calls,
     value: {
-      cliVersion: async () => '2.1.325',
+      lockProtocol: async () => ({ verified: true, fingerprint: '1:2:3:4', missing: [] }),
       exchange: async (refreshToken: string) => {
         calls.exchange += 1;
         assert.equal(refreshToken, 'rt-1');
@@ -76,17 +77,17 @@ function deps(overrides: Record<string, unknown> = {}) {
   };
 }
 
-test('unproven CLI version: no refresh at all, the file and locks untouched', async () => {
+test('ADR-269 G3: an unverified lock protocol still refreshes under the locks, never a silent stop', async () => {
   const tree = makeTree(HELD);
-  const before = fs.readFileSync(tree.credPath, 'utf8');
-  const d = deps({ cliVersion: async () => '9.9.9' });
+  const d = deps({ lockProtocol: async () => ({ verified: false, fingerprint: '1:2:3:5', missing: ['.oauth_refresh.lock.owner'] }) });
   const result = await refreshClaudeCredential(tree.credPath, HELD, d.value);
-  assert.equal(result.outcome, 'unproven_cli');
-  assert.equal(d.calls.exchange, 0);
-  assert.equal(fs.readFileSync(tree.credPath, 'utf8'), before);
-  assert.equal(fs.existsSync(tree.lock), false);
-  const unknown = await refreshClaudeCredential(tree.credPath, HELD, deps({ cliVersion: async () => null }).value);
-  assert.equal(unknown.outcome, 'unproven_cli', 'an unreadable version is unproven');
+  assert.equal(result.outcome, 'refreshed');
+  assert.equal(d.calls.exchange, 1);
+  assert.equal(readOauth(tree.credPath).refreshToken, 'rt-2');
+  assert.equal(fs.existsSync(tree.lock), false, 'the locks are released');
+  const failing = deps({ lockProtocol: async () => { throw new Error('probe broke'); } });
+  const again = await refreshClaudeCredential(makeTree(HELD).credPath, HELD, failing.value);
+  assert.equal(again.outcome, 'refreshed', 'a probe that cannot run admits');
 });
 
 test('lock contention: Nassaj waits on the CLI lock, then adopts the CLI rotation without exchanging', async () => {

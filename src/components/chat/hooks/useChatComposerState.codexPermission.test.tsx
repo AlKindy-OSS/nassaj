@@ -87,6 +87,7 @@ import { applyPendingCodexPermissionStamp } from '../utils/codexPermissionMode';
 import { clearOutbox, setOutboxUser, setOutboxBlobStore } from '../utils/messageOutbox';
 import { useChatComposerState } from './useChatComposerState';
 import { useChatProviderState } from './useChatProviderState';
+import { applyHarnessAvailabilityResponse, __resetHarnessAvailabilityStore } from '../../../stores/harnessAvailabilityStore';
 
 const fakeSubmitEvent = { preventDefault: () => {} } as any;
 
@@ -144,7 +145,9 @@ beforeEach(() => {
     clearAll: async () => { images.clear(); },
   });
   localStorage.clear();
-  localStorage.setItem('selected-provider', 'codex');
+  // T-2236: a new chat starts on the server default; make it codex here.
+  __resetHarnessAvailabilityStore();
+  applyHarnessAvailabilityResponse({ enabled: ['antigravity', 'claude', 'codex', 'opencode'], default: 'codex', revision: 1 });
   setOutboxUser(1);
 });
 

@@ -4,12 +4,12 @@ import type { LLMProvider } from '../../../types/app';
  * Resolves which provider a chat turn must be dispatched to (B-167).
  *
  * A conversation is a sealed box of (provider + model): once created it must keep
- * running on the provider it was created with. The composer, however, keeps a
- * single GLOBAL provider selection (localStorage `selected-provider`) that the
- * empty-state picker mutates. Without sealing, opening an existing conversation of
- * provider Y and sending — while the global selection has drifted to X (because a
- * model was picked for a brand-new chat) — would dispatch an X-command against Y's
- * session id, corrupting a running conversation across provider systems.
+ * running on the provider it was created with. The composer, however, keeps one
+ * provider selection for the view (the server default, or a pick made inside a
+ * new chat; T-2236 retired the stored `selected-provider` key). Without sealing,
+ * opening an existing conversation of provider Y and sending — while that
+ * selection says X — would dispatch an X-command against Y's session id,
+ * corrupting a running conversation across provider systems.
  *
  * Rules:
  * - Brand-new conversation (`isResume === false`): use the global selection, so a

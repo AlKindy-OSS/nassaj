@@ -41,9 +41,12 @@
 
 import { stat } from 'node:fs/promises';
 
-import Database from 'better-sqlite3';
-
 import { resolveOpenCodeDatabasePathForUser } from '@/modules/providers/list/opencode/opencode-home.js';
+import {
+  type OpenCodeStoreHandle,
+  type OpenCodeStoreOpening,
+  openOpenCodeStore,
+} from '@/modules/providers/list/opencode/opencode-store.js';
 
 import { emptyTotals, type ModelUsage, type SessionUsage, type UsageWindow } from './usage-extractors.js';
 
@@ -113,32 +116,47 @@ export async function databaseSignature(databasePath: string): Promise<DatabaseS
 // فتح للقراءة فقط
 // ---------------------------------------------------------------------------
 
+/** سبب الغياب حين رحّلت نسخةٌ أحدث من OpenCode المثبّت القاعدةَ (ADR-268 §5). */
+const STORE_AHEAD_REASON =
+  'This OpenCode database was migrated by a newer OpenCode than the one installed, so its cost cannot be measured.';
+
 /**
- * يفتح القاعدة **للقراءة فقط ودون إنشاء**. القاعدة الغائبة أو التالفة تعود
- * `null` لا استثناءً: نافذة الكلفة جزء من شاشة المحادثة، ولا يجوز أن يُسقطها
- * غياب أداة خارجية.
+ * يفتح القاعدة **للقراءة فقط ودون إنشاء** بقارئ جيلها (ADR-268 §5: بعد الترحيل
+ * تُقرأ جداول الجيل الثاني وحدها، والقديمة مجمّدة لا تُقرأ). القاعدة الغائبة أو
+ * التالفة تعود `null` لا استثناءً: نافذة الكلفة جزء من شاشة المحادثة، ولا يجوز
+ * أن يُسقطها غياب أداة خارجية. ويضمن الإغلاق مهما خرج الاستعلام.
  */
-function openReadOnly(databasePath: string): Database.Database | null {
+function withReadOnlyStore<T>(
+  databasePath: string,
+  run: (store: OpenCodeStoreHandle) => T,
+): T | { refused: true } | null {
+  let opened: OpenCodeStoreOpening;
   try {
-    return new Database(databasePath, { readonly: true, fileMustExist: true });
+    opened = openOpenCodeStore(databasePath);
   } catch {
     return null;
   }
-}
-
-/** يضمن الإغلاق مهما خرج الاستعلام — اتصال متروك على قاعدة حيّة دَينٌ صامت. */
-function withReadOnlyDatabase<T>(databasePath: string, run: (db: Database.Database) => T): T | null {
-  const db = openReadOnly(databasePath);
-  if (!db) {
-    return null;
+  if (!opened.ok) {
+    return { refused: true };
   }
   try {
-    return run(db);
+    return run(opened.store);
   } catch {
     return null;
   } finally {
-    db.close();
+    opened.store.db.close();
   }
+}
+
+/** نتيجة المحاولة: القياس، أو سبب الرفض، أو سبب غياب القاعدة. */
+function outcomeOf<T extends { available: boolean }>(
+  outcome: T | { refused: true } | null,
+  databasePath: string,
+): T | { available: false; reason: string } {
+  if (outcome === null) {
+    return { available: false, reason: missingDatabaseReason('OpenCode', databasePath) };
+  }
+  return 'refused' in outcome ? { available: false, reason: STORE_AHEAD_REASON } : outcome;
 }
 
 const withinWindow = (timestampMs: number, window?: UsageWindow): boolean => {
@@ -201,7 +219,7 @@ function openCodeSessionModel(raw: string | null): string {
  * ونسبتها كلّها إلى نموذج الجلسة الأخير تُسعّر أدوارها القديمة بسعر خاطئ.
  */
 function accumulateOpenCodeMessages(
-  db: Database.Database,
+  { db, relations }: OpenCodeStoreHandle,
   sessionIds: string[],
   rootId: string,
   fallbackModel: string,
@@ -211,7 +229,7 @@ function accumulateOpenCodeMessages(
   let subagentRequests = 0;
 
   const statement = db.prepare<[string], OpenCodeMessageRow>(
-    'SELECT session_id, time_created, data FROM message WHERE session_id = ?',
+    `SELECT session_id, time_created, data FROM ${relations.messages} AS m WHERE session_id = ?`,
   );
 
   for (const sessionId of sessionIds) {
@@ -280,8 +298,8 @@ function accumulateOpenCodeMessages(
  * يربطها `parent_id`، فإغفالها يُسقط عملهم من الفاتورة كما يُسقطه إغفال مجلّد
  * `subagents/` لدى كلود.
  */
-function collectOpenCodeSessionTree(db: Database.Database, rootId: string): string[] {
-  const children = db.prepare<[string], { id: string }>('SELECT id FROM session WHERE parent_id = ?');
+function collectOpenCodeSessionTree({ db, relations }: OpenCodeStoreHandle, rootId: string): string[] {
+  const children = db.prepare<[string], { id: string }>(`SELECT id FROM ${relations.sessions} AS s WHERE parent_id = ?`);
   const collected = [rootId];
   const seen = new Set([rootId]);
 
@@ -303,10 +321,10 @@ export function extractOpenCodeSessionUsage(
   sessionId: string,
   window?: UsageWindow,
 ): DbSessionUsageOutcome {
-  const outcome = withReadOnlyDatabase(databasePath, (db): DbSessionUsageOutcome => {
-    const row = db
+  const outcome = withReadOnlyStore(databasePath, (store): DbSessionUsageOutcome => {
+    const row = store.db
       .prepare<[string], OpenCodeSessionRow>(
-        'SELECT id, parent_id, model, time_updated FROM session WHERE id = ?',
+        `SELECT id, parent_id, model, time_updated FROM ${store.relations.sessions} AS s WHERE id = ?`,
       )
       .get(sessionId);
 
@@ -317,14 +335,14 @@ export function extractOpenCodeSessionUsage(
       };
     }
 
-    const tree = collectOpenCodeSessionTree(db, row.id);
+    const tree = collectOpenCodeSessionTree(store, row.id);
     return {
       available: true,
-      usage: accumulateOpenCodeMessages(db, tree, row.id, openCodeSessionModel(row.model), window),
+      usage: accumulateOpenCodeMessages(store, tree, row.id, openCodeSessionModel(row.model), window),
     };
   });
 
-  return outcome ?? { available: false, reason: missingDatabaseReason('OpenCode', databasePath) };
+  return outcomeOf(outcome, databasePath);
 }
 
 /**
@@ -340,10 +358,10 @@ export function extractOpenCodeSessionUsage(
  * وهذا صواب لا تسامح: مجموع الدورة مجموع ما استُهلك على ذلك الاعتماد.
  */
 export function collectOpenCodeCycleUsage(databasePath: string, window: UsageWindow): DbCycleUsageOutcome {
-  const outcome = withReadOnlyDatabase(databasePath, (db): DbCycleUsageOutcome => {
-    const roots = db
+  const outcome = withReadOnlyStore(databasePath, (store): DbCycleUsageOutcome => {
+    const roots = store.db
       .prepare<[], OpenCodeSessionRow>(
-        'SELECT id, parent_id, model, time_updated FROM session WHERE parent_id IS NULL',
+        `SELECT id, parent_id, model, time_updated FROM ${store.relations.sessions} AS s WHERE parent_id IS NULL`,
       )
       .all();
 
@@ -352,8 +370,8 @@ export function collectOpenCodeCycleUsage(databasePath: string, window: UsageWin
       if (window.since !== undefined && readNumber(root.time_updated) < window.since) {
         continue;
       }
-      const tree = collectOpenCodeSessionTree(db, root.id);
-      const usage = accumulateOpenCodeMessages(db, tree, root.id, openCodeSessionModel(root.model), window);
+      const tree = collectOpenCodeSessionTree(store, root.id);
+      const usage = accumulateOpenCodeMessages(store, tree, root.id, openCodeSessionModel(root.model), window);
       if (usage.perModel.length > 0) {
         sessions.push(usage);
       }
@@ -362,5 +380,5 @@ export function collectOpenCodeCycleUsage(databasePath: string, window: UsageWin
     return { available: true, sessions };
   });
 
-  return outcome ?? { available: false, reason: missingDatabaseReason('OpenCode', databasePath) };
+  return outcomeOf(outcome, databasePath);
 }

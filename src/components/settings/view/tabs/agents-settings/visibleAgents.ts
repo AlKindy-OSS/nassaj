@@ -1,7 +1,5 @@
-import {
-  filterDisabledProviders,
-  isProviderGloballyDisabled,
-} from '../../../../../../shared/disabledProviders';
+import { HARNESS_DISPLAY_ORDER } from '../../../../../../shared/harnessOrder';
+import { filterDisabledProviders } from '../../../../../../shared/disabledProviders';
 import { isHarnessOffered, resolveNewWorkHarness } from '../../../../../stores/harnessAvailabilityStore';
 import type { AgentProvider } from '../../../types/types';
 
@@ -22,30 +20,17 @@ import type { AgentProvider } from '../../../types/types';
  * could only ever say "not connected". Kept in the union and in the AGENT_NAMES
  * map so nothing that still references the id breaks.
  *
- * Ordered by the COMPANY'S FIRST GENERATIVE-AI RELEASE — a generative model or
- * tool, whichever came first (owner, 2026-09-12, T-1760; replaces the 2026-08-01
- * agent-CLI seniority order). Same-company tiles sit together.
- *
- *   antigravity  Google         Smart Reply (Inbox)    2015-11-04
- *   codex        OpenAI         GPT-1                  2018-06
- *   claude       Anthropic      Claude 1               2023-03-14
- *   deepseek     DeepSeek       DeepSeek-Coder         2023-11-02
- *   opencode     SST/Anomaly    OpenCode               2025-06-19
- *
- * Verified 2026-09-12: Smart Reply decodes replies with a word-level LSTM
- * (Google Research blog). DeepSeek ships its own agent too (deepseek-harness,
- * first public 2026-08-13), but the company's row is dated by its first
- * release. glm stays hidden and undated at the end.
+ * Order: `shared/harnessOrder.ts`, the one harness order for every screen
+ * (owner T-1760 2026-09-12, made app-wide 2026-12-19). glm stays hidden at the end.
  *
  * cursor/qwen/hermes/kimi are retired BODIES (T-1953) and are gone from this
  * order permanently, not merely disabled — `visibleSettingsAgents()` must
  * never show them again even after they eventually leave DISABLED_PROVIDERS
  * too (finding H6).
  */
-export const SETTINGS_AGENT_ORDER: readonly AgentProvider[] = Object.freeze([
-  'antigravity', 'codex', 'claude',
-  'deepseek', 'dsh', 'opencode', 'glm',
-] as AgentProvider[]);
+export const SETTINGS_AGENT_ORDER: readonly AgentProvider[] = Object.freeze(
+  [...HARNESS_DISPLAY_ORDER] as AgentProvider[],
+);
 
 /**
  * Providers that appear in the settings strip as "coming soon" tiles — they are
@@ -83,25 +68,11 @@ export function availableSettingsAgents(enabled?: readonly string[]): AgentProvi
 }
 
 /**
- * هل يصلح المعرّف المخزَّن وكيلاً افتراضياً الآن؟ يجب أن يكون بلاطةً ظاهرة في
- * الشريط وغير معطَّل عالمياً ولا أطفأه المالك — فمزوّدات «قريباً» لا تصلح رغم ظهورها.
- */
-export function isUsableDefaultSettingsAgent(agent: string): agent is AgentProvider {
-  if (!agent) return false;
-  return (availableSettingsAgents() as string[]).includes(agent) && !isProviderGloballyDisabled(agent);
-}
-
-/**
  * أول وكيل يُعرض: الرابط العميق (`?settingsAgent=`) يغلب ما دام وكيله لم يُطفئه
- * المالك، ثم الافتراضي الذي اختاره المستخدم إن بقي صالحاً، ثم وكيل العقدة
- * الافتراضي من المُحلِّل الواحد (ADR-258 D7) — لا وكيلَ ثابتاً.
+ * المالك، وإلّا وكيل الخادم الافتراضي من المُحلِّل الواحد (ADR-258 D7، T-2236)
+ * — لا تفضيلَ لكل عضو ولا وكيلَ ثابتاً.
  */
-export function resolveInitialSettingsAgent(
-  deepLinkAgent: AgentProvider | undefined,
-  storedDefault: string,
-): AgentProvider {
+export function resolveInitialSettingsAgent(deepLinkAgent: AgentProvider | undefined): AgentProvider {
   if (deepLinkAgent && isHarnessOffered(deepLinkAgent)) return deepLinkAgent;
-  return isUsableDefaultSettingsAgent(storedDefault)
-    ? storedDefault
-    : resolveNewWorkHarness(null) as AgentProvider;
+  return resolveNewWorkHarness() as AgentProvider;
 }

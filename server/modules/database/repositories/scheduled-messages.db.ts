@@ -7,6 +7,7 @@ import type { HarnessPermissionMode } from '../../../../shared/harness-capabilit
 
 export type ScheduledMessageStatus = 'pending' | 'running' | 'sent' | 'failed' | 'cancelled';
 export type ScheduledMessageOptions = Readonly<{
+  sessionTarget?: 'current' | 'new';
   model?: string;
   effort?: TurnEffort;
   /** Any harness mode; the session's harness decides which (`scheduledTurnOptions`). */

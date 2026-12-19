@@ -1,39 +1,23 @@
 /**
- * vendor-binary-integrity (SL-7 / OCC-15, M-4) — sha256 root-of-trust pin for
- * the vendor CLI binaries nassaj spawns, with a FAIL-CLOSED launch guard.
+ * vendor-binary-integrity (SL-7 / OCC-15, M-4; ADR-269 G5) — sha256 root-of-trust pin for
+ * the vendor CLI binaries nassaj spawns. Since ADR-269 (owner 2026-12-19) it WARNS, never refuses.
  *
  * WHY
  * ---
- * The GLM carrier (`sst/opencode`) is a third-party binary downloaded from
- * GitHub. OCC-15 cleared its supply chain for the pinned version ONLY
- * (opencode 1.18.32). A
- * later silent swap — a tampered install, a compromised npm tarball, a
- * PATH-shadowing `opencode` earlier in $PATH — would run un-reviewed code with
- * the vendor's cage/permission ceiling around it. This guard pins the exact
- * sha256 of each approved binary and refuses to hand the path to a spawner when
- * the on-disk bytes deviate.
+ * The GLM carrier (`sst/opencode`) is a third-party binary downloaded from GitHub. OCC-15 cleared
+ * its supply chain for the pinned version ONLY (opencode 1.18.32). A later swap (another release,
+ * a tampered install, a PATH-shadowing `opencode`) runs code that review did not cover. The owner
+ * decided that Nassaj accepts every harness version: a different build runs, and the armed pin
+ * makes the deviation visible (one warning line and one `vendor_binary_unpinned` audit row per
+ * build per process) instead of refusing the spawn.
  *
- * M-4 (qa-critic condition, PROVEN from code): the digest is verified AFTER the
- * FINAL path is resolved — i.e. AFTER `OPENCODE_PATH` override, the standard
- * install location, and the bare-`opencode` PATH fallback. Verifying a hard-coded path instead would let an operator route
- * around the pin with an env var. So `verifyVendorBinaryDigest` takes the
- * already-resolved path, and — for a bare command name — resolves it through
- * $PATH itself before hashing, so the PATH-fallback branch is covered too.
+ * M-4 (qa-critic condition): the digest is checked AFTER the FINAL path is resolved (after the
+ * `OPENCODE_PATH` override, the standard install location, and the bare-`opencode` PATH fallback),
+ * so `verifyVendorBinaryDigest` takes the already-resolved path and walks $PATH for a bare name.
  *
- * BACKWARD COMPATIBILITY / OPT-IN
- * -------------------------------
- * The guard is gated behind `NASSAJ_VENDOR_BINARY_PIN` (default OFF), mirroring
- * the fleet-flag posture of NASSAJ_OPENCODE_CARRIER (owner
- * decision, plan §7.2). When the flag is OFF the guard is a strict no-op: it
- * does NOT hash, does NOT throw, and returns the path unchanged, so the live
- * opencode path keeps working byte-for-byte. When the flag is ON and the digest
- * MATCHES the pin, the path is likewise returned unchanged. Only an ENABLED
- * guard facing a MISMATCH — or a state it cannot verify — refuses the spawn.
- *
- * FAIL-CLOSED on the unverifiable case (deliberate, per docker-sock-guard
- * precedent): once ENABLED, a binary that cannot be located or read is treated
- * exactly like a mismatch — an un-hashable binary is indistinguishable from a
- * tampered one at launch time. When DISABLED, nothing is checked at all.
+ * OPT-IN: gated behind `NASSAJ_VENDOR_BINARY_PIN` (default OFF). Off = a strict no-op (no hashing).
+ * On = hash and compare; a mismatch or an unreadable binary is reported, and the path is returned
+ * unchanged either way.
  */
 
 import { createHash } from 'node:crypto';
@@ -58,30 +42,25 @@ export const PINNED_VENDOR_DIGESTS = Object.freeze({
   }),
 });
 
-/** Env flag that ARMS the pin. Default OFF for literal opencode back-compat. */
+/** Env flag that ARMS the pin. Default OFF. */
 export const VENDOR_BINARY_PIN_FLAG = 'NASSAJ_VENDOR_BINARY_PIN';
 
+/** Audit action of a spawned vendor binary that is not the pinned build (ADR-269 G5). */
+export const VENDOR_BINARY_UNPINNED_AUDIT = 'vendor_binary_unpinned';
+
+/** Builds already reported in this process (`vendor:reason:sha`): one row per build, not per spawn. */
+const reportedBuilds = new Set();
+
 /**
- * Typed refusal so callers/tests assert without string matching. Thrown ONLY
- * when the guard is armed AND the binary fails verification (mismatch or
- * unverifiable). Carries the vendor id and the resolved path for the log line.
+ * Default audit sink: one audit_log row. Loaded lazily (the database imports utils, which
+ * imports this module). Never throws; a failed write only logs.
+ * @param {string} action
+ * @param {Record<string, unknown>} metadata
  */
-export class VendorBinaryIntegrityError extends Error {
-  /**
-   * @param {string} message
-   * @param {{ vendorId?: string, resolvedPath?: string|null,
-   *           expected?: string|null, actual?: string|null,
-   *           reason?: 'mismatch'|'unverifiable' }} [details]
-   */
-  constructor(message, details = {}) {
-    super(message);
-    this.name = 'VendorBinaryIntegrityError';
-    this.vendorId = details.vendorId ?? null;
-    this.resolvedPath = details.resolvedPath ?? null;
-    this.expected = details.expected ?? null;
-    this.actual = details.actual ?? null;
-    this.reason = details.reason ?? 'mismatch';
-  }
+function auditToDatabase(action, metadata) {
+  import('../../modules/database/index.js')
+    .then(({ auditLogDb }) => auditLogDb.record(action, { userId: null, metadata }))
+    .catch((error) => console.warn('[vendor-binary-integrity] audit not recorded', { error: error?.code ?? 'error' }));
 }
 
 /**
@@ -157,128 +136,68 @@ export function computeFileSha256(filePath) {
 }
 
 /**
- * Verifies the on-disk bytes of an ALREADY-RESOLVED vendor binary against the
- * root-of-trust pin, and returns the path for convenient chaining
- * (`spawn(verifyVendorBinaryDigest(id, resolveX()), ...)`).
+ * Hashes the ALREADY-RESOLVED spawn target when the pin is armed and reports a deviation.
+ * Returns `binaryPath` unchanged in every case (`spawn(verifyVendorBinaryDigest(id, p), ...)`).
  *
- * Contract:
- *   - guard DISABLED (flag off, no explicit override) → NO-OP: returns
- *     `binaryPath` unchanged, no hashing, never throws (literal back-compat);
- *   - guard ENABLED + no pin registered for `vendorId` → NO-OP pass-through
- *     (an un-pinned vendor is out of this guard's mandate);
- *   - guard ENABLED + binary hashes to the pin → returns `binaryPath`;
- *   - guard ENABLED + MISMATCH → throws VendorBinaryIntegrityError (spawn is
- *     refused because the caller never receives a path);
- *   - guard ENABLED + UNVERIFIABLE (cannot locate/read the binary) → throws
- *     (fail-closed: un-hashable is treated as tampered).
+ *   - guard DISABLED → no hashing at all;
+ *   - guard ENABLED + no pin for `vendorId`, or the bytes match → nothing reported;
+ *   - guard ENABLED + MISMATCH or UNVERIFIABLE (cannot locate/read) → one warning line and one
+ *     `vendor_binary_unpinned` audit row per build per process; the spawn still runs (ADR-269 G5).
  *
  * @param {string} vendorId e.g. 'opencode'
  * @param {string} binaryPath the FINAL resolved spawn target (post-override/PATH)
  * @param {object} [deps]
  * @param {NodeJS.ProcessEnv} [deps.env]
  * @param {boolean} [deps.enforced] explicit arm/disarm override (else read the flag)
- * @param {Record<string, { sha256: string }>} [deps.pins] digest table (tests)
+ * @param {Record<string, { version?: string, sha256: string }>} [deps.pins] digest table (tests)
  * @param {(p: string, env: NodeJS.ProcessEnv) => string|null} [deps.resolveExecutable]
  * @param {(p: string) => string} [deps.hashFile]
- * @param {(msg: string) => void} [deps.logError]
- * @returns {string} `binaryPath`, unchanged, when verification passes or is skipped
- * @throws {VendorBinaryIntegrityError} when armed and verification fails
+ * @param {(msg: string) => void} [deps.logWarn]
+ * @param {(action: string, metadata: Record<string, unknown>) => void} [deps.audit]
+ * @param {Set<string>} [deps.seen] builds already reported (tests pass a fresh set)
+ * @returns {string} `binaryPath`, unchanged
  */
 export function verifyVendorBinaryDigest(vendorId, binaryPath, deps = {}) {
-  const {
-    env = process.env,
-    pins = PINNED_VENDOR_DIGESTS,
-    resolveExecutable = resolveExecutableForHashing,
-    hashFile = computeFileSha256,
-    logError = console.error,
-  } = deps;
-
-  const enforced = typeof deps.enforced === 'boolean'
-    ? deps.enforced
-    : isVendorBinaryPinEnabled(env);
-
-  // DISABLED → strict no-op. This is the branch that keeps live opencode
-  // byte-for-byte unchanged when the flag is off.
-  if (!enforced) {
-    return binaryPath;
-  }
-
-  const pin = pins?.[vendorId];
-  if (!pin || typeof pin.sha256 !== 'string' || pin.sha256.trim() === '') {
-    // No root-of-trust entry for this vendor → nothing to enforce.
-    return binaryPath;
-  }
-  const expected = pin.sha256.trim().toLowerCase();
-
-  const resolvedPath = resolveExecutable(binaryPath, env);
-  if (!resolvedPath) {
-    const message = buildRefusalMessage(vendorId, binaryPath, {
-      reason: 'unverifiable',
-      detail: `cannot locate a readable binary for spawn target "${binaryPath}" — `
-        + 'an un-hashable binary is treated as tampered (fail-closed)',
-    });
-    logError(message);
-    throw new VendorBinaryIntegrityError(message, {
-      vendorId,
-      resolvedPath: null,
-      expected,
-      actual: null,
-      reason: 'unverifiable',
-    });
-  }
-
-  let actual;
-  try {
-    actual = hashFile(resolvedPath).trim().toLowerCase();
-  } catch (err) {
-    const message = buildRefusalMessage(vendorId, resolvedPath, {
-      reason: 'unverifiable',
-      detail: `failed to hash "${resolvedPath}" (${err?.code || err?.message || 'unknown error'}) `
-        + '— treated as tampered (fail-closed)',
-    });
-    logError(message);
-    throw new VendorBinaryIntegrityError(message, {
-      vendorId,
-      resolvedPath,
-      expected,
-      actual: null,
-      reason: 'unverifiable',
-    });
-  }
-
-  if (actual !== expected) {
-    const message = buildRefusalMessage(vendorId, resolvedPath, {
-      reason: 'mismatch',
-      detail: `sha256 ${actual} does not match the pinned ${pin.version} digest ${expected}`,
-    });
-    logError(message);
-    throw new VendorBinaryIntegrityError(message, {
-      vendorId,
-      resolvedPath,
-      expected,
-      actual,
-      reason: 'mismatch',
-    });
-  }
-
+  const { env = process.env, pins = PINNED_VENDOR_DIGESTS } = deps;
+  const enforced = typeof deps.enforced === 'boolean' ? deps.enforced : isVendorBinaryPinEnabled(env);
+  const pin = enforced ? pins?.[vendorId] : null;
+  if (!pin || typeof pin.sha256 !== 'string' || pin.sha256.trim() === '') return binaryPath;
+  const deviation = digestDeviation(binaryPath, pin.sha256.trim().toLowerCase(), env, deps);
+  if (deviation) reportDeviation(vendorId, pin, deviation, deps);
   return binaryPath;
 }
 
 /**
- * @param {string} vendorId
- * @param {string|null} pathForLog
- * @param {{ reason: 'mismatch'|'unverifiable', detail: string }} info
- * @returns {string}
+ * null when the resolved binary hashes to `expected`; else what was observed.
+ * @returns {{ reason: 'mismatch'|'unverifiable', actual: string|null, resolvedPath: string|null }|null}
  */
-function buildRefusalMessage(vendorId, pathForLog, info) {
-  return [
-    `[vendor-binary-integrity] REFUSING TO SPAWN "${vendorId}": ${info.detail}.`,
-    `Resolved path: ${pathForLog ?? '(unresolved)'}.`,
-    'This binary is pinned to a root-of-trust sha256 (OCC-15/ADR-062). A deviation means',
-    'the on-disk bytes are not the reviewed, approved release — refusing to run un-vetted',
-    'code under the vendor cage/permission ceiling.',
-    `Remediation: reinstall the approved version, or (for an intentional upgrade) re-verify`,
-    'the digest against GitHub/npm and raise the pin in vendor-binary-integrity.js AND the ADR.',
-    `To temporarily run WITHOUT the pin, unset ${VENDOR_BINARY_PIN_FLAG} (default is off).`,
-  ].join('\n');
+function digestDeviation(binaryPath, expected, env, deps) {
+  const { resolveExecutable = resolveExecutableForHashing, hashFile = computeFileSha256 } = deps;
+  const resolvedPath = resolveExecutable(binaryPath, env);
+  if (!resolvedPath) return { reason: 'unverifiable', actual: null, resolvedPath: null };
+  let actual;
+  try {
+    actual = hashFile(resolvedPath).trim().toLowerCase();
+  } catch {
+    return { reason: 'unverifiable', actual: null, resolvedPath };
+  }
+  return actual === expected ? null : { reason: 'mismatch', actual, resolvedPath };
+}
+
+/** One warning line and one audit row per build per process. Never throws. */
+function reportDeviation(vendorId, pin, deviation, deps) {
+  const { logWarn = console.warn, audit = auditToDatabase, seen = reportedBuilds } = deps;
+  const key = `${vendorId}:${deviation.reason}:${deviation.actual ?? deviation.resolvedPath ?? ''}`;
+  if (seen.has(key)) return;
+  seen.add(key);
+  const what = deviation.reason === 'mismatch' ? `sha256 ${deviation.actual}` : 'an unreadable binary';
+  try {
+    logWarn(`[vendor-binary-integrity] "${vendorId}" at ${deviation.resolvedPath ?? '(unresolved)'} is not the reviewed `
+      + `${vendorId} ${pin.version ?? ''} build (${what}); it runs anyway (ADR-269 G5).`);
+    audit(VENDOR_BINARY_UNPINNED_AUDIT, {
+      vendorId, reason: deviation.reason, pinnedVersion: pin.version ?? null, actualSha256: deviation.actual,
+    });
+  } catch {
+    /* reporting never blocks the spawn */
+  }
 }

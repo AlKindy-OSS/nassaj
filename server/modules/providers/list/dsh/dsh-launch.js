@@ -65,7 +65,7 @@ export const DSH_LAYER_SHA256 = 'c3930bffd7a20fcaa591a890a506e3b81432c2c35d48dfc
  */
 export const DSH_POLICY_PLUGIN_SHA256 = Object.freeze({
   'index.mjs': '60fde29d3973d8dece6eaeb2f746af14e87eca8bbaa6b17024d6e69b261ff71b',
-  'package.json': '22385336d77b6af3da14790840d213ac51f988a753cfeeb8fb4fa72b22072a88',
+  'package.json': '0e7af14ef92d72406398229290863cbb947cc8c04927b1f1e59f80999c7bf984',
 });
 
 /** The exact env keys a dsh child receives (sorted). */
@@ -391,19 +391,4 @@ export function finalizeDshLocalLaunch(launch, { token, layerPath, serverEnv = p
     ...launch, layerPath, args: [launch.script, ...buildDshLaunchArgv(layerPath)],
     env: assertExactDshEnv(sanitizeVendorAgentEnv(env), DSH_LOCAL_ENV_ALLOW_LIST),
   };
-}
-
-/**
- * The version of the dsh package a resolved entry belongs to (its package.json),
- * read without running it; null when it is not a dsh package entry.
- * @param {string} script the resolved dsh entry (…/@deepseek-ai/dsh/lib/bin.js)
- * @returns {string|null}
- */
-export function dshInstalledVersion(script) {
-  try {
-    const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(path.dirname(script)), 'package.json'), 'utf8'));
-    return manifest?.name === '@deepseek-ai/dsh' && typeof manifest.version === 'string' ? manifest.version : null;
-  } catch {
-    return null;
-  }
 }

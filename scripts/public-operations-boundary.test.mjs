@@ -561,7 +561,10 @@ test('public defaults stay host-neutral and monitors use the governed restart ga
     const executable = text.split('\n').filter(line => !/^\s*(?:#|\/\/)/.test(line)).join('\n');
     assert.doesNotMatch(executable, /\bpm2\s+(?:restart|reload|stop|delete)\b/, relative);
   }
-  assert.match(memoryGuard, /bash scripts\/safe-restart\.sh --exec/);
+  // B-846: the memory guard is alert-only — it queues an owner request, never restarts.
+  const guardCode = memoryGuard.split('\n').filter(line => !/^\s*#/.test(line)).join('\n');
+  assert.doesNotMatch(guardCode, /safe-restart\.sh/);
+  assert.match(guardCode, /request-server-action\.mjs --action safe-restart/);
   assert.doesNotMatch(liveness, /\bkill\s+-|\bpm2\s+(?:restart|reload|stop|delete)\b/);
   assert.doesNotMatch(liveness, /\bpm2\s+(?:pid|jlist)\b/, 'liveness reads must not spawn a PM2 daemon');
 });

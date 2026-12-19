@@ -13,13 +13,13 @@ import test from 'node:test';
 
 import { locateClaudeTranscript } from '../claude-projects-roots.js';
 import {
+  checkClaudeResumeBridgeAfterTurn,
   ensureClaudeResumeReachable,
   removeClaudeResumeBridgeLinks,
   type ResumeBridgeDeps,
 } from '../claude-resume-bridge.js';
 
 const SID = '4f1c2a7e-0b8d-4c55-9a51-3b0e6f2d9c11';
-const PROVEN = '2.1.325';
 
 type Trees = { base: string; cwd: string; enc: string; creator: string; member: string; recorded: string };
 
@@ -40,12 +40,11 @@ function trees(t: test.TestContext, sourceEntries: string[] = []): Trees {
   return { base, cwd, enc, creator, member, recorded };
 }
 
-/** Deps of a shared writer on a proven CLI. */
+/** Deps of a shared writer (ADR-269: no CLI version is consulted). */
 function deps(overrides: Partial<ResumeBridgeDeps> = {}): Partial<ResumeBridgeDeps> {
   return {
     sharedWritingEnabled: () => true,
     isSharedWriter: async () => true,
-    cliVersion: async () => PROVEN,
     audit: () => undefined,
     ...overrides,
   };
@@ -115,16 +114,14 @@ test('R4: a writer <sid> node that is neither its own dir nor the sidecar link i
     { code: 'shared_write_transcript_conflict' });
 });
 
-test('R5: an unproven CLI or a non-writer creates no projects dir in the writer tree', async (t) => {
+test('R5: a non-writer creates no projects dir in the writer tree; a writer then creates it', async (t) => {
   const tr = trees(t);
   fs.rmSync(path.join(tr.member, 'projects'), { recursive: true });
-  await assert.rejects(ensureClaudeResumeReachable(input(tr), deps({ cliVersion: async () => '9.9.9' })),
-    { code: 'shared_writing_cli_unproven' });
   await assert.rejects(ensureClaudeResumeReachable(input(tr), deps({ isSharedWriter: async () => false })),
     { code: 'shared_writing_forbidden' });
   assert.deepEqual(fs.readdirSync(tr.member), [], 'the writer tree is untouched');
-  const proven = await ensureClaudeResumeReachable(input(tr), deps());
-  assert.equal(proven.mode, 'file_link', 'a proven CLI then creates it');
+  const linked = await ensureClaudeResumeReachable(input(tr), deps());
+  assert.equal(linked.mode, 'file_link', 'a shared writer then creates it, whatever the CLI version');
   assert.equal(fs.realpathSync(writerFile(tr)), tr.recorded);
 });
 
@@ -158,11 +155,15 @@ test('an existing writer dir link elsewhere is refused, never replaced or follow
   assert.deepEqual(fs.readdirSync(elsewhere), []);
 });
 
-test('unproven CLI version is refused with shared_writing_cli_unproven and creates nothing', async (t) => {
+test('ADR-269 (was: unproven CLI refused): no version is consulted; the writer is linked', async (t) => {
   const tr = trees(t);
-  await assert.rejects(ensureClaudeResumeReachable(input(tr), deps({ cliVersion: async () => '9.9.9' })),
-    { code: 'shared_writing_cli_unproven' });
-  assert.deepEqual(fs.readdirSync(path.join(tr.member, 'projects')), []);
+  const consulted: string[] = [];
+  const result = await ensureClaudeResumeReachable(input(tr), {
+    ...deps(), cliVersion: async () => { consulted.push('cliVersion'); return '9.9.9'; },
+  } as Partial<ResumeBridgeDeps>);
+  assert.equal(result.state, 'linked');
+  assert.equal(fs.realpathSync(writerFile(tr)), tr.recorded);
+  assert.deepEqual(consulted, [], 'the installed CLI version is never read');
 });
 
 test('flag 0: no links even when sharedResume is passed', async (t) => {
@@ -193,11 +194,11 @@ test('a recorded file whose dir is not encode(runCwd) is refused for a shared wr
   await assert.rejects(ensureClaudeResumeReachable(wrongCwd, deps()), { code: 'shared_write_transcript_unavailable' });
 });
 
-test('same tree (member projects links to the shared store): reachable, no link, no proof needed', async (t) => {
+test('same tree (member projects links to the shared store): reachable, no link', async (t) => {
   const tr = trees(t);
   fs.rmSync(path.join(tr.member, 'projects'), { recursive: true });
   fs.symlinkSync(path.join(tr.creator, 'projects'), path.join(tr.member, 'projects'));
-  const result = await ensureClaudeResumeReachable(input(tr), deps({ cliVersion: async () => '9.9.9' }));
+  const result = await ensureClaudeResumeReachable(input(tr), deps());
   assert.equal(result.state, 'reachable');
   assert.equal(result.mode, 'same_tree');
 });
@@ -331,4 +332,131 @@ test('CRIT-1: projects linked to a shared store is not a stale bridge link', asy
   fs.rmSync(path.join(tr.member, 'projects'), { recursive: true });
   fs.symlinkSync(path.join(tr.creator, 'projects'), path.join(tr.member, 'projects'));
   assert.equal((await ensureClaudeResumeReachable(input(tr, tr.member, false), deps())).state, 'not_bridged');
+});
+
+// ADR-269 G1: the run-time guard that replaced the CLI version list.
+
+type Notice = { noticeCode: string; audienceUserId: unknown };
+type LinkAudit = { strayKept: boolean; linkRestored: boolean; recordedKept: boolean };
+
+async function bridgedTurn(t: test.TestContext) {
+  const tr = trees(t);
+  const result = await ensureClaudeResumeReachable(input(tr), deps());
+  const notices: Notice[] = [];
+  const audits: LinkAudit[] = [];
+  const check = () => checkClaudeResumeBridgeAfterTurn(result, {
+    userId: 2, sessionId: SID, notify: (notice) => notices.push(notice),
+  }, { audit: (payload) => audits.push(payload), now: () => 1700000000000 });
+  return { tr, result, notices, audits, check };
+}
+
+test('ADR-269: a bridged turn records the link and the recorded file before the turn', async (t) => {
+  const { tr, result } = await bridgedTurn(t);
+  assert.equal(result.link?.link, writerFile(tr));
+  assert.equal(result.link?.file, tr.recorded);
+  assert.equal(result.link?.ino, fs.statSync(tr.recorded).ino);
+});
+
+test('ADR-269: an in-place append keeps the link: intact and grew, nothing audited or told', async (t) => {
+  const { tr, notices, audits, check } = await bridgedTurn(t);
+  fs.appendFileSync(writerFile(tr), '{"type":"assistant"}\n');
+  assert.deepEqual(check(), { state: 'intact', grew: true });
+  assert.deepEqual(notices, []);
+  assert.deepEqual(audits, []);
+});
+
+test('ADR-269: a link replaced by a file is kept aside (never deleted), relinked, audited, writer told', async (t) => {
+  const { tr, notices, audits, check } = await bridgedTurn(t);
+  const before = fs.readFileSync(tr.recorded, 'utf8');
+  fs.rmSync(writerFile(tr));
+  fs.writeFileSync(writerFile(tr), 'private turn\n');
+  const verdict = check();
+  assert.equal(verdict.state, 'replaced');
+  const stray = verdict.state === 'replaced' ? verdict.strayPath : null;
+  assert.equal(stray, `${writerFile(tr)}.stray-1700000000000`);
+  assert.equal(fs.readFileSync(String(stray), 'utf8'), 'private turn\n', 'the stray turn is preserved');
+  assert.ok(isLink(writerFile(tr)) && fs.realpathSync(writerFile(tr)) === tr.recorded, 'link restored');
+  assert.equal(fs.readFileSync(tr.recorded, 'utf8'), before, 'the recorded file is untouched');
+  assert.deepEqual(audits, [{ userId: 2, sessionId: SID, strayKept: true, linkRestored: true, recordedKept: true }]);
+  assert.deepEqual(notices.map((n) => [n.noticeCode, n.audienceUserId]), [['shared_write_link_replaced', 2]]);
+});
+
+test('ADR-269: a missing link is restored; a link to another file is kept aside', async (t) => {
+  const missing = await bridgedTurn(t);
+  fs.rmSync(writerFile(missing.tr));
+  const verdict = missing.check();
+  assert.deepEqual(verdict, { state: 'replaced', strayPath: null, linkRestored: true, recordedKept: true });
+  const other = await bridgedTurn(t);
+  const elsewhere = path.join(other.tr.base, 'elsewhere.jsonl');
+  fs.writeFileSync(elsewhere, 'x\n');
+  fs.rmSync(writerFile(other.tr));
+  fs.symlinkSync(elsewhere, writerFile(other.tr));
+  const moved = other.check();
+  assert.equal(moved.state === 'replaced' && fs.readlinkSync(String(moved.strayPath)), elsewhere);
+  assert.equal(fs.readFileSync(elsewhere, 'utf8'), 'x\n', 'the other file is untouched');
+});
+
+test('ADR-269: a replaced recorded file is reported, never relinked or touched', async (t) => {
+  const { tr, audits, notices, check } = await bridgedTurn(t);
+  fs.rmSync(tr.recorded);
+  fs.writeFileSync(tr.recorded, 'new inode\n');
+  const verdict = check();
+  assert.equal(verdict.state, 'replaced');
+  assert.equal(verdict.state === 'replaced' && verdict.recordedKept, false);
+  assert.equal(fs.readFileSync(tr.recorded, 'utf8'), 'new inode\n');
+  assert.equal(audits.length, 1);
+  assert.equal(notices.length, 1);
+});
+
+test('ADR-269: same tree, not bridged or refused results are not checked', async (t) => {
+  const tr = trees(t);
+  const notBridged = await ensureClaudeResumeReachable(input(tr, tr.member, false), deps());
+  const ctx = { userId: 2, sessionId: SID, notify: () => assert.fail('no notice') };
+  assert.deepEqual(checkClaudeResumeBridgeAfterTurn(notBridged, ctx), { state: 'not_checked' });
+  assert.deepEqual(checkClaudeResumeBridgeAfterTurn(null, ctx), { state: 'not_checked' });
+});
+
+// ADR-269 G1 qa item 4: a stray left by a crash or drain before the after-turn check
+// is repaired at the next turn start, the same safe way.
+
+test('turn start: a stray rename-written copy is kept aside, the link restored, audited, the turn runs', async (t) => {
+  const first = await bridgedTurn(t);
+  const { tr } = first;
+  const recordedBefore = fs.readFileSync(tr.recorded, 'utf8');
+  fs.rmSync(writerFile(tr));
+  fs.writeFileSync(writerFile(tr), `${recordedBefore}{"type":"assistant","private":true}\n`);
+  const audits: unknown[] = [];
+  const result = await ensureClaudeResumeReachable(input(tr), deps({
+    linkRepairAudit: (payload) => audits.push(payload), now: () => 1700000000001,
+  }));
+  assert.equal(result.mode, 'file_link');
+  assert.ok(isLink(writerFile(tr)) && fs.realpathSync(writerFile(tr)) === tr.recorded, 'link restored');
+  const stray = `${writerFile(tr)}.stray-1700000000001`;
+  assert.match(fs.readFileSync(stray, 'utf8'), /"private":true/u, 'the stray turn is preserved, never deleted');
+  assert.equal(fs.readFileSync(tr.recorded, 'utf8'), recordedBefore, 'the recorded file is untouched');
+  assert.deepEqual(audits, [{
+    userId: 2, sessionId: SID, strayKept: true, linkRestored: true, recordedKept: true, phase: 'turn_start',
+  }]);
+});
+
+test('turn start: a stray that is not a copy of the recorded transcript stays a conflict', async (t) => {
+  const { tr } = await bridgedTurn(t);
+  fs.rmSync(writerFile(tr));
+  fs.writeFileSync(writerFile(tr), 'member fork\n');
+  const audits: unknown[] = [];
+  await assert.rejects(ensureClaudeResumeReachable(input(tr), deps({ linkRepairAudit: (p) => audits.push(p) })),
+    { code: 'shared_write_transcript_conflict' });
+  assert.equal(fs.readFileSync(writerFile(tr), 'utf8'), 'member fork\n');
+  assert.deepEqual(audits, []);
+});
+
+test('turn start: no repair when the recorded transcript is no longer intact', async (t) => {
+  const { tr } = await bridgedTurn(t);
+  const copy = fs.readFileSync(tr.recorded, 'utf8');
+  fs.rmSync(writerFile(tr));
+  fs.writeFileSync(writerFile(tr), copy);
+  fs.linkSync(tr.recorded, path.join(tr.base, 'second-name.jsonl'));
+  await assert.rejects(ensureClaudeResumeReachable(input(tr), deps({ linkRepairAudit: () => assert.fail('no repair') })),
+    { code: 'shared_write_transcript_unavailable' });
+  assert.ok(!isLink(writerFile(tr)), 'the stray stays where it was');
 });

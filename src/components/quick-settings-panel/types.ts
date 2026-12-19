@@ -7,6 +7,7 @@ export type PreferenceToggleKey =
   | 'showThinking'
   | 'showToolCalls'
   | 'hideErrors'
+  | 'hideSchedulingTools'
   | 'autoScrollToBottom'
   | 'showHardwareUsage';
 

@@ -293,3 +293,40 @@ test('REST bulk delete_permanently: per-item results, refused items survive unto
   });
   assert.ok(archive.json.data.results.every((row: any) => row.success), 'bulk archive still allowed');
 });
+
+// ── B-576 acceptance (owner terms) ───────────────────────────────────────────
+// "A project member who did not start a conversation and is neither the project
+// owner nor an admin cannot permanently delete it (403, nothing removed); its
+// creator, the project owner and an admin can."
+
+test('B-576 acceptance: a plain member gets 403 permanently deleting another member\'s conversation', async () => {
+  const bystander = userDb.createUser(`b576_mem_${sessionId.slice(0, 8)}`, 'hash', 'user') as TestUser;
+  projectMembersDb.add(projectId, bystander.id, 'member', projectOwner.id);
+  assert.equal(participantsDb.isParticipant(sessionId, bystander.id), false, 'precondition: not a participant');
+
+  const single = await call('DELETE', `/api/providers/sessions/${sessionId}?force=true`, bystander, { confirm: 'Shared' });
+  assert.equal(single.status, 403);
+  assert.equal(single.json.error.code, 'session_delete_forbidden');
+  const fromDisk = await call('DELETE', `/api/providers/sessions/${sessionId}?force=true&deletedFromDisk=true`,
+    bystander, { confirm: 'Shared' });
+  assert.equal(fromDisk.status, 403);
+  const bulk = await call('POST', '/api/providers/sessions/bulk', bystander, {
+    action: 'delete_permanently', ids: [sessionId], confirm: 'delete 1 conversations',
+  });
+  assert.equal(bulk.json.data?.results?.[0]?.error?.code, 'session_delete_forbidden');
+  assertSessionSurvives();
+});
+
+for (const [label, pick] of [
+  ['creator', () => creator],
+  ['project owner', () => projectOwner],
+  ['admin', () => admin],
+] as const) {
+  test(`B-576 acceptance: the ${label} permanently deletes over REST`, async () => {
+    const deleted = await call('DELETE', `/api/providers/sessions/${sessionId}?force=true`, pick(), { confirm: 'Shared' });
+    assert.equal(deleted.status, 200);
+    assert.equal(deleted.json.data.action, 'deleted');
+    assert.equal(sessionsDb.getSessionById(sessionId), null);
+    assert.equal(fs.existsSync(transcript), false);
+  });
+}

@@ -120,7 +120,6 @@ async function submit(view: ReturnType<typeof renderPair>, text: string) {
 
 /** Cycles the composer mode `steps` times, sends once, returns the sent payload. */
 async function sendAfterCycles(provider: Body, session: Session, steps: number) {
-  localStorage.setItem('selected-provider', provider);
   const view = renderPair(provider, session);
   for (let i = 0; i < steps; i += 1) {
     act(() => view.hook.result.current.ps.cyclePermissionMode());

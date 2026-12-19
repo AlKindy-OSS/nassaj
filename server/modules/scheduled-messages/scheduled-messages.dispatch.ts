@@ -12,7 +12,7 @@ import type {
 export { UPDATE_MAINTENANCE_ACTIVE };
 
 type ActiveUser = { id: number; role: string; authorization_generation: number };
-type TurnWriter = { send(payload: unknown): void };
+type TurnWriter = { send(payload: unknown): void; setSessionId?(id: string): void };
 type WriterLease = { release(): void };
 type TerminalFrame = {
   kind: 'complete' | 'error'; success?: unknown; exitCode?: unknown; code?: unknown;
@@ -22,9 +22,10 @@ type TerminalFrame = {
 export type ScheduledTurnDispatcherDeps<W extends TurnWriter> = {
   getSession(sessionId: string): { project_path?: string | null; provider?: string | null } | null | undefined;
   /** A real writer (mirror fan-out, durable side effects) with an inert primary sink. */
-  createWriter(userId: number, sessionId: string): W;
+  createWriter(userId: number, sessionId: string | null): W;
+  canWriteProject?(cwd: string, userId: number): boolean;
   dispatchProviderCommand(
-    messageType: string, data: Record<string, unknown>, writer: W, userId: number, principal: unknown,
+    messageType: string, data: Record<string, unknown>, writer: W, userId: number, principal: unknown, sourceSessionId: string,
   ): Promise<void>;
   /** The same allow-list the coordination ingress uses to mark a turn `started`. */
   isAcceptanceFrame(payload: { kind?: unknown; role?: unknown }): boolean;
@@ -36,6 +37,26 @@ export type ScheduledTurnDispatcherDeps<W extends TurnWriter> = {
 function isTerminalFrame(payload: unknown): payload is TerminalFrame {
   return Boolean(payload) && typeof payload === 'object'
     && ((payload as TerminalFrame).kind === 'complete' || (payload as TerminalFrame).kind === 'error');
+}
+
+// Only the provider dispatcher's verified workspace creation frame may bind a fresh writer.
+function freshFrameGuard(writer: TurnWriter, source: string, provider: string, onCreated?: (id: string) => void) {
+  let bound: string | null = null;
+  return (payload: unknown): boolean => {
+    if (!payload || typeof payload !== 'object') return true;
+    const frame = payload as Record<string, unknown>;
+    // WebSocketWriter routes explicit ids before consulting its own binding.
+    if (frame.sessionId === source || frame.newSessionId === source) return false;
+    if (frame.kind !== 'session_created') return true;
+    const id = frame.sessionId ?? frame.newSessionId;
+    if (frame.provider !== provider || typeof id !== 'string' || !id.trim()) return false;
+    if (frame.newSessionId && frame.newSessionId !== id) return false;
+    if (bound) return bound === id;
+    bound = id;
+    writer.setSessionId?.(id);
+    onCreated?.(id);
+    return true;
+  };
 }
 
 /** Maps a terminal frame that arrived BEFORE acceptance to the queue verdict. */
@@ -76,12 +97,13 @@ function turnPayload(message: ScheduledMessage, user: ActiveUser, projectPath: s
     authenticationCredentialId: `scheduled-message:${message.id}`,
     authorizationGeneration: user.authorization_generation,
   };
+  const resume = message.options?.sessionTarget === 'new' ? {} : { sessionId: message.sessionId };
   const data = {
     command: message.content,
-    sessionId: message.sessionId,
+    ...resume,
     options: {
       ...options,
-      sessionId: message.sessionId,
+      ...resume,
       cwd: projectPath,
       clientMsgId: `scheduled:${message.id}`,
     },
@@ -158,7 +180,7 @@ function turnOutcome(terminal: TerminalFrame | null): ScheduledTurnOutcome {
  */
 export function createScheduledTurnDispatcher<W extends TurnWriter>(deps: ScheduledTurnDispatcherDeps<W>) {
   const logger = deps.logger ?? console;
-  return (message: ScheduledMessage, user: ActiveUser): Promise<ScheduledDispatchAcceptance> => {
+  return (message: ScheduledMessage, user: ActiveUser, onCreated?: (id: string) => void): Promise<ScheduledDispatchAcceptance> => {
     const session = deps.getSession(message.sessionId);
     if (!session?.project_path || !session.provider) {
       return Promise.resolve({ success: false, retryable: false, errorCode: 'session_unavailable' });
@@ -166,6 +188,10 @@ export function createScheduledTurnDispatcher<W extends TurnWriter>(deps: Schedu
     const provider = session.provider;
     const resolved = dispatchOptions(provider, message);
     if (!resolved.ok) return Promise.resolve({ success: false, retryable: resolved.retryable, errorCode: resolved.code });
+    const fresh = message.options?.sessionTarget === 'new';
+    if (fresh && !deps.canWriteProject?.(session.project_path, message.userId)) {
+      return Promise.resolve({ success: false, retryable: false, errorCode: 'project_write_revoked' });
+    }
     const { principal, data } = turnPayload(message, user, session.project_path, resolved.options);
     let finishTurn!: (outcome: ScheduledTurnOutcome) => void;
     const completion = new Promise<ScheduledTurnOutcome>((settle) => { finishTurn = settle; });
@@ -177,9 +203,11 @@ export function createScheduledTurnDispatcher<W extends TurnWriter>(deps: Schedu
         decided = true;
         resolve({ ...verdict, completion });
       };
-      const writer = deps.createWriter(message.userId, message.sessionId);
+      const writer = deps.createWriter(message.userId, fresh ? null : message.sessionId);
+      const allowFrame = fresh ? freshFrameGuard(writer, message.sessionId, provider, onCreated) : null;
       const forward = writer.send.bind(writer);
       writer.send = (payload: unknown) => {
+        if (allowFrame && !allowFrame(payload)) return;
         if (isTerminalFrame(payload)) {
           terminal = payload;
           decide(verdictFromTerminal(terminal));
@@ -189,7 +217,7 @@ export function createScheduledTurnDispatcher<W extends TurnWriter>(deps: Schedu
         forward(payload);
       };
       runLeasedTurn(deps.acquireWriterLease, () => deps.dispatchProviderCommand(
-        `${provider}-command`, data, writer, message.userId, principal,
+        `${provider}-command`, data, writer, message.userId, principal, message.sessionId,
       ))
         .then((refusal) => {
           if (refusal) {

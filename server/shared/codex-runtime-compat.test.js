@@ -304,8 +304,10 @@ test('an incompatible verdict throws CODEX_RUNTIME_INCOMPATIBLE with the bilingu
     return true;
   });
   assert.equal(codexRuntimeIncompatibleMessage('X', 'Y'),
-    'نسخة Codex على الجهاز (X) غير متوافقة مع نسّاج: Y. أعد Codex لنسخة متوافقة أو انتظر تحديث نسّاج'
-    + ' / The machine Codex (X) is incompatible with Nassaj: Y. Restore a compatible Codex or wait for a Nassaj update');
+    'Codex على الجهاز (X) لم يجتز فحص التشغيل في نسّاج: Y. الفحص لسلوك البرنامج لا لرقم نسخته؛'
+    + ' حدّث Codex أو انتظر تحديث نسّاج'
+    + ' / The machine Codex (X) failed a Nassaj runtime check: Y. The check tests what the program does,'
+    + ' not its version number; update Codex or wait for a Nassaj update');
 });
 
 test('transient probe failures and mid-probe release changes are never cached', async () => {

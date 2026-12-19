@@ -50,7 +50,7 @@ beforeEach(async () => {
   process.env.NASSAJ_CLAUDE_GRANT_OWN_DIR = '1';
   resetGrantMarginGuardForTests();
   resetGrantBearerStateForTests();
-  setGrantBearerDepsForTests({ cliVersion: async () => '2.1.325', exchange: async () => { throw new Error('no exchange'); } });
+  setGrantBearerDepsForTests({ lockProtocol: async () => ({ verified: true, fingerprint: '1:2:3:4', missing: [] }), exchange: async () => { throw new Error('no exchange'); } });
   await primeGrantBearerCliVersion();
 });
 

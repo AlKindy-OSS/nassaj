@@ -24,7 +24,7 @@ import { mapPermissionModeToVendorFlags } from '@/services/isolation/vendor-cli-
 import { createClaudeParityEngine } from '@/services/permission-parity/claude-parity-engine.js';
 import { opencodeParityAdapter } from '@/services/permission-parity/opencode-claude-tools.js';
 
-import { OpenCodeParityRefusal, PARITY_CODES, prepareOpenCodeL1 } from './opencode-parity-launch.js';
+import { OpenCodeParityRefusal, type OpenCodeRuleIr, PARITY_CODES, prepareOpenCodeL1 } from './opencode-parity-launch.js';
 
 /** Error code for a permission opencode rejected on its own, with no one asked. */
 export const OPENCODE_PERMISSION_AUTO_REJECTED_CODE = 'permission_auto_rejected';
@@ -65,6 +65,10 @@ const OPENCODE_ADAPTER = opencodeParityAdapter as unknown as EngineInput['adapte
 type LaunchDeps = {
   claudeEnv?: (userId: string | number | null) => NodeJS.ProcessEnv | null;
   managedSettingsDir?: string;
+  /** ADR-268: the generation's tool adapter (default: OpenCode 1's). */
+  adapter?: unknown;
+  /** ADR-268: the generation's L1 emitter (default: OpenCode 1's). */
+  emitL1?: (input: { plan: boolean; rules: OpenCodeRuleIr[] }) => unknown;
 };
 
 /**
@@ -109,13 +113,14 @@ export function resolveOpenCodePermissionParity(
   const disallowedTools = [...(Array.isArray(requested) ? requested : []), ...(parityEnforced ? ['Task', 'Agent'] : [])];
   const permission = prepareOpenCodeL1({
     claudeMode, claudeEnv: env, cwd: context.cwd, userId: context.userId, disallowedTools,
-    managedSettingsDir: deps.managedSettingsDir,
+    managedSettingsDir: deps.managedSettingsDir, emit: deps.emitL1,
   });
+  const adapter = (deps.adapter ?? OPENCODE_ADAPTER) as EngineInput['adapter'];
   const createEngine = (turn: OpenCodeEngineTurn) => {
     try {
       return createClaudeParityEngine({
         userId: context.userId, cwd: context.cwd, permissionMode: claudeMode, managedSettingsDir: deps.managedSettingsDir,
-        claudeEnv: () => env, requireClaudeEnv: true, disallowedTools, adapter: OPENCODE_ADAPTER, ...turn,
+        claudeEnv: () => env, requireClaudeEnv: true, disallowedTools, adapter, ...turn,
       });
     } catch (error) {
       const code = (error as { code?: unknown })?.code;

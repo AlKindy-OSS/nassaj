@@ -1,0 +1,92 @@
+{
+ "code": 1,
+ "seconds": 0,
+ "modelRequests": 0,
+ "events": [
+  {
+   "unparsed": "DESCRIPTION"
+  },
+  {
+   "unparsed": "  Run OpenCode with a message"
+  },
+  {
+   "unparsed": "USAGE"
+  },
+  {
+   "unparsed": "  opencode run [flags] [<message...>]"
+  },
+  {
+   "unparsed": "ARGUMENTS"
+  },
+  {
+   "unparsed": "  message... string    Message to send (optional)"
+  },
+  {
+   "unparsed": "FLAGS"
+  },
+  {
+   "unparsed": "  --continue, -c            Continue the last session"
+  },
+  {
+   "unparsed": "  --session, -s string      Session ID to continue, or to create if it does not exist"
+  },
+  {
+   "unparsed": "  --fork                    Fork the session before continuing"
+  },
+  {
+   "unparsed": "  --worktree, -w [=name]    Start a new session in a new git worktree, optionally with this name"
+  },
+  {
+   "unparsed": "  --model, -m string        Model to use in the format provider/model#variant"
+  },
+  {
+   "unparsed": "  --agent string            Agent to use"
+  },
+  {
+   "unparsed": "  --format choice           Output format (choices: default, json)"
+  },
+  {
+   "unparsed": "  --file, -f string         File to attach to the message"
+  },
+  {
+   "unparsed": "  --title string            Session title"
+  },
+  {
+   "unparsed": "  --archived                Create the session archived so it stays out of session lists (useful for scripted or CI runs)"
+  },
+  {
+   "unparsed": "  --thinking                Show thinking blocks"
+  },
+  {
+   "unparsed": "  --auto                    Auto-approve permissions that are not explicitly denied"
+  },
+  {
+   "unparsed": "GLOBAL FLAGS"
+  },
+  {
+   "unparsed": "  --help, -h                                                          Show help information"
+  },
+  {
+   "unparsed": "  --version, -v                                                       Show version information"
+  },
+  {
+   "unparsed": "  --wizard                                                            Start wizard mode for a command"
+  },
+  {
+   "unparsed": "  --completions <bash|zsh|fish|powershell|sh|pwsh>                    Print shell completion script (choices: bash, zsh, fish, powershell, sh, pwsh)"
+  },
+  {
+   "unparsed": "  --log-level <all|trace|debug|info|warn|warning|error|fatal|none>    Sets the minimum log level (choices: all, trace, debug, info, warn, warning, error, fatal, none)"
+  },
+  {
+   "unparsed": "  --print-logs                                                        Print logs to stderr (server logs require --standalone)"
+  },
+  {
+   "unparsed": "  --standalone                                                        Run with a private server instead of the background service"
+  },
+  {
+   "unparsed": "  --server string                                                     Connect to a server URL instead of the background service"
+  }
+ ],
+ "stderr": "\nERROR\n  Unrecognized flag: --no-such-flag in command opencode run\n"
+}

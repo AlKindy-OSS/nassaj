@@ -1,0 +1,32 @@
+{
+ "code": 1,
+ "seconds": 0,
+ "modelRequests": 1,
+ "events": [
+  {
+   "type": "step_start",
+   "timestamp": 1797698911131,
+   "sessionID": "ses_fixture0000000000000000003",
+   "part": {
+    "id": "prt_28f347b9b001unJcgWcTVE9gTv",
+    "sessionID": "ses_fixture0000000000000000003",
+    "messageID": "msg_fixture0000000000000000038",
+    "type": "step-start"
+   }
+  },
+  {
+   "type": "error",
+   "timestamp": 1797698911142,
+   "sessionID": "ses_fixture0000000000000000003",
+   "error": {
+    "type": "provider.auth",
+    "message": "fake provider error 401",
+    "status": 401,
+    "response": {
+     "body": "{\"error\":{\"message\":\"fake provider error 401\",\"type\":\"fake_error\",\"code\":401}}"
+    }
+   }
+  }
+ ],
+ "stderr": ""
+}

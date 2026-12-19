@@ -83,10 +83,10 @@ export const CODEX_CONFIG_VALUE_VARIANTS = Object.freeze([
 
 /** Bilingual user message for an incompatible machine Codex. */
 export const codexRuntimeIncompatibleMessage = (version, reason) => (
-  `نسخة Codex على الجهاز (${version}) غير متوافقة مع نسّاج: ${reason}.`
-  + ' أعد Codex لنسخة متوافقة أو انتظر تحديث نسّاج'
-  + ` / The machine Codex (${version}) is incompatible with Nassaj: ${reason}.`
-  + ' Restore a compatible Codex or wait for a Nassaj update'
+  `Codex على الجهاز (${version}) لم يجتز فحص التشغيل في نسّاج: ${reason}.`
+  + ' الفحص لسلوك البرنامج لا لرقم نسخته؛ حدّث Codex أو انتظر تحديث نسّاج'
+  + ` / The machine Codex (${version}) failed a Nassaj runtime check: ${reason}.`
+  + ' The check tests what the program does, not its version number; update Codex or wait for a Nassaj update'
 );
 
 /** True when an error is a runtime-compatibility refusal. */

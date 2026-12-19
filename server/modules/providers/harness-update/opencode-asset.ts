@@ -9,7 +9,8 @@
  * here (no external tar): exactly ONE regular entry named `opencode` is
  * accepted — links, devices, directories, PAX/GNU extension headers, absolute
  * or `..` names, duplicates and a different name all fail closed — with a
- * 300 MB uncompressed cap. The extracted binary must hash to the verified pin
+ * 300 MB uncompressed cap. A spec may name extra regular entries to read past
+ * (`skipEntries`, e.g. the npm `package/package.json`; ADR-268 S6). The extracted binary must hash to the verified pin
  * and report the pinned `--version` BEFORE it is renamed over the live path.
  * Staging lives in `/var/tmp/nassaj-harness-<jobId>` (0700), removed in finally.
  */
@@ -35,7 +36,11 @@ export interface ReleaseAssetSpec {
   size: number;
   capBytes: number;
   tarballSha256: string;
+  /** The vendor's own fingerprint when it publishes one (npm `dist.integrity`, base64 sha512). */
+  tarballSha512?: string;
   entryName: string;
+  /** Other regular entries the archive may carry; they are read past, never written. */
+  skipEntries?: readonly string[];
   binarySha256: string;
   version: string;
   maxUncompressedBytes: number;
@@ -151,6 +156,7 @@ export async function downloadVerified(
   if (declared !== spec.size) throw snapshotError('ASSET_SIZE_MISMATCH');
   if (!res.body) throw snapshotError('ASSET_SIZE_MISMATCH');
   const hash = createHash('sha256');
+  const vendorHash = spec.tarballSha512 ? createHash('sha512') : null;
   const fd = fs.openSync(file, 'wx', 0o600);
   let received = 0;
   try {
@@ -166,6 +172,7 @@ export async function downloadVerified(
         throw snapshotError('ASSET_TOO_LARGE');
       }
       hash.update(r.value);
+      vendorHash?.update(r.value);
       fs.writeSync(fd, r.value);
     }
     fs.fsyncSync(fd);
@@ -174,6 +181,7 @@ export async function downloadVerified(
   }
   if (received !== spec.size) throw snapshotError('ASSET_SIZE_MISMATCH');
   if (hash.digest('hex') !== spec.tarballSha256) throw snapshotError('ASSET_DIGEST_MISMATCH');
+  if (vendorHash && vendorHash.digest('base64') !== spec.tarballSha512) throw snapshotError('ASSET_DIGEST_MISMATCH');
 }
 
 function cString(buf: Buffer, start: number, end: number): string {
@@ -211,6 +219,7 @@ class SingleEntryExtractor extends Writable {
   private padding = 0;
   private total = 0;
   private entries = 0;
+  private readonly seen = new Set<string>();
   private fd: number | null = null;
 
   constructor(private readonly outFile: string, private readonly spec: ReleaseAssetSpec) {
@@ -272,11 +281,13 @@ class SingleEntryExtractor extends Writable {
       return;
     }
     const { name, size } = parseTarHeader(block);
-    if (name !== this.spec.entryName) throw snapshotError('ASSET_ENTRY_NAME_MISMATCH');
-    if (this.entries > 0) throw snapshotError('ASSET_ENTRY_DUPLICATE');
+    const skipped = this.spec.skipEntries?.includes(name) ?? false;
+    if (name !== this.spec.entryName && !skipped) throw snapshotError('ASSET_ENTRY_NAME_MISMATCH');
+    if (this.seen.has(name)) throw snapshotError('ASSET_ENTRY_DUPLICATE');
     if (size > this.spec.maxUncompressedBytes) throw snapshotError('ASSET_TOO_LARGE');
-    this.entries += 1;
-    this.fd = fs.openSync(this.outFile, 'wx', 0o700);
+    this.seen.add(name);
+    if (!skipped) this.entries += 1;
+    this.fd = skipped ? null : fs.openSync(this.outFile, 'wx', 0o700);
     this.remaining = size;
     this.padding = (BLOCK - (size % BLOCK)) % BLOCK;
     this.state = size > 0 ? 'body' : 'header';
@@ -286,11 +297,11 @@ class SingleEntryExtractor extends Writable {
   private stepBody(): boolean {
     const n = Math.min(this.remaining, this.pending.length);
     if (n === 0) return false;
-    fs.writeSync(this.fd as number, this.pending, 0, n);
+    if (this.fd !== null) fs.writeSync(this.fd, this.pending, 0, n);
     this.pending = this.pending.subarray(n);
     this.remaining -= n;
     if (this.remaining === 0) {
-      fs.fsyncSync(this.fd as number);
+      if (this.fd !== null) fs.fsyncSync(this.fd);
       this.closeFd();
       this.state = this.padding > 0 ? 'pad' : 'header';
     }
@@ -348,7 +359,7 @@ export async function installCompatAsset(opts: AssetInstallOptions): Promise<voi
     const res = await fetchAllowed(spec, opts.fetchImpl ?? fetch, signal);
     const tarball = path.join(staging, 'asset.tar.gz');
     await downloadVerified(res, tarball, spec, signal);
-    const bin = path.join(staging, spec.entryName);
+    const bin = path.join(staging, path.basename(spec.entryName));
     await extractSingleEntry(tarball, bin, spec);
     await verifyExtracted(bin, spec, opts.readVersion);
     installOver(bin, opts.destPath, opts.jobId, spec.binarySha256);

@@ -185,3 +185,24 @@ test('a pre-existing staging dir is refused and left alone', async () => {
   }));
   assert.equal(fs.existsSync(planted), true);
 });
+
+test('ADR-268 S6: an npm tarball installs its one binary entry; named extras are read past, never written', async () => {
+  const npm = { entryName: 'package/bin/opencode', skipEntries: ['package/package.json'] };
+  const gz = tarGz([{ name: 'package/package.json', data: Buffer.from('{"name":"x"}') }, { name: 'package/bin/opencode', data: BIN }]);
+  const r = await run(gz, { spec: npm });
+  await r.promise;
+  assert.deepEqual(fs.readFileSync(r.dest), BIN);
+  assert.deepEqual(fs.readdirSync(path.dirname(r.dest)), ['opencode']);
+  await refused('ASSET_ENTRY_NAME_MISMATCH', tarGz([{ name: 'package/package.json', data: BIN }]), { spec: npm });
+  await refused('ASSET_ENTRY_NAME_MISMATCH', tarGz([{ name: 'package/bin/opencode', data: BIN }, { name: 'package/README', data: BIN }]), { spec: npm });
+  await refused('ASSET_ENTRY_DUPLICATE', tarGz([{ name: 'package/package.json', data: BIN }, { name: 'package/package.json', data: BIN },
+    { name: 'package/bin/opencode', data: BIN }]), { spec: npm });
+  await refused('ASSET_ENTRY_UNSAFE', tarGz([{ name: 'package/package.json', type: '2' }, { name: 'package/bin/opencode', data: BIN }]), { spec: npm });
+});
+
+test('ADR-268 S6: the vendor sha512 fingerprint must match when the spec carries one', async () => {
+  const gz = tarGz([{ name: 'opencode', data: BIN }]);
+  const sha512 = createHash('sha512').update(gz).digest('base64');
+  await (await run(gz, { spec: { tarballSha512: sha512 } })).promise;
+  await refused('ASSET_DIGEST_MISMATCH', gz, { spec: { tarballSha512: createHash('sha512').update('x').digest('base64') } });
+});

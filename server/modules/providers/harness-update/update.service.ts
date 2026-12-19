@@ -48,6 +48,7 @@ import { activeHarnessJobId, isHarnessLeased } from './lease.js';
 import { UPDATE_TIMEOUT_MS, type UnregisteredLaunch } from './run-command.js';
 import { startNpmLockUpdate } from './npm-lock/npm-lock-jobs.js';
 import { pinBreakFacts, pinOf, verifyActionAcks } from './acks.js';
+import { assertOrdinaryOpenCodeUpdate, keepsOpenCodeGeneration } from './opencode-crossing/ordinary-update.js';
 import { snapshotError } from './snapshot/errors.js';
 import type { VersionFacts } from './snapshot/manifest.js';
 import { resolveSnapshotRuntime, type SnapshotRuntime } from './snapshot-runtime.js';
@@ -202,6 +203,7 @@ async function startSnapshotUpdate(
   verifyActionAcks(rt, descriptor, {
     action: 'update', userId: opts.userId, pinBreak: pinBreakFacts(rt, descriptor, target), dataLoss: null, acks: opts.acks,
   });
+  await assertOrdinaryOpenCodeUpdate(rt, descriptor);
   const baseEnv = rt.cleanEnv();
   const argv = descriptor.updateArgv(baseEnv);
   // A snapshot harness has no argv only when its launcher is not the measured
@@ -217,7 +219,7 @@ async function startSnapshotUpdate(
       mutate: (ctx) => rt.runCommand(argv.cmd, argv.args, {
         env, cwd: argv.cwd, timeoutMs: UPDATE_TIMEOUT_MS, onSpawn: (pid) => recordUpdaterGroup(ctx, pid),
       }),
-      judge: judgeUpdate,
+      judge: keepsOpenCodeGeneration(descriptor, judgeUpdate),
     },
   });
 }

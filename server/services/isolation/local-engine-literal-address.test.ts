@@ -30,7 +30,7 @@ const deps = (resolvePrivate?: (url: string) => Promise<unknown>) => ({
   listServers: () => [server()],
   getSecret: () => null,
   resolvePrivate: resolvePrivate ?? (async () => { state.calls += 1; return state.resolved; }),
-  cliVersionProven: () => true,
+  leakObserved: async () => false,
 });
 const apply = (env: NodeJS.ProcessEnv = {}, extra: Record<string, unknown> = {}, d = deps()) =>
   applyClaudeLocalEngineEnv(env, { userId: OWNER, requestedModel: MODEL, ...extra }, d);

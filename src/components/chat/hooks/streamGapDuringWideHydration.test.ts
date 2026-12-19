@@ -148,7 +148,6 @@ function mount(sessionStore: any, processingSessions?: Set<string>) {
 }
 
 beforeEach(() => {
-  localStorage.setItem('selected-provider', 'claude');
   publishServerCapabilities({
     capabilities: { lightHistory: { supported: true, enabled: true, schema: 1 } },
   });

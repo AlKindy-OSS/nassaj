@@ -200,34 +200,48 @@ function redosInput(unit: string, tail: string, size: number): string {
   return unit.repeat(Math.floor((size - tail.length) / unit.length)) + tail;
 }
 
-/** Median wall time (ms) of one findDenylistedCommand call, after a warm-up. */
-function medianCallMs(input: string): number {
+/**
+ * Per-call wall time (ms) of findDenylistedCommand on `small` and `large`, after a
+ * warm-up. Samples alternate between the two inputs so a slow stretch of the host hits
+ * both, and each side keeps its fastest sample: preemption and GC only add time, so the
+ * minimum is the call's own cost. Under a loaded parallel suite the median still read
+ * linear rules as ×8 to ×14.
+ */
+function fastestCallMs(small: string, large: string): [number, number] {
   const calls = 10;
-  for (let i = 0; i < calls; i += 1) findDenylistedCommand(input);
-  const samples: number[] = [];
-  for (let run = 0; run < 7; run += 1) {
+  const timed = (input: string): number => {
     const started = performance.now();
     for (let i = 0; i < calls; i += 1) findDenylistedCommand(input);
-    samples.push((performance.now() - started) / calls);
+    return (performance.now() - started) / calls;
+  };
+  timed(small);
+  timed(large);
+  let fastest: [number, number] = [Infinity, Infinity];
+  for (let run = 0; run < 9; run += 1) {
+    fastest = [Math.min(fastest[0], timed(small)), Math.min(fastest[1], timed(large))];
   }
-  samples.sort((x, y) => x - y);
-  return samples[Math.floor(samples.length / 2)];
+  return fastest;
 }
+
+/** Attempts per rule before a reading over a bound counts: noise does not repeat, growth does. */
+const REDOS_ATTEMPTS = 3;
 
 test('T-1816 — no rule backtracks catastrophically or super-linearly at the length cap', () => {
   for (const unit of REDOS_UNITS) {
     for (const tail of REDOS_TAILS) {
-      const [small, large] = REDOS_SIZES.map((size) => {
-        const input = redosInput(unit, tail, size);
-        assert.ok(input.length <= MAX_RAW_COMMAND_LEN);
-        return medianCallMs(input);
-      });
+      const [smallInput, largeInput] = REDOS_SIZES.map((size) => redosInput(unit, tail, size));
+      assert.ok(largeInput.length <= MAX_RAW_COMMAND_LEN);
       const label = `${JSON.stringify(unit)} + ${JSON.stringify(tail)}`;
-      assert.ok(large < 10, `${label} took ${large.toFixed(2)}ms at ${REDOS_SIZES[1]}`);
-      // Linear growth is ×4 for ×4 input, quadratic ×16. The 0.02ms floor keeps
-      // timer noise on a sub-microsecond call from reading as growth.
-      const ratio = large / Math.max(small, 0.02);
-      assert.ok(ratio < 8, `${label} grew ×${ratio.toFixed(1)} (${small.toFixed(3)} → ${large.toFixed(3)}ms)`);
+      let reading = '';
+      for (let attempt = 1; attempt <= REDOS_ATTEMPTS; attempt += 1) {
+        const [small, large] = fastestCallMs(smallInput, largeInput);
+        // Linear growth is ×4 for ×4 input, quadratic ×16. The 0.02ms floor keeps
+        // timer noise on a sub-microsecond call from reading as growth.
+        const ratio = large / Math.max(small, 0.02);
+        reading = `×${ratio.toFixed(1)} (${small.toFixed(3)} → ${large.toFixed(3)}ms at ${REDOS_SIZES[1]})`;
+        if (large < 10 && ratio < 8) break;
+        assert.ok(attempt < REDOS_ATTEMPTS, `${label} took or grew ${reading} on ${REDOS_ATTEMPTS} attempts`);
+      }
     }
   }
 });

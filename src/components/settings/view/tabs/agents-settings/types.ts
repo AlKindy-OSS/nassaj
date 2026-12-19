@@ -88,12 +88,3 @@ export type AgentCategoryContentSectionProps = {
   projects: SettingsProject[];
 };
 
-export type AgentDefaultsSectionProps = {
-  /** The agent whose view is open; `null` when «النماذج المحلية» is selected. */
-  selectedAgent: AgentProvider | null;
-  /** Whether `selectedAgent` may be stored as the default (visible, not disabled). */
-  canMakeDefault: boolean;
-  /** Whether `selectedAgent` is already the stored, usable default. */
-  isDefault: boolean;
-  onMakeDefault: () => void;
-};

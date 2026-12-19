@@ -188,12 +188,14 @@ export async function updateDshThroughPipeline(source: NpmLockInstallSource, ctx
     return { fromVersion: current, toVersion: current, pruned: [] };
   }
   ctx.log(`Checking ${source.pkg} ${candidate} offline before switching (contract suite).`);
-  const result = (await dshUpdatePipeline(source, ctx.home, ctx).run({ version: candidate })) as { status: string; code?: string };
+  const result = (await dshUpdatePipeline(source, ctx.home, ctx).run({ version: candidate, explicit: ctx.ownerExplicit === true })) as {
+    status: string; code?: string; note?: string };
   if (result.status !== 'green') {
     ctx.log(`Update held: integration check failed (${result.code}). ${current} stays active.`);
     throw new NpmLockError(result.code ?? 'dsh_update_contract_failed', 'update_held');
   }
   ctx.log(`${source.pkg} ${candidate} passed the contract suite and is now active.`);
+  if (result.note) ctx.log(`Installed on the owner's request before the 72-hour wait ended (${result.note}).`);
   await verifyVersionTree(source, ctx.home, candidate);
-  return { fromVersion: current, toVersion: candidate, pruned: [] };
+  return { fromVersion: current, toVersion: candidate, pruned: [], ...(result.note ? { note: result.note } : {}) };
 }

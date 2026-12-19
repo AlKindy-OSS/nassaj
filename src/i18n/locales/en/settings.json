@@ -1,7 +1,7 @@
 {
   "harnessBatch": {
     "title": "Coding agent updates",
-    "description": "Agents update one at a time. Busy agents are skipped. Review required confirmations individually.",
+    "description": "Agents update together; busy ones are skipped.",
     "check": "Check all",
     "update": "Update all ({{number}})",
     "retry": "Retry failed only",
@@ -16,18 +16,24 @@
     "checked": "Last checked",
     "batch": "Batch status",
     "unreported": "Unknown",
-    "progress": "Completed {{done}} of {{total}}",
+    "notes": {
+      "summary": "Notes",
+      "reviewEach": "Confirmations are reviewed for each agent individually.",
+      "rollback": "Rollback restores the executable only; data is included only when a backup exists and you select it in update options."
+    },
+    "details": "Details",
+    "hasNotices": "Has notices",
+    "progress": "Completed {{done}} of {{total}} · Running now {{active}}",
     "result": "Updated {{updated}} · Unchanged {{unchanged}} · Skipped {{skipped}} · Failed {{failed}} · Awaiting confirmation {{review}}",
-    "rollback": "Rollback restores the executable by default. Data is included only when a backup exists and you select it in update options.",
     "none": "No agents currently qualify for batch updates.",
     "loading": "Checking…",
     "recheck": "Check again",
     "dismiss": "Dismiss missing result and check versions",
     "error": {
-      "unknown": "Update status is unavailable. Check again without restarting the update.",
+      "unknown": "Update status is unknown; check again without restarting the update.",
       "busy": "Another operation is active or the retry expired. Check again.",
-      "unavailable": "The server declined the request. Check your access and try again later.",
-      "lost": "The last update result is unavailable. No update will restart automatically."
+      "unavailable": "The server declined; check your access.",
+      "lost": "Last update result is unknown; nothing restarts automatically."
     },
     "state": {
       "missing": "Not installed or unreadable",
@@ -42,6 +48,7 @@
       "recovery_failed": "Safe recovery failed. Operator repair is required.",
       "rollback_failed": "Rollback failed. Owner attention required.",
       "verification_failed": "Post-update verification failed",
+      "target_not_reached": "reached {{to}}; {{target}} not reached",
       "failed": "Update failed",
       "operator_override": "Server path override",
       "pinned": "Version pinned",
@@ -186,6 +193,10 @@
       "STORE_ACCESS_UNPROVABLE_PROCESSES_one": "Could not confirm the tool is not using its data files: access to the following process was not permitted: {{processes}}. Close it, or retry later.",
       "STORE_ACCESS_UNPROVABLE_PROCESSES_other": "Could not confirm the tool is not using its data files: access to the following processes was not permitted: {{processes}}. Close them, or retry later.",
       "INSUFFICIENT_STORAGE": "Not enough storage is available to update this tool safely.",
+      "CROSSING_UNAVAILABLE": "Moving to OpenCode 2 is not available now.",
+      "CROSSING_ROLLBACK_NEEDS_DATA": "A member’s data has moved to OpenCode 2; choose “with data”.",
+      "OPENCODE_GEN2_UPDATE_PINNED": "OpenCode 2 is pinned to a reviewed version and updates with Nassaj releases.",
+      "RESTORE_COMPATIBLE_CROSSED": "OpenCode 2 is installed; to go back to OpenCode 1, roll back the move to OpenCode 2.",
       "generic": "The action could not be completed."
     },
     "uncheckedMore_one": "+{{count}} more",
@@ -222,6 +233,16 @@
       "retry": "Retry this update",
       "retryCleared": "The hold was cleared; the update will be checked again.",
       "retryFailed": "The hold could not be cleared. Try again in a moment."
+    },
+    "crossing": {
+      "button": "Move to OpenCode {{version}}",
+      "available": "OpenCode {{version}} is available.",
+      "reason": {
+        "release_unsupported": "This Nassaj release does not run it yet.",
+        "bridge_missing": "Waiting for a nassaj-core update.",
+        "platform_unsupported": "No pinned build for this machine.",
+        "data_home_override": "The server sets its own XDG_DATA_HOME; remove it first."
+      }
     }
   },
   "prestageSettings": {
@@ -462,6 +483,7 @@
     "showThinking": "Show thinking",
     "showToolCalls": "Show tool calls",
     "hideErrors": "Hide errors",
+    "hideSchedulingTools": "Hide scheduling tools",
     "autoScrollToBottom": "Auto-scroll to bottom",
     "showHardwareUsage": "Show hardware usage",
     "dragHandle": {
@@ -1499,13 +1521,6 @@
   },
   "agents": {
     "defaults": {
-      "agent": {
-        "label": "Default agent",
-        "description": "The Agents tab opens on this agent unless a link names another one.",
-        "makeDefault": "Make default",
-        "current": "Default",
-        "indicator": "Default"
-      },
       "coordinationLevel": {
         "label": "Default delegation mode",
         "description": "A global setting for all agents: applies to new conversations and to any conversation without its own choice; a choice made inside a conversation still wins."
@@ -3482,6 +3497,12 @@
     "defaultHelp": "Only an agent that is on can be the default.",
     "isDefault": "Default",
     "toggleLabel": "{{name}} available for new work",
+    "defaultPrompt": {
+      "title": "Choose the default agent",
+      "description": "From this release, every new chat starts on one agent set by the server, for all members. Choose it now; you can change it later in Settings.",
+      "confirm": "Confirm",
+      "close": "Close"
+    },
     "state": {
       "on": "On: members can start new work with it",
       "off": "Off: still installed and updated; its old conversations stay readable"

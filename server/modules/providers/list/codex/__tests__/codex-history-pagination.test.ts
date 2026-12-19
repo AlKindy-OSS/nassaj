@@ -141,6 +141,82 @@ describe('Codex history pagination', () => {
         '<environment_context>quoted by the user</environment_context>']);
   });
 
+  const rules = '# AGENTS.md instructions for /workspace/demo\n\n<INSTRUCTIONS>\n### Mandatory fo\n</INSTRUCTIONS>';
+  const context = '<environment_context>\n  <cwd>/workspace/demo</cwd>\n</environment_context>';
+  const input = (text: string) => ({ type: 'input_text', text });
+  const legacy = (...texts: string[]) => ({
+    type: 'response_item', payload: { type: 'message', role: 'user', content: texts.map(input) },
+  });
+
+  for (const [shape, bootstrap] of [
+    ['legacy', legacy(rules, context)],
+    ['attested', attestedUser([input(rules)], ['agents_md.instructions'], 'rules')],
+  ] as const) {
+    it(`keeps the real prompt first and hides ${shape} path-qualified AGENTS instructions in history`, async () => {
+      const sessionId = `agents-history-${shape}`;
+      const filePath = codexRolloutPath(sandbox, sessionId);
+      const prompt = 'راجع سبب ظهور التعليمات';
+      const quoted = `${rules}\nWhy was this shown?`;
+      const rows = [
+        bootstrap,
+        attestedUser([input(prompt)], ['user.text'], 'prompt'), user(prompt), assistant('reply'),
+        attestedUser([input(rules)], ['user.text'], 'literal'),
+        legacy(quoted), legacy(rules, 'explain these rules'),
+      ];
+      fs.writeFileSync(filePath, `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`);
+      sessionsDb.createSession(sessionId, 'codex', '/workspace/demo', undefined, undefined, undefined,
+        withCodexSessionMeta(filePath, sessionId));
+
+      const history = await new CodexSessionsProvider().fetchHistory(sessionId);
+
+      assert.deepEqual(history.messages.filter((row) => row.role === 'user').map((row) => row.content),
+        [prompt, rules, quoted, `${rules}\nexplain these rules`]);
+    });
+  }
+
+  it('B-2084 omits a large native instructions singleton from older pages and totals without a user_message echo', async () => {
+    const sessionId = 'agents-history-native-page';
+    const filePath = codexRolloutPath(sandbox, sessionId);
+    const body = ['global', 'project'].map(source => `# ${source}\n${'rules\n'.repeat(6154)}`).join('\n');
+    const wrapper = rules.replace('### Mandatory fo', body);
+    const bootstrap = attestedUser([input(wrapper)], ['agents_md.instructions'], 'bootstrap');
+    const prompt = attestedUser([input('real prompt')], ['user.text'], 'prompt');
+    bootstrap.payload.internal_chat_message_metadata_passthrough.turn_id = 'turn-prompt';
+    const rows = [
+      bootstrap,
+      { type: 'world_state', payload: { full: false, state: { agents_md: { text: body }, environments: [] } } },
+      prompt,
+      { type: 'event_msg', payload: { type: 'item_completed', item: { type: 'UserMessage', id: 'prompt' } } },
+      assistant('reply'), attestedUser([input('next prompt')], ['user.text'], 'next'), assistant('next reply'),
+    ];
+    fs.writeFileSync(filePath, `${rows.map(row => JSON.stringify(row)).join('\n')}\n`);
+    sessionsDb.createSession(sessionId, 'codex', '/workspace/demo', undefined, undefined, undefined,
+      withCodexSessionMeta(filePath, sessionId));
+    const provider = new CodexSessionsProvider();
+    const latest = await provider.fetchHistory(sessionId, { limit: 2 });
+    assert.equal(latest.total, 4);
+    assert.ok(latest.nextCursor);
+    const first = await provider.fetchHistory(sessionId, { limit: 2, cursor: latest.nextCursor });
+    assert.equal(first.total, 4);
+    assert.equal(first.hasMore, false);
+    assert.deepEqual(first.messages.map(row => row.content), ['real prompt', 'reply']);
+  });
+
+  it('keeps the first user message when a quoted AGENTS block includes a question', async () => {
+    const sessionId = 'agents-history-quoted';
+    const filePath = codexRolloutPath(sandbox, sessionId);
+    const quoted = `${rules}\nWhy was this shown?`;
+    const rows = [legacy(quoted, context), assistant('answer'), legacy(rules)];
+    fs.writeFileSync(filePath, `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`);
+    sessionsDb.createSession(sessionId, 'codex', '/workspace/demo', undefined, undefined, undefined,
+      withCodexSessionMeta(filePath, sessionId));
+
+    const history = await new CodexSessionsProvider().fetchHistory(sessionId);
+
+    assert.deepEqual(history.messages.filter((row) => row.role === 'user').map((row) => row.content),
+      [`${quoted}\n${context}`, rules]);
+  });
+
   it('hides an attested resumed environment singleton while preserving literal malformed and complete mixed user content', async () => {
     const sessionId = 'resumed-environment-context-session';
     const filePath = codexRolloutPath(sandbox, sessionId);
@@ -630,23 +706,25 @@ describe('Codex history pagination', () => {
     );
   });
 
-  it('rejects a correctly signed version-one cursor after bootstrap filtering changes pagination', async () => {
-    const sessionId = 'stale-v1-cursor-session';
+  it('rejects correctly signed v1 and v2 cursors after bootstrap filtering changes pagination', async () => {
+    const sessionId = 'stale-bootstrap-cursor-session';
     const filePath = codexRolloutPath(sandbox, sessionId);
     fs.writeFileSync(filePath, `${JSON.stringify(user('prompt'))}\n`);
     sessionsDb.createSession(sessionId, 'codex', '/workspace/demo', undefined, undefined, undefined, withCodexSessionMeta(filePath, sessionId));
-    const body = Buffer.from(JSON.stringify({
-      v: 1,
-      sessionId,
-      beforeId: 'old-before',
-      snapshotTailId: 'old-tail',
-      totalAtSnapshot: 1,
-    }), 'utf8').toString('base64url');
-    const signature = createHmac('sha256', appConfigDb.getOrCreateJwtSecret()).update(body).digest('base64url');
-
-    await assert.rejects(
-      new CodexSessionsProvider().fetchHistory(sessionId, { limit: 20, cursor: `${body}.${signature}` }),
-      (error: any) => error?.code === 'CURSOR_STALE' && error?.statusCode === 409,
-    );
+    const provider = new CodexSessionsProvider();
+    const history = await provider.fetchHistory(sessionId);
+    for (const v of [1, 2]) {
+      const body = Buffer.from(JSON.stringify({
+        v, sessionId,
+        beforeId: history.messages[0].id,
+        snapshotTailId: history.messages[0].id,
+        totalAtSnapshot: 2,
+      }), 'utf8').toString('base64url');
+      const signature = createHmac('sha256', appConfigDb.getOrCreateJwtSecret()).update(body).digest('base64url');
+      await assert.rejects(
+        provider.fetchHistory(sessionId, { limit: 20, cursor: `${body}.${signature}` }),
+        (error: any) => error?.code === 'CURSOR_STALE' && error?.statusCode === 409,
+      );
+    }
   });
 });

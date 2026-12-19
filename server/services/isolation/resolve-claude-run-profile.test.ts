@@ -490,7 +490,7 @@ const localDeps = {
   listServers: (userId: unknown) => (Number(userId) === 7 ? [LOCAL_SERVER] : []),
   getSecret: () => null,
   resolvePrivate: async () => ({ address: '127.0.0.1', family: 4 }),
-  cliVersionProven: async () => true,
+  leakObserved: async () => false,
 };
 const { formatLocalEnginePin } = await import('./local-engine-pin.js');
 const LOCAL_PIN = formatLocalEnginePin({ serverId: LOCAL_SERVER.id, ownerId: 7, origin: 'http://127.0.0.1:18080' });

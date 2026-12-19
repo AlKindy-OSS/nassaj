@@ -39,6 +39,7 @@ import { localEngineDerivedDirName, prepareEnginePinConfigDir } from './engine-p
 import {
   assertRecorderCatches, netnsAvailable, packetRecorderAvailable, recordInNetns, strayAttempts, type Attempt, type Listen,
 } from './netns-recorder.fixture-helper.js';
+import { assertNoCredentialLeak } from './local-leak-assertion.fixture-helper.js';
 
 const HARNESS = path.join(path.dirname(fileURLToPath(import.meta.url)), 'engine-pin-header-echo.fixture.mjs');
 // Built at runtime so the source carries no token-shaped literal for the export leak scan.
@@ -164,7 +165,7 @@ async function protectedLocalEnvFrom(
     listServers: () => [{ ...server, verifiedAddresses: [resolved.address] }],
     getSecret: () => key,
     resolvePrivate: async () => resolved,
-    cliVersionProven: () => true,
+    leakObserved: async () => false,
   });
   assert.ok(applied, 'a local model id takes the local path');
   env.CLAUDE_CONFIG_DIR = await prepareEnginePinConfigDir(env, {
@@ -180,6 +181,8 @@ async function protectedLocalEnvFrom(
 }
 
 function assertLocalBearerOnly(requests: RequestSummary[]): void {
+  // ADR-269 G2: the only assertion that feeds the leak kill switch (a vendor credential on the wire).
+  assertNoCredentialLeak('claude', 'claude-local-engine.header-echo.test.ts', requests);
   assert.ok(requests.length > 0, 'the protected CLI reached the echo endpoint');
   for (const request of requests) {
     assert.equal(request.authorization, 'engine', 'only the local bearer');

@@ -18,7 +18,7 @@ const LAUNCHERS: Array<[file: string, spawnMarker: string]> = [
   ['agy-cli.js', 'admitted = admitAgyAcpTurn(plan'],
   ['modules/providers/shared/vendor/vendor-runtime.js', 'await fetch(config.messagesUrl'],
   ['cursor-cli.js', "runCursorProcess(baseArgs, 'initial')"],
-  ['opencode-cli.js', 'opencodeProcess = spawnFunction(opencodeBinary'],
+  ['opencode-cli.js', 'opencodeProcess, parityTurn } = openCode.launch.spawnTurn('],
 ];
 
 for (const [file, spawnMarker] of LAUNCHERS) {

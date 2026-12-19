@@ -247,8 +247,6 @@ test('per route: creator gets through, non-member gets 403/404 (enforcement on)'
 
 /** Inline index.js routes that take no project although the scan matches them. */
 const INLINE_EXEMPT: Record<string, string> = {
-  'GET /api/browse-filesystem': 'filesystem picker for creating projects; owner/admin-scoped browse roots',
-  'POST /api/create-folder': 'creates a folder for a NEW project (creation flow)',
   'GET /avatars/:userId.:ext': 'public user avatar; matched only via the next route\'s comment',
   'GET /project-logos/:projectId.:ext': 'public, unauthenticated project logo image (like avatars)',
 };
@@ -278,6 +276,37 @@ test('inline index.js routes taking a project (param, query or body) pass a guar
     if (!guard.test(body)) unguarded.push(key);
   });
   assert.ok(projectRoutes >= 10, `only ${projectRoutes} inline project routes detected`);
+  assert.deepEqual(unguarded, []);
+});
+
+/** Inline routes that list workspace folders: they take a path, not a project. */
+const WORKSPACE_LISTING_ROUTES = ['GET /api/browse-filesystem'];
+
+test('inline workspace-listing routes hide projects the caller cannot access (ADR-233)', () => {
+  const guard = /isWorkspaceDirBrowsable\([\s\S]*filterBrowsableWorkspaceDirs\(/;
+  const unguarded = WORKSPACE_LISTING_ROUTES.filter((key) => {
+    const [method, route] = key.split(' ');
+    const start = INDEX_SOURCE.indexOf(`app.${method.toLowerCase()}('${route}'`);
+    assert.notStrictEqual(start, -1, `${key} not found in index.js`);
+    const end = INDEX_SOURCE.indexOf('\napp.', start + 1);
+    return !guard.test(INDEX_SOURCE.slice(start, end === -1 ? undefined : end));
+  });
+  assert.deepEqual(unguarded, []);
+});
+
+/** Inline routes that write into a workspace folder named by path, not by project. */
+const WORKSPACE_WRITE_ROUTES = ['POST /api/create-folder'];
+
+test('inline workspace-write routes refuse a parent inside a hidden project first (ADR-233)', () => {
+  // The guard must run before the existence probe, or 404 vs 409 names hidden folders.
+  const guard = /isWorkspaceDirBrowsable\([\s\S]*Parent directory does not exist[\s\S]*fs\.promises\.access\(/;
+  const unguarded = WORKSPACE_WRITE_ROUTES.filter((key) => {
+    const [method, route] = key.split(' ');
+    const start = INDEX_SOURCE.indexOf(`app.${method.toLowerCase()}('${route}'`);
+    assert.notStrictEqual(start, -1, `${key} not found in index.js`);
+    const end = INDEX_SOURCE.indexOf('\napp.', start + 1);
+    return !guard.test(INDEX_SOURCE.slice(start, end === -1 ? undefined : end));
+  });
   assert.deepEqual(unguarded, []);
 });
 

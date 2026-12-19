@@ -29,7 +29,7 @@ import {
 import { jobSnapshotDir } from './snapshot/paths.js';
 import { backupStores, CODEX_STORE, enumerateStoreCoverage, restoreStores } from './snapshot/store-backup.js';
 import { removeFixture } from './snapshot/__tests__/fixtures.js';
-import { codexLayout } from './snapshot-layouts.js';
+import { codexLayout, singleFileLayout } from './snapshot-layouts.js';
 import { _setSnapshotRuntimeOverrides } from './snapshot-runtime.js';
 import {
   _resetHarnessLaunches,
@@ -39,7 +39,9 @@ import {
   markHarnessRecoveryBlocked,
 } from './spawn-admission.js';
 import { _setSharedSpawnLedger } from './spawn-ledger.js';
-import { codexInstaller, installCodex, liveVersion, makeWorld, writeStore, type World } from './__tests__/harness-world.js';
+import {
+  codexInstaller, installCodex, installSingleFile, liveVersion, makeWorld, writeStore, type World,
+} from './__tests__/harness-world.js';
 
 const worlds: World[] = [];
 let w: World;
@@ -328,4 +330,38 @@ test('a live group leader with another start token is a reused pid, not our upda
   } finally {
     process.kill(-group.pgid, 'SIGKILL');
   }
+});
+
+/** An antigravity single-file job crashed in `mutating` after the updater rewrote the binary. */
+function seedAgy(): { dir: string; file: string } {
+  const file = installSingleFile(w, '.local/bin/agy', 'agy 1.2.12');
+  const dir = jobSnapshotDir(w.snapshotRoot, 'antigravity', 'job-agy');
+  const binary = takeBinarySnapshot(singleFileLayout(file), dir);
+  writeManifest(dir, {
+    schema: 1, jobId: 'job-agy', harness: 'antigravity', kind: 'update', trigger: 'manual', userId: 1,
+    createdAt: w.clock.now, expiresAt: w.clock.now + 7 * 24 * 3600 * 1000, state: 'mutating',
+    stateHistory: [{ state: 'mutating', at: w.clock.now }],
+    from: { version: '1.2.12', binarySha256: hashFile(file).sha256, treeSha256: binary.treeSha256 },
+    to: null, binary, stores: null, restore: null, counted: false,
+  });
+  markHarnessRecoveryBlocked('antigravity');
+  fs.writeFileSync(file, 'agy 1.3.0');
+  return { dir, file };
+}
+
+test('ADR-267: two parallel jobs that crashed mid-update recover independently at boot', async () => {
+  const codex = seed('mutating', true);
+  const agy = seedAgy();
+  // antigravity's post-restore proof lies, so only that barrier stays; codex must not be held by it.
+  w.versionOverride = (bin) => (path.basename(bin) === 'agy' ? 'agy 7.7.7' : fs.readFileSync(fs.realpathSync(bin), 'utf8'));
+  const report = await reconcileHarnessSnapshots();
+  assert.equal(report.rolledBack, 1);
+  assert.equal(report.rollbackFailed, 1);
+  assert.equal(loadManifest(codex.dir).state, 'rolled_back');
+  assert.equal(liveVersion(codex.launcher), '1.0.0');
+  assert.equal(fs.readFileSync(codex.store, 'utf8'), 'v1');
+  assert.equal(isHarnessRecoveryBlocked('codex'), false);
+  assert.equal(isSpawnBlockedForRunProvider('codex'), false);
+  assert.equal(loadManifest(agy.dir).state, 'rollback_failed');
+  assert.equal(isHarnessRecoveryBlocked('antigravity'), true);
 });

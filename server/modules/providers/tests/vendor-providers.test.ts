@@ -3,7 +3,8 @@
  *
  * Compliance + correctness coverage (C-VR-7), all node:test + node:assert/strict:
  *  - models: live catalog parse + graceful fallback (degraded, no throw) on a
- *    network failure (fetch mock).
+ *    network failure (fetch mock). The live fetch runs with the asking member's
+ *    own stored key; B-487 removed the operator env key as a key source.
  *  - sessions: normalizeMessage maps Anthropic streaming/message events; the
  *    DeepSeek textual-tool-call quirk is rescued into a tool_use; GLM long streams
  *    do not drop messages (event-per-line replay).
@@ -14,20 +15,54 @@
  */
 
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 
 import { parseVendorCatalog } from '@/modules/providers/shared/vendor/vendor-catalog.client.js';
 import {
   VENDOR_RUNTIME,
   extractDeepSeekTextualToolCall,
 } from '@/modules/providers/shared/vendor/vendor-config.js';
-import { KimiProviderModels } from '@/modules/providers/list/kimi/kimi-models.provider.js';
 import { DeepSeekSessionsProvider } from '@/modules/providers/list/deepseek/deepseek-sessions.provider.js';
 import { GlmSessionsProvider } from '@/modules/providers/list/glm/glm-sessions.provider.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
+
+// B-487: the catalog key is the asking member's stored key, so the live-catalog tests
+// seed one in a sandboxed HOME, database and secrets key opened before those imports.
+const keySandbox = fsSync.mkdtempSync(path.join(os.tmpdir(), 'vendor-providers-key-'));
+const ORIGINAL_ENV = {
+  HOME: process.env.HOME,
+  DATABASE_PATH: process.env.DATABASE_PATH,
+  NASSAJ_PROVIDER_SECRETS_KEY: process.env.NASSAJ_PROVIDER_SECRETS_KEY,
+};
+process.env.HOME = path.join(keySandbox, 'home');
+fsSync.mkdirSync(process.env.HOME, { recursive: true });
+process.env.DATABASE_PATH = path.join(keySandbox, 'test-db.sqlite');
+process.env.NASSAJ_PROVIDER_SECRETS_KEY = crypto.randomBytes(32).toString('base64');
+
+const { initializeDatabase, closeConnection, userDb } = await import('@/modules/database/index.js');
+const { _resetProviderSecretsServerKeyCache, setProviderKey } = await import(
+  '@/services/isolation/provider-secrets-store.js'
+);
+const { KimiProviderModels } = await import('@/modules/providers/list/kimi/kimi-models.provider.js');
+
+await initializeDatabase();
+const kimiMember = userDb.createUser('vendor-providers-kimi-member', 'hash', 'user');
+setProviderKey(kimiMember.id, 'kimi', 'sk-member-test');
+
+after(() => {
+  closeConnection();
+  for (const [name, value] of Object.entries(ORIGINAL_ENV)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  _resetProviderSecretsServerKeyCache();
+  fsSync.rmSync(keySandbox, { recursive: true, force: true });
+});
 
 const stubFetch = (impl: typeof fetch): (() => void) => {
   const original = globalThis.fetch;
@@ -68,20 +103,19 @@ test('parseVendorCatalog: returns null for unusable bodies', () => {
 test('KimiProviderModels.getSupportedModels: degrades to fallback (no throw) on network failure', async () => {
   const models = new KimiProviderModels();
   models._resetCatalog();
-  // Force the live fetch to throw; the catalog must still resolve to the fallback.
-  const restore = stubFetch(async () => {
+  // The member's key makes the client attempt the fetch; the fetch throws, and the
+  // catalog must still resolve to the fallback.
+  const sentKeys: string[] = [];
+  const restore = stubFetch(async (_url, init) => {
+    sentKeys.push(((init?.headers ?? {}) as Record<string, string>)['x-api-key'] ?? '');
     throw new Error('network down');
   });
-  // Ensure a key exists so the client attempts (and fails) the fetch.
-  const originalKey = process.env.KIMI_API_KEY;
-  process.env.KIMI_API_KEY = 'sk-test';
   try {
-    const result = await models.getSupportedModels();
+    const result = await models.getSupportedModels(kimiMember.id);
+    assert.deepEqual(sentKeys, ['sk-member-test'], 'the fetch was attempted with the member key');
     assert.deepEqual(result, { ...VENDOR_RUNTIME.kimi.fallbackModels, degraded: true });
   } finally {
     restore();
-    if (originalKey === undefined) delete process.env.KIMI_API_KEY;
-    else process.env.KIMI_API_KEY = originalKey;
     models._resetCatalog();
   }
 });
@@ -89,22 +123,21 @@ test('KimiProviderModels.getSupportedModels: degrades to fallback (no throw) on 
 test('KimiProviderModels.getSupportedModels: returns live list (not degraded) on success', async () => {
   const models = new KimiProviderModels();
   models._resetCatalog();
-  const restore = stubFetch(async () =>
-    new Response(JSON.stringify({ data: [{ id: 'kimi-k2.9-live' }] }), {
+  const sentKeys: string[] = [];
+  const restore = stubFetch(async (_url, init) => {
+    sentKeys.push(((init?.headers ?? {}) as Record<string, string>)['x-api-key'] ?? '');
+    return new Response(JSON.stringify({ data: [{ id: 'kimi-k2.9-live' }] }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
-    }),
-  );
-  const originalKey = process.env.KIMI_API_KEY;
-  process.env.KIMI_API_KEY = 'sk-test';
+    });
+  });
   try {
-    const result = await models.getSupportedModels();
+    const result = await models.getSupportedModels(kimiMember.id);
+    assert.deepEqual(sentKeys, ['sk-member-test'], 'the live list is fetched with the member key');
     assert.ok(result.OPTIONS.some((o) => o.value === 'kimi-k2.9-live'));
     assert.notEqual(result.degraded, true);
   } finally {
     restore();
-    if (originalKey === undefined) delete process.env.KIMI_API_KEY;
-    else process.env.KIMI_API_KEY = originalKey;
     models._resetCatalog();
   }
 });

@@ -2,9 +2,9 @@
  * apply-dsh-local-engine-env — resolves the local model server of a DeepSeek
  * Harness turn (ADR-227 "DSH local corrector", T-2108). The vetting, the pin and
  * the refusals are the shared ones (resolveLocalEngine); this module adds only
- * what is DSH's own: its switch (`local_models.dsh_enabled`), its CLI version gate
- * (dsh-local-proven-versions.json, bound to the exact dsh entry the launch runs)
- * and its context fit. It never touches an env: the server key stays in the
+ * what is DSH's own: its switch (`local_models.dsh_enabled`) and its context fit.
+ * Every dsh version runs (ADR-269 G2); only a leak observed for the exact dsh entry
+ * the launch runs refuses. It never touches an env: the server key stays in the
  * nassaj process, inside the turn's corrector (dsh-local-corrector.js).
  *
  * @typedef {import('./apply-claude-local-engine-env.js').LocalEngine} LocalEngine
@@ -15,9 +15,9 @@ import {
   CLAUDE_LOCAL_OUTPUT_CAP_TOKENS,
   localEngineUnavailableError,
   localModelOutputTokens,
+  bodyLocalDeps,
+  resolveLaunchBoundDeps,
   resolveLocalEngine,
-  resolveVersionGatedDeps,
-  versionGatedLocalDeps,
 } from './apply-claude-local-engine-env.js';
 import { LOCAL_ENGINE, isLocalModelId, parseLocalEnginePin } from './local-engine-pin.js';
 
@@ -34,7 +34,8 @@ export const DSH_LOCAL_BASE_PROMPT_TOKENS = 16000;
 /** DSH-worded refusals; the other reasons keep the shared wording. */
 const DSH_REASON_DETAIL = Object.freeze({
   feature_disabled: 'DeepSeek Harness on local model servers is turned off on this installation.',
-  cli_version_unproven: 'The installed DeepSeek Harness version has not passed the local-server credential proof yet.',
+  local_leak_observed: 'This DeepSeek Harness build was seen sending a credential to a local server, '
+    + 'so it is switched off for local servers until an update fixes it.',
   context_too_small: "The model's context window is smaller than DeepSeek Harness needs "
     + `(${minimumDshLocalContextWindow(CLAUDE_LOCAL_OUTPUT_CAP_TOKENS)} tokens).`,
 });
@@ -61,7 +62,7 @@ export function dshLocalModelEligibility(model) {
 }
 
 /** Production dependencies (switch and grant rule of the DSH body), loaded on first local use. */
-const loadDefaultDeps = versionGatedLocalDeps('dsh', (config) => ({
+const loadDefaultDeps = bodyLocalDeps((config) => ({
   enabled: config.dshLocalEngineEnabled, runnable: config.dshLocalModelsRunnable,
 }));
 
@@ -83,11 +84,11 @@ export function dshLocalRequestedModel({ storedPin = null, requestedModel = null
  * The local engine of a DSH turn, or a typed refusal (never a cloud fallback).
  * Null when the turn asks for no local engine.
  * @param {{ userId: string|number, requestedModel?: string|null, storedPin?: string|null,
- *   recordedModel?: string|null, cliVersion?: string|null }} input `cliVersion` is the
- *   version of the dsh entry the launch resolved (dshInstalledVersion); `recordedModel`
- *   the chat's recorded model (readDshSessionRecord)
+ *   recordedModel?: string|null, cliBin?: string|null }} input `cliBin` is the dsh entry
+ *   the launch resolved (the leak check's binary); `recordedModel` the chat's recorded
+ *   model (readDshSessionRecord)
  * @param {Record<string, Function>} [deps] test seam (enabled, runnable, listServers,
- *   getSecret, resolvePrivate, isVersionProven)
+ *   getSecret, resolvePrivate, leakObserved)
  * @returns {Promise<{ local: LocalEngine, secret: string }|null>}
  * @throws {Error} ENGINE_PROVIDER_UNAVAILABLE
  */
@@ -98,7 +99,7 @@ export async function resolveDshLocalEngineOrThrow(input, deps = {}) {
   }
   const resolved = await resolveLocalEngine(
     { userId: input.userId, storedPin: input.storedPin, requestedModel, qualifyBareModel: false },
-    () => resolveVersionGatedDeps(deps, loadDefaultDeps, input.cliVersion),
+    () => resolveLaunchBoundDeps(deps, loadDefaultDeps, { body: 'dsh', cliBin: input.cliBin }),
     dshLocalModelEligibility,
   );
   if (resolved.status === 'none') return null;

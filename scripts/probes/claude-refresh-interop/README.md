@@ -52,9 +52,9 @@ wait 62 s for a lock to go stale.
 - **The CLI.** It runs as `-p 'say ok' --max-turns 1 --debug-file …` with a clean
   environment: PATH, HOME, CLAUDE_CONFIG_DIR, the proxy and CA, and the telemetry-off
   flags. Managed hooks resolve under the sandbox `HOME` and fail harmlessly.
-- **The version gate.** The refresher's proven-version gate is passed `2.1.325`. The
-  probe tests the lock protocol against the binary under `--cli`, and that is what the
-  gate stands for. Before you add a version to the proven list, run the probe on it.
+- **No version gate (ADR-269 G3).** The refresher's capability probe reads the binary
+  under `--cli`. The probe here proves what that check cannot read from a bytecode build:
+  the lock timings and the behaviour under contention. Its result is diagnostics only.
 - **Log contents.** The log records token ids only, such as `rt4` and `at3`. The final
   file state is shown as ids plus a 12-character sha256 fingerprint.
 
@@ -79,6 +79,10 @@ of 1449cfa61, every scenario passed on both versions tested:
 |---|---|---|---|---|---|---|---|
 | 2.1.325 | PASS | PASS | PASS | PASS | 20/20 | PASS | PASS |
 | 2.1.322 | PASS | PASS | PASS | PASS | 20/20 | PASS | PASS |
+
+On 2026-12-19 (ADR-269 G3), CLI 2.1.353 (bytecode build): solo, a, a2, b, c 10/10, d1 and d2
+PASS; no `invalid_grant`, no reused refresh token; the CLI held `cur`, `legacy` and `owner`.
+A file watch of its refresh also showed a new `.storage-write.lock` around the credential write.
 
 Across all of these runs the stub saw no reused refresh token and returned
 `invalid_grant` zero times. Every run of c had exactly one exchange. In runs where

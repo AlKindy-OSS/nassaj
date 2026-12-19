@@ -59,7 +59,10 @@ function renderTab() {
 }
 
 /** The agent bar renders one pill (a button) per selectable agent system. */
-const agentPills = (name: string) => screen.queryAllByRole('button', { name });
+// A tile's name may carry suffixes (« — Default» on the server default, T-2236).
+const agentPills = (name: string) => screen.queryAllByRole('button', {
+  name: (accessible) => accessible === name || accessible.startsWith(`${name} — `),
+});
 
 describe('Agents settings — the GLM fold', () => {
   it('offers no GLM agent card', () => {

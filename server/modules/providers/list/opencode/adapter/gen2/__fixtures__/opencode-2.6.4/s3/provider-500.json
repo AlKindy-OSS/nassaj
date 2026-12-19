@@ -1,0 +1,192 @@
+{
+ "code": 1,
+ "seconds": 81,
+ "modelRequests": 11,
+ "events": [
+  {
+   "type": "step_start",
+   "timestamp": 1797698829979,
+   "sessionID": "ses_fixture0000000000000000004",
+   "part": {
+    "id": "prt_28f333e9b001J7lfOuWzuwsbdr",
+    "sessionID": "ses_fixture0000000000000000004",
+    "messageID": "msg_fixture0000000000000000037",
+    "type": "step-start"
+   }
+  },
+  {
+   "type": "retry",
+   "timestamp": 1797698829982,
+   "sessionID": "ses_fixture0000000000000000004",
+   "messageID": "msg_fixture0000000000000000037",
+   "attempt": 2,
+   "nextRetryAt": 1797698831769,
+   "error": {
+    "type": "provider.internal",
+    "message": "fake provider error 500",
+    "status": 500,
+    "response": {
+     "body": "{\"error\":{\"message\":\"fake provider error 500\",\"type\":\"fake_error\",\"code\":500}}"
+    }
+   }
+  },
+  {
+   "type": "retry",
+   "timestamp": 1797698831791,
+   "sessionID": "ses_fixture0000000000000000004",
+   "messageID": "msg_fixture0000000000000000037",
+   "attempt": 3,
+   "nextRetryAt": 1797698835935,
+   "error": {
+    "type": "provider.internal",
+    "message": "fake provider error 500",
+    "status": 500,
+    "response": {
+     "body": "{\"error\":{\"message\":\"fake provider error 500\",\"type\":\"fake_error\",\"code\":500}}"
+    }
+   }
+  },
+  {
+   "type": "retry",
+   "timestamp": 1797698835955,
+   "sessionID": "ses_fixture0000000000000000004",
+   "messageID": "msg_fixture0000000000000000037",
+   "attempt": 4,
+   "nextRetryAt": 1797698845091,
+   "error": {
+    "type": "provider.internal",
+    "message": "fake provider error 500",
+    "status": 500,
+    "response": {
+     "body": "{\"error\":{\"message\":\"fake provider error 500\",\"type\":\"fake_error\",\"code\":500}}"
+    }
+   }
+  },
+  {
+   "type": "retry",
+   "timestamp": 1797698845109,
+   "sessionID": "ses_fixture0000000000000000004",
+   "messageID": "msg_fixture0000000000000000037",
+   "attempt": 5,
+   "nextRetryAt": 1797698853401,
+   "error": {
+    "type": "provider.internal",
+    "message": "fake provider error 500",
+    "status": 500,
+    "response": {
+     "body": "{\"error\":{\"message\":\"fake provider error 500\",\"type\":\"fake_error\",\"code\":500}}"
+    }
+   }
+  },
+  {
+   "type": "retry",
+   "timestamp": 1797698853425,
+   "sessionID": "ses_fixture0000000000000000004",
+   "messageID": "msg_fixture0000000000000000037",
+   "attempt": 6,
+   "nextRetryAt": 1797698863189,
+   "error": {
+    "type": "provider.internal",
+    "message": "fake provider error 500",
+    "status": 500,
+    "response": {
+     "body": "{\"error\":{\"message\":\"fake provider error 500\",\"type\":\"fake_error\",\"code\":500}}"
+    }
+   }
+  },
+  {
+   "type": "retry",
+   "timestamp": 1797698863204,
+   "sessionID": "ses_fixture0000000000000000004",
+   "messageID": "msg_fixture0000000000000000037",
+   "attempt": 7,
+   "nextRetryAt": 1797698873674,
+   "error": {
+    "type": "provider.internal",
+    "message": "fake provider error 500",
+    "status": 500,
+    "response": {
+     "body": "{\"error\":{\"message\":\"fake provider error 500\",\"type\":\"fake_error\",\"code\":500}}"
+    }
+   }
+  },
+  {
+   "type": "retry",
+   "timestamp": 1797698873688,
+   "sessionID": "ses_fixture0000000000000000004",
+   "messageID": "msg_fixture0000000000000000037",
+   "attempt": 8,
+   "nextRetryAt": 1797698882905,
+   "error": {
+    "type": "provider.internal",
+    "message": "fake provider error 500",
+    "status": 500,
+    "response": {
+     "body": "{\"error\":{\"message\":\"fake provider error 500\",\"type\":\"fake_error\",\"code\":500}}"
+    }
+   }
+  },
+  {
+   "type": "retry",
+   "timestamp": 1797698882920,
+   "sessionID": "ses_fixture0000000000000000004",
+   "messageID": "msg_fixture0000000000000000037",
+   "attempt": 9,
+   "nextRetryAt": 1797698892248,
+   "error": {
+    "type": "provider.internal",
+    "message": "fake provider error 500",
+    "status": 500,
+    "response": {
+     "body": "{\"error\":{\"message\":\"fake provider error 500\",\"type\":\"fake_error\",\"code\":500}}"
+    }
+   }
+  },
+  {
+   "type": "retry",
+   "timestamp": 1797698892268,
+   "sessionID": "ses_fixture0000000000000000004",
+   "messageID": "msg_fixture0000000000000000037",
+   "attempt": 10,
+   "nextRetryAt": 1797698902375,
+   "error": {
+    "type": "provider.internal",
+    "message": "fake provider error 500",
+    "status": 500,
+    "response": {
+     "body": "{\"error\":{\"message\":\"fake provider error 500\",\"type\":\"fake_error\",\"code\":500}}"
+    }
+   }
+  },
+  {
+   "type": "retry",
+   "timestamp": 1797698902395,
+   "sessionID": "ses_fixture0000000000000000004",
+   "messageID": "msg_fixture0000000000000000037",
+   "attempt": 11,
+   "nextRetryAt": 1797698910474,
+   "error": {
+    "type": "provider.internal",
+    "message": "fake provider error 500",
+    "status": 500,
+    "response": {
+     "body": "{\"error\":{\"message\":\"fake provider error 500\",\"type\":\"fake_error\",\"code\":500}}"
+    }
+   }
+  },
+  {
+   "type": "error",
+   "timestamp": 1797698910510,
+   "sessionID": "ses_fixture0000000000000000004",
+   "error": {
+    "type": "provider.internal",
+    "message": "fake provider error 500",
+    "status": 500,
+    "response": {
+     "body": "{\"error\":{\"message\":\"fake provider error 500\",\"type\":\"fake_error\",\"code\":500}}"
+    }
+   }
+  }
+ ],
+ "stderr": ""
+}

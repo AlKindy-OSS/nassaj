@@ -89,8 +89,10 @@ test('daemon/ below a harness home is a service secret, through either spelling'
     assert.equal(classifySecretPath(path.join(base, 'daemon')), 'service', base);
     assert.equal(isSecretPath(path.join(base, 'daemon', 'control.key')), true, base);
   }
-  assert.equal(classifySecretPath(path.join(home, 'Project', 'app', 'daemon', 'x.key')), null,
+  assert.equal(classifySecretPath(path.join(home, 'Project', 'app', 'daemon', 'x.txt')), null,
     'a daemon/ folder outside a harness home is ordinary');
+  assert.equal(classifySecretPath(path.join(home, 'Project', 'app', 'daemon', 'x.key')), 'project',
+    'B-1581: a private key there is a project secret by name, not a service one');
 });
 
 test('.playwright-mcp/ below a harness home is a service secret (browser logs may hold tokens)', () => {

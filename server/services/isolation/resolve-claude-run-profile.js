@@ -21,6 +21,7 @@ import {
 } from './apply-claude-local-engine-env.js';
 import { assertClaudeSpawnEnvAllowed } from './claude-spawn-env-guard.js';
 import { localEngineDerivedDirName, prepareEnginePinConfigDir } from './engine-pin-config-dir.js';
+import { assertLocalLaunchCredentialFree } from './local-engine-credential-free.js';
 import { LOCAL_ENGINE, parseLocalEnginePin } from './local-engine-pin.js';
 import { assertLinkModeRunAllowed } from './link-mode-run-gate.js';
 import {
@@ -200,6 +201,8 @@ async function resolveLocalClaudeRunProfile({
     stripEnvKeys: LOCAL_ENGINE_ENV_KEYS,
     privateEntries: LOCAL_ENGINE_PRIVATE_ENTRIES,
   });
+  // ADR-269 G2: every Claude Code version runs, so the launch itself must hold no subscription credential.
+  assertLocalLaunchCredentialFree('claude', { env, configDir: env.CLAUDE_CONFIG_DIR });
   await assertClaudeSpawnEnvAllowed(env, {
     engineHosts: applied.engineHosts, engineOrigins: applied.engineOrigins, cwd,
   });

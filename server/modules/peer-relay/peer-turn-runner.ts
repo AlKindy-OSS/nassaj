@@ -54,7 +54,7 @@ const DEFAULT_MAX_TURN_MS = 15 * 60 * 1000;
 const PERMANENT_CODES = new Set([
   'peer_delivery_unavailable', 'mode_mismatch_at_delivery', 'CREDENTIAL_NOT_LINKED', 'session_workspace_forbidden',
   'shared_writing_unsupported', 'shared_write_transcript_conflict', 'shared_write_transcript_unavailable',
-  'shared_writing_cli_unproven', 'shared_writing_forbidden',
+  'shared_writing_forbidden',
   // ADR-258 C3: the owner turned the target's harness off.
   HARNESS_DISABLED_CODE,
 ]);

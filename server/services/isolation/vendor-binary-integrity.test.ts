@@ -17,7 +17,7 @@ import test from 'node:test';
 import {
   PINNED_VENDOR_DIGESTS,
   VENDOR_BINARY_PIN_FLAG,
-  VendorBinaryIntegrityError,
+  VENDOR_BINARY_UNPINNED_AUDIT,
   computeFileSha256,
   isVendorBinaryPinEnabled,
   resolveExecutableForHashing,
@@ -51,15 +51,19 @@ process.on('exit', () => {
   }
 });
 
-/** Runs `fn`, asserts it threw a VendorBinaryIntegrityError, and returns it. */
-function catchIntegrityError(fn: () => unknown): VendorBinaryIntegrityError {
-  try {
-    fn();
-  } catch (err) {
-    assert.ok(err instanceof VendorBinaryIntegrityError, `expected VendorBinaryIntegrityError, got ${err}`);
-    return err;
-  }
-  assert.fail('expected VendorBinaryIntegrityError to be thrown, but nothing threw');
+/** Collects the warning lines and audit rows of one guard call (ADR-269 G5). */
+function recorder() {
+  const warnings: string[] = [];
+  const audits: Array<{ action: string; metadata: Record<string, unknown> }> = [];
+  return {
+    warnings,
+    audits,
+    deps: {
+      logWarn: (line: string) => warnings.push(line),
+      audit: (action: string, metadata: Record<string, unknown>) => audits.push({ action, metadata }),
+      seen: new Set<string>(),
+    },
+  };
 }
 
 function writeFileWith(dir: string, name: string, content: string): { file: string; sha256: string } {
@@ -149,27 +153,48 @@ test('verifyVendorBinaryDigest: ENABLED + matching sha256 returns the path uncha
   assert.equal(out, file);
 });
 
-// ---------- ENABLED + digest MISMATCH → refuse spawn ----------
+// ---------- ADR-269 G5: ENABLED + digest MISMATCH → warn + audit, the spawn runs ----------
 
-test('verifyVendorBinaryDigest: ENABLED + deviated bytes throws (spawn refused)', () => {
+test('ADR-269 G5: OpenCode with a different build still runs, with a warning in the audit log', () => {
   const dir = tmpDir();
   // Real file, real hash — but the shipped opencode pin will not match it.
-  const { file } = writeFileWith(dir, 'opencode', 'TAMPERED-not-the-real-1.17.18');
-  const err = catchIntegrityError(() => verifyVendorBinaryDigest('opencode', file, { enforced: true }));
-  assert.equal(err.reason, 'mismatch');
-  assert.equal(err.vendorId, 'opencode');
-  assert.equal(err.expected, PINNED_VENDOR_DIGESTS.opencode.sha256);
-  assert.equal(err.resolvedPath, file);
-  assert.notEqual(err.actual, err.expected);
+  const { file, sha256 } = writeFileWith(dir, 'opencode', 'a-newer-opencode-build');
+  const rec = recorder();
+  const out = verifyVendorBinaryDigest('opencode', file, { enforced: true, ...rec.deps });
+  assert.equal(out, file, 'the spawn target is returned: never refused');
+  assert.equal(rec.audits.length, 1);
+  assert.equal(rec.audits[0].action, VENDOR_BINARY_UNPINNED_AUDIT);
+  assert.deepEqual(rec.audits[0].metadata, {
+    vendorId: 'opencode', reason: 'mismatch', pinnedVersion: PINNED_VENDOR_DIGESTS.opencode.version, actualSha256: sha256,
+  });
+  assert.equal(rec.warnings.length, 1);
+  assert.match(rec.warnings[0], /not the reviewed opencode 1\.18\.32 build/u);
+  verifyVendorBinaryDigest('opencode', file, { enforced: true, ...rec.deps });
+  assert.equal(rec.audits.length, 1, 'one audit row per build, not one per spawn');
 });
 
-// ---------- ENABLED + unverifiable → fail-closed ----------
+// ---------- ADR-269 G5: ENABLED + unverifiable → warn + audit, the spawn runs ----------
 
-test('verifyVendorBinaryDigest: ENABLED + unlocatable binary fails closed (unverifiable)', () => {
-  const err = catchIntegrityError(
-    () => verifyVendorBinaryDigest('opencode', '/no/such/opencode', { enforced: true }),
-  );
-  assert.equal(err.reason, 'unverifiable');
+test('ADR-269 G5: an unreadable OpenCode binary is a warning, never a refusal', () => {
+  const rec = recorder();
+  assert.equal(verifyVendorBinaryDigest('opencode', '/no/such/opencode', { enforced: true, ...rec.deps }), '/no/such/opencode');
+  assert.equal(rec.audits[0].metadata.reason, 'unverifiable');
+  assert.equal(rec.audits[0].metadata.actualSha256, null);
+  const throwing = recorder();
+  const dir = tmpDir();
+  const { file } = writeFileWith(dir, 'opencode', 'bytes');
+  const hashFile = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+  assert.equal(verifyVendorBinaryDigest('opencode', file, { enforced: true, hashFile, ...throwing.deps }), file);
+  assert.equal(throwing.audits[0].metadata.reason, 'unverifiable');
+});
+
+test('ADR-269 G5: a failing audit sink never blocks the spawn', () => {
+  const dir = tmpDir();
+  const { file } = writeFileWith(dir, 'opencode', 'other-build');
+  const out = verifyVendorBinaryDigest('opencode', file, {
+    enforced: true, logWarn: () => {}, seen: new Set(), audit: () => { throw new Error('db down'); },
+  });
+  assert.equal(out, file);
 });
 
 // ---------- ENABLED + unpinned vendor → out of mandate, pass-through ----------
@@ -215,24 +240,20 @@ test('computeFileSha256: matches node crypto over the same bytes', () => {
 
 // ---------- M-4 wiring: the guard runs AFTER resolveOpenCodeBinaryPath resolves ----------
 
-test('resolveOpenCodeBinaryPath: OPENCODE_PATH override is verified AFTER resolution (M-4)', () => {
+test('resolveOpenCodeBinaryPath: OPENCODE_PATH override is checked AFTER resolution and still runs (M-4, ADR-269)', () => {
   const dir = tmpDir();
   const { file } = writeFileWith(dir, 'opencode', 'override-bytes-not-pinned');
   // T-1873: the harness registry only accepts a runnable override.
   fs.chmodSync(file, 0o755);
 
-  // Guard OFF → literal back-compat: the override is returned unchanged even
-  // though its bytes do not match the pin (no hashing at all).
+  // Guard OFF → no hashing at all; the override is returned unchanged.
   withEnv({ OPENCODE_PATH: file, [VENDOR_BINARY_PIN_FLAG]: undefined }, () => {
     assert.equal(resolveOpenCodeBinaryPath(), file);
   });
 
-  // Guard ON → the SAME override path is now hashed post-resolution and, being
-  // un-pinned bytes, refused. This proves the pin cannot be routed around by
-  // OPENCODE_PATH (verification happens after the override branch resolves).
+  // Guard ON → the SAME override is hashed post-resolution (the pin cannot be routed
+  // around by OPENCODE_PATH), and since ADR-269 G5 a deviation only warns: it still runs.
   withEnv({ OPENCODE_PATH: file, [VENDOR_BINARY_PIN_FLAG]: '1' }, () => {
-    const err = catchIntegrityError(() => resolveOpenCodeBinaryPath());
-    assert.equal(err.reason, 'mismatch');
-    assert.equal(err.resolvedPath, file);
+    assert.equal(resolveOpenCodeBinaryPath(), file);
   });
 });

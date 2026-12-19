@@ -9,7 +9,7 @@ import test, { after, before } from 'node:test';
 
 import express from 'express';
 
-import { closeConnection, getConnection, initializeDatabase, scheduledMessagesDb } from '@/modules/database/index.js';
+import { closeConnection, getConnection, initializeDatabase, messageCoordinationDb, scheduledMessagesDb } from '@/modules/database/index.js';
 
 import { createScheduledTurnDispatcher } from './scheduled-messages.dispatch.js';
 import { createScheduledMessagesRouter } from './scheduled-messages.routes.js';
@@ -468,4 +468,72 @@ test('damaged options remain listable, cannot dispatch or retry, and require exp
   await service.tick();
   assert.equal(launches, before + 1);
   assert.equal(scheduledMessagesDb.getOwned(valid, USER_ID)?.status, 'sent');
+});
+
+test('a new-session schedule is isolated, tracks only the created turn and cannot repeat after acceptance', async () => {
+  getConnection().prepare('DELETE FROM scheduled_messages').run();
+  let writable = true;
+  let launches = 0;
+  const bindings: Array<string | null> = [];
+  let finishTurn!: () => void;
+  const finish = new Promise<void>(resolve => { finishTurn = resolve; });
+  const forwarded: unknown[] = [];
+  const dispatch = createScheduledTurnDispatcher({
+    getSession: () => ({ provider: 'codex', project_path: '/fixture' }),
+    canWriteProject: (cwd, id) => writable && cwd === '/fixture' && id === USER_ID,
+    createWriter: (_, id) => {
+      bindings.push(id);
+      return { send(frame: unknown) { forwarded.push(frame); }, setSessionId(value: string) { bindings.push(value); } };
+    },
+    isAcceptanceFrame: frame => frame.kind === 'stream_delta',
+    acquireWriterLease: async () => ({ release() {} }),
+    async dispatchProviderCommand(_type, data, writer, userId, _principal, source) {
+      await service.guardTurnLaunch(source, async () => {
+        assert.deepEqual(service.drainSessionTurnIds(), []);
+        assert.equal(source, SESSION_ID);
+        assert.equal(Object.hasOwn(data, 'sessionId'), false);
+        const options = data.options as Record<string, string>;
+        assert.equal(Object.hasOwn(options, 'sessionId'), false);
+        assert.equal(Object.hasOwn(options, 'sessionTarget'), false);
+        assert.equal(options.cwd, '/fixture');
+        assert.equal(options.clientMsgId, 'scheduled:' + id);
+        const claim = { userId, provider: 'codex', clientMsgId: options.clientMsgId, sessionId: null,
+          canonicalContent: 'edited', coordinationLevel: 'direct' as const };
+        assert.equal(messageCoordinationDb.claim(claim).action, 'dispatch');
+        launches++;
+        messageCoordinationDb.bindSession(claim.clientMsgId, userId, 'fresh', 'codex');
+        assert.ok(messageCoordinationDb.markStarted({ ...claim, sessionId: 'fresh' }));
+        writer.send({ kind: 'session_created', provider: 'codex', sessionId: source });
+        writer.send({ kind: 'session_created', provider: 'codex', sessionId: 'fresh' });
+        writer.send({ kind: 'stream_delta', sessionId: 'fresh' });
+        assert.equal(messageCoordinationDb.claim(claim).action, 'ambiguous_started');
+        await finish;
+      });
+    },
+  });
+  const service = createScheduledMessagesService({
+    repository: scheduledMessagesDb, getActiveUser: id => ({ id, role: 'user', authorization_generation: 1 }),
+    getSessionProvider: () => 'codex', sessionExists: () => true, canWriteSession: () => true,
+    audit() {}, dispatch,
+  });
+  const id = insertDue();
+  assert.throws(() => service.update(USER_ID, id, { options: { sessionTarget: 'other' } }), /invalid_sessionTarget/);
+  service.update(USER_ID, id, { options: { sessionTarget: 'new' } });
+  service.update(USER_ID, id, { content: 'edited' });
+  assert.equal(scheduledMessagesDb.getOwned(id, USER_ID)?.options?.sessionTarget, 'new');
+  await service.tick();
+  assert.equal(scheduledMessagesDb.getOwned(id, USER_ID)?.status, 'sent');
+  assert.deepEqual(bindings, [null, 'fresh']);
+  assert.deepEqual(service.drainSessionTurnIds(), ['fresh']);
+  finishTurn();
+  assert.equal(forwarded.length, 2);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(service.drainSessionTurnIds(), []);
+  const revoked = insertDue();
+  service.update(USER_ID, revoked, { options: { sessionTarget: 'new' } });
+  writable = false;
+  await service.tick();
+  assert.equal(scheduledMessagesDb.getOwned(revoked, USER_ID)?.lastErrorCode, 'project_write_revoked');
+  assert.equal(launches, 1);
+  assert.deepEqual(bindings, [null, 'fresh']);
 });

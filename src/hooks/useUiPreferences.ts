@@ -29,6 +29,7 @@ type UiPreferences = {
   showToolCalls: boolean;
   /** Hide errored tool cards and error rows in the transcript (default OFF). */
   hideErrors: boolean;
+  hideSchedulingTools: boolean;
   autoScrollToBottom: boolean;
   /**
    * نيّة المستخدم في سلوك مفتاح Enter: `'auto'` (حسب الجهاز — الافتراض)،
@@ -59,13 +60,6 @@ type UiPreferences = {
   // demand). Only 'core' ships in the startup bundle — see src/syntax/.
   codeHighlightScope: CodeHighlightScope;
   /**
-   * الوكيل الذي يُفتح عليه تبويب «الوكلاء» في الإعدادات (`''` = لا تفضيل).
-   * يُخزَّن معرّفاً خاماً، والتحقّق من أنه ظاهر وغير معطَّل عالمياً يجري وقت
-   * العرض في `resolveInitialSettingsAgent` — فمعرّفٌ صار معطَّلاً بعد حفظه
-   * يُتجاهَل دون أن يُمحى.
-   */
-  defaultSettingsAgent: string;
-  /**
    * وضع التفويض للمحادثات الجديدة ولأي محادثة بلا اختيار مثبَّت لها.
    * الاختيار المثبَّت لكل محادثة (`coordination_level_${sessionId}`) يبقى الغالب.
    */
@@ -80,14 +74,6 @@ type UiPreferences = {
 };
 
 type UiPreferenceKey = keyof UiPreferences;
-
-/** معرّف وكيل بشكلٍ سليم أو `''`؛ العضوية في الشريط تُفحص وقت العرض لا هنا. */
-const AGENT_ID_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
-
-const parseAgentId = (value: unknown, fallback: string): string => {
-  if (value === '') return '';
-  return typeof value === 'string' && AGENT_ID_PATTERN.test(value) ? value : fallback;
-};
 
 /** A dotted release version (e.g. `2.3.1.11`) or `''`; anything else keeps the fallback. */
 const VERSION_PATTERN = /^[0-9][0-9A-Za-z.+-]{0,31}$/;
@@ -134,6 +120,7 @@ const DEFAULTS: UiPreferences = {
   showThinking: true,
   showToolCalls: true,
   hideErrors: false,
+  hideSchedulingTools: false,
   autoScrollToBottom: true,
   enterBehavior: 'auto',
   sendByCtrlEnter: false,
@@ -141,7 +128,6 @@ const DEFAULTS: UiPreferences = {
   showSidebarSearch: true,
   showHardwareUsage: true,
   codeHighlightScope: DEFAULT_CODE_HIGHLIGHT_SCOPE,
-  defaultSettingsAgent: '',
   defaultCoordinationLevel: 'delegate',
   whatsNewLastSeenVersion: '',
 };
@@ -154,7 +140,6 @@ const DEFAULTS: UiPreferences = {
 const ENUM_KEYS = new Set<UiPreferenceKey>([
   'codeHighlightScope',
   'enterBehavior',
-  'defaultSettingsAgent',
   'defaultCoordinationLevel',
   'whatsNewLastSeenVersion',
 ]);
@@ -208,9 +193,6 @@ const parsePreferenceValue = <K extends UiPreferenceKey>(
   }
   if (key === 'enterBehavior') {
     return parseEnterBehavior(value, fallback as EnterBehavior) as UiPreferences[K];
-  }
-  if (key === 'defaultSettingsAgent') {
-    return parseAgentId(value, fallback as string) as UiPreferences[K];
   }
   if (key === 'defaultCoordinationLevel') {
     return parseCoordinationLevel(value, fallback as CoordinationLevel) as UiPreferences[K];

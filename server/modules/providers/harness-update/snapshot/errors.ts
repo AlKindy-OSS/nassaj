@@ -38,6 +38,14 @@ const STATUS_BY_CODE = {
   RECOVERY_UNVERIFIED: 409,
   INVALID_ROLLBACK_SCOPE: 400,
   INVALID_RECOVERY_ACTION: 400,
+  /** ADR-268 §6: the OpenCode 2 crossing cannot run here now (details `{reason}`). */
+  CROSSING_UNAVAILABLE: 409,
+  /** ADR-268 rollback: a member store was migrated, so the binary alone may not go back. */
+  CROSSING_ROLLBACK_NEEDS_DATA: 409,
+  /** ADR-268 §6: on OpenCode 2 only a reviewed release moves the pin, never `opencode upgrade`. */
+  OPENCODE_GEN2_UPDATE_PINNED: 409,
+  /** B-2083: on OpenCode 2 the way back to gen 1 is the crossing rollback, not the gen-1 asset. */
+  RESTORE_COMPATIBLE_CROSSED: 409,
 } as const;
 
 /** Machine-readable error code raised by the snapshot libraries. */

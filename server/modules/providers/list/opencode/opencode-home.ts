@@ -2,13 +2,13 @@ import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import Database from 'better-sqlite3';
-
 import { userDb } from '@/modules/database/index.js';
 import { userConfigDir } from '@/services/isolation/provision-user-dirs.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
 import { resolvedKnob } from '@/services/isolation/resolved-knob.js';
 import { readOptionalString } from '@/shared/utils.js';
+
+import { withOpenCodeStore } from './opencode-store.js';
 
 /**
  * opencode-home — OC-07: resolves WHICH opencode data dir(s) hold a user's
@@ -152,31 +152,32 @@ export function locateOpenCodeSessionForDelete(sessionId: string): OpenCodeDelet
   return unknown ? { state: 'unknown', reason: unknown } : { state: 'absent' };
 }
 
-/** true / false (file missing, no session table, no row) / null (real read error). */
+/** Whether the store at `dbPath` has the session row: true / false / null (refused store). Throws on a read error. */
+function sessionRowPresence(dbPath: string, sessionId: string): boolean | null {
+  return withOpenCodeStore(dbPath, (store) =>
+    store.db.prepare(`SELECT 1 FROM ${store.relations.sessions} AS s WHERE id = ?`).get(sessionId) !== undefined);
+}
+
+/**
+ * true / false (file missing, no session table, no row) / null (real read error, or a store
+ * migrated by a newer OpenCode than the installed one: ADR-268 §5).
+ */
 function strictSessionPresence(dbPath: string, sessionId: string): boolean | null {
   if (!fsSync.existsSync(dbPath)) return false;
-  let db: Database.Database | null = null;
   try {
-    db = new Database(dbPath, { readonly: true, fileMustExist: true });
-    return db.prepare('SELECT 1 FROM session WHERE id = ?').get(sessionId) !== undefined;
+    return sessionRowPresence(dbPath, sessionId);
   } catch (error) {
     return error instanceof Error && /no such table: session$/.test(error.message) ? false : null;
-  } finally {
-    db?.close();
   }
 }
 
-/** Whether `sessionId` is a row of `dbPath`: false when the file is absent, null when unreadable. */
+/** Whether `sessionId` is a row of `dbPath`: false when the file is absent, null when unreadable or refused. */
 function openCodeSessionPresence(dbPath: string, sessionId: string): boolean | null {
   if (!fsSync.existsSync(dbPath)) return false;
-  let db: Database.Database | null = null;
   try {
-    db = new Database(dbPath, { readonly: true, fileMustExist: true });
-    return db.prepare('SELECT 1 FROM session WHERE id = ?').get(sessionId) !== undefined;
+    return sessionRowPresence(dbPath, sessionId);
   } catch {
     return null;
-  } finally {
-    db?.close();
   }
 }
 

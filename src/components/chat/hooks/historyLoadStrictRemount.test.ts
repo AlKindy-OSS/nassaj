@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import { StrictMode, createElement, type ReactNode } from 'react';
 
 import { renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, it } from 'vitest';
+import { describe, it } from 'vitest';
 
 import { useChatSessionState } from './useChatSessionState';
 
@@ -62,9 +62,6 @@ function makeStore() {
   return store;
 }
 
-beforeEach(() => {
-  localStorage.setItem('selected-provider', 'claude');
-});
 
 describe('B-1877: history load survives an effect re-run on remount', () => {
   it('re-issues the aborted initial load and clears the loading flag under StrictMode', async () => {

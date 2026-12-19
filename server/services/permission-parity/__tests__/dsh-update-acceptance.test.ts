@@ -207,14 +207,13 @@ describe('T-2091 updating DeepSeek must not break the Nassaj integration (accept
     });
   });
 
-  describe('4b. the plugin\'s engines.dsh range (enforced by dsh: an incompatible row is disabled)', () => {
-    it('a 1.0.0 candidate is held with dsh_plugin_engines_incompatible; the pinned rc and 0.2.x pass', () => {
-      const check = need('contract', 'checkPluginEngines');
-      assert.equal(check('1.0.0'), 'dsh_plugin_engines_incompatible');
-      assert.equal(check('0.2.2-rc.1'), null);
-      assert.equal(check('0.2.3'), null);
+  describe('4b. ADR-269 G4: no version range holds a dsh update (was: engines.dsh upper bound)', () => {
+    it('the plugin\'s engines.dsh has no upper bound, and no Nassaj pre-check reads it', () => {
       const pkg = JSON.parse(fs.readFileSync(path.join(appRoot, 'server', 'governance', 'dsh-policy-plugin', 'package.json'), 'utf8'));
-      assert.equal(pkg.engines?.dsh, '>=0.2.2-rc.1 <1.0.0');
+      assert.equal(pkg.engines?.dsh, '>=0.2.2-rc.1');
+      assert.equal(mods.contract?.checkPluginEngines, undefined, 'the engines pre-check is retired (ADR-269 G4)');
+      const sha = need('launch', 'DSH_POLICY_PLUGIN_SHA256');
+      assert.equal(need('launch', 'verifyNassajDshPolicyPlugin')(path.dirname(PLUGIN), sha), path.dirname(PLUGIN));
     });
   });
 
@@ -237,6 +236,55 @@ describe('T-2091 updating DeepSeek must not break the Nassaj integration (accept
       const unsigned = pipeline(() => ({ ok: true }), 1e9, { verifySignatures: async () => ({ ok: false }) });
       assert.equal((await unsigned.instance.run({ version: '0.2.2-rc.1' })).code, 'dsh_update_signature_failed');
       assert.equal(unsigned.instance.active().version, null);
+    });
+    it('ADR-269: the DSH update button accepts a 1.x version when the contract suite passes', async () => {
+      const { instance, fake } = pipeline();
+      assert.equal((await instance.run({ version: '0.2.2-rc.1' })).status, 'green');
+      assert.equal((await instance.run({ version: '1.0.0' })).status, 'green');
+      assert.equal(instance.active().version, '1.0.0');
+      assert.deepEqual(fake.calls, ['0.2.2-rc.1', '1.0.0']);
+    });
+    it('ADR-269: a 1.x held before by the retired engines range is no longer held', async () => {
+      const { instance, root } = pipeline();
+      await instance.run({ version: '0.2.2-rc.1' });
+      const state = JSON.parse(fs.readFileSync(path.join(root, 'update-state.json'), 'utf8'));
+      fs.writeFileSync(path.join(root, 'update-state.json'), JSON.stringify({ ...state,
+        held: [{ version: '1.0.0', code: 'dsh_plugin_engines_incompatible', at: 'x' }] }));
+      assert.equal((await instance.run({ version: '1.0.0' })).status, 'green');
+    });
+    it('ADR-269: a 1.x whose plugin dsh disables live rolls back to the previous version', async () => {
+      const { instance } = pipeline();
+      await instance.run({ version: '0.2.2-rc.1' });
+      await instance.run({ version: '1.0.0' });
+      assert.equal(await instance.reportLaunchCapabilityFailure({ version: '1.0.0', code: 'dsh_cap_tools_api' }), true);
+      assert.equal(instance.active().version, '0.2.2-rc.1');
+      assert.equal(instance.status().state, 'rolled_back');
+    });
+    it('ADR-269: a 1.x that fails the contract suite is held and the current version stays', async () => {
+      const { instance } = pipeline((v) => (v === '1.0.0' ? { ok: false, code: 'dsh_cap_tools_api' } : { ok: true }));
+      await instance.run({ version: '0.2.2-rc.1' });
+      assert.equal((await instance.run({ version: '1.0.0' })).code, 'dsh_cap_tools_api');
+      assert.equal(instance.active().version, '0.2.2-rc.1');
+    });
+    it('ADR-269 owner item 3: my explicit DSH update installs a 1-hour-old release, with a note', async () => {
+      const young = async () => new Date(Date.now() - 3600 * 1000).toISOString();
+      const { instance, root } = pipeline(() => ({ ok: true }), 1e9, { publishedAt: young });
+      const result = await instance.run({ version: '0.2.2-rc.1', explicit: true });
+      assert.equal(result.status, 'green');
+      assert.equal(result.note, 'dsh_update_age_hold_bypassed');
+      assert.equal(instance.active().version, '0.2.2-rc.1');
+      const state = JSON.parse(fs.readFileSync(path.join(root, 'update-state.json'), 'utf8'));
+      assert.equal(state.status.note, 'dsh_update_age_hold_bypassed');
+      const unknown = pipeline(() => ({ ok: true }), 1e9, { publishedAt: async () => null });
+      assert.equal((await unknown.instance.run({ version: '0.2.2-rc.1', explicit: true })).status, 'green',
+        'an unknown publish time does not hold an explicit update either');
+      const automatic = pipeline(() => ({ ok: true }), 1e9, { publishedAt: young });
+      assert.equal((await automatic.instance.run({ version: '0.2.2-rc.1' })).code, 'dsh_update_too_new',
+        'an automatic run keeps the 72 h hold');
+      const old = pipeline();
+      const plain = await old.instance.run({ version: '0.2.2-rc.1', explicit: true });
+      assert.equal(plain.status, 'green');
+      assert.equal(plain.note, undefined, 'no note when the release was old enough anyway');
     });
     it('qa I3: a transient contract failure is retried (bounded); a hold is owner-clearable', async () => {
       let calls = 0;

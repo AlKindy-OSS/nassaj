@@ -13,6 +13,7 @@ import {
   formatPercent,
   formatResetTime,
   resolveClaudeExtraUsageDisplay,
+  usageBarColorClass,
   usageTextColorClass,
 } from '../../../quick-settings-panel/claudeUsageHelpers';
 import type { ClaudeUsage } from '../../../quick-settings-panel/claudeUsageTypes';
@@ -207,7 +208,8 @@ export default function HeaderUsageIndicator({ sessionProvider }: HeaderUsageInd
           aria-label={t('providerQuota.title')}
         >
           {quotaWindows.map((window) => {
-            const percent = formatPercent(clampUtilization(window.usedPercent), i18n.language);
+            const used = clampUtilization(window.usedPercent);
+            const percent = formatPercent(used, i18n.language);
             const horizonText = t(`providerQuota.horizon.${window.horizon.unit}`, {
               count: window.horizon.value,
               value: window.horizon.value,
@@ -221,32 +223,41 @@ export default function HeaderUsageIndicator({ sessionProvider }: HeaderUsageInd
             const badgeText = length?.letter ?? (length ? `${length.value ?? ''}d` : '⟳');
             const lengthText = length
               ? t(`providerQuota.length.${length.kind}`, { value: length.value })
-              : t('providerQuota.windowGeneric');
+              : t('providerQuota.windowLabel', { key: window.key });
             // اسم المزوّد في التلميح: شارةٌ تقول «5س 1%» وحدها لا تُخبر **حصّة
             // مَن**، والمالك يفتح الجلسة نفسها على مزوّدات مختلفة.
-            const windowLabel = length
-              ? `${getProviderDisplayName(effectiveProvider)} · ${t('providerQuota.windowGeneric')} ${lengthText}`
-              : `${getProviderDisplayName(effectiveProvider)} · ${t('providerQuota.windowLabel', { key: window.key })}`;
-            const nowCaption = resolveCycleElapsed(
+            const windowLabel = `${getProviderDisplayName(effectiveProvider)} · ${lengthText}`;
+            const elapsed = resolveCycleElapsed(
               window.resetsAt,
               windowSecondsToCycleMs(window.windowSeconds),
-            )?.caption;
+            );
+            const nowCaption = elapsed?.caption;
             const ariaLabel = `${windowLabel}: ${percent} — ${t('providerQuota.resetsIn', {
               horizon: horizonText,
             })}${nowCaption ? ` — ${nowCaption}` : ''}`;
             const tooltip = (
-              <div className="space-y-0.5">
+              <div className="w-40 space-y-1">
                 <div className="font-medium">{windowLabel}</div>
-                <div className="opacity-75">{t('providerQuota.used', { percent })}</div>
-                <div className="opacity-75">
-                  {t('providerQuota.resetsIn', { horizon: isolateBidi(horizonText) })}
-                </div>
-                {nowCaption && <div className="opacity-75">{nowCaption}</div>}
-                {providerQuota.plan && (
-                  <div className="opacity-60">
-                    {t('providerQuota.plan', { plan: isolateBidi(providerQuota.plan) })}
+                <div className="relative">
+                  <div
+                    className="h-2 overflow-hidden rounded-full bg-background/20"
+                    role="progressbar"
+                    aria-label={windowLabel}
+                    aria-valuenow={used}
+                  >
+                    <div className={`h-full rounded-full ${usageBarColorClass(used)}`} style={{ width: `${used}%` }} />
                   </div>
-                )}
+                  {elapsed && (
+                    <span
+                      aria-hidden="true"
+                      data-testid="cycle-elapsed-tick"
+                      className="absolute -inset-y-0.5 w-0.5 rounded-full bg-background"
+                      style={{ insetInlineStart: `${elapsed.fraction * 100}%`, marginInlineStart: '-1px' }}
+                    />
+                  )}
+                </div>
+                {nowCaption && <div>{nowCaption}</div>}
+                <div>{t('providerQuota.resetsIn', { horizon: isolateBidi(horizonText) })}</div>
               </div>
             );
 
@@ -257,7 +268,7 @@ export default function HeaderUsageIndicator({ sessionProvider }: HeaderUsageInd
                     {badgeText}
                   </span>
                   <span
-                    className={`tabular-nums ${usageTextColorClass(clampUtilization(window.usedPercent))}`}
+                    className={`tabular-nums ${usageTextColorClass(used)}`}
                   >
                     {percent}
                   </span>

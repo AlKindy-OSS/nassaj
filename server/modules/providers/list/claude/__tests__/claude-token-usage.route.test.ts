@@ -272,7 +272,7 @@ test('answers 200 with cache-aware usage for an overlay-backed Claude session', 
           provider: 'claude',
           sessionId: SESSION_ID,
           modelId: 'claude-opus-5-5',
-          usedTokens: 86284,
+          usedTokens: 86284 + 1434, // T-2241: the next request carries the last reply too.
           // B-1356: the transcript path must name the window, or the ring renders '?'.
           windowTokens: 1_000_000,
           usageKind: 'last_request_input',
@@ -315,7 +315,7 @@ test('B-1356: the real route payload gives the composer ring both used and windo
     const shown = contextUsagePresentation(
       sent[0].payload as Record<string, unknown>, 'claude', SESSION_ID, 'claude-opus-5-5',
     );
-    assert.equal(shown.used, 86284);
+    assert.equal(shown.used, 86284 + 1434);
     assert.equal(shown.window, 1_000_000);
     // Still an estimate: no live-only thresholds are borrowed from a transcript.
     assert.equal(shown.source, null);
@@ -398,9 +398,9 @@ test('B-1803: hydration identity is the session model the client shows; window s
     const snapshot = (sent[0].payload as { contextSnapshot: Record<string, unknown> }).contextSnapshot;
     assert.equal(snapshot.modelId, 'opus[1m]');
     assert.equal(snapshot.windowTokens, 1_000_000);
-    assert.equal(snapshot.usedTokens, 86284);
+    assert.equal(snapshot.usedTokens, 86284 + 1434);
     const shown = contextUsagePresentation(sent[0].payload as Record<string, unknown>, 'claude', SESSION_ID, 'opus[1m]');
-    assert.equal(shown.used, 86284);
+    assert.equal(shown.used, 86284 + 1434);
     assert.equal(shown.window, 1_000_000);
   });
 });

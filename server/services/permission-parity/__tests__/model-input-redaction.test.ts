@@ -27,6 +27,7 @@ import {
 } from '@/services/permission-parity/tool-output-redaction.js';
 import { sourceHintForOutput } from '@/services/permission-parity/tool-output-source-hint.js';
 import { createTitleRedactor } from '@/services/permission-parity/title-redaction.js';
+import { OPENCODE_GEN1_STORE_RELATIONS } from '@/modules/providers/list/opencode/adapter/gen1/store-relations.js';
 import { OpenCodeSessionSynchronizer } from '@/modules/providers/list/opencode/opencode-session-synchronizer.provider.js';
 import Database from 'better-sqlite3';
 import { MODEL_SOURCES } from '@/services/model-secret-redactor.js';
@@ -531,7 +532,7 @@ describe('T-1801 M3 owner decision: OpenCode session names come from the REDACTE
         CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT);`);
       db.prepare('INSERT INTO message VALUES (?, ?, ?, ?)').run('m1', 'ses_t', 1, JSON.stringify({ role: 'user' }));
       db.prepare('INSERT INTO part VALUES (?, ?, ?, ?, ?)').run('p1', 'm1', 'ses_t', 1, JSON.stringify({ type: 'text', text }));
-      return (new OpenCodeSessionSynchronizer() as any).resolveSessionName(db, 'ses_t', rowTitle, undefined, redact) as string | undefined;
+      return (new OpenCodeSessionSynchronizer() as any).resolveSessionName({ db, relations: OPENCODE_GEN1_STORE_RELATIONS }, 'ses_t', rowTitle, undefined, redact) as string | undefined;
     } finally {
       db.close();
     }

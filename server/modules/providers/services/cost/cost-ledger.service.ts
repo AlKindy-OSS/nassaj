@@ -44,6 +44,7 @@ import {
   type ClaudeRootEntry,
 } from '@/modules/providers/list/claude/claude-projects-roots.js';
 import { resolveOpenCodeDataHomes } from '@/modules/providers/list/opencode/opencode-home.js';
+import { openOpenCodeStore } from '@/modules/providers/list/opencode/opencode-store.js';
 import { resolveCodexHomes } from '@/modules/providers/list/codex/codex-home.js';
 import {
   claudeFileBinder,
@@ -708,18 +709,22 @@ function readOpenCodeRoots(databasePath: string): { roots: OpenCodeRoot[]; daysB
   let db: Database.Database | null = null;
 
   try {
-    db = new Database(databasePath, { readonly: true, fileMustExist: true });
+    // ADR-268 §5: the reader of the store's generation; a refused store has no rows.
+    const opened = openOpenCodeStore(databasePath);
+    if (!opened.ok) return empty;
+    db = opened.store.db;
+    const { relations } = opened.store;
     const roots = db
-      .prepare('SELECT id, directory, time_updated FROM session WHERE parent_id IS NULL')
+      .prepare(`SELECT id, directory, time_updated FROM ${relations.sessions} AS s WHERE parent_id IS NULL`)
       .all() as { id: string; directory: string | null; time_updated: number }[];
 
     const daysStatement = db.prepare(
       `WITH RECURSIVE tree(id) AS (
          SELECT ?
          UNION
-         SELECT session.id FROM session JOIN tree ON session.parent_id = tree.id
+         SELECT s.id FROM ${relations.sessions} AS s JOIN tree ON s.parent_id = tree.id
        )
-       SELECT time_created FROM message WHERE session_id IN (SELECT id FROM tree)`
+       SELECT time_created FROM ${relations.messages} AS m WHERE session_id IN (SELECT id FROM tree)`
     );
 
     const daysBySession = new Map<string, string[]>();

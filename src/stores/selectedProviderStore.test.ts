@@ -4,8 +4,9 @@
  * الغرض المُثبَت هنا:
  *  1. `useSelectedProvider` يعيد اللقطة الحالية ويعيد التصيير عند تغيّرها.
  *  2. القيمة نفسها لا تُنبّه المشتركين (‏`Object.is` يمنع re-render بلا داعٍ).
- *  3. القيمة الفارغة تسقط على `'claude'` (نفس احتياط `getProviderCapabilities`).
- *  4. حدث `storage` من تبويب آخر يُحدّث اللقطة، وحدث لمفتاح آخر يُتجاهل.
+ *  3. القيمة الفارغة تسقط على وكيل الخادم الافتراضي (المُحلِّل الواحد).
+ *  4. حدث `storage` للمفتاح القديم `selected-provider` لا يحرّك اللقطة: اختيار
+ *     الوكيل يخصّ محادثته وحدها (المالك 2026-12-19، T-2236).
  *  5. المتجر **لا يكتب** localStorage — انعكاسي صِرف؛ الكتابة تبقى في
  *     `useChatProviderState`. لو كتبَ لكان مصدراً ثانياً للحقيقة وأنشأ حلقة.
  *
@@ -24,6 +25,7 @@ import {
   useSelectedEngineProvider,
   __resetSelectedProviderStore,
 } from './selectedProviderStore';
+import { resolveNewWorkHarness } from './harnessAvailabilityStore';
 
 // `globals: false` في vite.config.js ⇒ التنظيف يدوي.
 afterEach(cleanup);
@@ -34,9 +36,9 @@ beforeEach(() => {
 });
 
 describe('selectedProviderStore', () => {
-  it('يعيد claude افتراضياً ثم يعكس القيمة المحدَّثة', () => {
+  it('يعيد وكيل الخادم الافتراضي ثم يعكس القيمة المحدَّثة', () => {
     const { result } = renderHook(() => useSelectedProvider());
-    assert.equal(result.current, 'claude');
+    assert.equal(result.current, resolveNewWorkHarness());
 
     act(() => setSelectedProvider('kimi'));
     assert.equal(result.current, 'kimi');
@@ -57,13 +59,13 @@ describe('selectedProviderStore', () => {
     assert.equal(renders, afterChange);
   });
 
-  it('القيمة الفارغة تسقط على claude', () => {
+  it('القيمة الفارغة تسقط على وكيل الخادم الافتراضي', () => {
     const { result } = renderHook(() => useSelectedProvider());
     act(() => setSelectedProvider('glm'));
     assert.equal(result.current, 'glm');
 
     act(() => setSelectedProvider(''));
-    assert.equal(result.current, 'claude');
+    assert.equal(result.current, resolveNewWorkHarness());
   });
 
   it('لا يكتب localStorage (انعكاسي صِرف)', () => {
@@ -71,35 +73,15 @@ describe('selectedProviderStore', () => {
     assert.equal(window.localStorage.getItem('selected-provider'), null);
   });
 
-  it('حدث storage من تبويب آخر يُحدّث اللقطة، والمفتاح الآخر يُتجاهل', () => {
+  it('حدث storage للمفتاح القديم من تبويب آخر لا يحرّك اللقطة', () => {
+    act(() => setSelectedProvider('kimi'));
     const { result } = renderHook(() => useSelectedProvider());
-
     act(() => {
       window.dispatchEvent(
         new StorageEvent('storage', { key: 'selected-provider', newValue: 'deepseek' }),
       );
     });
-    assert.equal(result.current, 'deepseek');
-
-    act(() => {
-      window.dispatchEvent(
-        new StorageEvent('storage', { key: 'selected-model', newValue: 'gpt-5' }),
-      );
-    });
-    assert.equal(result.current, 'deepseek');
-  });
-
-  it('حذف المفتاح في تبويب آخر يعيد القيمة إلى claude', () => {
-    act(() => setSelectedProvider('kimi'));
-    const { result } = renderHook(() => useSelectedProvider());
     assert.equal(result.current, 'kimi');
-
-    act(() => {
-      window.dispatchEvent(
-        new StorageEvent('storage', { key: 'selected-provider', newValue: null }),
-      );
-    });
-    assert.equal(result.current, 'claude');
   });
 });
 

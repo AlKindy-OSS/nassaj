@@ -56,6 +56,7 @@ const { dispatchProviderCommand: rawDispatch } = await import('./chat-websocket.
 const { createContextGuard } = await import('@/modules/context-guard/context-guard.service.js');
 const { createClaudeContextAdapter } = await import('@/modules/context-guard/adapters/claude.adapter.js');
 const { createOpenCodeContextAdapter } = await import('@/modules/context-guard/adapters/opencode.adapter.js');
+const { openOpenCodeStore } = await import('@/modules/providers/list/opencode/opencode-store.js');
 const dispatch = dispatchAuthorizedProviderCommand.bind(null, rawDispatch as never);
 
 const FIXTURES = path.resolve(import.meta.dirname, '../../context-guard/__fixtures__');
@@ -87,6 +88,10 @@ function world() {
   });
   const opencode = createOpenCodeContextAdapter({
     findDatabase: () => { reads.openCodeDb += 1; return openCodeDbPath; },
+    openStore: (dbPath: string) => {
+      const opened = openOpenCodeStore(dbPath);
+      return opened.ok ? { db: opened.store.db, messages: opened.store.relations.messages } : null;
+    },
     modelsJsonPath: () => path.join(FIXTURES, 'opencode-models.json'),
     localModels: () => [],
   });

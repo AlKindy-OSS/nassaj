@@ -2,8 +2,9 @@
  * apply-codex-local-engine-env — runs the Codex body on a local model server the
  * CALLER registered (ADR-227 "Codex and DSH bodies", T-2107). The vetting, the
  * pin and the refusals are the Claude body's (resolveLocalEngine); this module
- * adds only what is Codex's own: its switch, grant rule and CLI version gate, its
- * context fit, and the provider config handed to `new Codex({ config })`.
+ * adds only what is Codex's own: its switch, grant rule, its context fit and the
+ * provider config handed to `new Codex({ config })`. Every Codex version runs
+ * (ADR-269 G2); only a leak observed for the launch's exact binary refuses.
  *
  * Measured on codex-cli 0.166.0 (T-2107 stage 3, header-echo + netns):
  *   - the CLI speaks the Responses protocol only (`wire_api = "chat"` is
@@ -26,9 +27,9 @@ import {
   LOCAL_NO_KEY_PLACEHOLDER,
   localEngineUnavailableError,
   localModelOutputTokens,
+  bodyLocalDeps,
+  resolveLaunchBoundDeps,
   resolveLocalEngine,
-  resolveVersionGatedDeps,
-  versionGatedLocalDeps,
 } from './apply-claude-local-engine-env.js';
 
 /**
@@ -66,7 +67,8 @@ export const CODEX_LOCAL_DISABLED_FEATURES = Object.freeze([
 /** Codex-worded refusals; the other reasons keep the shared wording. */
 const CODEX_REASON_DETAIL = Object.freeze({
   feature_disabled: 'Codex on local model servers is turned off on this installation.',
-  cli_version_unproven: 'The installed Codex version has not passed the local-server credential proof yet.',
+  local_leak_observed: 'This Codex build was seen sending a subscription credential to a local server, '
+    + 'so it is switched off for local servers until an update fixes it.',
   context_too_small: "The model's context window is smaller than Codex needs "
     + `(${minimumCodexLocalContextWindow(CLAUDE_LOCAL_OUTPUT_CAP_TOKENS)} tokens).`,
 });
@@ -93,7 +95,7 @@ export function codexLocalModelEligibility(model) {
 }
 
 /** Production dependencies (switch and grant rule of the Codex body), loaded on first local use. */
-const loadDefaultDeps = versionGatedLocalDeps('codex', (config) => ({
+const loadDefaultDeps = bodyLocalDeps((config) => ({
   enabled: config.codexLocalEngineEnabled, runnable: config.codexLocalModelsRunnable,
 }));
 
@@ -119,20 +121,23 @@ export function codexLocalConfig(local) {
   };
 }
 
+/** Codex wording for the refusals this body words its own way (credential_present uses the shared one). */
+export const CODEX_LOCAL_REASON_DETAIL = CODEX_REASON_DETAIL;
+
 /**
  * Applies a local Codex engine or throws ENGINE_PROVIDER_UNAVAILABLE (no fallback).
  * `env` is mutated only when a local engine is applied. Returns null when none
  * was requested.
  * @param {NodeJS.ProcessEnv} env spawn env (already cloned)
  * @param {{ userId: string|number, requestedModel?: string|null, storedPin?: string|null,
- *   cliVersion?: string|null, qualifyBareModel?: boolean }} input `cliVersion` is the
- *   launch identity's version; `qualifyBareModel` see resolveLocalEngine
+ *   cliBin?: string|null, qualifyBareModel?: boolean }} input `cliBin` is the launch
+ *   identity's executable (the leak check's binary); `qualifyBareModel` see resolveLocalEngine
  * @param {Record<string, Function>} [deps] test seam (enabled, runnable, listServers,
- *   getSecret, resolvePrivate, isVersionProven)
+ *   getSecret, resolvePrivate, leakObserved)
  * @returns {Promise<CodexLocalApplied|null>}
  */
 export async function applyCodexLocalEngineEnvOrThrow(env, input, deps = {}) {
-  const resolved = await resolveLocalEngine(input, () => resolveVersionGatedDeps(deps, loadDefaultDeps, input.cliVersion), codexLocalModelEligibility);
+  const resolved = await resolveLocalEngine(input, () => resolveLaunchBoundDeps(deps, loadDefaultDeps, { body: 'codex', cliBin: input.cliBin }), codexLocalModelEligibility);
   if (resolved.status === 'none') return null;
   if (resolved.status !== 'resolved') throw localEngineUnavailableError(resolved, CODEX_REASON_DETAIL);
   for (const key of CODEX_LOCAL_STRIPPED_ENV_KEYS) delete env[key];

@@ -1,14 +1,16 @@
 /**
- * claude-local-cli-proof — which Claude CLI versions may run on a local model
- * server (ADR-227 Consequences, T-2098 qa item 3).
+ * claude-local-cli-proof — which CLI versions passed the local-engine header-echo
+ * proof (ADR-227 Consequences, T-2098 qa item 3). DIAGNOSTIC ONLY since ADR-269 G2:
+ * every version runs on a local model server; no launch reads these registries.
+ * What can switch a build off is an observed leak (local-engine-leak-watch.js).
  *
  * Stage 2 measured that the CLI's credential behaviour toward a custom base URL
  * depends on its version (a stored claude.ai login reached the server when no
  * ANTHROPIC_AUTH_TOKEN was set). A version is therefore admitted only after the
  * header-echo proof (claude-local-engine.header-echo.test.ts) passed against it,
  * recorded by `node scripts/prove-local-engine.mjs`. The registry is a
- * committed JSON file, so a node admits a version only once a release ships the
- * proof for it. Fails closed: an unreadable or malformed registry proves nothing.
+ * committed JSON file: the last version each body was proven on. An unreadable or
+ * malformed registry lists nothing.
  *
  * T-2107: the Codex body has its own registry (codex-local-proven-versions.json,
  * proven by codex-local-engine.header-echo.test.ts); `body` selects it. T-2108:

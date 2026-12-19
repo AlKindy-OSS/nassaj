@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { isProviderGloballyDisabled } from '../../../../../shared/disabledProviders';
+import { sortByHarnessOrder } from '../../../../../shared/harnessOrder';
 import {
   isHarnessOffered,
   refreshHarnessAvailability,
@@ -18,7 +19,8 @@ type AgentConnectionsStepProps = {
   onOpenProviderLogin: (provider: ActiveBodyProvider) => void;
 };
 
-export const providerCards = [
+/** Cards in the one harness order (`shared/harnessOrder.ts`). */
+export const providerCards = sortByHarnessOrder([
   {
     provider: 'claude' as const,
     title: 'Claude Code',
@@ -47,7 +49,7 @@ export const providerCards = [
     iconContainerClassName: 'bg-muted',
     loginButtonClassName: 'bg-zinc-800 hover:bg-zinc-900 dark:bg-zinc-700 dark:hover:bg-zinc-600',
   },
-];
+], (card) => card.provider);
 
 export default function AgentConnectionsStep({
   providerStatuses,

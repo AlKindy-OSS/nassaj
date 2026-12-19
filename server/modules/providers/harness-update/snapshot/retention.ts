@@ -27,6 +27,8 @@ export const SNAPSHOT_MAX_SUCCESSFUL_RUNS = 3;
 export const DISK_USAGE_CEILING = 0.97;
 
 const TERMINAL: ReadonlySet<ManifestState> = new Set(['succeeded', 'noop', 'rolled_back', 'abandoned']);
+/** ADR-268 §6: the OpenCode 2 crossing snapshot stays until gen 1 is retired (S10). */
+const isCrossing = (m: HarnessSnapshotManifest): boolean => m.kind === 'crossing' && m.state === 'succeeded';
 const PAYLOAD_DIRS = ['binary', 'stores'];
 
 /** One audited deletion (no paths, no member ids). */
@@ -107,11 +109,11 @@ function isRestoreSettled(m: HarnessSnapshotManifest): boolean {
 /** Jobs of one harness whose snapshot payload may go (terminal and out of window). */
 function expiredSnapshots(jobs: LoadedJob[], now: number, maxAgeMs: number, maxRuns: number): Set<LoadedJob> {
   const kept = new Set(
-    jobs.filter((j) => j.manifest.state === 'succeeded')
+    jobs.filter((j) => j.manifest.state === 'succeeded' && !isCrossing(j.manifest))
       .sort((a, b) => b.manifest.createdAt - a.manifest.createdAt)
       .slice(0, maxRuns),
   );
-  return new Set(jobs.filter((j) => TERMINAL.has(j.manifest.state) && isRestoreSettled(j.manifest)
+  return new Set(jobs.filter((j) => TERMINAL.has(j.manifest.state) && isRestoreSettled(j.manifest) && !isCrossing(j.manifest)
     && (now - j.manifest.createdAt > maxAgeMs || !kept.has(j))));
 }
 
@@ -200,9 +202,19 @@ export function assertDiskHeadroom(bytesNeeded: number, dir: string, statfs: Sta
   if (size <= 0 || (used + bytesNeeded) / size > DISK_USAGE_CEILING) throw snapshotError('INSUFFICIENT_STORAGE');
 }
 
+/** True when `jobDir` holds the kept crossing snapshot (an unreadable manifest counts toward the cap). */
+function isCrossingDir(jobDir: string): boolean {
+  try {
+    return isCrossing(loadManifest(jobDir));
+  } catch {
+    return false;
+  }
+}
+
 /** SNAPSHOT_COUNT_CAP when a new snapshot would exceed maxRuns + 1 payload-holding snapshots. */
 export function assertSnapshotCountWithinCap(root: string, harness: string, maxRuns = SNAPSHOT_MAX_SUCCESSFUL_RUNS): void {
   const dir = harnessSnapshotDir(root, harness);
-  const withPayload = listDirs(dir).filter((jobId) => PAYLOAD_DIRS.some((d) => lstatOrNull(path.join(dir, jobId, d))));
+  const withPayload = listDirs(dir).filter((jobId) => PAYLOAD_DIRS.some((d) => lstatOrNull(path.join(dir, jobId, d)))
+    && !isCrossingDir(path.join(dir, jobId)));
   if (withPayload.length + 1 > maxRuns + 1) throw snapshotError('SNAPSHOT_COUNT_CAP');
 }

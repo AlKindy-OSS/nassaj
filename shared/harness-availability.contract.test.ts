@@ -3,14 +3,17 @@ import { describe, it } from 'node:test';
 
 import { BODY_AXIS_IDS } from './bodyEngineMatrix.js';
 import { BATCH_HARNESS_IDS } from './harness-update-batch.js';
+import { sortByHarnessOrder } from './harnessOrder.js';
 import {
   HARNESS_AVAILABILITY_KEY,
   HARNESS_AVAILABILITY_RESERVED_PREFIX,
   HARNESS_AVAILABILITY_UNAVAILABLE_CODE,
+  HARNESS_DEFAULT_CONFIRMED_KEY,
   HARNESS_DISABLED_CODE,
   OWNER_TOGGLEABLE_HARNESS_IDS,
   RUN_PROVIDER_TO_HARNESS,
   availabilityHarnessOfRunProvider,
+  confirmsDefaultHarness,
   deriveDefaultHarness,
   enabledHarnessIds,
   harnessAvailabilityRefusal,
@@ -48,7 +51,8 @@ describe('harness availability: the closed owner list', () => {
   });
 
   it('matches the update-all list, so a disabled harness is still updated (C5)', () => {
-    assert.deepEqual([...OWNER_TOGGLEABLE_HARNESS_IDS], [...BATCH_HARNESS_IDS]);
+    // Same members; the batch admits in the one display order (shared/harnessOrder.ts).
+    assert.deepEqual(sortByHarnessOrder(OWNER_TOGGLEABLE_HARNESS_IDS), [...BATCH_HARNESS_IDS]);
   });
 });
 
@@ -265,5 +269,27 @@ describe('harness availability: stored row', () => {
     for (const raw of ['', '{', '[]', '{"disabled":["nope"],"defaultHarness":null,"revision":1}', '{"revision":1}', noneEnabled]) {
       assert.equal(parseStoredHarnessAvailability(raw), 'corrupt', raw);
     }
+  });
+});
+
+describe('default-agent confirmation key (T-2237)', () => {
+  const [first] = OWNER_TOGGLEABLE_HARNESS_IDS;
+
+  it('accepts the key only as true beside a named default, and keeps it out of the value', () => {
+    const body = { disabled: [], defaultHarness: first, revision: 2, confirmDefault: true };
+    assert.deepEqual(parseHarnessAvailabilityUpdate(body), { disabled: [], defaultHarness: first, revision: 2 });
+    assert.equal(confirmsDefaultHarness(body), true);
+    assert.equal(confirmsDefaultHarness({ disabled: [], defaultHarness: first, revision: 2 }), false);
+    for (const bad of [false, 1, 'true', null]) {
+      assert.equal(parseHarnessAvailabilityUpdate({ ...body, confirmDefault: bad }), null, String(bad));
+    }
+    assert.equal(parseHarnessAvailabilityUpdate({ ...body, defaultHarness: null }), null);
+  });
+
+  it('keeps the marker in its own reserved row, and refuses the key in the stored switch row', () => {
+    assert.ok(HARNESS_DEFAULT_CONFIRMED_KEY.startsWith(HARNESS_AVAILABILITY_RESERVED_PREFIX));
+    assert.notEqual(HARNESS_DEFAULT_CONFIRMED_KEY, HARNESS_AVAILABILITY_KEY);
+    const stored = JSON.stringify({ disabled: [], defaultHarness: first, revision: 1, confirmDefault: true });
+    assert.equal(parseStoredHarnessAvailability(stored), 'corrupt');
   });
 });

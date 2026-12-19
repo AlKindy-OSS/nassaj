@@ -19,7 +19,7 @@
 
 import assert from 'node:assert/strict';
 
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
@@ -268,6 +268,26 @@ function renderHeader(sessionProvider?: string | null) {
 }
 
 describe('HeaderUsageIndicator — نوافذ حصّة المزوّد', () => {
+  it('يعرض التلميح شريط الحصة والتوقيت مرة واحدة دون الخطة أو تكرار النسبة', () => {
+    setSelectedProvider('glm');
+    const { container } = renderHeader(null);
+    const badge = container.querySelector('span[aria-label*="29%"]');
+    assert.ok(badge);
+    assert.ok(badge.textContent?.includes('29%'));
+    fireEvent.mouseEnter(badge);
+    act(() => vi.advanceTimersByTime(400));
+
+    const tooltip = screen.getByRole('tooltip');
+    const bar = screen.getByRole('progressbar');
+    assert.ok(tooltip.textContent?.includes('· len-week'));
+    assert.equal(bar.getAttribute('aria-valuenow'), '29');
+    assert.equal(bar.firstElementChild?.getAttribute('style'), 'width: 29%;');
+    assert.ok(tooltip.querySelector('[data-testid="cycle-elapsed-tick"]'));
+    assert.equal(tooltip.textContent?.match(/usageCycle.nowDay/g)?.length, 1);
+    assert.equal(tooltip.textContent?.match(/providerQuota.resetsIn/g)?.length, 1);
+    assert.doesNotMatch(tooltip.textContent ?? '', /providerQuota\.(plan|used)|lite|29%/);
+  });
+
   it('glm: ثلاث شارات بحروف C/W/M الموحَّدة لا بموعد التصفير', () => {
     setSelectedProvider('glm');
     const { text, badges } = renderHeader(null);

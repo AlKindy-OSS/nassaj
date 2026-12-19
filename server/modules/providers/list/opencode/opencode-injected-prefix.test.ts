@@ -21,6 +21,7 @@ import { hashMessageAuthorContent } from '@/modules/database/index.js';
 import { applyMessageCoordination } from '@/modules/providers/services/sessions.service.js';
 import type { NormalizedMessage } from '@/shared/types.js';
 
+import { OPENCODE_GEN1_STORE_RELATIONS } from './adapter/gen1/store-relations.js';
 import { OpenCodeSessionSynchronizer } from './opencode-session-synchronizer.provider.js';
 import { OpenCodeSessionsProvider, unwrapOpenCodeRunArgument } from './opencode-sessions.provider.js';
 
@@ -130,7 +131,7 @@ const resolveName = (fx: FixtureSession, title: string | null, existing?: string
   const db = sessionDb(fx);
   try {
     return (new OpenCodeSessionSynchronizer() as any)
-      .resolveSessionName(db, fx.session.id, title, existing, (text: string | undefined) => text) as string | undefined;
+      .resolveSessionName({ db, relations: OPENCODE_GEN1_STORE_RELATIONS }, fx.session.id, title, existing, (text: string | undefined) => text) as string | undefined;
   } finally {
     db.close();
   }
@@ -163,7 +164,7 @@ describe('B-1757: the session name comes from the question, not the injected pre
       + 'CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT);');
     try {
       const name = (new OpenCodeSessionSynchronizer() as any).resolveSessionName(
-        db, 'ses_y', '<nassaj_quick_replies>\nx\n</nassaj_quick_replies> Real title', undefined,
+        { db, relations: OPENCODE_GEN1_STORE_RELATIONS }, 'ses_y', '<nassaj_quick_replies>\nx\n</nassaj_quick_replies> Real title', undefined,
         (text: string | undefined) => text,
       );
       assert.equal(name, 'Real title');

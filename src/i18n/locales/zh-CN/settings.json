@@ -114,6 +114,7 @@
     "showThinking": "显示思考过程",
     "showToolCalls": "显示工具调用",
     "hideErrors": "隐藏错误",
+    "hideSchedulingTools": "隐藏定时发送工具",
     "autoScrollToBottom": "自动滚动到底部",
     "showHardwareUsage": "显示硬件使用情况",
     "dragHandle": {
@@ -1296,6 +1297,12 @@
     "defaultHelp": "只有已开启的代理才能设为默认。",
     "isDefault": "默认",
     "toggleLabel": "{{name}} 可用于新工作",
+    "defaultPrompt": {
+      "title": "选择默认代理",
+      "description": "从此版本起，所有成员的每个新对话都由服务器设定的同一个代理开始。请现在选择；之后可在设置中更改。",
+      "confirm": "确认",
+      "close": "关闭"
+    },
     "state": {
       "on": "开启：成员可以用它开始新工作",
       "off": "关闭：仍保持安装并会更新；旧对话仍可阅读"

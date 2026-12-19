@@ -10,6 +10,7 @@
  *   POST /:id/update              (owner, rate-limited) {acks?}
  *   POST /:id/install             (owner, rate-limited) {acks?} — missing-CLI install (T-2062, ADR-215)
  *   POST /:id/restore-compatible  (owner, rate-limited) {acks?}   — opencode only
+ *   POST /:id/cross               (owner, rate-limited) {acks?}   — opencode only (ADR-268)
  *   POST /:id/rollback            (owner, rate-limited) {jobId, scope, acks?}
  *   POST /:id/recovery            (owner, rate-limited) {action: retry|acknowledge}
  *   POST /:id/integration-hold/clear (owner, rate-limited) {version?} — dsh only (T-2091)
@@ -30,7 +31,7 @@ import { AppError, asyncHandler } from '@/shared/utils.js';
 import type { HarnessVersionStatus } from '../../../../shared/harness-update.contract.js';
 
 import { harnessBatches } from './update-batch-runtime.js';
-import { resolveHarnessId } from './descriptors.js';
+import { getHarnessDescriptor, resolveHarnessId } from './descriptors.js';
 import {
   getAllHarnessVersionStatuses,
   getHarnessVersionStatus,
@@ -38,6 +39,7 @@ import {
 import { getHarnessUpdateJob, startHarnessUpdate } from './update.service.js';
 import { startHarnessInstall } from './install.service.js';
 import { clearDshUpdateHold } from './npm-lock/dsh-pipeline-update.js';
+import { startOpenCodeCrossing } from './opencode-crossing/crossing.service.js';
 import {
   listHarnessSnapshots,
   startManualRollback,
@@ -223,6 +225,24 @@ router.post(
     const id = requireHarnessId(req);
     const job = await harnessBatches.individual(() =>
       startRestoreCompatible(id, { userId: readUserId(req), acks: bodyOf(req).acks }));
+    res.status(202).json({ jobId: job.jobId, provider: job.provider, status: job.status });
+  }),
+);
+
+// POST the OpenCode 2 crossing (owner only; harnesses whose descriptor offers it, else 404;
+// ADR-268 §6). Individual
+// flow only: `harnessBatches.individual` refuses it while "update all" runs, and the batch never
+// starts it. 202 | 409 CROSSING_UNAVAILABLE {reason} | 409 CONFIRMATION_REQUIRED | 423 | 507.
+router.post(
+  '/:id/cross',
+  requireRole('owner'),
+  ownerActionLimiter,
+  actionHandler(async (req: Request, res: Response) => {
+    const id = requireHarnessId(req);
+    if (getHarnessDescriptor(id)?.majorCrossing !== 'opencode-2') {
+      throw new AppError('No crossing for this harness.', { code: 'UNKNOWN_HARNESS', statusCode: 404 });
+    }
+    const job = await harnessBatches.individual(() => startOpenCodeCrossing({ userId: readUserId(req), acks: bodyOf(req).acks }));
     res.status(202).json({ jobId: job.jobId, provider: job.provider, status: job.status });
   }),
 );

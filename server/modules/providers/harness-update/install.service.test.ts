@@ -100,6 +100,13 @@ test('display-command parity: every script source URL is the command the UI show
   assert.ok(Object.isFrozen(HARNESS_INSTALL_SOURCES) && Object.isFrozen(HARNESS_INSTALL_INFO));
 });
 
+test('B-2078: the manual OpenCode command installs the pinned gen-1 release, not OpenCode 2', () => {
+  const shown = HARNESS_INSTALL_INFO.opencode.command;
+  assert.ok(shown.startsWith('curl -fsSL https://opencode.ai/install | bash -s -- '), shown);
+  assert.ok(shown.endsWith(` --version ${OPENCODE_COMPAT_ASSET.version}`), `${shown} names the asset pin`);
+  assert.match(OPENCODE_COMPAT_ASSET.version, /^1\./u);
+});
+
 test('C5/ADR-215 §3.5: allow-list env drops vendor keys and pins HOME, TMPDIR and PATH', () => {
   const env = buildInstallEnv({
     CODEX_HOME: '/x', CODEX_INSTALL_DIR: '/y', XDG_DATA_HOME: '/z', OPENCODE_CONFIG: '/w',

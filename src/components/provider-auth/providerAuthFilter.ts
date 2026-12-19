@@ -1,4 +1,5 @@
 import { filterDisabledProviders } from '../../../shared/disabledProviders';
+import { BODY_AXIS_IDS } from '../../../shared/harness-availability.contract';
 import { isHarnessOffered, resolveNewWorkHarness } from '../../stores/harnessAvailabilityStore';
 import type { ActiveBodyProvider } from '../../types/app';
 
@@ -48,13 +49,21 @@ export function shouldResetProvider(status: ProviderAuthStatus): boolean {
   return status.installed === false && !status.loading && !status.checkFailed;
 }
 
+/** `order` with body-axis ids first in axis order; ids outside the axis keep their place after. */
+function sortByBodyAxis(order: readonly ActiveBodyProvider[]): ActiveBodyProvider[] {
+  const axis = (BODY_AXIS_IDS as readonly string[]).filter((id) => (order as readonly string[]).includes(id));
+  return [...axis, ...order.filter((id) => !axis.includes(id))] as ActiveBodyProvider[];
+}
+
 /**
  * Picks the provider to bounce the composer to when the selected one turns out
  * to be definitively not installed (see `shouldResetProvider`).
  *
- * `order` is the caller's preference order (the chat surface passes the
- * capability-descriptor key order, so TS guarantees completeness). It is
- * filtered through the global disabled seam FIRST: an auto-reset must never
+ * `order` is the candidate set (the chat surface passes the capability-
+ * descriptor keys, so TS guarantees completeness). Candidates are tried server
+ * default first (T-2236), then in body-axis order (claude first), the same
+ * order the one resolver falls back on; the display order of `harnessOrder.ts`
+ * plays no part. They are filtered through the global disabled seam FIRST: an auto-reset must never
  * hand the user a provider that is not selectable in the picker and that the
  * dispatch seam refuses — that combination is a dead-end chat, not a fallback.
  * Concretely, the unfiltered order reached `deepseek` and (since the
@@ -71,7 +80,8 @@ export function resolveFallbackProvider(
   order: readonly ActiveBodyProvider[],
   status: ProviderAuthStatusMap,
 ): ActiveBodyProvider {
-  const selectable = filterDisabledProviders(order).filter((provider) => isHarnessOffered(provider));
-  return selectable.find((provider) => status[provider]?.installed !== false)
-    ?? (resolveNewWorkHarness(null) as ActiveBodyProvider);
+  const serverDefault = resolveNewWorkHarness() as ActiveBodyProvider;
+  const preferred = [serverDefault, ...sortByBodyAxis(order)].filter((id) => order.includes(id));
+  const selectable = filterDisabledProviders(preferred).filter((provider) => isHarnessOffered(provider));
+  return selectable.find((provider) => status[provider]?.installed !== false) ?? serverDefault;
 }

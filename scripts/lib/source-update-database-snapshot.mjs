@@ -50,6 +50,25 @@ export function pruneDatabaseSnapshots(snapshotRoot, keep = 2) {
     for (const dir of removed) fs.rmSync(dir, { recursive: true });
     return removed;
 }
+const TMPFS_MAGIC = 0x01021994;
+/**
+ * Storage preflight shared by every database snapshot writer (update snapshot,
+ * ADR-266 scheduled backup): the destination must be on disk (not tmpfs), on
+ * the database's device, with room for (db + wal) x 2 + 16 MiB. Throws
+ * `database_snapshot_tmpfs`, `database_snapshot_cross_device` or
+ * `database_snapshot_insufficient_disk`.
+ * @param {{ databasePath: string, destination: string,
+ *   statfs?: (target: string) => { type: number|bigint, bavail: number|bigint, bsize: number|bigint } }} options
+ */
+export function assertSnapshotStorage({ databasePath, destination, statfs = fs.statfsSync }) {
+    const storage = statfs(destination);
+    if (Number(storage.type) === TMPFS_MAGIC) throw new Error('database_snapshot_tmpfs');
+    if (fs.statSync(destination).dev !== fs.statSync(databasePath).dev) throw new Error('database_snapshot_cross_device');
+    const walBytes = fs.existsSync(`${databasePath}-wal`) ? fs.statSync(`${databasePath}-wal`).size : 0;
+    const required = (fs.statSync(databasePath).size + walBytes) * 2 + 16 * 1024 * 1024;
+    const available = Number(storage.bavail) * Number(storage.bsize);
+    if (!Number.isSafeInteger(available) || available < required) throw new Error('database_snapshot_insufficient_disk');
+}
 /** Capture once, persisting intent and verified evidence before any artifact exchange. */
 export function captureDatabaseSnapshot({ databasePath, snapshotRoot, transactionId, targetCommit = null,
     actionId = transactionId, statfs = fs.statfsSync }) {
@@ -59,13 +78,7 @@ export function captureDatabaseSnapshot({ databasePath, snapshotRoot, transactio
     privatePath(snapshotRoot, true);
     const snapshotDir = path.join(snapshotRoot, transactionId);
     if (fs.existsSync(snapshotDir)) return readDatabaseSnapshot({ snapshotRoot, transactionId, databasePath, targetCommit, actionId });
-    const storage = statfs(snapshotRoot);
-    if (Number(storage.type) === 0x01021994) throw new Error('database_snapshot_tmpfs');
-    if (fs.statSync(snapshotRoot).dev !== fs.statSync(databasePath).dev) throw new Error('database_snapshot_cross_device');
-    const walBytes = fs.existsSync(`${databasePath}-wal`) ? fs.statSync(`${databasePath}-wal`).size : 0;
-    const required = (fs.statSync(databasePath).size + walBytes) * 2 + 16 * 1024 * 1024;
-    const available = Number(storage.bavail) * Number(storage.bsize);
-    if (!Number.isSafeInteger(available) || available < required) throw new Error('database_snapshot_insufficient_disk');
+    assertSnapshotStorage({ databasePath, destination: snapshotRoot, statfs });
     fs.mkdirSync(snapshotDir, { mode: 0o700 });
     const rootFd = fs.openSync(snapshotRoot, 'r');
     try { fs.fsyncSync(rootFd); } finally { fs.closeSync(rootFd); }

@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import BetterSqlite3 from 'better-sqlite3';
 import type { Database } from 'better-sqlite3';
 
 import { migrateUserHarnessFilesMode } from '@/modules/database/harness-files-mode.migration.js';
@@ -13,6 +12,12 @@ import { migrateSsoLinkedSessions } from '@/modules/database/sso-linked-sessions
 import { migratePermissionExecution } from '@/modules/database/permission-execution.migration.js';
 import { migrateApiKeyGenerationDecoupling } from '@/modules/database/api-key-generation-decoupling.migration.js';
 import { isForeignTempRootPath } from '@/modules/database/temp-root-guard.js';
+import {
+  assertSecureBackupDirectory as assertSecureBackupDirectoryIn,
+  assertSecureBackupFile as assertSecureBackupFileIn,
+  fsyncPath,
+  verifySqliteIntegrity,
+} from '@/modules/database/sqlite-backup-core.js';
 import {
   createUsageStatisticsV3Fresh,
   USAGE_STATISTICS_V3_COLUMN_TOPUPS,
@@ -492,62 +497,12 @@ type MigrationBackupDependencies = {
   expectedUid?: number;
 };
 
-const fsyncPath = (target: string): void => {
-  const descriptor = fs.openSync(target, 'r');
-  try {
-    fs.fsyncSync(descriptor);
-  } finally {
-    fs.closeSync(descriptor);
-  }
-};
-
-const verifyBackupIntegrity = (target: string): boolean => {
-  const snapshot = new BetterSqlite3(target, { readonly: true, fileMustExist: true });
-  try {
-    return String(snapshot.pragma('integrity_check', { simple: true })) === 'ok';
-  } finally {
-    snapshot.close();
-  }
-};
-
-const assertContainedPath = (root: string, target: string): void => {
-  const relative = path.relative(root, target);
-  if (relative.startsWith('..') || path.isAbsolute(relative)) {
-    throw new Error('migration_backup_path_outside_root');
-  }
-};
-
-const assertSecureBackupDirectory = (directory: string, parent: string, expectedUid: number): void => {
-  const stat = fs.lstatSync(directory);
-  if (
-    stat.isSymbolicLink()
-    || !stat.isDirectory()
-    || stat.uid !== expectedUid
-    || (stat.mode & 0o777) !== 0o700
-    || stat.nlink < 2
-  ) {
-    throw new Error('migration_backup_directory_insecure');
-  }
-  const resolved = fs.realpathSync(directory);
-  assertContainedPath(parent, resolved);
-  if (resolved !== directory) throw new Error('migration_backup_directory_changed');
-};
-
-const assertSecureBackupFile = (target: string, directory: string, expectedUid: number): void => {
-  const stat = fs.lstatSync(target);
-  if (
-    stat.isSymbolicLink()
-    || !stat.isFile()
-    || stat.uid !== expectedUid
-    || stat.nlink !== 1
-    || (stat.mode & 0o777) !== 0o600
-  ) {
-    throw new Error('migration_backup_file_insecure');
-  }
-  const resolved = fs.realpathSync(target);
-  assertContainedPath(directory, resolved);
-  if (resolved !== target) throw new Error('migration_backup_file_changed');
-};
+const BACKUP_ERROR_PREFIX = 'migration_backup';
+const verifyBackupIntegrity = verifySqliteIntegrity;
+const assertSecureBackupDirectory = (directory: string, parent: string, expectedUid: number): void =>
+  assertSecureBackupDirectoryIn(directory, parent, expectedUid, BACKUP_ERROR_PREFIX);
+const assertSecureBackupFile = (target: string, directory: string, expectedUid: number): void =>
+  assertSecureBackupFileIn(target, directory, expectedUid, BACKUP_ERROR_PREFIX);
 
 const pruneMigrationBackups = (directory: string, preserve: string, expectedUid: number): void => {
   const candidates = fs.readdirSync(directory)

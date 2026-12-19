@@ -60,7 +60,6 @@ before(async () => {
   _setVersionStatusTestDeps({
     runVersion: async () => null,
     fetchNpmLatest: async () => null,
-    fetchGithubLatest: async () => null,
   });
   closeConnection();
   dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-routes-db-'));

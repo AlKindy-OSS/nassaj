@@ -12,7 +12,8 @@ import {
   type ClaudeUsageSourcePlan,
 } from '@/modules/providers/services/claude-usage-sources.js';
 import { refreshClaudeCredential } from '@/modules/providers/services/claude-credential-refresher.js';
-import { exchangeClaudeRefreshToken, installedClaudeCliVersion } from '@/modules/providers/services/claude-oauth-exchange.js';
+import { exchangeClaudeRefreshToken } from '@/modules/providers/services/claude-oauth-exchange.js';
+import { probeInstalledClaudeLockProtocol, type RefreshLockProtocol } from '@/modules/providers/services/claude-refresh-lock-capability.js';
 import { userConfigDir } from '@/services/isolation/provision-user-dirs.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
 import { resolvedKnob } from '@/services/isolation/resolved-knob.js';
@@ -119,6 +120,9 @@ export type ClaudeUsageOption = {
 type OptionRead = Pick<ClaudeUsageOption, 'availability' | 'usage' | 'code'>;
 
 type RunEffect = <T>(effect: () => Promise<T>) => Promise<T>;
+
+/** What the own-credential refresher needs from its surroundings (test seam). */
+type RefreshDeps = { lockProtocol: () => Promise<RefreshLockProtocol>; lockWaitMs: number };
 
 const fingerprintOf = (token: string): string => createHash('sha256').update(token).digest('hex');
 
@@ -517,9 +521,9 @@ class ClaudeUsageService {
    * the lock-holding refresher (claude-credential-refresher.ts): the CLI's two
    * refresh locks, a re-read inside them, persist by refresh-token comparison,
    * never dropping a rotated token. The B-579 in-process single flight stays in
-   * front so concurrent usage reads share one refresh. An unproven CLI version
-   * or a lock held past the wait is transient (502), never a refused login: the
-   * caller serves its cached copy and the CLI refreshes itself. A grantor's
+   * front so concurrent usage reads share one refresh. Any CLI version is
+   * refreshed (ADR-269 G3). A lock held past the wait is transient (502), never a
+   * refused login: the caller serves its cached copy and the CLI refreshes itself. A grantor's
    * credential never reaches this path (T-2159: read-only).
    */
   private async refreshAccessToken(credPath: string, credential: OAuthCredential): Promise<OAuthCredential> {
@@ -538,13 +542,13 @@ class ClaudeUsageService {
   /** Owner of each own-credentials path, for the refresher's audit row. */
   private readonly pathOwners = new Map<string, number>();
 
-  private refreshDeps: { cliVersion: () => Promise<string | null>; lockWaitMs: number } = {
-    cliVersion: () => this.installedCliVersion(),
+  private refreshDeps: RefreshDeps = {
+    lockProtocol: probeInstalledClaudeLockProtocol,
     lockWaitMs: 30_000,
   };
 
-  /** Test seam: the CLI version the refresher sees and how long it waits for the lock. */
-  setRefreshDepsForTests(deps: Partial<{ cliVersion: () => Promise<string | null>; lockWaitMs: number }>): void {
+  /** Test seam: the lock-protocol verdict the refresher sees and how long it waits for the lock. */
+  setRefreshDepsForTests(deps: Partial<RefreshDeps>): void {
     this.refreshDeps = { ...this.refreshDeps, ...deps };
   }
 
@@ -556,7 +560,7 @@ class ClaudeUsageService {
       });
     }
     const result = await refreshClaudeCredential(credPath, credential, {
-      cliVersion: () => this.refreshDeps.cliVersion(),
+      lockProtocol: this.refreshDeps.lockProtocol,
       exchange: (refreshToken) => exchangeClaudeRefreshToken(refreshToken),
       auditUserId: this.pathOwners.get(credPath) ?? null,
       lockWaitMs: this.refreshDeps.lockWaitMs,
@@ -653,11 +657,6 @@ class ClaudeUsageService {
       this.cliVersionPromise = this.readCliVersion();
     }
     return this.cliVersionPromise;
-  }
-
-  /** The installed CLI version for the refresh-lock proof (B-1915); null when unreadable. */
-  private installedCliVersion(): Promise<string | null> {
-    return installedClaudeCliVersion();
   }
 
   private async readCliVersion(): Promise<string> {

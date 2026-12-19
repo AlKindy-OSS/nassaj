@@ -17,6 +17,7 @@ import { OWNER_TOGGLEABLE_HARNESS_IDS } from '../../../shared/harness-availabili
 import {
   __resetHarnessAvailabilityStore,
   applyHarnessAvailabilityResponse,
+  resolveNewWorkHarness,
 } from '../../stores/harnessAvailabilityStore';
 
 import type { ProviderAuthStatus, ProviderAuthStatusMap } from './types';
@@ -218,9 +219,11 @@ describe('resolveFallbackProvider — auto-reset never lands on a dead end', () 
     return map;
   }
 
-  it('prefers the first installed provider in the given order', () => {
-    expect(resolveFallbackProvider(REAL_ORDER, statusWithInstalled('claude', 'opencode')))
+  it('prefers the first installed provider in body-axis order, not the display order', () => {
+    expect(resolveFallbackProvider(REAL_ORDER, statusWithInstalled('opencode', 'claude')))
       .toBe('claude');
+    expect(resolveFallbackProvider(REAL_ORDER, statusWithInstalled('codex', 'opencode')))
+      .toBe('opencode');
     expect(resolveFallbackProvider(REAL_ORDER, statusWithInstalled('opencode')))
       .toBe('opencode');
   });
@@ -240,7 +243,7 @@ describe('resolveFallbackProvider — auto-reset never lands on a dead end', () 
       expect(
         resolveFallbackProvider(REAL_ORDER, statusWithInstalled(disabled)),
         `${disabled} must never be an auto-reset target`,
-      ).toBe('claude');
+      ).toBe(resolveNewWorkHarness());
     }
   });
 
@@ -261,11 +264,11 @@ describe('resolveFallbackProvider — auto-reset never lands on a dead end', () 
 
   it('stays fail-open: a loading/unresolved probe is still eligible', () => {
     const map = createInitialProviderAuthStatusMap(true); // installed=true, loading
-    expect(resolveFallbackProvider(REAL_ORDER, map)).toBe('claude');
+    expect(resolveFallbackProvider(REAL_ORDER, map)).toBe(resolveNewWorkHarness());
   });
 
-  it('falls back to claude when nothing qualifies', () => {
-    expect(resolveFallbackProvider(REAL_ORDER, statusWithInstalled())).toBe('claude');
+  it('falls back to the server default when nothing qualifies', () => {
+    expect(resolveFallbackProvider(REAL_ORDER, statusWithInstalled())).toBe(resolveNewWorkHarness());
   });
 });
 
@@ -292,6 +295,11 @@ describe('resolveFallbackProvider — owner harness switch (ADR-258)', () => {
     const target = resolveFallbackProvider(REAL_ORDER, onlyInstalled(off as ActiveBodyProvider));
     expect(target).not.toBe(off);
     expect(target).toBe(enabled[0]);
+  });
+
+  it('tries the server default before the body-axis order (T-2236)', () => {
+    applyHarnessAvailabilityResponse({ enabled: ['claude', 'codex', 'opencode'], default: 'opencode', revision: 3 });
+    expect(resolveFallbackProvider(REAL_ORDER, onlyInstalled('claude', 'opencode'))).toBe('opencode');
   });
 
   it('lands on the node default when nothing qualifies', () => {

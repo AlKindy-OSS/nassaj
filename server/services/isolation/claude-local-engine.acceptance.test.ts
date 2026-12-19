@@ -124,7 +124,7 @@ type Profile = Awaited<ReturnType<typeof resolveClaudeRunProfileOrThrow>>;
 
 function run(input: {
   userId?: number; configDir?: string; requestedModel?: string | null;
-  sessionId?: string | null; clientEngine?: string | null;
+  sessionId?: string | null; clientEngine?: string | null; localEngineDeps?: Record<string, unknown>;
 }): Promise<Profile> {
   return resolveClaudeRunProfileOrThrow({
     userId: input.userId ?? owner.id,
@@ -136,8 +136,7 @@ function run(input: {
     requireKnownResumePin: Boolean(input.sessionId),
     failOnAmbiguous: Boolean(input.sessionId),
     cwd: sandbox,
-    // The installed-CLI proof gate has its own test (claude-local-cli-proof.test.ts).
-    localEngineDeps: { cliVersionProven: async () => true },
+    localEngineDeps: input.localEngineDeps ?? {},
   });
 }
 
@@ -269,4 +268,59 @@ describe('the Claude local path is off by default', () => {
         database.appConfigDb.set('local_models.claude_enabled', 'true');
       }
     });
+});
+
+/** Every regular file under `dir` (symlinked files read through, symlinked dirs not entered). */
+function filesUnder(dir: string): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) return filesUnder(file);
+    if (entry.isFile()) return [file];
+    return entry.isSymbolicLink() && fs.statSync(file, { throwIfNoEntry: false })?.isFile() ? [file] : [];
+  });
+}
+
+describe('ADR-269 G2: after updating Claude Code to any version', () => {
+  // A Claude Code build no proof was ever recorded for: the retired registry gate says no.
+  const fakeClaude = path.join(sandbox, 'claude-9.9.9');
+  fs.writeFileSync(fakeClaude, '#!/bin/sh\necho "9.9.9 (Claude Code)"\n', { mode: 0o755 });
+  const anyVersion = {
+    cliVersionProven: async () => (await import('./claude-local-cli-proof.js')).isClaudeLocalVersionProven('9.9.9'),
+    cliBinary: async () => fakeClaude,
+  };
+
+  it('9.9.9: my chat starts on my local server and no subscription token is in its config or env', async () => {
+    const profile = await run({ requestedModel: modelOf(keyed, 'gpt-oss-20b'), localEngineDeps: anyVersion });
+    const env = profile.env;
+    assert.equal(env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:18080');
+    assert.equal(env.ANTHROPIC_AUTH_TOKEN, SERVER_KEY);
+    assert.equal(env.ANTHROPIC_API_KEY, '');
+    assert.ok(!JSON.stringify(env).includes(FAKE_OAUTH), 'no subscription token in the env');
+    assert.notEqual(env.CLAUDE_CONFIG_DIR, ownerTree);
+    assert.equal(fs.existsSync(path.join(env.CLAUDE_CONFIG_DIR!, '.credentials.json')), false);
+    for (const file of filesUnder(env.CLAUDE_CONFIG_DIR!)) {
+      assert.ok(!fs.readFileSync(file, 'utf8').includes(FAKE_OAUTH), `no subscription token in ${file}`);
+    }
+  });
+
+  it('only a leak actually observed for that exact binary switches it off', async () => {
+    const watch = await import('./local-engine-leak-watch.js');
+    const digest = await watch.binaryFingerprint(fakeClaude);
+    assert.ok(digest, 'the binary has a fingerprint');
+    watch.recordObservedLeak('claude', digest!, { probe: 'claude-local-engine.header-echo.test.ts' });
+    try {
+      await assert.rejects(
+        run({ requestedModel: modelOf(keyed, 'gpt-oss-20b'), localEngineDeps: anyVersion }),
+        refusedWith('local_leak_observed'),
+      );
+      const otherBuild = path.join(sandbox, 'claude-9.9.10');
+      fs.writeFileSync(otherBuild, '#!/bin/sh\necho "9.9.10 (Claude Code)"\n', { mode: 0o755 });
+      const profile = await run({
+        requestedModel: modelOf(keyed, 'gpt-oss-20b'), localEngineDeps: { ...anyVersion, cliBinary: async () => otherBuild },
+      });
+      assert.equal(profile.env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:18080', 'another build is not affected');
+    } finally {
+      fs.rmSync(watch.leakObservationsFile(), { force: true });
+    }
+  });
 });

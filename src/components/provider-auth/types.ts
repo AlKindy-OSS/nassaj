@@ -1,4 +1,5 @@
 import { filterDisabledProviders } from '../../../shared/disabledProviders';
+import { sortByHarnessOrder } from '../../../shared/harnessOrder';
 import type { ActiveBodyProvider } from '../../types/app';
 
 export type ProviderAuthStatus = {
@@ -56,7 +57,7 @@ export type ProviderAuthStatusMap = Record<ActiveBodyProvider, ProviderAuthStatu
 // (finding H6). `kimi`'s live ENGINE meaning is unaffected: the engine key
 // status goes through `/api/providers/kimi/api-key`, probed by
 // `useVendorKeyStatuses`, not this body auth-status fan-out.
-export const CLI_PROVIDERS: ActiveBodyProvider[] = filterDisabledProviders([
+export const CLI_PROVIDERS: ActiveBodyProvider[] = sortByHarnessOrder(filterDisabledProviders([
   'claude',
   'codex',
   'antigravity',
@@ -64,7 +65,7 @@ export const CLI_PROVIDERS: ActiveBodyProvider[] = filterDisabledProviders([
   'deepseek',
   'glm',
   'dsh',
-]);
+]));
 
 export const PROVIDER_AUTH_STATUS_ENDPOINTS: Record<ActiveBodyProvider, string> = {
   claude: '/api/providers/claude/auth/status',

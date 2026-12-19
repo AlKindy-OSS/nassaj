@@ -1,7 +1,5 @@
 import { spawn } from 'node:child_process';
 
-
-import Database from 'better-sqlite3';
 import crossSpawn from 'cross-spawn';
 
 import { beginHarnessLaunch } from '@/modules/providers/harness-update/spawn-admission.js';
@@ -38,6 +36,7 @@ import {
 } from '@/shared/utils.js';
 
 import { resolveOpenCodeDatabasePathForUser } from './opencode-home.js';
+import { openOpenCodeStore } from './opencode-store.js';
 
 export const OPENCODE_FALLBACK_MODELS: ProviderModelsDefinition = {
   OPTIONS: [
@@ -622,7 +621,10 @@ export class OpenCodeProviderModels implements IProviderModels {
       const dbPath = hasRunnableLocalServers(userId ?? null)
         ? resolveOpenCodeDatabasePathForUser(userId ?? null)
         : getOpenCodeDatabasePath();
-      const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+      // ADR-268 §5: the reader of the store's generation; a refused store falls to the default.
+      const opened = openOpenCodeStore(dbPath);
+      if (!opened.ok) throw new Error(opened.refusal);
+      const { db, relations } = opened.store;
 
       try {
         const row = db.prepare(`
@@ -633,7 +635,7 @@ export class OpenCodeProviderModels implements IProviderModels {
             s.directory AS directory,
             s.time_updated AS timeUpdated,
             s.time_created AS timeCreated
-          FROM session s
+          FROM ${relations.sessions} AS s
           WHERE s.id = ?
           ORDER BY COALESCE(s.time_updated, s.time_created, 0) DESC
           LIMIT 1

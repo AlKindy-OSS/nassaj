@@ -24,7 +24,8 @@ import QuickSettingsContent from './QuickSettingsContent';
 
 const preferences = {
   autoExpandTools: false, showRawParameters: false, showThinking: true, showToolCalls: true,
-  hideErrors: false, autoScrollToBottom: true, showHardwareUsage: true,
+  hideErrors: false,
+  hideSchedulingTools: false, autoScrollToBottom: true, showHardwareUsage: true,
 } as QuickSettingsPreferences;
 
 const themeRowIcon = (isDarkMode: boolean) => {

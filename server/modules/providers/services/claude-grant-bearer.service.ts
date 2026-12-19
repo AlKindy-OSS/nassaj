@@ -10,11 +10,11 @@
  * A `/login` token with less than the margin (GRANT_TOKEN_MIN_REMAINING, 5 h) left
  * is refreshed first — only through the lock-holding refresher
  * (claude-credential-refresher.ts, the same one the own-credential path uses):
- * proven CLI version, both CLI locks, re-read inside them, persist by refresh-token
+ * any CLI version (ADR-269 G3), both CLI locks, re-read inside them, persist by refresh-token
  * comparison, never drop a rotated token. This is the one exception to the
  * read-only rule for grantor credentials (claude-usage-sources.ts header).
  *
- * Fallback (unproven CLI, lock timeout, failed exchange): the current token is
+ * Fallback (lock timeout, failed exchange): the current token is
  * copied when it has at least 30 minutes left; otherwise there is no bearer, the
  * grantor is marked unavailable for a short cooldown, and the caller re-resolves
  * the principal (m1: own credential with `selectionLost: grantor_not_linked`).
@@ -24,16 +24,21 @@
 import * as database from '@/modules/database/index.js';
 import {
   refreshClaudeCredential,
+  resetRefreshLockReportsForTests,
   type ClaudeTokens,
   type ExchangedTokens,
 } from '@/modules/providers/services/claude-credential-refresher.js';
-import { exchangeClaudeRefreshToken, installedClaudeCliVersion } from '@/modules/providers/services/claude-oauth-exchange.js';
+import { exchangeClaudeRefreshToken } from '@/modules/providers/services/claude-oauth-exchange.js';
+import {
+  probeInstalledClaudeLockProtocol,
+  resetRefreshLockProbeForTests,
+  type RefreshLockProtocol,
+} from '@/modules/providers/services/claude-refresh-lock-capability.js';
 import { CLAUDE_OAUTH_TOKEN_ENV } from '@/services/isolation/claude-credential-keys.js';
 import {
   bearerRemainingMs,
   granteeHasValidOwnLogin,
   grantorBearerObtainable,
-  noteInstalledClaudeCliVersion,
   readGrantorClaudeBearer,
   resetGrantorBearerMarksForTests,
   setGrantorBearerUnavailable,
@@ -55,14 +60,14 @@ export type GrantBearer = {
 };
 
 type BearerDeps = {
-  cliVersion: () => Promise<string | null>;
+  lockProtocol: () => Promise<RefreshLockProtocol>;
   exchange: (refreshToken: string) => Promise<ExchangedTokens>;
   lockWaitMs: number;
   pollMs: number;
 };
 
 const DEFAULT_DEPS: BearerDeps = {
-  cliVersion: installedClaudeCliVersion,
+  lockProtocol: probeInstalledClaudeLockProtocol,
   exchange: exchangeClaudeRefreshToken,
   lockWaitMs: 30_000,
   pollMs: 250,
@@ -73,10 +78,16 @@ let deps: BearerDeps = { ...DEFAULT_DEPS };
 type OAuthBearer = { accessToken: string; refreshToken: string | null; expiresAt: number | null; credPath: string };
 type RefreshVerdict = { kind: 'tokens'; tokens: ClaudeTokens } | { kind: 'cleared' } | { kind: 'fallback'; reason: string };
 
-/** Reads the installed CLI version into the synchronous predicate's copy. Call at boot. */
-export async function primeGrantBearerCliVersion(): Promise<void> {
-  noteInstalledClaudeCliVersion(await deps.cliVersion().catch(() => null));
+/**
+ * Warms the lock-protocol probe of the installed CLI at boot, so the first grant
+ * refresh does not wait for the CLI file to be read. Never gates anything.
+ */
+export async function primeGrantBearerLockProbe(): Promise<void> {
+  await deps.lockProtocol().catch(() => null);
 }
+
+/** Former name, still called by the boot sequence in server/index.js. */
+export const primeGrantBearerCliVersion = primeGrantBearerLockProbe;
 
 /** Records a fresh token's lifetime; logs once when it undercuts the margin (B-1920). */
 function noteLifetime(tokens: ClaudeTokens): void {
@@ -95,11 +106,9 @@ function logGrant(code: string, ownerId: number | null, extra: Record<string, un
 /** Decision 3 steps 1–7 for one grantor, through the shared refresher. */
 async function refreshGrantor(ownerId: number, bearer: OAuthBearer): Promise<RefreshVerdict> {
   if (!bearer.refreshToken) return { kind: 'fallback', reason: 'no_refresh_token' };
-  const version = await deps.cliVersion().catch(() => null);
-  noteInstalledClaudeCliVersion(version);
   try {
     const result = await refreshClaudeCredential(bearer.credPath, bearer, {
-      cliVersion: async () => version,
+      lockProtocol: deps.lockProtocol,
       exchange: deps.exchange,
       auditUserId: ownerId,
       lockWaitMs: deps.lockWaitMs,
@@ -202,7 +211,7 @@ function unavailable(ownerId: number, reason: string): null {
   return null;
 }
 
-/** Test seam: override the CLI version reader, the exchange and the lock wait. */
+/** Test seam: override the lock-protocol probe, the exchange and the lock wait. */
 export function setGrantBearerDepsForTests(overrides: Partial<BearerDeps>): void {
   deps = { ...deps, ...overrides };
 }
@@ -211,4 +220,6 @@ export function setGrantBearerDepsForTests(overrides: Partial<BearerDeps>): void
 export function resetGrantBearerStateForTests(): void {
   deps = { ...DEFAULT_DEPS };
   resetGrantorBearerMarksForTests();
+  resetRefreshLockProbeForTests();
+  resetRefreshLockReportsForTests();
 }

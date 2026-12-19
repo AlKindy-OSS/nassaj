@@ -432,8 +432,8 @@ export function useShellConnection({
               hasSession: isPlainShellRef.current ? false : Boolean(selectedSessionRef.current),
               // An explicit override (e.g. 'agy') always wins, even for a
               // command-driven plain shell: the backend needs the real provider
-              // to apply per-user credential isolation. Otherwise fall back to
-              // the legacy resolution (plain-shell, then session/localStorage).
+              // to apply per-user credential isolation. Otherwise: plain-shell,
+              // else the session's provider, else the server default (T-2236).
               provider:
                 providerOverrideRef?.current ||
                 (isPlainShellRef.current

@@ -152,6 +152,22 @@ test('A2: secrets written by the agent never enter the store and are listed as w
   assert.ok(turn.files.some((file) => file.path === '.gitignore' && file.status === 'M'));
 });
 
+test('B-1581: a turn diff of a secret file kind the capture filter lets through is withheld', async () => {
+  const writer = recordingWriter();
+  await withTurnCheckpoint(turnContext(writer), async () => {
+    fs.writeFileSync(path.join(binding.cwd, 'deploy.ppk'), 'PuTTY-User-Key-File-3: ssh-ed25519\nmarker-ppk-0003\n');
+    fs.writeFileSync(path.join(binding.cwd, 'id_dsa'), 'marker-dsa-0004\n');
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const event = writer.frames.find((frame) => frame.kind === 'turn_checkpoint')!;
+  assert.equal(event.status, 'captured');
+  for (const [file, marker] of [['deploy.ppk', 'marker-ppk-0003'], ['id_dsa', 'marker-dsa-0004']]) {
+    const diff = await get(`/api/git/turn-checkpoints/diff?${coordinates()}&turnSeq=${event.turnSeq}&path=${file}`);
+    assert.equal(JSON.stringify(diff.body).includes(marker), false, `${file} diff leaks its content`);
+    assert.equal(diff.body.withheld, true, file);
+  }
+});
+
 test('A3: member B gets the same 404 for list and diff, and has no store', async () => {
   const list = await get(`/api/git/turn-checkpoints?${coordinates()}`, MEMBER_B);
   const diff = await get(`/api/git/turn-checkpoints/diff?${coordinates()}&turnSeq=1`, MEMBER_B);

@@ -13,6 +13,8 @@ import type Database from 'better-sqlite3';
 import { getConnection } from '@/modules/database/connection.js';
 
 export type AuditAction =
+  // ADR-266 (B-855): a scheduled database backup failed (status and code only).
+  | 'db_backup_failed'
   // ADR-219 S1 (T-2072): cross-session relay decisions (no message text).
   | 'peer_relay_intake_failed'
   | 'peer_relay_unregistered_agent_send'
@@ -89,6 +91,10 @@ export type AuditAction =
   // B-1915: a rotated Claude refresh token kept in the sidecar because the
   // credential file held another one. Critical; metadata { reason, sidecar } only.
   | 'claude_refresh_token_preserved'
+  // ADR-269 G3: the installed Claude CLI file no longer names the refresh locks
+  // Nassaj mirrors; it refreshed anyway under the known locks (owner choice a).
+  // Once per CLI file; metadata { missing, cliFile } only, never a token.
+  | 'refresh_lock_protocol_unverified'
   | 'system_restart_triggered'
   | 'server_action_requested'
   | 'server_action_dismiss'
@@ -203,6 +209,18 @@ export type AuditAction =
   // transcript (same tree or through bridge links). Metadata: session id, link mode,
   // links created now — never paths or content.
   | 'shared_write_turn'
+  // ADR-269 G1: after a shared writer's turn the writer's transcript link was no longer a
+  // link to the recorded file (a CLI writing by rename). The stray node was kept aside and
+  // the link restored. Metadata: session id, strayKept, linkRestored, recordedKept, and
+  // phase 'turn_start' when repaired at the next turn's start — no paths.
+  | 'shared_write_link_replaced'
+  // ADR-269 G2 (qa item 1): scripts/prove-local-engine.mjs saw a vendor credential reach the
+  // local server and switched that binary off. Metadata: body, version, digest, probe, findings.
+  | 'local_engine_leak_observed'
+  // ADR-269 G5: with NASSAJ_VENDOR_BINARY_PIN armed, a spawned vendor binary was not the pinned
+  // build (or could not be read). It ran anyway. Metadata: vendorId, reason, pinnedVersion,
+  // actualSha256 — no path. One row per build per process.
+  | 'vendor_binary_unpinned'
   // ADR-173 rev.3 P5: a member other than the turn starter answered a tool prompt of
   // the turn, or anyone answered an external-identity (mcp__*) prompt. Metadata:
   // session id, request id, tool name, admitted/allow, deny-text sha256 — never the text.

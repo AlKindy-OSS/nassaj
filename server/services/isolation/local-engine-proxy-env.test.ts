@@ -34,7 +34,7 @@ const deps = {
   listServers: () => [SERVER],
   getSecret: () => null,
   resolvePrivate: async () => ({ address: '192.168.8.137', family: 4 }),
-  cliVersionProven: () => true,
+  leakObserved: async () => false,
 };
 
 let root: string;

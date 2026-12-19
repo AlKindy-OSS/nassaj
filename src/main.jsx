@@ -13,6 +13,7 @@ import { applyStoredUiFont } from './lib/ui-font'
 import { applyStoredThemePreset } from './lib/theme-presets'
 import { installSystemBarsBridge } from './native/systemBarsBridge'
 import { installPreferenceWriteMirror } from './preferences/preferencesSync'
+import { removeRetiredSelectedProviderKey } from './stores/retiredSelectedProviderKey'
 
 // Apply the stored brand theme preset before first paint so the default
 // theme never flashes (ThemeContext keeps it in sync afterwards).
@@ -36,6 +37,10 @@ applyStoredUiFont()
 // Stays dormant until a token exists and the server route proves reachable, so
 // pre-login and pre-restart behaviour is unchanged (localStorage only).
 installPreferenceWriteMirror()
+
+// T-2236: new chats start on the server default; the member's old last-used
+// agent key is read by nothing, so wipe it once per load.
+removeRetiredSelectedProviderKey()
 
 // Register service worker for PWA + Web Push support
 if ('serviceWorker' in navigator) {

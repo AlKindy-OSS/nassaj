@@ -18,6 +18,7 @@
  *   POST /api/providers/:id/update              → HarnessUpdateAccepted (409 on running, 403 non-owner)
  *   GET  /api/providers/update-jobs/:jobId      → HarnessUpdateJob
  *   POST /api/providers/:id/restore-compatible  → HarnessUpdateAccepted (opencode only)
+ *   POST /api/providers/:id/cross               → HarnessUpdateAccepted (opencode only, ADR-268)
  *   POST /api/providers/:id/rollback            → HarnessUpdateAccepted
  *   POST /api/providers/:id/recovery            → HarnessUpdateAccepted | HarnessRecoveryAcknowledged
  *   GET  /api/providers/:id/snapshots           → HarnessSnapshotSummary[]
@@ -81,6 +82,11 @@ export interface HarnessVersionStatus {
   /** T-1871: restoring a known release is offered (opencode only). */
   restoreCompatible?: HarnessRestoreCompatibleOffer;
   /**
+   * ADR-268 §6 (opencode only): the move to OpenCode 2, a separate offer from the ordinary
+   * update. Only the owner's individual button runs it, never "update all".
+   */
+  crossing?: HarnessCrossingOffer;
+  /**
    * T-2086: the operator set this harness's server override env (e.g. DSH_PATH):
    * launches run that exact file. `treeCheckSkipped` is true when the managed
    * install-tree check does not apply to it. Absent when no override is set.
@@ -92,6 +98,21 @@ export interface HarnessVersionStatus {
    * launch on the switched version failed a capability probe. Absent for other harnesses.
    */
   integrationUpdate?: HarnessIntegrationUpdate;
+  /**
+   * ADR-269 diagnostics, read-only: per feature a proof script covers, whether the installed
+   * version is among the recorded ones. Feeds no gate. Absent for harnesses without proofs.
+   */
+  proofs?: HarnessProofDiagnostic[];
+}
+
+/** One proof line of a harness status row (ADR-269); never a reason to refuse. */
+export interface HarnessProofDiagnostic {
+  /** shared_writing | local_engine | credential_refresh | reviewed_build */
+  feature: string;
+  installedVersion: string | null;
+  /** The newest version the proof script recorded, or null when none. */
+  lastProvenVersion: string | null;
+  proofStatus: 'proven' | 'unverified';
 }
 
 /** The dsh update pipeline status shown by the client. */
@@ -115,6 +136,18 @@ export interface HarnessUpdateNotices {
   dataNotBackedUp: boolean;
   /** The CLI may update itself outside Nassaj (auto-updater not proven off). */
   selfUpdating: boolean;
+}
+
+/** Why the OpenCode 2 crossing is not offered now. */
+export type HarnessCrossingRefusal =
+  | 'not_installed' | 'crossed' | 'platform_unsupported' | 'data_home_override' | 'release_unsupported' | 'bridge_missing';
+
+/** The OpenCode 2 crossing offer (POST /api/providers/opencode/cross). */
+export interface HarnessCrossingOffer {
+  /** The pinned OpenCode 2 version the crossing installs. */
+  toVersion: string;
+  available: boolean;
+  reason: HarnessCrossingRefusal | null;
 }
 
 /** The known release the restore action installs. */
@@ -206,9 +239,12 @@ export interface HarnessActionError {
   uncheckedProcessCount?: number;
 }
 
+/** Acknowledgement kinds; `crossing` and `memberDataRestore` belong to the OpenCode 2 move (ADR-268). */
+export type HarnessAckKind = 'pinBreak' | 'dataLoss' | 'systemCopy' | 'npmRemoval' | 'crossing' | 'memberDataRestore';
+
 /** One acknowledgement the server requires before a risky action. */
 export interface HarnessRequiredAck {
-  kind: 'pinBreak' | 'dataLoss' | 'systemCopy' | 'npmRemoval';
+  kind: HarnessAckKind;
   /** Single-use, 5 minutes, bound to user + harness + action + facts. */
   token: string;
   /** Epoch ms. */
@@ -227,7 +263,7 @@ export interface HarnessConfirmationRequired {
 
 /** `acks` entry of a POST body: echo `kind` + `token` of each required ack. */
 export interface HarnessSuppliedAck {
-  kind: 'pinBreak' | 'dataLoss' | 'systemCopy' | 'npmRemoval';
+  kind: HarnessAckKind;
   token: string;
 }
 

@@ -54,7 +54,7 @@ describe('AccountContent install button', () => {
   it('hides the button from a member but keeps the copyable command', () => {
     role = 'member';
     mount(missing, 'opencode');
-    expect(screen.getByText('curl -fsSL https://opencode.ai/install | bash')).toBeTruthy();
+    expect(screen.getByText('curl -fsSL https://opencode.ai/install | bash -s -- --version 1.18.32')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Copy to clipboard' })).toBeTruthy();
     expect(screen.queryByTestId('harness-install-opencode')).toBeNull();
   });

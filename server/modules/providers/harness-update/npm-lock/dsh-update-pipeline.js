@@ -4,8 +4,8 @@
  *
  * One run for one EXACT candidate version (never a tag, never @latest):
  *   1. one run at a time (dsh_update_busy); a held candidate stays held (no flapping);
- *   2. channel = the installed one (a prerelease only when the active version is one), and the
- *      Nassaj policy plugin's engines.dsh must admit it (dsh disables an incompatible plugin);
+ *   2. channel = the installed one (a prerelease only when the active version is one); no version
+ *      range is checked (ADR-269 G4): steps 5 and the live rollback judge what the candidate does;
  *   3. free space >= 3 × the expected tree size, else held: disk (nothing is installed);
  *   4. install into <root>/staging/<id>/ (fresh package.json, --ignore-scripts, private cache;
  *      the adapter returns the lockfile and the full-tree manifest it generated);
@@ -18,12 +18,13 @@
  * the previous version and holds the candidate; a member-specific refusal never does.
  * State: <root>/update-state.json (status for version-status: installed | checking | held |
  * switched | rolled_back, with code and candidateVersion).
+ * The 72-hour candidate age holds automatic runs only; the owner's explicit update installs a
+ * younger release and records the note `dsh_update_age_hold_bypassed` (ADR-269 owner item 3).
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { checkPluginEngines } from '../../../../services/permission-parity/dsh-contract-suite.js';
 import { computeTreeManifest, hashSmallFileSync, verifyTreeManifest } from './tree-manifest.js';
 
 export const DSH_UPDATE_CODES = Object.freeze({
@@ -37,10 +38,14 @@ export const DSH_UPDATE_CODES = Object.freeze({
   signatureFailed: 'dsh_update_signature_failed',
   interrupted: 'dsh_update_interrupted',
 });
+/** The note an explicit owner update records when it installed a candidate younger than 72 h. */
+export const DSH_AGE_HOLD_BYPASSED_NOTE = 'dsh_update_age_hold_bypassed';
+/** The code of the retired engines.dsh range pre-check (ADR-269 G4): a stored hold with it is void. */
+const RETIRED_HOLD_CODES = Object.freeze(['dsh_plugin_engines_incompatible']);
 /** Failures that may pass on a second try (bounded retry); every other code holds at once. */
 export const DSH_TRANSIENT_CODES = Object.freeze(['dsh_cap_channel', 'dsh_update_install_failed', 'dsh_update_registry_unavailable']);
 const RETRIES = 2;
-/** A candidate must have been published at least this long ago (supply-chain soak; qa I2). */
+/** An automatic run's candidate must have been published at least this long ago (qa I2, ADR-269). */
 export const DSH_MIN_CANDIDATE_AGE_MS = 72 * 3600 * 1000;
 /** Live dsh_cap_channel failures in a row before a rollback (a timeout can be transient). */
 const CHANNEL_FAILURES_TO_ROLLBACK = 2;
@@ -150,7 +155,7 @@ export function createDshUpdatePipeline({ root, install, contractSuite, freeByte
   }
 
   /** Moves a green tree in, records its reviewed result, switches the link. */
-  async function promote(version, tree, installed, report) {
+  async function promote(version, tree, installed, report, note) {
     const target = path.join(versionsDir, version);
     fs.rmSync(target, { recursive: true, force: true });
     fs.renameSync(tree, target);
@@ -170,7 +175,8 @@ export function createDshUpdatePipeline({ root, install, contractSuite, freeByte
     const s = state();
     link(version);
     const previous = s.active && s.active !== version ? s.active : s.previous;
-    save({ ...s, active: version, previous, channelFailures: 0, status: { state: 'switched', code: null, candidateVersion: version, at: now() } });
+    save({ ...s, active: version, previous, channelFailures: 0,
+      status: { state: 'switched', code: null, candidateVersion: version, ...(note ? { note } : {}), at: now() } });
     prune([version, previous].filter(Boolean).slice(0, KEEP_VERSIONS));
   }
 
@@ -178,11 +184,9 @@ export function createDshUpdatePipeline({ root, install, contractSuite, freeByte
   function preflight(version) {
     if (typeof version !== 'string' || !EXACT_VERSION.test(version)) return DSH_UPDATE_CODES.notPinned;
     const s = state();
-    const held = s.held.find((h) => h.version === version);
+    const held = s.held.find((h) => h.version === version && !RETIRED_HOLD_CODES.includes(h.code));
     if (held) return held.code;
     if (s.active && isPrerelease(version) && !isPrerelease(s.active)) return DSH_UPDATE_CODES.channel;
-    const engines = checkPluginEngines(version);
-    if (engines) return engines;
     const record = s.active ? readJson(path.join(reviewedDir, s.active, 'tree-manifest.json'), null) : null;
     const expected = record?.totalBytes || estimatedTreeBytes;
     if (freeBytes(root) < DISK_FACTOR * expected) return DSH_UPDATE_CODES.disk;
@@ -207,8 +211,8 @@ export function createDshUpdatePipeline({ root, install, contractSuite, freeByte
     return verdict;
   }
 
-  /** Steps 4–6 for a candidate that passed the preflight. */
-  async function stageAndCheck(version) {
+  /** Steps 4–6 for a candidate that passed the preflight; `note` rides on the switched status. */
+  async function stageAndCheck(version, note) {
     const staging = path.join(root, 'staging', crypto.randomUUID());
     const tree = path.join(staging, 'tree');
     fs.mkdirSync(path.join(staging, 'cache'), { recursive: true, mode: 0o700 });
@@ -226,15 +230,18 @@ export function createDshUpdatePipeline({ root, install, contractSuite, freeByte
       if (!signed?.ok) return hold(version, DSH_UPDATE_CODES.signatureFailed);
       const verdict = await contractWithRetry(version, tree);
       if (!verdict?.ok) return hold(version, verdict?.code ?? DSH_UPDATE_CODES.contractFailed);
-      await promote(version, tree, installed ?? {}, verdict.report);
-      return { status: 'green', version };
+      await promote(version, tree, installed ?? {}, verdict.report, note);
+      return { status: 'green', version, ...(note ? { note } : {}) };
     } finally {
       fs.rmSync(staging, { recursive: true, force: true });
     }
   }
 
-  /** One pipeline run for an exact candidate version. */
-  async function run({ version }) {
+  /**
+   * One pipeline run for an exact candidate version. `explicit` = the owner pressed update:
+   * a candidate younger than 72 h (or of unknown age) installs, with a note (ADR-269 item 3).
+   */
+  async function run({ version, explicit = false }) {
     if (running || !acquireLock()) return { status: 'held', code: DSH_UPDATE_CODES.busy, version };
     running = true;
     try {
@@ -243,9 +250,10 @@ export function createDshUpdatePipeline({ root, install, contractSuite, freeByte
         if (refusal === DSH_UPDATE_CODES.notPinned) return { status: 'held', code: refusal, version };
         return hold(version, refusal);
       }
-      if (!(await oldEnough(version))) return hold(version, DSH_UPDATE_CODES.tooNew);
+      const young = !(await oldEnough(version));
+      if (young && !explicit) return hold(version, DSH_UPDATE_CODES.tooNew);
       setStatus({ state: 'checking', candidateVersion: version });
-      return await stageAndCheck(version);
+      return await stageAndCheck(version, young ? DSH_AGE_HOLD_BYPASSED_NOTE : null);
     } finally {
       running = false;
       fs.rmSync(lockFile, { force: true });

@@ -3,7 +3,9 @@ import { unifiedMergeView } from '@codemirror/merge';
 import type { Extension } from '@codemirror/state';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+
 import { usePaletteOps } from '../../../contexts/PaletteOpsContext';
+import { shareableReference } from '../../document-sharing/share-contract';
 import { PROTECTED_ROOT_SAVE_ERROR, useCodeEditorDocument } from '../hooks/useCodeEditorDocument';
 import { useCodeEditorSettings } from '../hooks/useCodeEditorSettings';
 import { useEditorKeyboardShortcuts } from '../hooks/useEditorKeyboardShortcuts';
@@ -241,11 +243,20 @@ export default function CodeEditor({
 
   // Natively previewable media (image/pdf/audio/video) is rendered inline
   // instead of showing the generic "cannot be displayed" placeholder.
-  if (previewKind) {
+  // Chat links already carry a decoded relative path. Reuse those bounds
+  // without normalizing arbitrary paths or changing the editor's target.
+  const canPreviewProjectCopy = Boolean(file.projectId && file.sessionId && !file.diffInfo)
+    && (isHtmlPreviewFile || previewKind === 'pdf')
+    && file.path.split('/').pop() === file.name
+    && shareableReference(file.path) === file.path;
+  const htmlUnavailable = canPreviewProjectCopy && isHtmlPreviewFile && loadError?.kind === 'fileNotFound';
+  if (previewKind || htmlUnavailable) {
     return (
       <CodeEditorMediaPreview
+        key={JSON.stringify([fileProjectId, file.sessionId, file.path, canPreviewProjectCopy])}
         file={file}
-        kind={previewKind}
+        kind={previewKind ?? 'html'}
+        canPreviewProjectCopy={canPreviewProjectCopy}
         projectId={fileProjectId}
         isSidebar={isSidebar}
         isFullscreen={isFullscreen}

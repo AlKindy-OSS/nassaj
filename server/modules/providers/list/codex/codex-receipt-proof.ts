@@ -84,18 +84,26 @@ export function isCodexGoalContext(payload: Row): boolean {
     && content.every((item) => item !== null && typeof item === 'object' && item.type === 'input_text');
 }
 
+const bootstrapPatterns = [
+  ['plugins.recommendations', /^<recommended_plugins>[\s\S]*<\/recommended_plugins>$/u],
+  ['agents_md.instructions', /^# AGENTS\.md instructions(?: for [^\s<>][^\r\n<>\u2028\u2029]*\r?\n)?\s*<INSTRUCTIONS>[\s\S]*<\/INSTRUCTIONS>$/u],
+  ['environments.environment_context', /^<environment_context>[\s\S]*<\/environment_context>$/u],
+] as const;
+
+/** Recognize a complete CLI wrapper. A project path belongs only on the heading line. */
+export function codexBootstrapKind(item: unknown): string | null {
+  if (!item || typeof item !== 'object' || !('type' in item) || item.type !== 'input_text'
+    || !('text' in item) || typeof item.text !== 'string') return null;
+  const text = item.text.trim();
+  return bootstrapPatterns.find(([, pattern]) => pattern.test(text))?.[0] ?? null;
+}
+
 /** Generated bootstrap context is not human input; require attested kinds and whole wrappers. */
 export function isCodexBootstrapContext(payload: Row): boolean {
   const kinds = payload.internal_chat_message_metadata_passthrough?.content_item_kinds;
-  const patterns: Record<string, RegExp> = {
-    'plugins.recommendations': /^<recommended_plugins>[\s\S]*<\/recommended_plugins>$/u,
-    'agents_md.instructions': /^# AGENTS\.md instructions\s*<INSTRUCTIONS>[\s\S]*<\/INSTRUCTIONS>$/u,
-    'environments.environment_context': /^<environment_context>[\s\S]*<\/environment_context>$/u,
-  };
   return Array.isArray(kinds) && kinds.length >= 1 && Array.isArray(payload.content)
-    && kinds.length === payload.content.length && kinds.every((kind, index) => typeof kind === 'string'
-      && patterns[kind]?.test(payload.content[index]?.text?.trim() ?? '')
-      && payload.content[index]?.type === 'input_text');
+    && kinds.length === payload.content.length
+    && kinds.every((kind, index) => typeof kind === 'string' && codexBootstrapKind(payload.content[index]) === kind);
 }
 
 const RECEIPT_LIMITS = Object.freeze({

@@ -114,6 +114,7 @@
     "showThinking": "思考を表示",
     "showToolCalls": "ツール呼び出しを表示",
     "hideErrors": "エラーを非表示",
+    "hideSchedulingTools": "予約ツールを非表示",
     "autoScrollToBottom": "自動スクロール",
     "showHardwareUsage": "ハードウェア使用状況を表示",
     "dragHandle": {
@@ -1296,6 +1297,12 @@
     "defaultHelp": "既定にできるのはオンのエージェントだけです。",
     "isDefault": "既定",
     "toggleLabel": "{{name}} を新しい作業に使えるようにする",
+    "defaultPrompt": {
+      "title": "既定のエージェントを選択",
+      "description": "このリリースから、すべてのメンバーの新しい会話は、サーバーが定める 1 つのエージェントで始まります。今すぐ選択してください。後で設定から変更できます。",
+      "confirm": "確定",
+      "close": "閉じる"
+    },
     "state": {
       "on": "オン: メンバーはこのエージェントで新しい作業を始められます",
       "off": "オフ: インストールされたまま更新され、過去の会話は読めます"

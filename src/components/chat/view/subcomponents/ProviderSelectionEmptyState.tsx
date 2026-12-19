@@ -12,6 +12,7 @@ import {
   isVendorProvider,
 } from "../../../provider-auth/vendorProviders";
 import { isProviderGloballyDisabled } from "../../../../../shared/disabledProviders";
+import { sortByHarnessOrder } from "../../../../../shared/harnessOrder";
 import { engineProviderLabel, isEngineProviderEligible } from "../../../../../shared/engineProviders";
 import { LOCAL_ENGINE, isLocalModelId } from "../../../../../shared/localEngine";
 import SessionProviderLogo from "../../../llm-logo-provider/SessionProviderLogo";
@@ -76,8 +77,9 @@ import {
 
 // Globally disabled providers (T-864, shared/disabledProviders.ts) never make
 // it into the picker: the full list stays here for upstream-sync friendliness
-// and the filter below drops the disabled ids.
-export const ALL_PROVIDER_META: { id: ActiveBodyProvider; name: string }[] = [
+// and the filter below drops the disabled ids. Groups follow the one harness
+// order (`shared/harnessOrder.ts`).
+export const ALL_PROVIDER_META: { id: ActiveBodyProvider; name: string }[] = sortByHarnessOrder([
   { id: "claude", name: "Anthropic" },
   { id: "codex", name: "Codex" },
   { id: "antigravity", name: "Antigravity (agy)" },
@@ -85,7 +87,7 @@ export const ALL_PROVIDER_META: { id: ActiveBodyProvider; name: string }[] = [
   { id: "deepseek", name: "DeepSeek" },
   { id: "glm", name: "GLM" },
   { id: "dsh", name: "DeepSeek Harness" },
-];
+], (meta) => meta.id);
 
 const PROVIDER_META = ALL_PROVIDER_META.filter((meta) => !isProviderGloballyDisabled(meta.id));
 
@@ -600,7 +602,6 @@ export default function ProviderSelectionEmptyState({
   const handleModelSelect = useCallback(
     (providerId: LLMProvider, modelValue: string) => {
       setProvider(providerId);
-      localStorage.setItem("selected-provider", providerId);
       // Picking any plain model leaves engine-on-vendor mode. (Switching to a
       // non-Claude provider also clears it in the hook, but a plain *Claude*
       // model keeps provider==='claude', so clear it explicitly here.)

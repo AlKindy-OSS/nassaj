@@ -22,7 +22,7 @@ import { HARNESS_INSTALLED_EVENT, pollHarnessJob } from './harnessJobPoller';
 const identityKey = () => { const snapshot = getIdentityBarrierSnapshot(); return `${snapshot.version}:${snapshot.phase}`; };
 
 /** The action a pending 409 CONFIRMATION_REQUIRED belongs to, so `confirmPending` knows which route to resend. */
-export type HarnessConfirmAction = 'update' | 'restore-compatible' | 'rollback' | 'install';
+export type HarnessConfirmAction = 'update' | 'restore-compatible' | 'rollback' | 'install' | 'cross';
 
 /** Rollback needs its `jobId`/`scope` echoed back unchanged when the acks are resent (spec §9). */
 export interface HarnessRollbackContext { jobId: string; scope: 'binary' | 'binary+data' }
@@ -39,6 +39,10 @@ export interface HarnessActionError { code: string; message: string; unchecked?:
 type ActionOutcome = { kind: 'accepted'; jobId: string } | { kind: 'confirmation'; required: HarnessRequiredAck[] } | { kind: 'conflict'; activeJobId: string | null } | { kind: 'error'; code: string; message: string; unchecked?: HarnessUncheckedDetails };
 
 const bodyCode = (body: unknown): string | undefined => (body && typeof body === 'object' && 'code' in body ? String((body as { code?: unknown }).code ?? '') : undefined);
+/** ADR-268: 409 refusals of the OpenCode 2 crossing that are not a running job (shown as errors). */
+const REFUSAL_409_CODES: ReadonlySet<string> = new Set([
+  'CROSSING_UNAVAILABLE', 'CROSSING_ROLLBACK_NEEDS_DATA', 'OPENCODE_GEN2_UPDATE_PINNED', 'RESTORE_COMPATIBLE_CROSSED',
+]);
 const bodyMessage = (body: unknown): string => (body && typeof body === 'object' && 'message' in body ? String((body as { message?: unknown }).message ?? '') : '');
 
 export function useHarnessVersion(agent: AgentProvider, isOwner: boolean) {
@@ -90,6 +94,7 @@ export function useHarnessVersion(agent: AgentProvider, isOwner: boolean) {
         if (bodyCode(json) === 'CONFIRMATION_REQUIRED') {
           return { kind: 'confirmation', required: (json as HarnessConfirmationRequired).required ?? [] };
         }
+        if (REFUSAL_409_CODES.has(bodyCode(json) ?? '')) return { kind: 'error', code: bodyCode(json) as string, message: bodyMessage(json) };
         const conflict = json as HarnessUpdateConflict;
         return { kind: 'conflict', activeJobId: typeof conflict.activeJobId === 'string' && conflict.activeJobId.length > 0 ? conflict.activeJobId : null };
       }
@@ -130,6 +135,11 @@ export function useHarnessVersion(agent: AgentProvider, isOwner: boolean) {
     await runAction('restore-compatible', `/api/providers/${encodeURIComponent(provider)}/restore-compatible`, acks ? { acks } : {});
   }, [provider, runAction]);
 
+  /** ADR-268 §6: the OpenCode 2 crossing (individual flow only; its warning comes back as a 409 ack). */
+  const startCrossing = useCallback(async (acks?: HarnessSuppliedAck[]) => {
+    await runAction('cross', `/api/providers/${encodeURIComponent(provider)}/cross`, acks ? { acks } : {});
+  }, [provider, runAction]);
+
   const startRollback = useCallback(async (jobId: string, scope: 'binary' | 'binary+data', acks?: HarnessSuppliedAck[]) => {
     const body: Record<string, unknown> = { jobId, scope };
     if (acks) body.acks = acks;
@@ -141,16 +151,18 @@ export function useHarnessVersion(agent: AgentProvider, isOwner: boolean) {
     if (!confirmation) return;
     if (confirmation.action === 'update') { await startUpdate(acks); return; }
     if (confirmation.action === 'restore-compatible') { await startRestoreCompatible(acks); return; }
+    if (confirmation.action === 'cross') { await startCrossing(acks); return; }
     if (confirmation.rollback) await startRollback(confirmation.rollback.jobId, confirmation.rollback.scope, acks);
-  }, [confirmation, startRestoreCompatible, startRollback, startUpdate]);
+  }, [confirmation, startCrossing, startRestoreCompatible, startRollback, startUpdate]);
 
   /** A token expired before the owner finished checking every box: re-request the SAME action with no acks to mint fresh tokens (spec §9: facts change → fresh 409). */
   const refreshConfirmation = useCallback(async () => {
     if (!confirmation) return;
     if (confirmation.action === 'update') { await startUpdate(); return; }
     if (confirmation.action === 'restore-compatible') { await startRestoreCompatible(); return; }
+    if (confirmation.action === 'cross') { await startCrossing(); return; }
     if (confirmation.rollback) await startRollback(confirmation.rollback.jobId, confirmation.rollback.scope);
-  }, [confirmation, startRestoreCompatible, startRollback, startUpdate]);
+  }, [confirmation, startCrossing, startRestoreCompatible, startRollback, startUpdate]);
 
   const cancelConfirmation = useCallback(() => setConfirmation(null), []);
 
@@ -223,7 +235,7 @@ export function useHarnessVersion(agent: AgentProvider, isOwner: boolean) {
     state, checkNow: () => void fetchStatus(true), startUpdate,
     confirmation, confirmPending, refreshConfirmation, cancelConfirmation,
     actionError, submitting,
-    startRestoreCompatible, startRollback, startRecovery,
+    startRestoreCompatible, startCrossing, startRollback, startRecovery,
     snapshots, loadSnapshots,
   };
 }

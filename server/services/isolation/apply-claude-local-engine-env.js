@@ -113,7 +113,8 @@ export function minimumClaudeLocalContextWindow(outputTokens) {
   return CLAUDE_LOCAL_BASE_PROMPT_TOKENS + outputTokens + CLAUDE_LOCAL_CONTEXT_MARGIN_TOKENS;
 }
 
-const DEP_KEYS = Object.freeze(['enabled', 'runnable', 'listServers', 'getSecret', 'resolvePrivate', 'cliVersionProven']);
+/** The dependencies every body needs; the leak check has a light default (ADR-269 G2). */
+const DEP_KEYS = Object.freeze(['enabled', 'runnable', 'listServers', 'getSecret', 'resolvePrivate']);
 
 /**
  * Caches a fulfilled async load; a rejected one is forgotten so the next call
@@ -144,53 +145,61 @@ const loadDefaultDeps = memoizeUntilRejected(() => Promise.all([
   import('./local-model-config.js'),
   import('./provider-secrets-store.js'),
   import('../../modules/connectors/index.js'),
-  import('./claude-local-cli-proof.js'),
-  import('../../modules/providers/index.js'),
-]).then(([config, secrets, connectors, proof, providers]) => ({
+]).then(([config, secrets, connectors]) => ({
   enabled: config.claudeLocalEngineEnabled,
   runnable: config.claudeLocalModelsRunnable,
   listServers: config.authorizedLocalModelServers,
   getSecret: secrets.getLocalModelSecret,
   resolvePrivate: (url) => connectors.resolvePrivateLocalModelAddress(url),
-  cliVersionProven: async () => proof.isClaudeLocalVersionProven(await providers.readInstalledHarnessVersion('claude')),
 })));
 
-const VERSION_GATED_DEP_KEYS = Object.freeze(['enabled', 'runnable', 'listServers', 'getSecret', 'resolvePrivate', 'isVersionProven']);
+/**
+ * ADR-269 G2: the production leak check of a body, bound to the binary the launch
+ * runs (`cliBinary`). Loads only the leak watch, never the database.
+ * @param {'claude'|'codex'|'dsh'} body
+ * @returns {(binary: unknown) => Promise<boolean>}
+ */
+export function observedLeakCheck(body) {
+  return async (binary) => (await import('./local-engine-leak-watch.js')).localLeakObservedFor(body, binary);
+}
+
+/** The installed Claude CLI the launch runs (the harness descriptor's resolution). */
+async function installedClaudeBinary() {
+  const { getHarnessDescriptor } = await import('../../modules/providers/index.js');
+  return getHarnessDescriptor('claude')?.resolveBinary() ?? null;
+}
 
 /**
- * T-2107/T-2108: the production dependencies of a body whose CLI version gate is
- * bound to the exact executable of the launch (Codex, DSH), loaded on first local
- * use only. `pick` supplies the body's own switch and grant rule.
- * @param {string} body proof registry of the body (claude-local-cli-proof.js)
+ * T-2107/T-2108: the production dependencies of a body (Codex, DSH) whose leak
+ * check is bound to the exact executable of the launch, loaded on first local use
+ * only. `pick` supplies the body's own switch and grant rule.
  * @param {(config: Record<string, Function>) => {enabled: Function, runnable: Function}} pick
  * @returns {() => Promise<Record<string, Function>>}
  */
-export function versionGatedLocalDeps(body, pick) {
+export function bodyLocalDeps(pick) {
   return memoizeUntilRejected(() => Promise.all([
     import('./local-model-config.js'),
     import('./provider-secrets-store.js'),
     import('../../modules/connectors/index.js'),
-    import('./claude-local-cli-proof.js'),
-  ]).then(([config, secrets, connectors, proof]) => ({
+  ]).then(([config, secrets, connectors]) => ({
     ...pick(config),
     listServers: config.authorizedLocalModelServers,
     getSecret: secrets.getLocalModelSecret,
     resolvePrivate: (url) => connectors.resolvePrivateLocalModelAddress(url),
-    isVersionProven: (version) => proof.isLocalCliVersionProven(body, version),
   })));
 }
 
 /**
- * Injected dependencies win; missing ones come from `loadDefaults`. The CLI gate
- * is bound to the exact version of the executable this launch will run.
+ * Injected dependencies win; missing ones come from `loadDefaults`. The leak check
+ * is bound to the exact executable this launch will run (`cliBin`).
  * @param {Record<string, Function>} deps
  * @param {() => Promise<Record<string, Function>>} loadDefaults
- * @param {string|null|undefined} cliVersion
+ * @param {{ body: 'codex'|'dsh', cliBin: string|null|undefined }} launch
  * @returns {Promise<Record<string, Function>>}
  */
-export async function resolveVersionGatedDeps(deps, loadDefaults, cliVersion) {
-  const d = VERSION_GATED_DEP_KEYS.every((key) => typeof deps[key] === 'function') ? deps : { ...(await loadDefaults()), ...deps };
-  return { ...d, cliVersionProven: async () => Boolean(await d.isVersionProven(cliVersion)) };
+export async function resolveLaunchBoundDeps(deps, loadDefaults, { body, cliBin }) {
+  const d = DEP_KEYS.every((key) => typeof deps[key] === 'function') ? deps : { ...(await loadDefaults()), ...deps };
+  return { cliBinary: async () => cliBin ?? null, leakObserved: observedLeakCheck(body), ...d };
 }
 
 /**
@@ -199,8 +208,8 @@ export async function resolveVersionGatedDeps(deps, loadDefaults, cliVersion) {
  * @returns {Promise<Record<string, Function>>}
  */
 async function resolveDeps(deps) {
-  if (DEP_KEYS.every((key) => typeof deps[key] === 'function')) return deps;
-  return { ...(await loadDefaultDeps()), ...deps };
+  const d = DEP_KEYS.every((key) => typeof deps[key] === 'function') ? deps : { ...(await loadDefaultDeps()), ...deps };
+  return { cliBinary: installedClaudeBinary, leakObserved: observedLeakCheck('claude'), ...d };
 }
 
 /**
@@ -431,9 +440,19 @@ async function locateLocalEngine(d, userId, { requestedModel, pin, bareModel }, 
 }
 
 /**
+ * True only for a leak observed for the launch's binary; a check that cannot run admits.
+ * @param {Record<string, Function>} d
+ * @returns {Promise<boolean>}
+ */
+async function isLeakObserved(d) {
+  const binary = await d.cliBinary().catch(() => null);
+  return (await d.leakObserved(binary).catch(() => false)) === true;
+}
+
+/**
  * T-2107: the body-neutral half of a local-engine spawn, shared by the Claude and
  * Codex bodies so the vetting, the pin and the eligibility gates exist once. The
- * body supplies its dependencies (its own switch, grant rule and CLI version gate)
+ * body supplies its dependencies (its own switch, grant rule and observed-leak check)
  * and its static model eligibility. Loads `loadDeps` only for a local request.
  * @param {{ userId: string|number, requestedModel?: string|null, storedPin?: string|null,
  *   qualifyBareModel?: boolean }} input `qualifyBareModel`: the chat is pinned and the
@@ -448,8 +467,8 @@ export async function resolveLocalEngine(input, loadDeps, eligibility) {
   const d = await loadDeps();
   if (!d.enabled()) return refuse('feature_disabled');
   if (!d.runnable(input.userId)) return refuse('grant_not_supported');
-  // T-2098 qa item 3: credential behaviour is CLI-version dependent (ADR-227).
-  if (!(await d.cliVersionProven())) return refuse('cli_version_unproven');
+  // ADR-269 G2: every version runs; only a leak observed for this exact binary refuses.
+  if (await isLeakObserved(d)) return refuse('local_leak_observed');
   const located = await locateLocalEngine(d, input.userId, request, eligibility);
   if ('status' in located) return located;
   const { secret } = located;
@@ -465,7 +484,7 @@ export async function resolveLocalEngine(input, loadDeps, eligibility) {
  * @param {{ userId: string|number, requestedModel?: string|null, storedPin?: string|null }} input
  *   `storedPin` is the session's local pin (or null for a new session)
  * @param {Record<string, Function>} [deps] test seam (enabled, runnable, listServers,
- *   getSecret, resolvePrivate, cliVersionProven)
+ *   getSecret, resolvePrivate, leakObserved, cliBinary)
  * @returns {Promise<LocalEngineVerdict>}
  */
 export async function applyClaudeLocalEngineEnv(env, input, deps = {}) {
@@ -496,7 +515,9 @@ const REASON_DETAIL = Object.freeze({
     + `(${minimumClaudeLocalContextWindow(CLAUDE_LOCAL_OUTPUT_CAP_TOKENS)} tokens).`,
   address_not_private: 'The server does not resolve to a private address (loopback, LAN or tailnet).',
   base_url_unsupported: 'The server address must be a bare origin, optionally ending in /v1.',
-  cli_version_unproven: 'The installed Claude Code version has not passed the local-server credential proof yet.',
+  local_leak_observed: 'This Claude Code build was seen sending a subscription credential to a local server, '
+    + 'so it is switched off for local servers until an update fixes it.',
+  credential_present: 'The local run would carry a subscription credential, so it was stopped.',
   address_changed: 'The server now answers on a different address than the last connection test; test the connection again.',
   tls_name_requires_relay: 'An https server must be registered by its IP address; https by host name is not supported yet.',
   pin_conflict: 'This chat is pinned to a different engine than the one requested.',

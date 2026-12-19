@@ -39,7 +39,7 @@ const service = claudeUsageService as unknown as {
   refreshAccessToken(credPath: string, credential: Held): Promise<Held>;
   getOwnUsage(credPath: string): Promise<{ stale: boolean; session: { utilization: number } | null }>;
   cache: Map<string, { expiresAt: number }>;
-  setRefreshDepsForTests(deps: { cliVersion?: () => Promise<string | null>; lockWaitMs?: number }): void;
+  setRefreshDepsForTests(deps: { lockProtocol?: () => Promise<{ verified: boolean; fingerprint: string | null; missing: string[] }>; lockWaitMs?: number }): void;
   resetForTests(): void;
 };
 
@@ -55,7 +55,7 @@ after(() => {
 
 beforeEach(() => {
   service.resetForTests();
-  service.setRefreshDepsForTests({ cliVersion: async () => '2.1.325', lockWaitMs: 2_000 });
+  service.setRefreshDepsForTests({ lockProtocol: async () => ({ verified: true, fingerprint: '1:2:3:4', missing: [] }), lockWaitMs: 2_000 });
 });
 
 /** A member tree with a credentials file; returns the file path. Fixture tokens, not secrets. */
@@ -128,14 +128,16 @@ test('B-579: a rejected refresh clears the in-flight entry, so a retry exchanges
   assert.equal(readOauth(p).refreshToken, 'rt-old', 'Nassaj never clears a credential');
 });
 
-test('B-1915: on an unproven CLI version nothing is refreshed; the cached usage is served stale', async () => {
-  service.setRefreshDepsForTests({ cliVersion: async () => '9.9.9' });
-  const p = makeCredFile('unproven', { accessToken: 'at', refreshToken: 'rt', expiresAt: Date.now() + 60_000 });
+test('ADR-269 G3: on any CLI version (lock names unreadable) the own login is refreshed, not served stale', async () => {
+  service.setRefreshDepsForTests({ lockProtocol: async () => ({ verified: false, fingerprint: '1:2:3:5', missing: ['.oauth_refresh.lock.owner'] }) });
+  const p = makeCredFile('unverified', { accessToken: 'at', refreshToken: 'rt', expiresAt: Date.now() + 60_000 });
   const calls: string[] = [];
   let usageStatus = 200;
-  globalThis.fetch = (async (url: string | URL) => {
+  globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
     calls.push(String(url));
-    if (String(url).includes('/oauth/token')) return tokenReply({ access_token: 'never' });
+    const auth = String((init?.headers as Record<string, string> | undefined)?.Authorization ?? '');
+    if (auth.includes('at-new')) return new Response(JSON.stringify({ five_hour: { utilization: 43 } }), { status: 200 });
+    if (String(url).includes('/oauth/token')) return tokenReply({ access_token: 'at-new', refresh_token: 'rt-new', expires_in: 28800 });
     return new Response(JSON.stringify({ five_hour: { utilization: 42 } }), { status: usageStatus });
   }) as typeof fetch;
 
@@ -144,9 +146,9 @@ test('B-1915: on an unproven CLI version nothing is refreshed; the cached usage 
   usageStatus = 401;
   const served = await service.getOwnUsage(p);
 
-  assert.equal(served.stale, true);
-  assert.equal(served.session?.utilization, 42);
-  assert.equal(calls.filter((url) => url.includes('/oauth/token')).length, 0, 'no refresh on an unproven CLI');
-  assert.equal(readOauth(p).refreshToken, 'rt');
+  assert.equal(served.stale, false, 'fresh usage on the refreshed token');
+  assert.equal(served.session?.utilization, 43);
+  assert.equal(calls.filter((url) => url.includes('/oauth/token')).length, 1, 'refreshed once');
+  assert.equal(readOauth(p).refreshToken, 'rt-new', 'the rotated token is persisted');
   assert.equal(fs.existsSync(path.join(path.dirname(p), '.oauth_refresh.lock')), false);
 });

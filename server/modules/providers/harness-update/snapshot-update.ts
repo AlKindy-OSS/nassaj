@@ -45,6 +45,7 @@ import {
 import { uncheckedDetailsOf } from './snapshot/open-handles.js';
 import { ensurePrivateDir, jobSnapshotDir } from './snapshot/paths.js';
 import { assertDiskHeadroom, assertSnapshotCountWithinCap, SNAPSHOT_MAX_AGE_MS } from './snapshot/retention.js';
+import { backupStoresWithSqliteApi } from './snapshot/sqlite-store-backup.js';
 import {
   backupStores,
   enumerateStoreCoverage,
@@ -79,6 +80,8 @@ export interface SnapshotMutation {
   mutate(ctx: SnapshotJobContext): Promise<RunResult>;
   judge(from: VersionFacts, to: VersionFacts | null, result: RunResult): SnapshotVerdict;
   onSucceeded?(ctx: SnapshotJobContext): void;
+  /** How long a succeeded snapshot stays restorable (default SNAPSHOT_MAX_AGE_MS). */
+  keepForMs?: number;
 }
 
 /** One running snapshot job. */
@@ -235,8 +238,11 @@ interface Preflight {
   coverage: StoreCoverage | null;
 }
 
-/** Retention, layout, open-handle scan, disk guard and count cap (throws 409/423/507). */
-function preflight(rt: SnapshotRuntime, d: HarnessDescriptor): Preflight {
+/**
+ * Retention, layout, open-handle scan, disk guard and count cap (throws 409/423/507). The
+ * crossing snapshot is outside the count cap (ADR-268 §6) but not the disk guard.
+ */
+function preflight(rt: SnapshotRuntime, d: HarnessDescriptor, kind: ManifestKind): Preflight {
   const spec = d.snapshot;
   if (!spec) throw snapshotError('SNAPSHOT_LAYOUT_MISMATCH');
   pruneHarnessSnapshots(rt, d.id);
@@ -247,7 +253,7 @@ function preflight(rt: SnapshotRuntime, d: HarnessDescriptor): Preflight {
   const bytes = estimateBinarySnapshotBytes(layout, rt.snapshotRoot, { deviceOf: rt.deviceOf })
     + (coverage ? estimateStoreBackupBytes(coverage) : 0);
   assertDiskHeadroom(bytes, rt.snapshotRoot, rt.statfs);
-  assertSnapshotCountWithinCap(rt.snapshotRoot, d.id);
+  if (kind !== 'crossing') assertSnapshotCountWithinCap(rt.snapshotRoot, d.id);
   return { layout, coverage };
 }
 
@@ -286,12 +292,12 @@ export async function startSnapshotJob(d: HarnessDescriptor, opts: SnapshotJobOp
       hold.release();
       return skippedLiveSessionJob(rt, d, jobId, opts.userId, opts.trigger, blocker);
     }
-    const pre = preflight(rt, d);
+    const pre = preflight(rt, d, opts.mutation.kind);
     const from = await readLiveFacts(rt, d, pre.layout);
     const job = makeJob(jobId, d.id, opts.userId, opts.trigger, 'running', 'preflight', 5);
     if (!from) return refuseUnrecognized(rt, job, hold);
     job.fromVersion = from.version;
-    const ctx = createContext(rt, d, job, pre, from, opts.mutation.kind);
+    const ctx = createContext(rt, d, job, pre, from, opts.mutation);
     storeJob(job, rt.now());
     rt.audit('harness_update_started', { provider: d.id, trigger: opts.trigger, kind: opts.mutation.kind }, opts.userId);
     job.done = runSnapshotJob(ctx, opts.mutation).finally(() => {
@@ -317,12 +323,12 @@ function createContext(
   job: InternalJob,
   pre: Preflight,
   from: VersionFacts,
-  kind: ManifestKind,
+  mutation: SnapshotMutation,
 ): SnapshotJobContext {
   const createdAt = rt.now();
   const manifest: HarnessSnapshotManifest = {
-    schema: 1, jobId: job.jobId, harness: d.id, kind, trigger: job.trigger, userId: job.userId,
-    createdAt, expiresAt: createdAt + SNAPSHOT_MAX_AGE_MS, state: 'snapshotting',
+    schema: 1, jobId: job.jobId, harness: d.id, kind: mutation.kind, trigger: job.trigger, userId: job.userId,
+    createdAt, expiresAt: createdAt + (mutation.keepForMs ?? SNAPSHOT_MAX_AGE_MS), state: 'snapshotting',
     stateHistory: [{ state: 'snapshotting', at: createdAt }], from, to: null,
     binary: null, stores: null, restore: null, counted: false,
   };
@@ -333,7 +339,7 @@ function createContext(
 /** The async part of the job; never throws. */
 async function runSnapshotJob(ctx: SnapshotJobContext, mutation: SnapshotMutation): Promise<void> {
   try {
-    if (!takeSnapshot(ctx) || !(await recheck(ctx)) || !enterMutating(ctx)) return;
+    if (!(await takeSnapshot(ctx)) || !(await recheck(ctx)) || !enterMutating(ctx)) return;
     const result = await mutation.mutate(ctx);
     appendOutput(ctx.job, result);
     await verifyAndSettle(ctx, mutation, result);
@@ -356,15 +362,24 @@ function codeOf(error: unknown, fallback: string): string {
   return error instanceof AppError ? error.code : fallback;
 }
 
+/** The store backup of the descriptor's kind (file copies, or the SQLite backup API). */
+async function backupJobStores(ctx: SnapshotJobContext): Promise<HarnessSnapshotManifest['stores']> {
+  if (!ctx.coverage) return null;
+  if (ctx.descriptor.snapshot?.storeBackup === 'sqlite-api') {
+    return backupStoresWithSqliteApi(ctx.coverage, ctx.dir, ctx.rt.assertNoHolders);
+  }
+  return backupStores(ctx.coverage, ctx.dir, ctx.rt.assertNoHolders);
+}
+
 /** snapshotting → snapshotted; any failure abandons without touching live. */
-function takeSnapshot(ctx: SnapshotJobContext): boolean {
+async function takeSnapshot(ctx: SnapshotJobContext): Promise<boolean> {
   const { rt, job } = ctx;
   setJob(job, { phase: 'snapshotting', percent: 15 });
   try {
     ensurePrivateDir(ctx.dir);
     writeManifest(ctx.dir, ctx.manifest);
     const binary = takeBinarySnapshot(ctx.layout, ctx.dir, { deviceOf: rt.deviceOf });
-    const stores = ctx.coverage ? backupStores(ctx.coverage, ctx.dir, rt.assertNoHolders) : null;
+    const stores = await backupJobStores(ctx);
     ctx.manifest = transitionManifest(ctx.dir, { ...ctx.manifest, binary, stores }, 'snapshotted', rt.now());
     return true;
   } catch (error) {

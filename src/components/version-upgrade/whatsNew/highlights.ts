@@ -15,6 +15,18 @@ export interface WhatsNewEntry {
 }
 
 export const WHATS_NEW: Readonly<Record<string, WhatsNewEntry>> = {
+  '2.4.0.1': {
+    ar: [
+      'نسخة احتياطية يومية تلقائية لقاعدة البيانات على كل خادم، مع التحقق من سلامتها والاحتفاظ بآخر سبع نسخ.',
+      'حماية أقوى لملفات المفاتيح والشهادات: لا يفتحها إلا المدير بعد التأكيد، ولا تظهر للأعضاء في عرض تغييرات Git.',
+      'في «تحديثات الوكلاء البرمجيين» يحدّث زر «تحديث الكل» الوكلاء معاً بدل واحد تلو الآخر، وصار كل صف أقصر وأوضح، وبقية المعلومات تحت «التفاصيل».',
+    ],
+    en: [
+      'An automatic daily database backup on every server, verified for integrity, keeping the last seven copies.',
+      'Stronger protection for key and certificate files: only an admin can open them, after confirming, and members no longer see them in Git change views.',
+      'In "Coding agent updates", "Update all" now updates the agents together instead of one after another, and each row is shorter and clearer, with the rest under "Details".',
+    ],
+  },
   '2.3.3.18': {
     ar: [
       'تعرض نافذة التحديث الآن مدة كل خطوة انتهت، ويعدّ الوقت حيّاً للخطوة الجارية.',

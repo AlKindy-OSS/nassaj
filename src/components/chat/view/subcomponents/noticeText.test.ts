@@ -57,3 +57,17 @@ describe('noticeText: a background-task wait ended by a restart (B-1132)', () =>
     expect(ar.chatNotice.backgroundHoldClosed.drain_proven_idle).toMatch(/إعادة تشغيل/);
   });
 });
+
+describe('noticeText: a shared writer\'s turn saved to a private copy (ADR-269)', () => {
+  it('translates the link-replaced notice instead of showing the server text', () => {
+    expect(noticeText({ noticeCode: 'shared_write_link_replaced', content: 'server text' }, t))
+      .toBe('t:chatNotice.sharedWriteLinkReplaced');
+  });
+
+  it('tells the writer, in Arabic and English, that the turn was not saved and nothing was deleted', () => {
+    expect(en.chatNotice.sharedWriteLinkReplaced).toMatch(/wasn't saved/);
+    expect(en.chatNotice.sharedWriteLinkReplaced).toMatch(/nothing was deleted/);
+    expect(ar.chatNotice.sharedWriteLinkReplaced).toMatch(/لم تُحفظ/);
+    expect(ar.chatNotice.sharedWriteLinkReplaced).toMatch(/لم يُحذف/);
+  });
+});

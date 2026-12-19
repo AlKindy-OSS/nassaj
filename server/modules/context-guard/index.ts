@@ -15,6 +15,7 @@ import {
   operatorOpenCodeDatabasePath,
   resolveOpenCodeDataHomeOwner,
 } from '@/modules/providers/list/opencode/opencode-home.js';
+import { openOpenCodeStore } from '@/modules/providers/list/opencode/opencode-store.js';
 import { providerModelsService } from '@/modules/providers/services/provider-models.service.js';
 import { readPinnedTail } from '@/modules/providers/shared/pinned-tail.js';
 import { isTranscriptHandle, openRecordedTranscript } from '@/modules/providers/shared/session-transcript-reader.js';
@@ -22,7 +23,11 @@ import type { LLMProvider } from '@/shared/types.js';
 
 import { createClaudeContextAdapter, type ClaudeCatalogOption } from './adapters/claude.adapter.js';
 import { createCodexContextAdapter } from './adapters/codex.adapter.js';
-import { createOpenCodeContextAdapter, type LocalServerModels } from './adapters/opencode.adapter.js';
+import {
+  createOpenCodeContextAdapter,
+  type LocalServerModels,
+  type OpenCodeGuardStore,
+} from './adapters/opencode.adapter.js';
 import { createContextGuard } from './context-guard.service.js';
 import type { GuardSession } from './types.js';
 
@@ -118,6 +123,12 @@ async function readPin(provider: string, sessionId: string): Promise<string | nu
   return change.supported && change.changed && change.model?.trim() ? change.model.trim() : null;
 }
 
+/** ADR-268 §5: the member's store with the reader of its generation (null when refused). */
+function openOpenCodeGuardStore(dbPath: string): OpenCodeGuardStore | null {
+  const opened = openOpenCodeStore(dbPath);
+  return opened.ok ? { db: opened.store.db, messages: opened.store.relations.messages } : null;
+}
+
 export const contextGuard = createContextGuard({
   adapters: {
     claude: createClaudeContextAdapter({
@@ -126,6 +137,7 @@ export const contextGuard = createContextGuard({
     codex: createCodexContextAdapter({ rolloutKey: transcriptKey, readRolloutTail: transcriptTail }),
     opencode: createOpenCodeContextAdapter({
       findDatabase: findOpenCodeDatabaseForSession,
+      openStore: openOpenCodeGuardStore,
       modelsJsonPath: openCodeModelsJsonPath,
       localModels: openCodeLocalModels,
     }),

@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "generatedBy": "scripts/permission-launch-inventory.mjs",
-  "siteDigest": "sha256:db38a29f81ccd3e3dafef93c387339d73f7c6808d6135143a82895e4c9e2d8d5",
-  "digest": "sha256:956d4c225cfba01ca2df0e0953b8c9f887038c1f352d9cdde31ad33102dce1ab",
+  "siteDigest": "sha256:34afd378ae9d895cff5d3897e19c305ac0a3455b3d77d7dcb595023185bf6323",
+  "digest": "sha256:58094a4cb45302edec878c1f8fc89598cb1ceb048d9267d425194d4abf86eefe",
   "entries": [
     {
       "id": "runtime#claude.managed-launcher",
@@ -1265,21 +1265,8 @@
       "owner": "harness latest-version probe (T-1749/ADR-159)",
       "purpose": "latest_version_probe",
       "actorSource": "authenticated settings reader; package name comes from the fixed descriptor table",
-      "gate": "fixed code-owned URL only: npm registry URL built from the descriptor package id, or the descriptor's fixed https://api.github.com/ releases/latest URL (prefix-checked); no auth, abort-controller timeout, response used only as a version string and never executed",
-      "adapter": "defaultFetchNpmLatest / defaultFetchGithubLatest",
-      "test": "version-status.service.test.ts"
-    },
-    {
-      "id": "server/modules/providers/harness-update/version-status.service.ts#http.fetch#2",
-      "file": "server/modules/providers/harness-update/version-status.service.ts",
-      "primitive": "http.fetch",
-      "expression": "fetch",
-      "classification": "release_infrastructure_effect",
-      "owner": "harness latest-version GitHub probe (T-1871)",
-      "purpose": "latest_version_probe",
-      "actorSource": "authenticated settings reader; release URL comes from the fixed descriptor table",
-      "gate": "descriptor-fixed https://api.github.com/ URL only (other prefixes refused), no auth header, abort-controller timeout, tag_name used as a version-shaped string and never executed",
-      "adapter": "defaultFetchGithubLatest",
+      "gate": "fixed code-owned URL only: npm registry URL built from the descriptor package id; no auth, abort-controller timeout, response used only as a version string and never executed",
+      "adapter": "defaultFetchNpmLatest",
       "test": "version-status.service.test.ts"
     },
     {
@@ -1385,6 +1372,32 @@
       "gate": "runs the exact prepared launch (absolute node, the override script, the pinned Nassaj layer, the exact allow-list env, cwd the member dsh home) with --dump-config only (prints the composed profile and exits; no session, no model call); shell false, 30 s timeout, 8 MiB output cap; once per (override sha256, layer pin); a missing or altered security row refuses the turn (dsh_override_unverified)",
       "adapter": "assertDshOverrideSemantics",
       "test": "server/modules/providers/list/dsh/__tests__/dsh-launch.test.ts and dsh-acceptance.test.ts"
+    },
+    {
+      "id": "server/modules/providers/list/opencode/adapter/gen2/cli.ts#child_process.execFile#1",
+      "file": "server/modules/providers/list/opencode/adapter/gen2/cli.ts",
+      "primitive": "child_process.execFile",
+      "expression": "execFile",
+      "classification": "connector_management_effect",
+      "owner": "OpenCode 2 credential writer (ADR-268 S5)",
+      "purpose": "credential_management",
+      "actorSource": "the authenticated member saving, removing or checking their own provider key in Settings (B-1251: their own tree, never a grantor's)",
+      "gate": "Only through createOpenCode2Credentials after the writer's target allow-list, the empty-key and subscription-token guards and the B-377 login guard: execFile (no shell) of the resolved OpenCode binary with an `auth list|import|logout` argv that passes assertGen2Argv (--standalone: never the background service or port 49374), the key only on stdin, env built from nothing (member's own XDG_DATA_HOME, scratch HOME/XDG/TMPDIR under /var/tmp removed afterwards, project config off, plugins empty) and vetted by assertAnthropicBaseUrlAllowed, 30 s timeout, 1 MiB output, output never logged. Gen 2 is not selectable (supported set {1})",
+      "adapter": "runOpenCode2Cli",
+      "test": "server/modules/providers/list/opencode/adapter/gen2/opencode2-credentials.test.ts and opencode2-credentials.real-binary.test.ts"
+    },
+    {
+      "id": "server/modules/providers/list/opencode/adapter/gen2/serve.ts#http.fetch#1",
+      "file": "server/modules/providers/list/opencode/adapter/gen2/serve.ts",
+      "primitive": "http.fetch",
+      "expression": "fetch",
+      "classification": "provider_effect_enclosed",
+      "owner": "OpenCode 2 adapter: the per-directory plugin load of Nassaj's own serve (ADR-268 S2)",
+      "purpose": "spawn",
+      "actorSource": "the enclosed WS/REST caller of spawnOpenCode (same turn, same member)",
+      "gate": "Only inside spawnOpenCode2Turn after the caller's ADR-134 LaunchPermit, the version gate and the parity engine: GET /api/location on the http://127.0.0.1:<port> URL built from the port of the serve Nassaj spawned for this turn (listener ownership checked via /proc), Basic auth with that turn's 32-byte password, x-opencode-directory = the turn's cwd; sends no prompt, reads no body. Gen 2 is not selectable (supported set {1})",
+      "adapter": "triggerPluginLoad",
+      "test": "server/modules/providers/list/opencode/adapter/gen2/opencode2-turn.real-binary.test.ts and gen2-launch.test.ts"
     },
     {
       "id": "server/modules/providers/services/claude-oauth-exchange.ts#http.fetch#1",

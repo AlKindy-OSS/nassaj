@@ -1,34 +1,26 @@
 /**
- * opencode-credentials.writer — T-866/B2: writes a user's API key into
- * opencode's OWN auth store, `<dataHome>/auth.json`, where `dataHome` is
- * resolved through the central isolation seam (resolveOpenCodeDataHomeForUser →
- * resolveProviderEnv). For a signed-in user that is always their own
- * `~/.nassaj-users/<userId>/.local/share/opencode/auth.json` (ADR-152 A1).
+ * opencode-credentials.writer — T-866/B2: a user's API key in OpenCode's own credential store,
+ * in the data dir resolved through the central isolation seam (resolveOpenCodeDataHomeForUser
+ * → resolveProviderEnv). For a signed-in user that is always their own
+ * `~/.nassaj-users/<userId>/.local/share/opencode/` (ADR-152 A1).
  *
- * auth.json record shape is opencode's native `{ "<target>": { "type": "api",
- * "key": "..." } }`. Writes MERGE AT FILE LEVEL: only the requested target is
- * touched, every other provider entry is preserved byte-for-byte; deletes remove
- * the one target only. Writes are atomic (tmp+rename, 0600/0700) and a corrupt
- * file degrades to "not configured". The key value is never logged or echoed.
- *
- * Within a target the write REPLACES, which is intended for a key we stored and
- * destructive for a login we did not — see `assertNotOverwritingLogin` (B-377).
+ * ADR-268 §4: the installed generation picks the store. Gen 1 reads `auth.json` at every turn
+ * (`opencode-auth-file.ts`); gen 2 keeps keys in its database, written only through its CLI,
+ * and `auth.json` stays current as the rollback copy. An installed major this release does not
+ * launch keeps the gen-1 behaviour (auth.json only). Either store refuses to replace or remove
+ * a login nassaj did not create (B-377).
  */
 
-import path from 'node:path';
-
-import {
-  readJsonObjectOrEmpty,
-  writeJsonObjectAtomic,
-} from '@/modules/providers/shared/credentials/atomic-json-file.js';
 import { assertNotClaudeSubscriptionToken } from '@/modules/providers/shared/credentials/subscription-token-guard.js';
 import type {
   IProviderCredentialWriter,
   ProviderCredentialStatus,
   ProviderCredentialWriterCapability,
 } from '@/shared/interfaces.js';
-import { AppError, readObjectRecord, readOptionalString } from '@/shared/utils.js';
+import { AppError, resolveOpenCodeBinaryPath } from '@/shared/utils.js';
 
+import type { OpenCodeCredentialTarget, OpenCodeCredentials } from './adapter/opencode-adapter.js';
+import { OPENCODE_AUTH_FILE_CREDENTIALS, readAuthFileKey } from './opencode-auth-file.js';
 import { resolveOpenCodeDataHomeForUser } from './opencode-home.js';
 
 /**
@@ -53,41 +45,39 @@ export const OPENCODE_CREDENTIAL_TARGETS = Object.freeze([
 
 const DEFAULT_TARGET = 'anthropic';
 
+/** The credential store of the installed generation and the binary that manages it. */
+export type InstalledOpenCodeCredentials = { credentials: OpenCodeCredentials; binary: string | null };
+
 /**
- * B-377 — refuses to replace a record this app did not create.
- *
- * The write above merges at FILE level (other providers survive) but ASSIGNS at
- * TARGET level, so `auth[target] = {type:'api',...}` overwrites whatever stood
- * there. For a stored API key that is the intended "replace it by saving a new
- * one". For an `{"type":"oauth"}` record it is destruction: opencode's own
- * browser login carries a refresh token this app never held and cannot mint
- * again, so one paste silently signs the user out of a vendor with no way back.
- *
- * The existing tests only ever proved a DIFFERENT target survives, which is the
- * file-level property — the same-target case had no coverage at all, and the
- * header's "Writes MERGE" read as though it did.
- *
- * Fail-closed by shape, not by allow-list: anything present that is not
- * `type: 'api'` is refused, so an auth kind opencode adds later is protected
- * without an edit here. The error is a 409 because the caller can resolve it —
- * sign out inside opencode, then store a key.
+ * The installed binary (null when not installed) and its generation's credential store. The
+ * version gate and its runner load lazily: the provider registry builds this writer, and both
+ * modules reach back into that registry.
  */
-function assertNotOverwritingLogin(existing: unknown, target: string): void {
-  const record = readObjectRecord(existing);
-  if (!record) {
-    return;
+async function installedCredentials(): Promise<InstalledOpenCodeCredentials> {
+  const [{ resolveOpenCodeAdapter }, { defaultRunVersion }, { openCodeCredentialsFor }] = await Promise.all([
+    import('./opencode-version-gate.js'),
+    import('@/modules/providers/harness-update/run-command.js'),
+    import('./adapter/credentials.js'),
+  ]);
+  let binary: string | null = null;
+  try {
+    binary = resolveOpenCodeBinaryPath();
+  } catch {
+    binary = null;
   }
-  const type = readOptionalString(record.type);
-  if (type !== undefined && type !== 'api') {
-    throw new AppError(
-      `The "${target}" entry in opencode is a ${type} login, not an API key. `
-      + 'Sign out of it inside opencode first — nassaj will not overwrite a login it cannot restore.',
-      { code: 'CREDENTIAL_IS_LOGIN', statusCode: 409 },
-    );
-  }
+  const { adapter } = await resolveOpenCodeAdapter({
+    resolveBinary: () => {
+      if (!binary) throw new Error('opencode is not installed');
+      return binary;
+    },
+    runVersion: defaultRunVersion,
+  });
+  return { credentials: adapter ? openCodeCredentialsFor(adapter) : OPENCODE_AUTH_FILE_CREDENTIALS, binary };
 }
 
 export class OpenCodeCredentialsWriter implements IProviderCredentialWriter {
+  constructor(private readonly resolveCredentials: () => Promise<InstalledOpenCodeCredentials> = installedCredentials) {}
+
   getWriterCapability(): ProviderCredentialWriterCapability {
     return { method: 'native_file', targets: OPENCODE_CREDENTIAL_TARGETS };
   }
@@ -107,7 +97,7 @@ export class OpenCodeCredentialsWriter implements IProviderCredentialWriter {
   }
 
   /**
-   * auth.json path inside the user's resolved opencode data home.
+   * The user's resolved opencode data home.
    *
    * Every write lands in the REQUESTER's own tree, whatever their role: opencode
    * is always isolated (ADR-152 A1), so no member's key is ever written into a
@@ -116,18 +106,26 @@ export class OpenCodeCredentialsWriter implements IProviderCredentialWriter {
    * ── B-1251 (`honorGrants: false`) ─────────────────────────────────────────
    *
    * `resolveOpenCodeDataHomeForUser` defaults to honoring credential grants,
-   * which is right for a SPAWN (a grantee's turn runs on the grantor's auth.json
+   * which is right for a SPAWN (a grantee's turn runs on the grantor's store
    * through a grant home) and wrong for every act here. A member holding a grant
-   * would otherwise write their personal vendor key into the GRANTOR's
-   * auth.json — overwriting the grantor's own entry for that target — and
-   * "remove my key" would remove the grantor's. Reads follow the same tree so
-   * the status a member sees describes the file their save and delete touch.
+   * would otherwise write their personal vendor key into the GRANTOR's store —
+   * overwriting the grantor's own entry for that target — and "remove my key"
+   * would remove the grantor's. Reads follow the same tree so the status a
+   * member sees describes the store their save and delete touch.
    */
-  private authFilePath(userId: string | number | null | undefined): string {
-    return path.join(
-      resolveOpenCodeDataHomeForUser(userId ?? null, { honorGrants: false }),
-      'auth.json',
-    );
+  private dataHome(userId: string | number | null | undefined): string {
+    return resolveOpenCodeDataHomeForUser(userId ?? null, { honorGrants: false });
+  }
+
+  /** The member's target and the installed generation's store. */
+  private async targetOf(
+    userId: string | number | null | undefined,
+    target?: string,
+  ): Promise<{ at: OpenCodeCredentialTarget; credentials: OpenCodeCredentials }> {
+    const resolvedTarget = this.resolveTarget(target);
+    const dataHome = this.dataHome(userId);
+    const { credentials, binary } = await this.resolveCredentials();
+    return { at: { dataHome, binary, target: resolvedTarget }, credentials };
   }
 
   async setApiKey(
@@ -142,17 +140,12 @@ export class OpenCodeCredentialsWriter implements IProviderCredentialWriter {
       });
     }
     // B-1252: a personal Claude subscription token is not an API key and must
-    // never be written into opencode's auth.json (its `anthropic` target most of
-    // all). Refused BEFORE any path resolution or file read, so a rejected paste
-    // leaves no trace at all.
+    // never be written into opencode's store (its `anthropic` target most of
+    // all). Refused BEFORE any path resolution or store read, so a rejected
+    // paste leaves no trace at all.
     assertNotClaudeSubscriptionToken(apiKey, 'opencode');
-    const resolvedTarget = this.resolveTarget(target);
-    const filePath = this.authFilePath(userId);
-    // Merge: read-modify-write so entries for OTHER opencode providers survive.
-    const auth = readJsonObjectOrEmpty(filePath);
-    assertNotOverwritingLogin(auth[resolvedTarget], resolvedTarget);
-    auth[resolvedTarget] = { type: 'api', key: apiKey.trim() };
-    writeJsonObjectAtomic(filePath, auth);
+    const { at, credentials } = await this.targetOf(userId, target);
+    await credentials.setKey(at, apiKey.trim());
     return { provider: 'opencode', configured: true };
   }
 
@@ -160,42 +153,29 @@ export class OpenCodeCredentialsWriter implements IProviderCredentialWriter {
     userId: string | number | null | undefined,
     target?: string,
   ): Promise<ProviderCredentialStatus> {
-    const resolvedTarget = this.resolveTarget(target);
-    const filePath = this.authFilePath(userId);
-    const auth = readJsonObjectOrEmpty(filePath);
-    if (Object.prototype.hasOwnProperty.call(auth, resolvedTarget)) {
-      // Same guard as the write path, and for a sharper reason: "remove the key
-      // I stored" must not silently sign the user out of a browser login this
-      // app never created and cannot recreate.
-      assertNotOverwritingLogin(auth[resolvedTarget], resolvedTarget);
-      delete auth[resolvedTarget];
-      // Only rewrite when something changed — never create a file on delete.
-      writeJsonObjectAtomic(filePath, auth);
-    }
+    const { at, credentials } = await this.targetOf(userId, target);
+    await credentials.deleteKey(at);
     return { provider: 'opencode', configured: false };
   }
 
   /**
    * ADR-200 S6: the target's API key, or null, for the fan-out ownership check
-   * and re-read verify. A login record (`type` other than `api`) reads as null:
-   * it is never a key, and the write and delete paths refuse to touch it.
+   * and re-read verify. Read from auth.json on both generations (gen 2 keeps it
+   * current as the rollback copy), never from OpenCode's database. A login
+   * record (`type` other than `api`) reads as null: it is never a key.
    */
   async readApiKey(
     userId: string | number | null | undefined,
     target?: string,
   ): Promise<string | null> {
-    const resolvedTarget = this.resolveTarget(target);
-    const record = readObjectRecord(readJsonObjectOrEmpty(this.authFilePath(userId))[resolvedTarget]);
-    return record?.type === 'api' ? readOptionalString(record.key) ?? null : null;
+    return readAuthFileKey(this.dataHome(userId), this.resolveTarget(target));
   }
 
   async isConfigured(
     userId: string | number | null | undefined,
     target?: string,
   ): Promise<boolean> {
-    const resolvedTarget = this.resolveTarget(target);
-    const auth = readJsonObjectOrEmpty(this.authFilePath(userId));
-    const record = readObjectRecord(auth[resolvedTarget]);
-    return readOptionalString(record?.key) !== undefined;
+    const { at, credentials } = await this.targetOf(userId, target);
+    return credentials.isConfigured(at);
   }
 }

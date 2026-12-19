@@ -48,7 +48,7 @@ const deps = () => ({
     if (state.resolveError) throw state.resolveError;
     return { address: '192.168.8.137', family: 4 };
   },
-  cliVersionProven: async () => true,
+  leakObserved: async () => false,
 });
 
 beforeEach(() => {

@@ -9,7 +9,7 @@ import { initializeDatabase, closeConnection, sessionsDb } from '@/modules/datab
 // eslint-disable-next-line boundaries/no-unknown -- shared test fixture helper (same seam as sandbox-home)
 import { codexRolloutPath, codexSessionMetaLine, codexSessionsSandbox } from '@/shared/__tests__/provider-root-sandbox.js';
 
-import { captureCodexReceiptWindow, readCodexReceiptWindow, resolveCodexUserProof, codexUserProofFromJsonl, codexReceiptPayloadHash, codexNativePayloadHash } from '../codex-receipt-proof.js';
+import { captureCodexReceiptWindow, readCodexReceiptWindow, resolveCodexUserProof, codexUserProofFromJsonl, codexReceiptPayloadHash, codexNativePayloadHash, isCodexBootstrapContext } from '../codex-receipt-proof.js';
 import { CODEX_IMAGE_INPUT_MAX_BYTES, validateCodexImageInput } from '../../../../../../shared/codex-image-input.js';
 
 const image = 'data:image/png;base64,YQ==';
@@ -81,6 +81,37 @@ test('resumed environment singleton before human final and complete preserves th
 
   assert.equal(proof?.userMessageId, 'native-user');
   assert.equal(proof?.turnId, 'turn-one');
+});
+
+const agentsText = '# AGENTS.md instructions for /workspace/my project\n\n<INSTRUCTIONS>\nrules\n</INSTRUCTIONS>';
+
+test('B-2084 only complete attested instructions and environment preserve the human receipt', () => {
+  const bootstrap = environmentContext();
+  bootstrap.payload.content.unshift({ type: 'input_text', text: agentsText });
+  const metadata = bootstrap.payload.internal_chat_message_metadata_passthrough;
+  metadata.content_item_kinds.unshift('agents_md.instructions');
+  const proof = () => codexUserProofFromJsonl(encode([meta(), bootstrap, human(), ...ending()]), 'receipt-session', 'new', hash);
+  assert.equal(proof()?.userMessageId, 'native-user');
+  metadata.content_item_kinds.reverse();
+  assert.equal(proof(), null);
+  metadata.content_item_kinds = ['user.text', 'environments.environment_context'];
+  assert.equal(proof(), null);
+  Reflect.deleteProperty(metadata, 'content_item_kinds');
+  assert.equal(proof(), null);
+});
+
+test('B-2084 malformed kinds and incomplete or mixed instructions are never bootstrap', () => {
+  const matches = (text: unknown, kind = 'agents_md.instructions') => isCodexBootstrapContext({
+    content: [{ type: 'input_text', text }],
+    internal_chat_message_metadata_passthrough: { content_item_kinds: [kind] },
+  });
+  for (const kind of ['constructor', '__proto__', 'user.text']) assert.equal(matches(agentsText, kind), false);
+  for (const text of [
+    42, agentsText.slice(0, -1), agentsText + '\nExplain this', agentsText.replace('my project', 'project\nWhy?'),
+    agentsText.replace('/workspace/my project', ''), agentsText.replace(' for ', ' about '),
+  ]) assert.equal(matches(text), false);
+  assert.equal(matches(agentsText.replaceAll('\n', '\r\n')), true);
+  assert.equal(matches(agentsText.replace(' for /workspace/my project', '')), true);
 });
 
 test('generated bootstrap is accepted once before the human only', () => {

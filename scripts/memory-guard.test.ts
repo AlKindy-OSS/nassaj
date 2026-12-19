@@ -216,3 +216,181 @@ describe('memory-guard.sh — رؤية عملية PM2 (B-177)', () => {
     assert.match(r.state, /rss=216MB.*\bok\b/);
   });
 });
+
+/**
+ * B-846 (المالك 2026-12-19 «موافق على الحارس فقط»): الحارس تنبيه فقط.
+ * فوق العتبة لا يُنفّذ أي restart بنفسه أبداً؛ يضع طلب safe-restart على لوحة
+ * الأوامر (ADR-066) فيضغط المالك الزرّ. الحارس يعمل من نسخة في مستودع مؤقت
+ * يحمل safe-restart.sh وrequest-server-action.mjs مزيّفَين يسجّلان أي استدعاء.
+ */
+describe('memory-guard.sh — تنبيه فقط، لا restart ذاتي (B-846)', () => {
+  const BUILD_ID = 'a'.repeat(64);
+  let repo: string;
+
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-alert-'));
+    fakeDaemons = [];
+    repo = path.join(tmp, 'repo');
+    fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
+    fs.mkdirSync(path.join(repo, 'dist-server'), { recursive: true });
+    fs.copyFileSync(GUARD, path.join(repo, 'scripts', 'memory-guard.sh'));
+    fs.writeFileSync(
+      path.join(repo, 'scripts', 'safe-restart.sh'),
+      `#!/usr/bin/env bash\necho "$*" >> "${path.join(tmp, 'restart.calls')}"\n`,
+      { mode: 0o755 },
+    );
+    writeFakeRequest(0);
+    fs.writeFileSync(
+      path.join(repo, 'dist-server', 'BUILD_PROVENANCE.json'),
+      JSON.stringify({ buildId: BUILD_ID }),
+    );
+  });
+  afterEach(() => {
+    for (const pid of fakeDaemons) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        /* خرج أصلاً */
+      }
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  /** طلب لوحة أوامر مزيّف: يسجّل وسائطه سطر JSON ثم يخرج بالرمز المعطى. */
+  function writeFakeRequest(exitCode: number) {
+    fs.writeFileSync(
+      path.join(repo, 'scripts', 'request-server-action.mjs'),
+      [
+        "import fs from 'node:fs';",
+        `fs.appendFileSync(${JSON.stringify(path.join(tmp, 'request.calls'))},`,
+        '  JSON.stringify(process.argv.slice(2)) + "\\n");',
+        `process.exit(${exitCode});`,
+        '',
+      ].join('\n'),
+    );
+  }
+
+  /** دورة cron واحدة (بلا --check) للحارس المنسوخ، بعتبة 1600MB كالحيّ. */
+  function cycle(rssMb: number, env: Record<string, string> = {}, args: string[] = []) {
+    fs.writeFileSync(path.join(tmp, 'jlist.out'), app(PROC, rssMb));
+    const logFile = path.join(tmp, 'guard.log');
+    let stdout = '';
+    try {
+      stdout = execFileSync('bash', [path.join(repo, 'scripts', 'memory-guard.sh'), ...args], {
+        encoding: 'utf8',
+        env: {
+          HOME: os.homedir(),
+          PATH: `${path.join(tmp, 'bin')}:/usr/bin:/bin`,
+          MEM_GUARD_PM2_HOME: path.join(tmp, 'pm2home'),
+          MEM_GUARD_LOG: logFile,
+          MEM_GUARD_STATE: path.join(tmp, 'guard.state'),
+          MEM_GUARD_FAIL_STATE: path.join(tmp, 'guard.fail'),
+          MEM_GUARD_LOCK: path.join(tmp, 'guard.lock'),
+          MEM_GUARD_THRESHOLD_MB: '1600',
+          ...env,
+        },
+      });
+    } catch (e) {
+      stdout = (e as { stdout?: string }).stdout ?? '';
+    }
+    const read = (f: string) =>
+      fs.existsSync(path.join(tmp, f)) ? fs.readFileSync(path.join(tmp, f), 'utf8') : '';
+    const requests = read('request.calls').trim().split('\n').filter(Boolean)
+      .map(l => JSON.parse(l) as string[]);
+    return {
+      stdout,
+      log: read('guard.log'),
+      state: read('guard.state'),
+      restarts: read('restart.calls'),
+      requests,
+    };
+  }
+
+  function boot() {
+    const { pm2Home } = scaffold(app(PROC, 0));
+    spawnFakeDaemon(pm2Home);
+  }
+
+  const argOf = (argv: string[], flag: string) => argv[argv.indexOf(flag) + 1];
+
+  it('فوق العتبة بلا جلسات: لا restart، بل طلب safe-restart على لوحة الأوامر للمالك', () => {
+    boot();
+    const r = cycle(1800);
+
+    assert.equal(r.restarts, '', `نفّذ الحارس restart بنفسه: ${r.restarts}`);
+    assert.equal(r.requests.length, 1, `توقّعنا طلباً واحداً. log=${r.log}`);
+    const argv = r.requests[0];
+    assert.equal(argOf(argv, '--action'), 'safe-restart');
+    assert.equal(argOf(argv, '--expected-server-build-id'), BUILD_ID);
+    assert.equal(argOf(argv, '--requested-by'), 'memory-guard');
+    assert.match(argOf(argv, '--reason'), /1800MB/);
+    assert.match(r.log, /\[ALERT\]/);
+    assert.match(r.state, /alert:requested/);
+  });
+
+  it('السقف الحرج مع MEM_GUARD_FORCE_RESTART=1 لا يُطلق restart قسرياً أيضاً', () => {
+    boot();
+    const r = cycle(3000, { MEM_GUARD_FORCE_MB: '2500', MEM_GUARD_FORCE_RESTART: '1' });
+
+    assert.equal(r.restarts, '', `restart قسري: ${r.restarts}`);
+    assert.equal(r.requests.length, 1);
+    assert.match(r.log, /\[CRITICAL\]/);
+  });
+
+  it('طلب واحد لكل نوبة تجاوز: الدورات المتكرّرة لا تُغرق اللوحة، والنوبة الجديدة تطلب ثانيةً', () => {
+    boot();
+    cycle(1800);
+    cycle(1850);
+    let r = cycle(1900);
+    assert.equal(r.requests.length, 1, 'كرّر الطلب داخل النوبة نفسها');
+
+    cycle(900); // عاد دون العتبة: انتهت النوبة
+    r = cycle(1700);
+    assert.equal(r.requests.length, 2, 'نوبة جديدة بلا طلب');
+    assert.equal(r.restarts, '');
+  });
+
+  it('فشل تسجيل الطلب يُسجَّل ويُعاد في الدورة التالية، ولا restart بديل', () => {
+    boot();
+    writeFakeRequest(1);
+    let r = cycle(1800);
+    assert.equal(r.requests.length, 1);
+    assert.match(r.log, /\[ERROR\]/);
+    assert.match(r.state, /alert:request-failed/);
+
+    writeFakeRequest(0);
+    r = cycle(1800);
+    assert.equal(r.requests.length, 2, 'لم يُعِد المحاولة بعد الفشل');
+    assert.match(r.state, /alert:requested/);
+    assert.equal(r.restarts, '');
+  });
+
+  it('بلا هوية بناء الخادم: تنبيه CRITICAL في السجل بلا طلب ولا restart', () => {
+    boot();
+    fs.rmSync(path.join(repo, 'dist-server', 'BUILD_PROVENANCE.json'));
+    const r = cycle(1800);
+
+    assert.equal(r.restarts, '');
+    assert.equal(r.requests.length, 0);
+    assert.match(r.log, /\[CRITICAL\].*BUILD_PROVENANCE/);
+  });
+
+  it('دون العتبة: لا طلب ولا restart ولا سطر سجل', () => {
+    boot();
+    const r = cycle(1200);
+
+    assert.equal(r.restarts, '');
+    assert.equal(r.requests.length, 0);
+    assert.equal(r.log, '');
+    assert.match(r.state, /\bok\b/);
+  });
+
+  it('--check فوق العتبة يطبع ما كان سيُطلب بلا أي طلب فعلي', () => {
+    boot();
+    const r = cycle(1800, {}, ['--check']);
+
+    assert.equal(r.requests.length, 0);
+    assert.equal(r.restarts, '');
+    assert.match(r.stdout, /\[dry-run\].*request-server-action/);
+  });
+});

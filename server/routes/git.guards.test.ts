@@ -449,6 +449,44 @@ test('B-1825: GET /file-with-diff and /diff refuse content that is a project sec
   }
 });
 
+test('B-1581 acceptance: a member cannot read a project secret file through the git diff views', async () => {
+  currentUserId = 9;
+  const keyBytes = Buffer.from([0x30, 0x82, 0x04, 0xa4, 0x02, 0x01, 0x00, 0x02, 0x82, 0x01, 0x01, 0x00, 0xc3]);
+  const fixtures: Array<[string, string | Buffer, boolean]> = [
+    ['b1581/.env.bak', 'DB_PASSWORD=hunter2\n', true],
+    ['b1581/config/.env', 'DB_PASSWORD=hunter2\n', true],
+    ['b1581/keys/server.key', keyBytes, true],
+    ['b1581/keys/id_ed25519', 'PuTTY-User-Key-File-3: ssh-ed25519\nhunter2\n', true],
+    ['b1581/data/app.db-shm', 'hunter2', true],
+    ['b1581/keys/id_ed25519.pub', 'ssh-ed25519 AAAA public@host\n', false],
+    ['b1581/src/plain.ts', 'export const answer = 42;\n', false],
+  ];
+  for (const [relative, content, refused] of fixtures) {
+    fs.mkdirSync(path.dirname(path.join(PROJECT_DIR, relative)), { recursive: true });
+    fs.writeFileSync(path.join(PROJECT_DIR, relative), content);
+    gitScript = (args) => (args[0] === 'status' ? { stdout: `?? ${relative}\n` } : undefined);
+    for (const route of ['file-with-diff', 'diff']) {
+      const res = await request('GET', `/api/git/${route}?project=${PUBLIC_PROJECT}&file=${encodeURIComponent(relative)}`);
+      if (refused) {
+        assert.equal(res.text.includes('hunter2'), false, `${route} ${relative} leaks content`);
+        assert.equal(res.text.includes(keyBytes.toString('utf8')), false, `${route} ${relative} leaks key`);
+        assert.match(String(res.json.error), /protected content|path traversal/, `${route} ${relative}`);
+      } else {
+        assert.equal(res.json.error, undefined, `${route} ${relative} stays readable`);
+      }
+    }
+  }
+  // Review veto: an innocently named link in front of a non-PEM key is judged by its real path.
+  const link = path.join(PROJECT_DIR, 'b1581', 'notes.txt');
+  if (!fs.existsSync(link)) fs.symlinkSync(path.join(PROJECT_DIR, 'b1581', 'keys', 'id_ed25519'), link);
+  gitScript = (args) => (args[0] === 'status' ? { stdout: '?? b1581/notes.txt\n' } : undefined);
+  for (const route of ['file-with-diff', 'diff']) {
+    const res = await request('GET', `/api/git/${route}?project=${PUBLIC_PROJECT}&file=b1581%2Fnotes.txt`);
+    assert.equal(res.text.includes('hunter2'), false, `${route} notes.txt -> id_ed25519 leaks the key`);
+    assert.match(String(res.json.error), /protected content|path traversal/, `${route} notes.txt`);
+  }
+});
+
 // ── (d) push credentials ──────────────────────────────────────────────────────
 
 test('B-GIT-SEC-3: direct push fails closed before credentials or Git are reached', async () => {

@@ -8,6 +8,7 @@ import { useLightHistoryCapability } from '../../../stores/serverCapabilitiesSto
 import type { ChatMessage, Provider } from '../types/types';
 import { createCachedDiffCalculator, type DiffCalculator } from '../utils/messageTransforms';
 import { LEGACY_SESSION_PROVIDER, resolveHarness } from '../../../stores/harnessAvailabilityStore';
+import { getSelectedProvider } from '../../../stores/selectedProviderStore';
 
 import { afterCodexCompact, newestContextUsage } from './contextUsagePresentation';
 import { normalizedToChatMessages } from './useChatMessages';
@@ -401,13 +402,14 @@ export function useChatSessionState({
 
   /**
    * B-1666 #10: the provider stamped on an optimistic row is the session's own.
-   * The global picker is only the fallback for a brand-new session before the
-   * router catches up — there it is exactly the provider the message went to.
+   * The chat's live picker (server default or this chat's pick, T-2236) is only
+   * the fallback for a brand-new session before the router catches up — there
+   * it is exactly the provider the message went to.
    */
   const selectedSessionId = selectedSession?.id;
   const selectedSessionProvider = selectedSession?.__provider;
   const resolveRowProvider = useCallback((sessionId: string): LLMProvider => (
-    resolveHarness(selectedSessionId === sessionId ? selectedSessionProvider : undefined) as LLMProvider
+    ((selectedSessionId === sessionId && selectedSessionProvider) || getSelectedProvider()) as LLMProvider
   ), [selectedSessionId, selectedSessionProvider]);
 
   useEffect(() => {

@@ -161,7 +161,6 @@ function agentsFor(window: NormalizedMessage[]): number {
 }
 
 beforeEach(() => {
-  localStorage.setItem('selected-provider', 'claude');
   publishServerCapabilities({
     capabilities: { lightHistory: { supported: false, enabled: false, schema: 1 } },
   });

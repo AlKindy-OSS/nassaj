@@ -1,5 +1,5 @@
 /**
- * متجر انعكاسي لقيمة `selected-provider` (المزوّد العام المختار).
+ * متجر انعكاسي لمزوّد المحادثة الحالي (المزوّد العام المختار).
  *
  * الغرض الوحيد: إتاحة المزوّد العام لأي مكوّن بعيد بلا prop-drilling، تفاعلياً.
  * استخدام اليوم: `HeaderUsageIndicator` يحتاج المزوّد الفعلي
@@ -9,9 +9,8 @@
  * داخل `getProviderCapabilities`، فيُظهر الحصّة مع أيّ نموذج آخر.
  *
  * **انعكاسي لا مصدرَ للحقيقة** (قرار ما بعد المراجعة النقدية): المتجر لا يكتب
- * `localStorage` ولا يُوحّد مواقع الكتابة. الكتابة تبقى حيث هي في
- * `useChatProviderState`/`ChatInterface`/`AppContent`/`ProviderSelectionEmptyState`
- * (ومن خلفها يلتقطها `preferencesSync`). كل ما يفعله المتجر هو عكس قيمة React state
+ * `localStorage`. اختيار الوكيل داخل المحادثة حالةٌ محلية في `useChatProviderState`
+ * تخصّ تلك المحادثة وحدها (المالك 2026-12-19، T-2236). كل ما يفعله المتجر هو عكس قيمة React state
  * `provider` الحيّة عبر `setSelectedProvider(provider)` في effect واحد داخل
  * `useChatProviderState`، فتتدفّق أيّ تغييرات (منتقّى، engine، auth fallback، تفضيل
  * خادمي) إلى كل المشتركين تلقائياً. هذا يتجنّب لمس `selectClaudeEngineProvider` أو
@@ -24,10 +23,10 @@
 
 import { useSyncExternalStore } from 'react';
 
-import { MEMBER_HARNESS_CHOICE_KEY, resolveNewWorkHarness } from './harnessAvailabilityStore';
+import { resolveNewWorkHarness } from './harnessAvailabilityStore';
 
-// ADR-258 D7: the starting value is the resolved harness for new work (the
-// member's choice if enabled, else the node default) — never a fixed id.
+// ADR-258 D7 / T-2236: the starting value is the resolved harness for new work
+// (the server default if enabled, else the first enabled one) — never a fixed id.
 let currentSnapshot: string = resolveNewWorkHarness();
 
 /**
@@ -71,7 +70,7 @@ function getSnapshot(): string {
 }
 
 function getServerSnapshot(): string {
-  return resolveNewWorkHarness(null);
+  return resolveNewWorkHarness();
 }
 
 /**
@@ -86,23 +85,6 @@ export function setSelectedProvider(next: string): void {
   }
   currentSnapshot = value;
   emitChange();
-}
-
-/**
- * مزامنة التبويبات: حدث `storage` يُطلَق فقط عبر التبويبات الأخرى؛ نُحدّث snapshot
- * ولا نكتب (التبويب الآخر كتب localStorage بالفعل). إن لم تتغيّر القيمة لا تنبيه.
- */
-if (typeof window !== 'undefined') {
-  window.addEventListener('storage', (event: StorageEvent) => {
-    if (event.key !== MEMBER_HARNESS_CHOICE_KEY) {
-      return;
-    }
-    const value = event.newValue || resolveNewWorkHarness(null);
-    if (value !== currentSnapshot) {
-      currentSnapshot = value;
-      emitChange();
-    }
-  });
 }
 
 /**
@@ -172,7 +154,7 @@ export function __resetSelectedProviderStore(): void {
 
 /** Clears account-derived provider reflections without detaching live consumers. */
 export function resetSelectedProviderIdentityState(): void {
-  currentSnapshot = resolveNewWorkHarness(null);
+  currentSnapshot = resolveNewWorkHarness();
   currentEngineSnapshot = null;
   currentActiveModelSnapshot = null;
   emitChange();
@@ -180,6 +162,11 @@ export function resetSelectedProviderIdentityState(): void {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('auth:identity-changing', resetSelectedProviderIdentityState);
+}
+
+/** The live chat provider, read once (no subscription) — e.g. to stamp a new session. */
+export function getSelectedProvider(): string {
+  return currentSnapshot;
 }
 
 /**

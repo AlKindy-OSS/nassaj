@@ -49,7 +49,7 @@ test('hung native control request is bounded and leaves unavailable telemetry', 
   const snapshot = await readClaudeContextSnapshot(
     { getContextUsage: () => new Promise(() => {}) }, identity, { timeoutMs: 50, log: () => {} },
   );
-  assert.ok(Date.now() - started < 900, 'the injected timeout, not the 1000 ms default, bounds the read');
+  assert.ok(Date.now() - started < 900, 'the injected timeout, not the 3000 ms default, bounds the read');
   assert.equal(snapshot.usageKind, 'unknown');
   assert.equal(snapshot.usedTokens, null);
 });
@@ -188,4 +188,42 @@ test('B-1998: live assistant usage uses the picker-alias identity of the result 
   assert.notEqual(at, -1, 'extractTokenBudget not found');
   assert.match(source.slice(at, at + 1600), /claudeLiveContextSnapshot\(/);
   assert.match(source, /extractTokenBudget\(message, capturedSessionId \|\| sessionId \|\| null, claudeSnapshotModelId\(/);
+});
+
+test('T-2241: the default native read waits past 1 s, so a slow control reply is still measured', async () => {
+  const lines: string[] = [];
+  const slow = { getContextUsage: () => new Promise((resolve) => {
+    setTimeout(() => resolve({ model: 'claude-model-a', totalTokens: 4_200, maxTokens: 200_000 }), 1_300);
+  }) };
+  const snapshot = await readClaudeContextSnapshot(slow, identity, { log: (line) => lines.push(line) });
+  assert.equal(snapshot.usageKind, 'native_reported_context');
+  assert.equal(snapshot.usedTokens, 4_200);
+  assert.match(lines[0], /outcome=ok/);
+});
+
+test('T-2241: the live estimate counts the last reply output, the next request carries it', () => {
+  const snapshot = claudeLiveContextSnapshot('session-a', 'claude-opus-5-5', 70_000, 'opus[1m]', 1_500);
+  assert.equal(snapshot.usedTokens, 71_500);
+  assert.equal(snapshot.usageKind, 'last_request_input');
+  assert.equal(claudeLiveContextSnapshot('session-a', 'claude-opus-5-5', 70_000, 'opus[1m]').usedTokens, 70_000);
+  // No input reading: output alone never fabricates a context size.
+  assert.equal(claudeLiveContextSnapshot('session-a', 'claude-opus-5-5', null, 'opus[1m]', 1_500).usageKind, 'unknown');
+});
+
+test('T-2241: the transcript estimate counts the last reply output; no model still means unknown', () => {
+  const snapshot = claudeTranscriptContextSnapshot('session-a', 'claude-opus-5-5', 81_392, 'opus[1m]', 608);
+  assert.equal(snapshot.usedTokens, 82_000);
+  assert.equal(snapshot.observedAt, null);
+  assert.equal(claudeTranscriptContextSnapshot('session-a', null, 81_392, 'opus[1m]', 608).usageKind, 'unknown');
+});
+
+test('T-2241: both estimate callers pass the reply output while input fields keep their meaning', () => {
+  const sdk = readFileSync(new URL('../../../../claude-sdk.js', import.meta.url), 'utf8');
+  const at = sdk.indexOf('function extractTokenBudget(');
+  const body = sdk.slice(at, at + 1600);
+  assert.match(body, /inputTokens: full, outputTokens,/);
+  assert.match(body, /breakdown: \{ input: full,/);
+  assert.match(body, /claudeLiveContextSnapshot\([^;]*full, [^;]*, outputTokens\)/s);
+  const service = readFileSync(new URL('../../services/session-token-usage.service.ts', import.meta.url), 'utf8');
+  assert.match(service, /claudeTranscriptContextSnapshot\(row\.session_id, modelName, inputTokens, identityModel, outputTokens\)/);
 });

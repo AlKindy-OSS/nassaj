@@ -27,11 +27,12 @@ import { coerceUserId } from '../modules/projects/services/project-visibility-gu
 import { isResolvedPathInsideRootReal } from '../utils/path-guard.js';
 import { readCommitDiffWithoutSecrets } from '../utils/commit-diff-redaction.js';
 import {
+  classifySecretPath,
   containsServiceSecretValue,
   containsSqliteContent,
   isForbiddenProjectRoot,
   isSecretByContent,
-  isSqliteFileName,
+  isSecretFileKind,
 } from '../shared/secret-path-guard.js';
 import {
   acquireLease,
@@ -851,12 +852,16 @@ function assertResolvedFilePathInsideProject(projectPath, repositoryRootPath, re
 
 /**
  * `resolveRepositoryFilePath` for routes that RETURN file content: SQLite
- * databases and sidecars are refused by name, since database copies carry the
- * live secrets under arbitrary backup names.
+ * databases and sidecars, dotenv files and (B-1581) private keys are refused
+ * for every caller, judged on the lexical AND the real path (classifySecretPath
+ * follows links, so `notes.txt -> id_ed25519` is refused too), since these
+ * views have no role or confirmation step; an owner/admin opens such a file
+ * through the confirmed file read.
  */
 async function resolveRepositoryReadableFilePath(projectPath, filePath, scope = {}) {
   const resolved = await resolveRepositoryFilePath(projectPath, filePath, scope);
-  if (isSqliteFileName(path.basename(resolved.repositoryRelativeFilePath))) {
+  const absolute = path.resolve(resolved.repositoryRootPath, resolved.repositoryRelativeFilePath);
+  if (classifySecretPath(absolute) !== null) {
     throw new Error('Invalid file path: protected content');
   }
   return resolved;
@@ -1233,6 +1238,20 @@ router.get('/turn-checkpoints', turnCheckpointReadLimiter, async (req, res) => {
   }
 });
 
+/**
+ * True when a turn diff must be withheld: its content is protected, or
+ * (B-1581) its path names a secret file kind, by name or by the real path
+ * behind it in the overlay `root`.
+ */
+function isProtectedTurnDiff(root, diff) {
+  if (typeof diff.diff !== 'string') return false; // already withheld at capture, keeps its reason
+  const filePath = typeof diff.path === 'string' ? diff.path : '';
+  if (filePath && (isSecretFileKind(path.basename(filePath))
+    || classifySecretPath(path.resolve(root, filePath)) !== null)) return true;
+  return containsSqliteContent(diff.diff) || containsServiceSecretValue(diff.diff)
+    || isSecretByContent(diff.diff, { fileName: diff.path });
+}
+
 router.get('/turn-checkpoints/diff', turnCheckpointReadLimiter, async (req, res) => {
   const overlay = await resolveTurnCheckpointOverlay(req);
   if (!overlay) return sendTurnCheckpointsNotFound(res);
@@ -1246,9 +1265,7 @@ router.get('/turn-checkpoints/diff', turnCheckpointReadLimiter, async (req, res)
       binding: overlay, principalId: req.user?.id ?? null, turnSeq, path: req.query.path,
     });
     if (!diff) return sendTurnCheckpointsNotFound(res);
-    if (typeof diff.diff === 'string'
-        && (containsSqliteContent(diff.diff) || containsServiceSecretValue(diff.diff)
-          || isSecretByContent(diff.diff, { fileName: diff.path }))) {
+    if (isProtectedTurnDiff(overlay.cwd, diff)) {
       return res.set('Cache-Control', 'no-store').json({ path: diff.path, withheld: true, reason: 'protected_content' });
     }
     return res.set('Cache-Control', 'no-store').json(diff);

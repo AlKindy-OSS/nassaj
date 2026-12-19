@@ -191,3 +191,30 @@ test('notices are derived from each descriptor\'s facts, for every harness (pari
     assert.equal(notices?.selfUpdating ?? false, !d.autoUpdaterDisableVerified, `${d.id}: selfUpdating`);
   }
 });
+
+/**
+ * B-2038 G4b: the update special-cases read descriptor cells, never a harness-id literal.
+ * Pinned for every harness so a cell change is a reviewed test change.
+ */
+const EXPECTED_UPDATE_CELLS: Record<string, { majorCrossing: 'opencode-2' | null; batchTargetsLatest: boolean }> = {
+  claude: { majorCrossing: null, batchTargetsLatest: true },
+  codex: { majorCrossing: null, batchTargetsLatest: true },
+  antigravity: { majorCrossing: null, batchTargetsLatest: true },
+  cursor: { majorCrossing: null, batchTargetsLatest: true },
+  opencode: { majorCrossing: 'opencode-2', batchTargetsLatest: true },
+  // dsh: its latest is the reviewed lock pin, a reference rather than an install target.
+  dsh: { majorCrossing: null, batchTargetsLatest: false },
+  glm: { majorCrossing: null, batchTargetsLatest: true },
+  deepseek: { majorCrossing: null, batchTargetsLatest: true },
+};
+
+test('crossing and batch-target cells are pinned for every harness', () => {
+  assert.deepEqual([...HARNESS_IDS].sort(), Object.keys(EXPECTED_UPDATE_CELLS).sort(),
+    'every harness lists its expected update cells');
+  for (const d of Object.values(HARNESS_UPDATE_DESCRIPTORS)) {
+    assert.deepEqual(
+      { majorCrossing: d.majorCrossing, batchTargetsLatest: d.batchTargetsLatest },
+      EXPECTED_UPDATE_CELLS[d.id], d.id,
+    );
+  }
+});

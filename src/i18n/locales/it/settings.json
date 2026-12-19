@@ -114,6 +114,7 @@
     "showThinking": "Mostra ragionamento",
     "showToolCalls": "Mostra chiamate agli strumenti",
     "hideErrors": "Nascondi errori",
+    "hideSchedulingTools": "Nascondi strumenti di pianificazione",
     "autoScrollToBottom": "Scorrimento automatico in basso",
     "showHardwareUsage": "Mostra utilizzo hardware",
     "dragHandle": {
@@ -1297,6 +1298,12 @@
     "defaultHelp": "Solo un agente acceso può essere quello predefinito.",
     "isDefault": "Predefinito",
     "toggleLabel": "{{name}} disponibile per nuovo lavoro",
+    "defaultPrompt": {
+      "title": "Scegli l'agente predefinito",
+      "description": "Da questa versione ogni nuova conversazione, per tutti i membri, inizia con un unico agente impostato dal server. Sceglilo ora; potrai cambiarlo più tardi nelle Impostazioni.",
+      "confirm": "Conferma",
+      "close": "Chiudi"
+    },
     "state": {
       "on": "Acceso: i membri possono avviare nuovo lavoro con esso",
       "off": "Spento: resta installato e aggiornato; le vecchie conversazioni restano leggibili"

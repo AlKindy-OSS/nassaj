@@ -33,8 +33,6 @@ test.after(() => fs.rmSync(WORKSPACES, { recursive: true, force: true }));
 const CREATOR = 1;
 const MEMBER = 2;
 const SESSION_ID = 'shared-writer-session-1';
-/** The CLI version the committed P0 proof admits (the installed binary is not probed here). */
-const PROVEN_CLI = '2.1.325';
 
 type SessionRow = {
   session_id: string; project_path: string; provider: string; jsonl_path: string; created_by: number;
@@ -111,7 +109,7 @@ function emulatedClaude(configDirOf: (userId: number) => string, userId: number,
       await ensureClaudeResumeReachable({
         sessionId: options.sessionId, recordedJsonlPath: sessionRow?.jsonl_path ?? null, runCwd: String(options.cwd),
         configDir: configDirOf(userId), sharedResume: options.sharedResume === true, userId,
-      }, { cliVersion: async () => PROVEN_CLI });
+      });
     }
     const projectDir = path.join(configDirOf(userId), 'projects', encodeProjectDir(String(options.cwd)));
     fs.mkdirSync(projectDir, { recursive: true });

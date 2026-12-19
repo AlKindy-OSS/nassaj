@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertCircle, CalendarClock, Loader2, Pencil, RefreshCcw, ShieldAlert, Trash2, X } from 'lucide-react';
 
+import { useUiPreferences } from '../../../../hooks/useUiPreferences';
 import { Button, Dialog, DialogContent, DialogTitle, PromptInputButton } from '../../../../shared/view/ui';
 import { getProviderDisplayName } from '../../constants/providerCapabilities';
 import {
@@ -150,6 +151,8 @@ export function ScheduledMessagesPanel({
 
 export function ScheduleMessageButton({ disabled, onClick }: { disabled: boolean; onClick: () => void }) {
   const { t } = useTranslation('chat');
+  const { preferences } = useUiPreferences();
+  if (preferences.hideSchedulingTools) return null;
   return <PromptInputButton type="button" onClick={onClick} disabled={disabled} className={COMPOSER_ICON_BUTTON_CLASS} tooltip={{ content: t('scheduled.open') }} aria-label={t('scheduled.open')}><CalendarClock /></PromptInputButton>;
 }
 
@@ -192,6 +195,7 @@ export function ScheduleMessageDialog({
   const [date, setDate] = useState('');
   const [time, setTime] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [newSession, setNewSession] = useState(false);
   const [timeTouched, setTimeTouched] = useState(false);
 
   useEffect(() => {
@@ -199,6 +203,7 @@ export function ScheduleMessageDialog({
     const initialDate = message ? new Date(message.scheduledFor) : new Date(Date.now() + 60 * 60 * 1000);
     const fields = toLocalFields(initialDate);
     setChoices({});
+    setNewSession(message?.options.sessionTarget === 'new');
     setContent(message?.content ?? initialContent);
     setDate(fields.date);
     setTime(fields.time);
@@ -241,8 +246,13 @@ export function ScheduleMessageDialog({
     }
     try {
       const scheduledFor = retryNow ? undefined : selected?.toISOString();
-      if (options) await onSave(content, scheduledFor, options);
-      else await onSave(content.trim(), scheduledFor);
+      const targetChanged = newSession !== (message?.options.sessionTarget === 'new');
+      const updatedOptions = targetChanged
+        ? { ...(options ?? message?.options), sessionTarget: newSession ? 'new' : 'current' }
+        : options;
+      const text = repairing ? content : content.trim();
+      if (updatedOptions) await onSave(text, scheduledFor, updatedOptions);
+      else await onSave(text, scheduledFor);
       onOpenChange(false);
     } catch (cause) {
       const code = cause instanceof Error ? cause.message : '';
@@ -306,6 +316,16 @@ export function ScheduleMessageDialog({
         <div><label htmlFor={contentId} className="mb-1.5 block text-sm font-medium">{t('scheduled.message')}</label><textarea id={contentId} value={content} onChange={(event) => { setContent(event.target.value); setFormError(event.target.value.trim() ? null : 'scheduled.errors.empty'); }} rows={repairing ? 3 : 5} maxLength={32768} dir="auto" aria-invalid={visibleError === 'scheduled.errors.empty' || undefined} aria-describedby={visibleError === 'scheduled.errors.empty' ? errorId : undefined} className="w-full resize-y rounded-lg border border-input bg-background px-3 py-2 text-base sm:text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" /></div>
         <fieldset><legend className="mb-1.5 text-sm font-medium">{t('scheduled.quickTime')}</legend><div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{(['15m', '1h', 'evening', 'tomorrow'] as const).map((preset) => <Button key={preset} type="button" variant="outline" size="sm" onClick={() => pickPreset(preset)}>{t(`scheduled.presets.${preset}`)}</Button>)}</div></fieldset>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><div><label htmlFor={dateId} className="mb-1.5 block text-sm font-medium">{t('scheduled.date')}</label><input id={dateId} type="date" value={date} onChange={(event) => { setDate(event.target.value); setFormError(null); setTimeTouched(true); }} aria-invalid={dateTimeError || undefined} aria-describedby={dateTimeError ? errorId : undefined} className="h-10 w-full rounded-lg border border-input bg-background px-3 text-base sm:text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" /></div><div><label htmlFor={timeId} className="mb-1.5 block text-sm font-medium">{t('scheduled.time')}</label><input id={timeId} type="time" value={time} onChange={(event) => { setTime(event.target.value); setFormError(null); setTimeTouched(true); }} aria-invalid={dateTimeError || undefined} aria-describedby={dateTimeError ? errorId : undefined} className="h-10 w-full rounded-lg border border-input bg-background px-3 text-base sm:text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" /></div></div>
+        <label className="flex min-h-11 items-center gap-2 text-sm font-medium">
+          <input
+            type="checkbox"
+            className="size-4 shrink-0 rounded border-border bg-card accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            checked={newSession}
+            disabled={busy || message?.invalidOptions}
+            onChange={(event) => setNewSession(event.target.checked)}
+          />
+          {t('scheduled.newSession')}
+        </label>
         {selected && !validationKey && <p role="status" className="bg-primary/8 rounded-lg px-3 py-2 text-xs text-muted-foreground">{t('scheduled.summary', { value: new Intl.DateTimeFormat(language, { dateStyle: 'full', timeStyle: 'short' }).format(selected) })}</p>}
         {visibleError && <p id={errorId} role="alert" className="flex items-center gap-2 text-xs text-destructive"><AlertCircle aria-hidden="true" className="size-4"/>{t(visibleError)}</p>}
       </div>

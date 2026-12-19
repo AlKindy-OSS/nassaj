@@ -113,6 +113,7 @@ test('opencode: last fill, windows from models.json limits and local servers', a
 
   const adapter = createOpenCodeContextAdapter({
     findDatabase: () => path.join(scratch, 'none.db'),
+    openStore: () => null,
     modelsJsonPath: () => path.join(FIXTURES, 'opencode-models.json'),
     localModels: () => [{ providerId: 'nassaj_local_ab', models: [{ id: 'gemma:7b', contextWindow: 32_768 }] }],
   });
@@ -124,7 +125,7 @@ test('opencode: last fill, windows from models.json limits and local servers', a
   assert.deepEqual(await adapter.windowFor('glm/glm-5.2', s, none), { windowTokens: null, reserveTokens: null });
   assert.equal(await adapter.normalizeModel('glm-5.2[1m]', s), null, 'a bare id names no provider');
 
-  const absent = createOpenCodeContextAdapter({ findDatabase: () => null, modelsJsonPath: () => null, localModels: () => [] });
+  const absent = createOpenCodeContextAdapter({ findDatabase: () => null, openStore: () => null, modelsJsonPath: () => null, localModels: () => [] });
   assert.equal(await absent.observationKey(s), null);
   assert.deepEqual(await absent.observe(s), { usedTokens: null, modelId: null });
   assert.deepEqual(await absent.windowFor('zai/glm-4.5v', s, none), { windowTokens: null, reserveTokens: null });

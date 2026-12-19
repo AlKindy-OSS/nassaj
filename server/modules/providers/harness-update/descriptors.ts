@@ -64,24 +64,18 @@ export interface HarnessUpdateArgv {
 }
 
 /**
- * Async latest-version probe spec. `npm` reads the registry `latest` dist-tag;
- * `github-release` reads a FIXED GitHub `releases/latest` URL (code-owned, never
- * a request field). Both were validated on-host (docs/ops/t1871-measurements.md
- * §b/§c): the published numbering equals the native `--version` output.
+ * Async latest-version probe spec. `npm` reads the registry `latest` dist-tag of
+ * the package whose line the harness's own updater installs (validated on-host,
+ * docs/ops/t1871-measurements.md §b: the published numbering equals `--version`).
  */
 export type HarnessLatestProbe =
   | { kind: 'npm'; pkg: string }
-  | { kind: 'github-release'; url: string }
   /**
    * T-2086 S4 (npm-lock): the target is the last REVIEWED pin, never npm
    * `latest`; `publishedPkg` names the npm package for information only.
    */
   | { kind: 'reviewed-pin'; publishedPkg: string }
   | null;
-
-/** Fixed GitHub latest-release endpoint for opencode (repo moved sst → anomalyco). */
-export const OPENCODE_LATEST_RELEASE_URL =
-  'https://api.github.com/repos/anomalyco/opencode/releases/latest';
 
 /**
  * How a harness install is snapshotted before an update (T-1871 stage 3,
@@ -92,6 +86,11 @@ export interface HarnessSnapshotSpec {
   linkMode: LinkMode;
   /** SQLite stores backed up with the binary (none for most harnesses). */
   stores: readonly StoreSpec[];
+  /**
+   * How databases are backed up: `copy` (default, db + sidecars as one set) or `sqlite-api`
+   * (the online backup API, one self-contained file; the OpenCode 2 crossing, ADR-268 §6).
+   */
+  storeBackup?: 'copy' | 'sqlite-api';
   resolveLayout: (binaryPath: string) => BinaryLayoutSpec;
 }
 
@@ -131,6 +130,17 @@ export interface HarnessDescriptor {
   snapshot: HarnessSnapshotSpec | null;
   /** "Restore compatible version" source, or null when not offered. */
   restoreCompatible: HarnessRestoreCompatibleSpec | null;
+  /**
+   * The major-version crossing this harness offers (ADR-268 §6), or null. One cell drives both
+   * the status-row offer and `POST /:id/cross`, so the button never offers what the action
+   * refuses. `opencode-2`: the OpenCode 1 → 2 crossing (crossing-deps.ts, crossing.service.ts).
+   */
+  majorCrossing: 'opencode-2' | null;
+  /**
+   * "Update all" records the probed `latestVersion` as the row's target version. False when
+   * that latest is a reference rather than an install target (dsh: the reviewed lock pin).
+   */
+  batchTargetsLatest: boolean;
   /** Baseline machine reason (null when a plain updatable harness). */
   reason: string | null;
   /**
@@ -282,6 +292,8 @@ export const HARNESS_UPDATE_DESCRIPTORS: Readonly<Record<string, HarnessDescript
     latestProbe: { kind: 'npm', pkg: '@anthropic-ai/claude-code' },
     snapshot: { layout: 'versioned-file', linkMode: 'hardlink', stores: [], resolveLayout: claudeLayout },
     restoreCompatible: null,
+    majorCrossing: null,
+    batchTargetsLatest: true,
   },
   codex: {
     id: 'codex',
@@ -305,6 +317,8 @@ export const HARNESS_UPDATE_DESCRIPTORS: Readonly<Record<string, HarnessDescript
     latestProbe: { kind: 'npm', pkg: '@openai/codex' },
     snapshot: { layout: 'versioned-dir', linkMode: 'hardlink', stores: [CODEX_STORE], resolveLayout: codexLayout },
     restoreCompatible: null,
+    majorCrossing: null,
+    batchTargetsLatest: true,
   },
   antigravity: {
     id: 'antigravity',
@@ -328,6 +342,8 @@ export const HARNESS_UPDATE_DESCRIPTORS: Readonly<Record<string, HarnessDescript
     // built-in updater is not proven off until the stage 7 off-switch run.
     snapshot: { layout: 'single-file', linkMode: 'copy', stores: [], resolveLayout: singleFileLayout },
     restoreCompatible: null,
+    majorCrossing: null,
+    batchTargetsLatest: true,
   },
   cursor: {
     id: 'cursor',
@@ -348,6 +364,8 @@ export const HARNESS_UPDATE_DESCRIPTORS: Readonly<Record<string, HarnessDescript
     latestProbe: null,
     snapshot: { layout: 'versioned-dir', linkMode: 'hardlink', stores: [], resolveLayout: cursorLayout },
     restoreCompatible: null,
+    majorCrossing: null,
+    batchTargetsLatest: true,
   },
   opencode: {
     id: 'opencode',
@@ -370,9 +388,14 @@ export const HARNESS_UPDATE_DESCRIPTORS: Readonly<Record<string, HarnessDescript
     resolveBinary: fromRegistry('opencode'),
     versionArgs: ['--version'],
     updateArgv: () => nativeUpdateArgv('opencode', ['upgrade']),
-    latestProbe: { kind: 'github-release', url: OPENCODE_LATEST_RELEASE_URL },
+    // B-2076: GitHub releases/latest is OpenCode 2 (@opencode/cli); `opencode upgrade`
+    // never crosses a major (2.x needs `--major`, which removes OpenCode 1). The
+    // OpenCode 1 line it does install is published as npm `opencode-ai`.
+    latestProbe: { kind: 'npm', pkg: 'opencode-ai' },
     snapshot: { layout: 'single-file', linkMode: 'copy', stores: [OPENCODE_STORE], resolveLayout: singleFileLayout },
     restoreCompatible: { version: PINNED_VENDOR_DIGESTS.opencode.version },
+    majorCrossing: 'opencode-2',
+    batchTargetsLatest: true,
   },
   dsh: {
     id: 'dsh',
@@ -408,6 +431,10 @@ export const HARNESS_UPDATE_DESCRIPTORS: Readonly<Record<string, HarnessDescript
     // The previous version stays on disk as the rollback target (npm-lock/).
     snapshot: null,
     restoreCompatible: null,
+    majorCrossing: null,
+    // Its latest is the reviewed lock pin, a reference: the pipeline installs the newest
+    // version on the installed channel, so a batch row carries no target.
+    batchTargetsLatest: false,
   },
   glm: {
     id: 'glm',
@@ -429,6 +456,8 @@ export const HARNESS_UPDATE_DESCRIPTORS: Readonly<Record<string, HarnessDescript
     manualOnly: false,
     snapshot: null,
     restoreCompatible: null,
+    majorCrossing: null,
+    batchTargetsLatest: true,
   },
   // The hosted DeepSeek API runtime (provider `deepseek`, still live: models,
   // sessions, engine routes). It has no CLI; the dsh body is the row above.
@@ -451,6 +480,8 @@ export const HARNESS_UPDATE_DESCRIPTORS: Readonly<Record<string, HarnessDescript
     manualOnly: false,
     snapshot: null,
     restoreCompatible: null,
+    majorCrossing: null,
+    batchTargetsLatest: true,
   },
 });
 

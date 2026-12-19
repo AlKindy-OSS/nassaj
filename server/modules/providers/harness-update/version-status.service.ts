@@ -31,6 +31,7 @@ import type {
 } from '../../../../shared/harness-update.contract.js';
 
 
+import { harnessProofDiagnostics } from './diagnostics/harness-proofs.js';
 import { dshIntegrationStatus } from './npm-lock/dsh-pipeline-update.js';
 import {
   deriveHarnessNotices,
@@ -41,6 +42,7 @@ import {
   type HarnessDescriptor,
 } from './descriptors.js';
 import { activeHarnessJobId, isHarnessLeased } from './lease.js';
+import { openCodeCrossingOffer } from './opencode-crossing/crossing-deps.js';
 import { isHarnessRecoveryBlocked } from './spawn-admission.js';
 import { observeInstalledVersion, type DriftAudit, type VersionLedger } from './version-drift.js';
 
@@ -66,8 +68,6 @@ export interface VersionStatusDeps {
   runVersion?: (cmd: string, args: string[]) => Promise<string | null>;
   /** Fetches the npm `latest` dist-tag version for `pkg` (or null on failure). */
   fetchNpmLatest?: (pkg: string) => Promise<string | null>;
-  /** Fetches a GitHub `releases/latest` tag from a FIXED descriptor URL (or null). */
-  fetchGithubLatest?: (url: string) => Promise<string | null>;
   /** Drift ledger (app_config by default). */
   versionLedger?: VersionLedger;
   /** Drift audit sink (`harness_version_drift` row by default). */
@@ -254,35 +254,6 @@ async function defaultFetchNpmLatest(pkg: string): Promise<string | null> {
 }
 
 /**
- * Default GitHub probe: `releases/latest` of a fixed https URL, no auth, bounded
- * timeout. Strips a leading `v` from `tag_name`; anything not version-shaped is
- * treated as a failure (null) rather than shown.
- */
-async function defaultFetchGithubLatest(url: string): Promise<string | null> {
-  if (!url.startsWith('https://api.github.com/')) return null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), LATEST_PROBE_TIMEOUT_MS);
-  try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        accept: 'application/vnd.github+json',
-        'user-agent': 'nassaj-harness-version-probe',
-      },
-    });
-    if (!res.ok) return null;
-    const body = (await res.json()) as { tag_name?: unknown };
-    if (typeof body.tag_name !== 'string') return null;
-    const version = body.tag_name.replace(/^v/, '');
-    return /^\d+\.\d+/.test(version) ? version : null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/**
  * Returns the latest version for `pkg` honouring cache TTL, rate limit and
  * stale-on-failure. `{ version, stale }` — `version` is null only when there is
  * neither a fresh nor a stale value (→ caller marks state `unknown`).
@@ -324,10 +295,7 @@ async function probeLatest(
   const probe = descriptor.latestProbe;
   if (!probe) return null;
   if (probe.kind === 'reviewed-pin') return { version: reviewedPinTarget(), stale: false };
-  if (probe.kind === 'npm') {
-    return resolveLatest(probe.pkg, deps.fetchNpmLatest ?? defaultFetchNpmLatest, now);
-  }
-  return resolveLatest(probe.url, deps.fetchGithubLatest ?? defaultFetchGithubLatest, now);
+  return resolveLatest(probe.pkg, deps.fetchNpmLatest ?? defaultFetchNpmLatest, now);
 }
 
 /**
@@ -388,6 +356,13 @@ function updateFacts(
     ...(notices ? { notices } : {}),
     ...(restore ? { restoreCompatible: { version: restore.version, verified: safeFlag(compatVerified, descriptor.id) } } : {}),
   };
+}
+
+/** B-2083: on OpenCode 2 the gen-1 asset is not offered; the way back is the crossing rollback. */
+function withoutRestoreCompatible<T extends { restoreCompatible?: unknown }>(row: T): Omit<T, 'restoreCompatible'> {
+  const copy: Partial<T> = { ...row };
+  delete copy.restoreCompatible;
+  return copy as Omit<T, 'restoreCompatible'>;
 }
 
 function safeFlag(read: (provider: string) => boolean, provider: string): boolean {
@@ -530,9 +505,13 @@ export async function getHarnessVersionStatus(
   }
 
   const pinArmed = pinEnabled();
+  const proofs = harnessProofDiagnostics(descriptor.id, installedVersion);
+  const crossing = descriptor.majorCrossing === 'opencode-2' ? openCodeCrossingOffer(installedVersion) : null;
   const annotated = {
-    ...base,
+    ...(crossing?.reason === 'crossed' ? withoutRestoreCompatible(base) : base),
     ...withDrift(driftOf(descriptor, installedVersion, deps, now)),
+    ...(proofs.length > 0 ? { proofs } : {}),
+    ...(crossing ? { crossing } : {}),
   };
 
   // Managed-external: installed but nassaj cannot update in place. A latest probe
@@ -561,6 +540,13 @@ export async function getHarnessVersionStatus(
       upToDate: null,
       updatable: false,
       reason: 'pinned',
+    };
+  }
+
+  // ADR-268 §6: on OpenCode 2 only a reviewed release moves the pin; the v1 channel is not its latest.
+  if (crossing?.reason === 'crossed') {
+    return {
+      ...annotated, state: 'updatable', installedVersion, latestVersion: null, upToDate: null, updatable: false, reason: 'pinned',
     };
   }
 

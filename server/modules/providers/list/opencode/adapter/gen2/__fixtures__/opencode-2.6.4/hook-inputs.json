@@ -1,0 +1,237 @@
+[
+ {
+  "kind": "before",
+  "input": {
+   "tool": "shell",
+   "codemode": false,
+   "sessionID": "ses_fixture0000000000000000011",
+   "agent": "build",
+   "messageID": "msg_fixture0000000000000000002",
+   "id": "call_1",
+   "input": {
+    "command": "echo captured-output"
+   }
+  }
+ },
+ {
+  "kind": "shell",
+  "input": {
+   "command": "echo captured-output",
+   "cwd": "/scratch/work",
+   "timeout": 120000,
+   "shell": "/usr/bin/bash"
+  }
+ },
+ {
+  "kind": "after",
+  "input": {
+   "tool": "shell",
+   "codemode": false,
+   "sessionID": "ses_fixture0000000000000000011",
+   "agent": "build",
+   "messageID": "msg_fixture0000000000000000002",
+   "id": "call_1",
+   "input": {
+    "command": "echo captured-output"
+   },
+   "status": "completed",
+   "result": {
+    "output": {
+     "exitCode": 0,
+     "truncated": false,
+     "wallTimeSeconds": 0,
+     "output": "captured-output\n"
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "captured-output\n"
+     }
+    ],
+    "metadata": {
+     "status": "completed",
+     "truncated": false,
+     "exit": 0
+    }
+   }
+  }
+ },
+ {
+  "kind": "before",
+  "input": {
+   "tool": "read",
+   "codemode": false,
+   "sessionID": "ses_fixture0000000000000000011",
+   "agent": "build",
+   "messageID": "msg_fixture0000000000000000003",
+   "id": "call_2",
+   "input": {
+    "path": "missing-file.txt"
+   }
+  }
+ },
+ {
+  "kind": "after",
+  "input": {
+   "tool": "read",
+   "codemode": false,
+   "sessionID": "ses_fixture0000000000000000011",
+   "agent": "build",
+   "messageID": "msg_fixture0000000000000000003",
+   "id": "call_2",
+   "input": {
+    "path": "missing-file.txt"
+   },
+   "status": "error",
+   "error": {
+    "_tag": "Tool.Error",
+    "message": "File not found: missing-file.txt"
+   }
+  }
+ },
+ {
+  "kind": "before",
+  "input": {
+   "tool": "echo_echo",
+   "codemode": false,
+   "sessionID": "ses_fixture0000000000000000011",
+   "agent": "build",
+   "messageID": "msg_fixture0000000000000000004",
+   "id": "call_3",
+   "input": {
+    "text": "hi"
+   }
+  }
+ },
+ {
+  "kind": "after",
+  "input": {
+   "tool": "echo_echo",
+   "codemode": false,
+   "sessionID": "ses_fixture0000000000000000011",
+   "agent": "build",
+   "messageID": "msg_fixture0000000000000000004",
+   "id": "call_3",
+   "input": {
+    "text": "hi"
+   },
+   "status": "completed",
+   "result": {
+    "output": "echo:hi",
+    "content": [
+     {
+      "type": "text",
+      "text": "echo:hi"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "before",
+  "input": {
+   "tool": "subagent",
+   "codemode": false,
+   "sessionID": "ses_fixture0000000000000000011",
+   "agent": "build",
+   "messageID": "msg_fixture0000000000000000005",
+   "id": "call_4",
+   "input": {
+    "agent": "general",
+    "description": "probe",
+    "prompt": "subagent task"
+   }
+  }
+ },
+ {
+  "kind": "after",
+  "input": {
+   "tool": "subagent",
+   "codemode": false,
+   "sessionID": "ses_fixture0000000000000000011",
+   "agent": "build",
+   "messageID": "msg_fixture0000000000000000005",
+   "id": "call_4",
+   "input": {
+    "agent": "general",
+    "description": "probe",
+    "prompt": "subagent task"
+   },
+   "status": "completed",
+   "result": {
+    "output": {
+     "sessionID": "ses_fixture0000000000000000010",
+     "status": "running",
+     "output": "The subagent is working in the background (sessionID: ses_fixture0000000000000000010). You will receive a <background-result kind=\"subagent\"> message when it goes idle, and again after each later round of work.\nDO NOT sleep, poll, proactively check on its progress, or duplicate this subagent's work.\nWork on non-overlapping tasks, or briefly tell the user what you launched and end your response.\nTo send it follow-ups or change its instructions while it runs, call subagent again with this sessionID."
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "The subagent is working in the background (sessionID: ses_fixture0000000000000000010). You will receive a <background-result kind=\"subagent\"> message when it goes idle, and again after each later round of work.\nDO NOT sleep, poll, proactively check on its progress, or duplicate this subagent's work.\nWork on non-overlapping tasks, or briefly tell the user what you launched and end your response.\nTo send it follow-ups or change its instructions while it runs, call subagent again with this sessionID."
+     }
+    ],
+    "metadata": {
+     "sessionID": "ses_fixture0000000000000000010",
+     "status": "running"
+    }
+   }
+  }
+ },
+ {
+  "kind": "before",
+  "input": {
+   "tool": "shell",
+   "codemode": false,
+   "sessionID": "ses_fixture0000000000000000010",
+   "agent": "general",
+   "messageID": "msg_fixture0000000000000000008",
+   "id": "call_6",
+   "input": {
+    "command": "echo from-subagent"
+   }
+  }
+ },
+ {
+  "kind": "shell",
+  "input": {
+   "command": "echo from-subagent",
+   "cwd": "/scratch/work",
+   "timeout": 120000,
+   "shell": "/usr/bin/bash"
+  }
+ },
+ {
+  "kind": "after",
+  "input": {
+   "tool": "shell",
+   "codemode": false,
+   "sessionID": "ses_fixture0000000000000000010",
+   "agent": "general",
+   "messageID": "msg_fixture0000000000000000008",
+   "id": "call_6",
+   "input": {
+    "command": "echo from-subagent"
+   },
+   "status": "completed",
+   "result": {
+    "output": {
+     "exitCode": 0,
+     "truncated": false,
+     "wallTimeSeconds": 0,
+     "output": "from-subagent\n"
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "from-subagent\n"
+     }
+    ],
+    "metadata": {
+     "status": "completed",
+     "truncated": false,
+     "exit": 0
+    }
+   }
+  }
+ }
+]

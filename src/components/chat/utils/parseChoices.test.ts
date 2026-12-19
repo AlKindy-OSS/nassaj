@@ -77,13 +77,30 @@ describe('parseChoices — accepts', () => {
     expect(performance.now() - started).toBeLessThan(50);
   });
 
+  it('the tolerant cap is 120 code points', () => {
+    expect(MAX_CHOICE_LEN).toBe(120);
+  });
+
   it(`an option of exactly MAX_CHOICE_LEN (${MAX_CHOICE_LEN}) code points`, () => {
-    expect(parseChoices(reply('x'.repeat(60), 'ok'))?.choices[0]).toHaveLength(60);
+    expect(parseChoices(reply('x'.repeat(MAX_CHOICE_LEN), 'ok'))?.choices[0]).toHaveLength(MAX_CHOICE_LEN);
   });
 
   it('only the trailing fence counts when there are two', () => {
     const text = `${fence('old', 'one')}\n\nmiddle\n\n${fence('new', 'two')}`;
     expect(parseChoices(text)).toEqual({ choices: ['new', 'two'], body: `${fence('old', 'one')}\n\nmiddle` });
+  });
+});
+
+describe('parseChoices — tolerant length cap (prompt asks <=60, parser accepts <=MAX_CHOICE_LEN)', () => {
+  it('renders buttons for a real reply whose first option overshoots 60 code points', () => {
+    const first = 'نعم، ابدأ بالاستثناء والإصلاحات، وتصميم الباقة والرحلة بالتوازي';
+    expect(Array.from(first)).toHaveLength(63);
+    const body = 'وبعد إجاباتك: أبدأ بالاستثناء في قرار الفصل وبحزمة إصلاح العيوب الستة؟';
+    const text = `${body}\n\n${fence(first, 'ابدأ بالاستثناء والإصلاحات فقط', 'انتظر حتى نتناقش في الرحلة أولًا')}`;
+    expect(parseChoices(text)).toEqual({
+      choices: [first, 'ابدأ بالاستثناء والإصلاحات فقط', 'انتظر حتى نتناقش في الرحلة أولًا'],
+      body,
+    });
   });
 });
 
@@ -95,7 +112,7 @@ describe('parseChoices — rejects (renders as a normal code block)', () => {
     ['one option', reply('only')],
     ['one option after dedupe', reply('same', 'same')],
     ['six options', reply('a', 'b', 'c', 'd', 'e', 'f')],
-    ['an option of 61 code points', reply('x'.repeat(61), 'ok')],
+    [`an option of MAX_CHOICE_LEN + 1 (${MAX_CHOICE_LEN + 1}) code points`, reply('x'.repeat(MAX_CHOICE_LEN + 1), 'ok')],
     ['a leading slash command', reply('/clear', 'continue')],
     ['a slash after a list prefix', reply('- /compact', 'continue')],
     ['the bare help alias', reply('help', 'continue')],

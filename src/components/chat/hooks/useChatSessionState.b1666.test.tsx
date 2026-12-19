@@ -15,6 +15,7 @@ vi.mock('../../../utils/api', () => ({ authenticatedFetch }));
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { publishServerCapabilities } from '../../../stores/serverCapabilitiesStore';
 
+import { setSelectedProvider } from '../../../stores/selectedProviderStore';
 import { useChatSessionState } from './useChatSessionState';
 
 const noOp = () => {};
@@ -35,7 +36,6 @@ function mount(initial: Props) {
 const usageCalls = () => authenticatedFetch.mock.calls.filter(([url]) => String(url).includes('/token-usage'));
 
 beforeEach(() => {
-  localStorage.setItem('selected-provider', 'claude');
   publishServerCapabilities({ lightHistoryReady: false });
   authenticatedFetch.mockReset().mockImplementation(async (url: string) => (String(url).includes('/messages')
     ? { ok: true, json: async () => ({ messages: [], total: 0, hasMore: false, nextCursor: null }) }
@@ -74,7 +74,7 @@ describe('B-1666 #10 — optimistic rows carry the session provider', () => {
   });
 
   it('a brand-new session falls back to the picker the message was sent with', async () => {
-    localStorage.setItem('selected-provider', 'codex');
+    setSelectedProvider('codex');
     const view = mount({ project, session: null });
     act(() => { view.result.current.setCurrentSessionId('fresh-1'); });
 

@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import arSettings from '../../../../i18n/locales/ar/settings.json';
 import enSettings from '../../../../i18n/locales/en/settings.json';
 import { OWNER_TOGGLEABLE_HARNESS_IDS } from '../../../../../shared/harness-availability.contract';
+import { sortByHarnessOrder } from '../../../../../shared/harnessOrder';
 
 const { fetchMock, role } = vi.hoisted(() => ({ fetchMock: vi.fn(), role: { current: 'owner' } }));
 
@@ -90,6 +91,16 @@ describe('HarnessAvailabilitySection', () => {
     await waitFor(() => expect(toggle('codex').getAttribute('aria-checked')).toBe('false'));
     for (const id of ALL) expect(toggle(id)).toBeTruthy();
     expect(toggle('opencode').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('lists the toggles and the default picker in the one display order (owner 2026-12-19)', async () => {
+    serve(state(ALL, 'claude'));
+    render(<HarnessAvailabilitySection />);
+    const select = await screen.findByLabelText('harnessAvailability.defaultLabel') as HTMLSelectElement;
+    const ordered = sortByHarnessOrder(ALL);
+    await waitFor(() => expect([...select.options].map((option) => option.value)).toEqual(ordered));
+    const switches = screen.getAllByRole('switch');
+    expect(ordered.map((id) => switches.indexOf(toggle(id)))).toEqual(ordered.map((_id, index) => index));
   });
 
   it('offers only enabled harnesses as the default, and saves a new default', async () => {

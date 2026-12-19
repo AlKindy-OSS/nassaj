@@ -17,11 +17,14 @@ import {
   validateHarnessAvailabilityUpdate,
   type BodyAxisId,
 } from '../../../../../shared/harness-availability.contract';
+import { sortByHarnessOrder } from '../../../../../shared/harnessOrder';
 import { cn } from '../../../../lib/utils';
 import { Alert, AlertDescription } from '../../../../shared/view/ui';
 import type { HarnessAvailabilitySnapshot } from '../../../../stores/harnessAvailabilityStore';
 import { useAuth } from '../../../auth';
 import { getProviderDisplayName } from '../../../chat/constants/providerCapabilities';
+import { disabledOf } from '../../../harness-choice/harnessChoice';
+import { harnessSaveFailureKey } from '../../../harness-choice/harnessSaveFailure';
 import {
   useHarnessAvailability,
   type HarnessAvailabilityChange,
@@ -39,9 +42,6 @@ import { HARNESS_DEPENDENT_FEATURES } from './harnessDependentFeatures';
 const NOTE_CLASS = 'text-[13px] leading-relaxed text-muted-foreground';
 const SELECT_CLASS =
   'w-full touch-manipulation rounded-md border border-input bg-background px-3 py-2 pe-8 text-sm text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:w-56';
-
-/** The `disabled` list the server stores: the closed list minus `enabled`. */
-const disabledOf = (enabled: readonly string[]) => OWNER_TOGGLEABLE_HARNESS_IDS.filter((id) => !enabled.includes(id));
 
 /** Why this harness's switch cannot be turned off now, or null (D9 invariants). */
 function offRefusal(id: BodyAxisId, snapshot: HarnessAvailabilitySnapshot): HarnessSaveFailure | null {
@@ -109,7 +109,7 @@ function DefaultPicker({ snapshot, busy, onChange }: DefaultPickerProps) {
         onChange={(event) => onChange(event.target.value as BodyAxisId)}
         className={cn(SELECT_CLASS, busy && 'cursor-not-allowed opacity-50')}
       >
-        {snapshot.enabled.map((id) => (
+        {sortByHarnessOrder(snapshot.enabled).map((id) => (
           <option key={id} value={id}>{getProviderDisplayName(id)}</option>
         ))}
       </select>
@@ -117,12 +117,8 @@ function DefaultPicker({ snapshot, busy, onChange }: DefaultPickerProps) {
   );
 }
 
-/** The plain-language line for a failed save. */
-function failureKey(failure: HarnessSaveFailure): string {
-  return failure === 'last_enabled' || failure === 'default_disabled'
-    ? `harnessAvailability.reasons.${failure}`
-    : `harnessAvailability.errors.${failure}`;
-}
+/** The switches in the one harness order (`shared/harnessOrder.ts`); the contract list keeps axis order. */
+const HARNESS_ROWS = sortByHarnessOrder(OWNER_TOGGLEABLE_HARNESS_IDS);
 
 function Body() {
   const { t } = useTranslation('settings');
@@ -159,14 +155,14 @@ function Body() {
         />
       </SettingsGroup>
       <SettingsGroup as="ul">
-        {OWNER_TOGGLEABLE_HARNESS_IDS.map((id) => (
+        {HARNESS_ROWS.map((id) => (
           <HarnessRow key={id} id={id} snapshot={snapshot} busy={saving} onToggle={onToggle} />
         ))}
       </SettingsGroup>
       {failure && (
         <Alert variant="destructive">
           <AlertTriangle />
-          <AlertDescription>{t(failureKey(failure))}</AlertDescription>
+          <AlertDescription>{t(harnessSaveFailureKey(failure))}</AlertDescription>
         </Alert>
       )}
       {pendingOff && (

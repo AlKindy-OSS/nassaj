@@ -115,7 +115,7 @@ test('coordinator 3c: every frame of the delivery carries the server marker; the
 test('a refused launch of the run user is permanent (credential, workspace, shared resume); nothing else runs', async () => {
   const row = { id: 'pm_r', to_user_id: 1, to_session_id: 'sess-r', attempts: 1, updated_at: 1 } as PeerMessageRow;
   for (const code of ['CREDENTIAL_NOT_LINKED', 'session_workspace_forbidden', 'shared_writing_forbidden',
-    'shared_write_transcript_conflict', 'shared_write_transcript_unavailable', 'shared_writing_cli_unproven']) {
+    'shared_write_transcript_conflict', 'shared_write_transcript_unavailable']) {
     const users: number[] = [];
     const run = createPeerTurnRunner({
       getUser: (id) => ({ id, role: 'user', authorization_generation: 1, status: 'active' }),

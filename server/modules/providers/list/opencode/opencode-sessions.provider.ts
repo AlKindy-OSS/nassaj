@@ -24,6 +24,12 @@ import {
   resolveOpenCodeDataHomeOwner,
 } from './opencode-home.js';
 import { collectOpenCodeSessionSecrets } from './opencode-redaction-secrets.js';
+import {
+  type OpenCodeStoreHandle,
+  type OpenCodeStoreRelations,
+  openCodeRelationColumns,
+  openOpenCodeStore,
+} from './opencode-store.js';
 
 const PROVIDER = 'opencode';
 
@@ -41,12 +47,13 @@ type OpenCodeChildTool = { name: string; status: string };
 export function readChildTools(
   db: Database.Database,
   parentSessionId: string,
+  relations: OpenCodeStoreRelations,
 ): Map<string, OpenCodeChildTool[]> {
   const grouped = new Map<string, Map<string, OpenCodeChildTool>>();
   const rows = db.prepare(`
     SELECT p.session_id AS session_id, p.id AS part_id, p.data AS part_data
-    FROM session child
-    JOIN part p ON p.session_id = child.id
+    FROM ${relations.sessions} AS child
+    JOIN ${relations.parts} AS p ON p.session_id = child.id
     WHERE child.parent_id = ?
     ORDER BY COALESCE(p.time_created, 0), p.id
   `).all(parentSessionId) as Array<{
@@ -74,20 +81,23 @@ type OpenCodeTokenTotals = {
   cacheWriteTokens: number;
 };
 
-type OpenedOpenCodeDatabase = { db: Database.Database; dbPath: string };
+const SESSION_TOKEN_COLUMNS = ['tokens_input', 'tokens_output', 'tokens_reasoning', 'tokens_cache_read', 'tokens_cache_write'];
+
+type OpenedOpenCodeDatabase = OpenCodeStoreHandle & { dbPath: string };
 
 /**
  * B-1669: opens the opencode.db that holds `sessionId` — the operator DB or a
  * member's own DB — falling back to the operator DB (empty history) when no
- * DB has the id. Null only when that fallback file is absent too.
+ * DB has the id. Null when that fallback file is absent too, or when the store
+ * was migrated by a newer OpenCode than the installed one (ADR-268 §5).
  */
 const openOpenCodeDatabase = (sessionId: string): OpenedOpenCodeDatabase | null => {
   const dbPath = findOpenCodeDatabaseForSession(sessionId) ?? operatorOpenCodeDatabasePath();
   if (!fsSync.existsSync(dbPath)) {
     return null;
   }
-
-  return { db: new Database(dbPath, { readonly: true, fileMustExist: true }), dbPath };
+  const opened = openOpenCodeStore(dbPath);
+  return opened.ok ? { ...opened.store, dbPath } : null;
 };
 
 /** OpenCode's `run` quoting of one argument: `"…"` with each `"` as `\"`. */
@@ -234,13 +244,11 @@ const buildTokenUsage = (totals: OpenCodeTokenTotals | undefined): AnyRecord | u
 };
 
 const readOpenCodeSessionColumnTokenUsage = (
-  db: Database.Database,
+  { db, relations }: OpenCodeStoreHandle,
   sessionId: string,
 ): AnyRecord | undefined => {
-  const columns = db.prepare('PRAGMA table_info(session)').all() as { name: string }[];
-  const columnNames = new Set(columns.map((column) => column.name));
-  const requiredColumns = ['tokens_input', 'tokens_output', 'tokens_reasoning', 'tokens_cache_read', 'tokens_cache_write'];
-  if (!requiredColumns.every((column) => columnNames.has(column))) {
+  const columns = openCodeRelationColumns({ db }, relations.sessions);
+  if (!SESSION_TOKEN_COLUMNS.every((column) => columns.includes(column))) {
     return undefined;
   }
 
@@ -251,7 +259,7 @@ const readOpenCodeSessionColumnTokenUsage = (
       tokens_reasoning AS reasoningTokens,
       tokens_cache_read AS cacheReadTokens,
       tokens_cache_write AS cacheWriteTokens
-    FROM session
+    FROM ${relations.sessions} AS s
     WHERE id = ?
   `).get(sessionId) as OpenCodeTokenTotals | undefined;
 
@@ -274,15 +282,16 @@ const readOpenCodeSessionColumnTokenUsage = (
  * matches current `opencode.db` layouts that only persist message JSON.
  */
 const aggregateOpenCodeSessionTokenUsage = (
-  db: Database.Database,
+  store: OpenCodeStoreHandle,
   sessionId: string,
 ): AnyRecord | undefined => {
-  const sessionColumnUsage = readOpenCodeSessionColumnTokenUsage(db, sessionId);
+  const sessionColumnUsage = readOpenCodeSessionColumnTokenUsage(store, sessionId);
   if (sessionColumnUsage) {
     return sessionColumnUsage;
   }
 
-  const rows = db.prepare('SELECT data FROM message WHERE session_id = ?').all(sessionId) as { data: string }[];
+  const rows = store.db.prepare(`SELECT data FROM ${store.relations.messages} AS m WHERE session_id = ?`)
+    .all(sessionId) as { data: string }[];
 
   let inputTokens = 0;
   let outputTokens = 0;
@@ -487,7 +496,7 @@ export class OpenCodeSessionsProvider implements IProviderSessions {
     if (!opened) {
       return { messages: [], total: 0, hasMore: false, offset: 0, limit: null, readFailed: true };
     }
-    const { db, dbPath } = opened;
+    const { db, dbPath, relations } = opened;
 
     try {
       const rows = db.prepare(`
@@ -498,8 +507,8 @@ export class OpenCodeSessionsProvider implements IProviderSessions {
           p.id AS part_id,
           p.time_created AS part_time_created,
           p.data AS part_data
-        FROM message m
-        LEFT JOIN part p
+        FROM ${relations.messages} AS m
+        LEFT JOIN ${relations.parts} AS p
           ON p.session_id = m.session_id
          AND p.message_id = m.id
         WHERE m.session_id = ?
@@ -518,13 +527,13 @@ export class OpenCodeSessionsProvider implements IProviderSessions {
       });
       let childTools = new Map<string, OpenCodeChildTool[]>();
       try {
-        childTools = readChildTools(db, sessionId);
+        childTools = readChildTools(db, sessionId, relations);
       } catch (error) {
         console.warn('[OpenCodeProvider] Child tool enrichment unavailable:',
           error instanceof Error ? error.message : String(error));
       }
       const normalized = this.normalizeHistoryRows(rows, sessionId, childTools, secrets);
-      const tokenUsage = aggregateOpenCodeSessionTokenUsage(db, sessionId);
+      const tokenUsage = aggregateOpenCodeSessionTokenUsage(opened, sessionId);
 
       const normalizedOffset = Math.max(0, offset);
       const normalizedLimit = limit === null ? null : Math.max(0, limit);

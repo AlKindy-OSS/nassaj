@@ -31,7 +31,7 @@ describe('ScheduledMessagesCenter', () => {
   afterEach(cleanup);
 
   it('lets me explicitly repair both old DSH defaults and retry my edited text without losing other settings', async () => {
-    const kept = { mode: 'agent', model: 'test-model', permissionMode: 'default', excerptInclude: ['kept-session'] };
+    const kept = { sessionTarget: 'new', mode: 'agent', model: 'test-model', permissionMode: 'default', excerptInclude: ['kept-session'] };
     const row = {
       ...scheduled('old', 'failed', new Date(Date.now() - 3_600_000).toISOString()),
       provider: 'dsh', options: { ...kept, coordinationLevel: 'delegate', effort: 'medium' },
@@ -46,6 +46,7 @@ describe('ScheduledMessagesCenter', () => {
     }
     render(<Center />);
     fireEvent.click(await screen.findByRole('button', { name: 'scheduled.fixOptions' }));
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'scheduled.newSession' }).checked).toBe(true);
     const [coordination, effort] = screen.getAllByRole<HTMLSelectElement>('combobox');
     await waitFor(() => expect(document.activeElement).toBe(coordination));
     expect([...coordination.options].map(o => o.value)).toEqual(['', 'direct']);

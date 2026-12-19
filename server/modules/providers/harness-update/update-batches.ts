@@ -8,6 +8,8 @@ import {
 } from '../../../../shared/harness-update-batch.js';
 import type { HarnessUpdateJob, HarnessVersionStatus } from '../../../../shared/harness-update.contract.js';
 
+import { getHarnessDescriptor } from './descriptors.js';
+
 export type BatchDeps = {
   owner: (userId: number) => boolean;
   inspect: (id: string) => Promise<HarnessVersionStatus | null>;
@@ -15,7 +17,24 @@ export type BatchDeps = {
   settle: (jobId: string) => Promise<HarnessUpdateJob | null>;
   readJob: (jobId: string) => HarnessUpdateJob | null;
   installed: (id: string) => Promise<string | null>;
+  /** Validated worker count, an integer >= 1 (1 = one after another); extra workers exit at once. */
+  parallel: () => number;
 };
+
+/** One row's place in the admission line: wait for the previous row, then let the next one go. */
+type Turn = { wait: Promise<void>; done: () => void };
+
+/** Hands out turns in pull order so launches never overlap and follow the fixed list order. */
+function admissionLine() {
+  let last = Promise.resolve();
+  return (): Turn => {
+    const wait = last;
+    let release!: () => void;
+    // A row that leaves early (skipped, failed) still lets the next row go only after its own turn.
+    last = new Promise<void>(resolve => { release = () => resolve(wait); });
+    return { wait, done: () => release() };
+  };
+}
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/iu;
 const validId = (value: unknown): value is string => typeof value === 'string' && UUID.test(value);
@@ -34,7 +53,7 @@ function parseRequest(body: unknown) {
 function queued(provider: string): HarnessBatchRow {
   return {
     provider, status: 'queued', reason: null, retryable: false, jobId: null,
-    phase: null, percent: null, fromVersion: null, toVersion: null,
+    phase: null, percent: null, fromVersion: null, toVersion: null, targetVersion: null,
   };
 }
 
@@ -48,6 +67,7 @@ function refused(row: HarnessBatchRow, error: unknown) {
   if (code === 'HARNESS_UPDATE_IN_PROGRESS' || code === 'STORE_IN_USE') return finish(row, 'skipped', 'busy');
   if (code === 'HARNESS_NOT_INSTALLED') return finish(row, 'skipped', 'missing');
   if (code === 'HARNESS_RECOVERY_FAILED') return finish(row, 'skipped', 'recovery_failed');
+  if (code === 'OPENCODE_GEN2_UPDATE_PINNED') return finish(row, 'skipped', 'pinned');
   return finish(row, 'failed', 'failed', true);
 }
 
@@ -67,7 +87,9 @@ async function verify(row: HarnessBatchRow, job: HarnessUpdateJob | null, deps: 
   if (!observed || observed !== expected || (job.status === 'succeeded' && observed === row.fromVersion)) {
     return finish(row, 'failed', 'verification_failed');
   }
-  return finish(row, job.status === 'noop' ? 'unchanged' : 'updated', null);
+  // B-2076: landing below the advertised version is reported, never a plain success.
+  const shortOfTarget = row.targetVersion !== null && observed !== row.targetVersion;
+  return finish(row, job.status === 'noop' ? 'unchanged' : 'updated', shortOfTarget ? 'target_not_reached' : null);
 }
 
 /** Only the owning user can read or retry a batch. Individual updates still use their own leases. */
@@ -141,27 +163,40 @@ export class HarnessBatches {
     return this.snapshot(batch);
   }
 
+  /** Rows run in a worker pool; only admission (launch) is serial, in BATCH_HARNESS_IDS order. */
   private async run(batch: HarnessUpdateBatch, userId: number) {
     try {
-      for (const row of batch.rows) {
-        try { await this.runOne(row, userId); } catch (error) { refused(row, error); }
-      }
+      const nextTurn = admissionLine();
+      let next = 0;
+      const worker = async () => {
+        while (next < batch.rows.length) {
+          const row = batch.rows[next++];
+          const turn = nextTurn();
+          try { await this.runOne(row, userId, turn); } catch (error) { refused(row, error); } finally { turn.done(); }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(this.deps.parallel(), batch.rows.length) }, worker));
     } finally {
       batch.status = 'finished';
       this.active = false;
     }
   }
 
-  private async runOne(row: HarnessBatchRow, userId: number) {
+  private async runOne(row: HarnessBatchRow, userId: number, turn: Turn) {
     if (!this.deps.owner(userId)) return finish(row, 'skipped', 'owner_lost');
     row.status = 'checking';
     const status = await this.deps.inspect(row.provider);
     if (!status || status.provider !== row.provider) return finish(row, 'skipped', 'probe_failed');
     row.fromVersion = status.installedVersion;
+    // A latest that is only a reference (dsh's reviewed lock pin) is no install target.
+    const targetsLatest = getHarnessDescriptor(row.provider)?.batchTargetsLatest ?? true;
+    row.targetVersion = targetsLatest ? status.latestVersion : null;
     const reason = batchSkipReason(status);
     if (reason) return finish(row, reason === 'up_to_date' ? 'unchanged' : 'skipped', reason);
+    await turn.wait;
     if (!this.deps.owner(userId)) return finish(row, 'skipped', 'owner_lost');
     const job = await this.deps.launch(row.provider, userId);
+    turn.done();
     row.jobId = job.jobId;
     row.status = 'running';
     await verify(row, await this.deps.settle(job.jobId), this.deps);

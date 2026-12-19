@@ -8,7 +8,7 @@ import {
 } from '../../../utils/secretFileConfirmation';
 import type { CodeEditorFile } from '../types/types';
 import { isBinaryFile } from '../utils/binaryFile';
-import { getPreviewKind } from '../utils/previewableFile';
+import { getPreviewKind, isMissingFileResponse } from '../utils/previewableFile';
 
 import { useFileChangeRevision } from './useFileChangeRevision';
 
@@ -28,12 +28,13 @@ const getErrorMessage = (error: unknown) => {
 /**
  * B-1644: why the text could not be loaded. `tooLarge` is the read route's
  * 413 `file_too_large` refusal; `protectedRoot` is the 403
- * PROJECT_ROOT_FORBIDDEN refusal (B-1917, ADR-244); anything else is a
- * generic failure.
+ * PROJECT_ROOT_FORBIDDEN refusal (B-1917, ADR-244). Only a file-specific
+ * 404 can offer a separate read-only project preview (T-2245).
  */
 export type CodeEditorLoadError =
   | { kind: 'tooLarge'; maxBytes: number | null }
   | { kind: 'protectedRoot'; reason: 'home' | 'secret' }
+  | { kind: 'fileNotFound' }
   | { kind: 'failed' };
 
 /** `saveError` value for a save refused because the project root is protected. */
@@ -46,6 +47,7 @@ const protectedRootReason = (status: number, body: ErrorBody): 'home' | 'secret'
 
 /** Maps a non-OK read response to the load error shown to the user. */
 const loadErrorFromResponse = async (response: Response): Promise<CodeEditorLoadError> => {
+  if (await isMissingFileResponse(response)) return { kind: 'fileNotFound' };
   if (response.status !== 413 && response.status !== 403) {
     return { kind: 'failed' };
   }

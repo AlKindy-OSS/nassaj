@@ -19,7 +19,6 @@ const CODES = [
   'shared_writing_unsupported',
   'shared_write_transcript_conflict',
   'shared_write_transcript_unavailable',
-  'shared_writing_cli_unproven',
   'shared_writing_forbidden',
   'turn_stop_forbidden',
 ];
@@ -41,6 +40,15 @@ describe('shared-writing refusal codes', () => {
       const message = resolveServerErrorMessage({ code: 'session_busy' }, translate(locale));
       expect(message).toBe(locale.serverError.session_busy);
       expect(message).not.toContain('session_busy');
+    }
+  });
+});
+
+describe('ADR-269: no CLI version refuses shared writing', () => {
+  it('the retired shared_writing_cli_unproven code has no key and no sentence left', () => {
+    expect(SERVER_ERROR_CODE_KEYS.shared_writing_cli_unproven).toBeUndefined();
+    for (const locale of [ar, en]) {
+      expect(Object.prototype.hasOwnProperty.call(locale.serverError, 'shared_writing_cli_unproven')).toBe(false);
     }
   });
 });

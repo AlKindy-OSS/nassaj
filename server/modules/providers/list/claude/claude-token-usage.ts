@@ -204,17 +204,23 @@ export function claudeTranscriptWindowTokens(modelId: string | null): number | n
 }
 
 /**
- * B-1998: live last-request input of a main-chain assistant message. Carries the
+ * B-1998: live context estimate of a main-chain assistant message. Carries the
  * client-facing identity (`identityModelId`, the picker alias the result path
  * uses) and the window of the native id, null when that id is unrecognised.
+ * T-2241: the estimate is the request's full input plus the reply's
+ * `outputTokens`, because the next request carries that reply too. Output alone
+ * never makes a reading: without `inputTokens` the snapshot stays `unknown`.
  */
 export function claudeLiveContextSnapshot(
   sessionId: string | null,
   nativeModelId: string | null,
   inputTokens: number | null,
   identityModelId: string | null = nativeModelId,
+  outputTokens: number | null = null,
 ): ContextSnapshot {
-  const snapshot = claudeContextSnapshot(null, { sessionId, modelId: identityModelId }, inputTokens);
+  const input = nativeTokenCount(inputTokens);
+  const carried = input === null ? null : input + (nativeTokenCount(outputTokens) ?? 0);
+  const snapshot = claudeContextSnapshot(null, { sessionId, modelId: identityModelId }, carried);
   snapshot.windowTokens = snapshot.usageKind === 'last_request_input' ? claudeTranscriptWindowTokens(nativeModelId) : null;
   return snapshot;
 }
@@ -224,15 +230,19 @@ export function claudeLiveContextSnapshot(
  * model's known window. Not a runtime observation, so `observedAt` stays null
  * and usageKind stays `last_request_input`. B-1803: `identityModelId` is the
  * model the client shows for the session (its stored selection); the reading
- * and the window still come from the native transcript id.
+ * and the window still come from the native transcript id. T-2241: the last
+ * reply's `outputTokens` is added, as on the live path.
  */
 export function claudeTranscriptContextSnapshot(
   sessionId: string | null,
   modelId: string | null,
   inputTokens: number,
   identityModelId: string | null = modelId,
+  outputTokens: number | null = null,
 ): ContextSnapshot {
-  const snapshot = claudeLiveContextSnapshot(sessionId, modelId, modelId ? inputTokens : null, identityModelId);
+  const snapshot = claudeLiveContextSnapshot(
+    sessionId, modelId, modelId ? inputTokens : null, identityModelId, outputTokens,
+  );
   snapshot.observedAt = null;
   return snapshot;
 }
@@ -245,7 +255,10 @@ export function claudeCompactBoundarySnapshot(sessionId: string | null): Context
 type ContextReadOutcome = 'ok' | 'timeout' | 'unsupported' | 'error';
 const TIMED_OUT = Symbol('context-usage-timeout');
 
-/** Knobs for {@link readClaudeContextSnapshot}; production uses the defaults. */
+/**
+ * Knobs for {@link readClaudeContextSnapshot}; production uses the defaults.
+ * T-2241: 3000 ms default; at 1000 ms ~11% of reads timed out onto the estimate.
+ */
 export type ContextReadOptions = { timeoutMs?: number; log?: (line: string) => void };
 
 /** Settles to the native response, or to TIMED_OUT once `timeoutMs` elapses. */
@@ -269,7 +282,7 @@ async function raceContextUsage(
 export async function readClaudeContextSnapshot(
   query: { getContextUsage?: () => Promise<unknown> } | null,
   identity: { sessionId: string | null; modelId: string | null },
-  { timeoutMs = 1000, log = console.log }: ContextReadOptions = {},
+  { timeoutMs = 3000, log = console.log }: ContextReadOptions = {},
 ): Promise<ContextSnapshot> {
   const startedAt = Date.now();
   let outcome: ContextReadOutcome = 'unsupported';

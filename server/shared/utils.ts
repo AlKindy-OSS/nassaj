@@ -1459,8 +1459,8 @@ export function getOpenCodeDatabasePath(): string {
  * SL-7 / M-4 (OCC-15, ADR-062): the FINAL resolved path is passed through
  * `verifyVendorBinaryDigest` so the sha256 pin cannot be routed around by an
  * env var. The guard is a strict no-op unless `NASSAJ_VENDOR_BINARY_PIN` is
- * armed (default off → live opencode unchanged); when armed it returns the path
- * on a digest match and THROWS VendorBinaryIntegrityError on a deviation.
+ * armed (default off); when armed a deviation is warned and audited
+ * (`vendor_binary_unpinned`) and the path is still returned (ADR-269 G5).
  */
 export function resolveOpenCodeBinaryPath(): string {
   return verifyVendorBinaryDigest('opencode', resolveHarnessBinary('opencode'));

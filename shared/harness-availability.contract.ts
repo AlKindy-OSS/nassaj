@@ -15,6 +15,9 @@
  *       HarnessAvailabilityResponse as the body; the client refetches and shows it.
  *       A success stores `revision + 1` and writes the audit row
  *       `harness_availability_changed` in the same transaction.
+ *       The optional `confirmDefault: true` also records, once per node, that the
+ *       owner chose the default agent (T-2237): onboarding sends it, and so does
+ *       the one-time post-update prompt. Every answer carries `defaultConfirmed`.
  *
  * WebSocket: after a successful PUT every connected client receives
  *   { kind: 'harness_availability_changed', revision } and refetches the GET.
@@ -55,6 +58,12 @@ export const HARNESS_AVAILABILITY_PATH = '/api/harness-availability';
 export const HARNESS_AVAILABILITY_RESERVED_PREFIX = 'harness_availability.';
 /** The one app_config row. Absent means every harness is enabled. */
 export const HARNESS_AVAILABILITY_KEY = `${HARNESS_AVAILABILITY_RESERVED_PREFIX}v1`;
+/**
+ * The marker row (T-2237): the ISO time the owner first chose the default
+ * agent, in onboarding or in the one-time post-update prompt. Absent on a node
+ * that never asked. Its own row, so the switch row keeps its closed shape.
+ */
+export const HARNESS_DEFAULT_CONFIRMED_KEY = `${HARNESS_AVAILABILITY_RESERVED_PREFIX}default_confirmed.v1`;
 
 export type HarnessAvailabilityRefusalCode =
   | typeof HARNESS_DISABLED_CODE
@@ -78,12 +87,17 @@ export interface HarnessAvailabilityUpdate {
 
 export type StoredHarnessAvailability = HarnessAvailabilityUpdate;
 
+/** The key the owner's PUT may add to record the default-agent choice (T-2237). */
+export const CONFIRM_DEFAULT_KEY = 'confirmDefault';
+
 /** The GET answer, the PUT answer and the 409 body. The same for every role. */
 export interface HarnessAvailabilityResponse {
   enabled: BodyAxisId[];
   /** Resolved with {@link deriveDefaultHarness}; never null for a valid stored row. */
   default: BodyAxisId | null;
   revision: number;
+  /** True once the owner chose the default agent on this node (T-2237). */
+  defaultConfirmed: boolean;
 }
 
 export interface HarnessAvailabilityChangedFrame {
@@ -153,9 +167,9 @@ export function enabledHarnessIds(ownerDisabled: readonly string[]): BodyAxisId[
 
 /**
  * The harness to use for new work: the first of `preferred` that is enabled,
- * else the first enabled harness in body-axis order, else null. Pass the stored
- * node default, or a member's choice followed by the node default. A stored
- * preference is never rewritten; it is resolved on every read.
+ * else the first enabled harness in body-axis order (claude first; NOT the
+ * display order of `harnessOrder.ts`), else null. Pass the stored node default
+ * first; a chat-local pick may precede it. A stored preference is never rewritten; it is resolved on every read.
  */
 export function deriveDefaultHarness(enabled: readonly string[], ...preferred: unknown[]): BodyAxisId | null {
   for (const candidate of preferred) {
@@ -184,11 +198,29 @@ function invalid(reason: HarnessAvailabilityInvalidReason): HarnessAvailabilityV
   return { ok: false, code: INVALID_HARNESS_AVAILABILITY_CODE, reason };
 }
 
-/** The closed shape: exactly three keys, closed ids without repeats, a safe non-negative revision. */
+/**
+ * True when a PUT body asks to record the default-agent choice (T-2237). Only
+ * meaningful for a body that {@link validateHarnessAvailabilityUpdate} accepts.
+ */
+export function confirmsDefaultHarness(body: unknown): boolean {
+  return body !== null && typeof body === 'object' && (body as Record<string, unknown>)[CONFIRM_DEFAULT_KEY] === true;
+}
+
+/** The confirmation key is absent, or exactly `true` beside a named default. */
+function confirmationIsWellFormed(input: Record<string, unknown>): boolean {
+  if (!Object.prototype.hasOwnProperty.call(input, CONFIRM_DEFAULT_KEY)) return true;
+  return input[CONFIRM_DEFAULT_KEY] === true && input.defaultHarness !== null;
+}
+
+/**
+ * The closed shape: exactly three keys (plus the optional confirmation key),
+ * closed ids without repeats, a safe non-negative revision.
+ */
 function readUpdateShape(body: unknown): HarnessAvailabilityUpdate | null {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) return null;
   const input = body as Record<string, unknown>;
-  if (Object.keys(input).sort().join() !== UPDATE_KEYS.join()) return null;
+  const keys = Object.keys(input).filter(key => key !== CONFIRM_DEFAULT_KEY);
+  if (keys.sort().join() !== UPDATE_KEYS.join() || !confirmationIsWellFormed(input)) return null;
   const { disabled, defaultHarness, revision } = input;
   if (!Array.isArray(disabled) || !disabled.every(isToggleable)) return null;
   if (new Set(disabled).size !== disabled.length) return null;
@@ -244,7 +276,10 @@ export function parseHarnessAvailabilityUpdate(body: unknown): HarnessAvailabili
 export function parseStoredHarnessAvailability(raw: string | null | undefined): StoredHarnessAvailability | 'corrupt' {
   if (raw === null || raw === undefined) return { disabled: [], defaultHarness: null, revision: 0 };
   try {
-    return parseHarnessAvailabilityUpdate(JSON.parse(raw)) ?? 'corrupt';
+    const value: unknown = JSON.parse(raw);
+    // The confirmation key belongs to the PUT body only, never to the stored row.
+    if (confirmsDefaultHarness(value)) return 'corrupt';
+    return parseHarnessAvailabilityUpdate(value) ?? 'corrupt';
   } catch {
     return 'corrupt';
   }

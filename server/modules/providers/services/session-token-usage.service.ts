@@ -1,8 +1,6 @@
 import fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 
-import Database from 'better-sqlite3';
-
 import { isSessionId } from '@/shared/session-id.js';
 
 import {
@@ -13,6 +11,7 @@ import {
 } from '../list/claude/claude-token-usage.js';
 import { extractCodexTokenBudget } from '../list/codex/codex-token-budget.js';
 import { knownOpenCodeDatabasePaths } from '../list/opencode/opencode-home.js';
+import { openCodeRelationColumns, openOpenCodeStore } from '../list/opencode/opencode-store.js';
 import { TRANSCRIPT_TAIL_MAX_BYTES } from '../shared/pinned-tail.js';
 import { isTranscriptHandle, openRecordedTranscript } from '../shared/session-transcript-reader.js';
 
@@ -121,7 +120,8 @@ async function readClaudeUsage(
   // B-1803: the identity is the model the client compares against (same source as the
   // live path), so the ring does not discard the hydrated reading as another model's.
   const identityModel = (await sessionModelOrNull(resolveSessionModel, row.provider, row.session_id)) ?? modelName;
-  const contextSnapshot = claudeTranscriptContextSnapshot(row.session_id, modelName, inputTokens, identityModel);
+  // T-2241: the next request also carries the last reply, so its output counts toward context.
+  const contextSnapshot = claudeTranscriptContextSnapshot(row.session_id, modelName, inputTokens, identityModel, outputTokens);
   return reply(200, {
     used: null,
     total: null,
@@ -276,15 +276,18 @@ export function existingOpenCodeDatabasePaths(): string[] {
 
 type OpenCodeLookup = { unsupported: true } | { row: OpenCodeTokenRow | null };
 
+/** ADR-268 §5: reads the store of its generation; a refused store throws with the typed code. */
 function lookupOpenCodeTokens(dbPath: string, sessionId: string): OpenCodeLookup {
-  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  const opened = openOpenCodeStore(dbPath);
+  if (!opened.ok) throw Object.assign(new Error('OpenCode store refused'), { code: opened.refusal });
+  const { db, relations } = opened.store;
   try {
-    const columns = new Set((db.prepare('PRAGMA table_info(session)').all() as Array<{ name: string }>).map((c) => c.name));
-    if (!OPENCODE_TOKEN_COLUMNS.every((column) => columns.has(column))) return { unsupported: true };
+    const columns = openCodeRelationColumns(opened.store, relations.sessions);
+    if (!OPENCODE_TOKEN_COLUMNS.every((column) => columns.includes(column))) return { unsupported: true };
     const row = db.prepare(`
       SELECT tokens_input AS inputTokens, tokens_output AS outputTokens, tokens_reasoning AS reasoningTokens,
              tokens_cache_read AS cacheReadTokens, tokens_cache_write AS cacheWriteTokens
-      FROM session WHERE id = ?
+      FROM ${relations.sessions} AS s WHERE id = ?
     `).get(sessionId) as OpenCodeTokenRow | undefined;
     return { row: row ?? null };
   } finally {

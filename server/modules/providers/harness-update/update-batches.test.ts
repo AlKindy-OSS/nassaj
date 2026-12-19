@@ -14,6 +14,7 @@ import { AppError } from '@/shared/utils.js';
 
 import type { HarnessUpdateJob, HarnessVersionStatus } from '../../../../shared/harness-update.contract.js';
 import { BATCH_HARNESS_IDS, batchSkipReason } from '../../../../shared/harness-update-batch.js';
+import { sortByHarnessOrder } from '../../../../shared/harnessOrder.js';
 
 import { HarnessBatches, type BatchDeps } from './update-batches.js';
 
@@ -59,6 +60,7 @@ function fixture(over: Partial<BatchDeps> = {}) {
     settle: async id => job(id),
     readJob: id => job(id, 'running'),
     installed: async () => '2.0.0',
+    parallel: () => BATCH_HARNESS_IDS.length,
     ...over,
   };
   const batches = new HarnessBatches({
@@ -70,7 +72,7 @@ function fixture(over: Partial<BatchDeps> = {}) {
 const request = () => ({ requestId: randomUUID() });
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 
-test('owner updates installed harnesses in order, without losing partial results on reload', async () => {
+test('owner updates installed harnesses with admission in order, without losing partial results on reload', async () => {
   const { batches, calls } = fixture({
     inspect: async id => version(id, id === 'dsh' ? { installedVersion: null }
       : id === 'codex' ? { upToDate: true } : {}),
@@ -82,14 +84,56 @@ test('owner updates installed harnesses in order, without losing partial results
   await tick();
   const current = batches.current(1)!;
   assert.equal(current.status, 'finished');
-  assert.deepEqual(calls, ['claude', 'opencode', 'antigravity']);
-  assert.deepEqual(current.rows.map(r => r.status), ['updated', 'skipped', 'unchanged', 'failed', 'skipped']);
+  // Rows and admission follow the one harness order (shared/harnessOrder.ts).
+  assert.deepEqual(calls, ['antigravity', 'claude', 'opencode']);
+  assert.deepEqual(current.rows.map(r => r.status), ['failed', 'unchanged', 'updated', 'skipped', 'skipped']);
   assert.equal(JSON.stringify(current).includes('private'), false);
   assert.equal(batches.current(2), null);
   assert.throws(() => batches.start(2, { ...request(), retryOf: current.batchId }));
   batches.start(1, { ...request(), retryOf: current.batchId });
   await tick();
   assert.deepEqual(calls.slice(3), ['antigravity']);
+});
+
+// B-2076 (owner 2026-12-19): OpenCode moved 1.19.5 -> 1.19.6 while 2.6.4 was advertised.
+test('a job that lands below the advertised target is not reported as a plain success', async () => {
+  const { batches } = fixture({
+    inspect: async id => version(id, id === 'opencode'
+      ? { installedVersion: '1.19.5', latestVersion: '2.6.4' } : { upToDate: true }),
+    settle: async id => ({ ...job(id), fromVersion: '1.19.5', toVersion: '1.19.6' }),
+    installed: async () => '1.19.6',
+  });
+  batches.start(1, request());
+  await tick();
+  const row = batches.current(1)!.rows.find(r => r.provider === 'opencode')!;
+  assert.equal(row.status, 'updated');
+  assert.equal(row.reason, 'target_not_reached');
+  assert.equal(row.toVersion, '1.19.6');
+  assert.equal(row.targetVersion, '2.6.4');
+});
+
+test('a job that reaches the advertised target is a plain success with its target recorded', async () => {
+  const { batches } = fixture({ inspect: async id => version(id, id === 'claude' ? {} : { upToDate: true }) });
+  batches.start(1, request());
+  await tick();
+  const row = batches.current(1)!.rows.find(r => r.provider === 'claude')!;
+  assert.deepEqual([row.status, row.reason, row.targetVersion], ['updated', null, '2.0.0']);
+});
+
+// B-2038 G4b: the target comes from the descriptor cell `batchTargetsLatest`, not a dsh literal.
+test('every row records the probed latest as its target, except dsh whose latest is a reference', async () => {
+  const expected: Record<string, string | null> = {
+    claude: '3.0.0', opencode: '3.0.0', codex: '3.0.0', antigravity: '3.0.0', cursor: '3.0.0', dsh: null,
+  };
+  const { batches } = fixture({ inspect: async id => version(id, { latestVersion: '3.0.0', upToDate: true }) });
+  batches.start(1, request());
+  await tick();
+  const rows = batches.current(1)!.rows;
+  assert.deepEqual(rows.map(r => r.provider), [...BATCH_HARNESS_IDS]);
+  for (const row of rows) {
+    assert.ok(row.provider in expected, `${row.provider}: list its expected target`);
+    assert.equal(row.targetVersion, expected[row.provider], row.provider);
+  }
 });
 
 test('mutual exclusion starts before the first await, lasts through settlement, and deduplicates requests', async () => {
@@ -101,7 +145,7 @@ test('mutual exclusion starts before the first await, lasts through settlement, 
   assert.throws(() => batches.start(1, request()));
   await assert.rejects(batches.individual(async () => job('dsh')));
   await tick();
-  assert.deepEqual(calls, ['claude']);
+  assert.deepEqual(calls, BATCH_HARNESS_IDS);
   assert.equal(batches.current(1)!.rows[0].phase, 'preflight');
   gate.resolve();
   await tick();
@@ -126,7 +170,7 @@ test('lost owner, mandatory acknowledgement and failed verification never claim 
   const { batches, calls } = fixture({
     owner: () => owner,
     launch: async id => {
-      if (id === 'claude') throw new AppError('private', { code: 'CONFIRMATION_REQUIRED', statusCode: 409 });
+      if (id === BATCH_HARNESS_IDS[0]) throw new AppError('private', { code: 'CONFIRMATION_REQUIRED', statusCode: 409 });
       owner = false;
       return job(id);
     },
@@ -142,7 +186,7 @@ test('lost owner, mandatory acknowledgement and failed verification never claim 
 });
 
 test('only active bodies and fresh eligible installations are selected', () => {
-  assert.deepEqual(BATCH_HARNESS_IDS, ['claude', 'opencode', 'codex', 'antigravity', 'dsh']);
+  assert.deepEqual(BATCH_HARNESS_IDS, ['antigravity', 'codex', 'claude', 'dsh', 'opencode']);
   for (const override of [
     { reason: 'latest-stale' }, { reason: 'probe-failed' }, { updatable: false }, { updating: true },
     { integrationUpdate: { state: 'held' as const, clearable: true, code: null, candidateVersion: null } },
@@ -211,7 +255,7 @@ test('reload never replays work, and only recoverable failures can be retried', 
   assert.deepEqual(restarted.calls, []);
   batches.start(1, retry);
   await tick();
-  assert.deepEqual(calls.slice(5), ['opencode', 'antigravity']);
+  assert.deepEqual(calls.slice(5), [BATCH_HARNESS_IDS[1], BATCH_HARNESS_IDS[3]]);
   assert.throws(() => batches.start(1, { ...retry, ...request() }));
 });
 
@@ -259,7 +303,7 @@ test('installed DSH at or ahead of the reviewed lock checks its own channel with
     batches.start(1, request());
     await tick();
     assert.deepEqual(calls, ['dsh']);
-    assert.equal(batches.current(1)!.rows.at(-1)?.status, same ? 'unchanged' : 'updated');
+    assert.equal(batches.current(1)!.rows.find(r => r.provider === 'dsh')?.status, same ? 'unchanged' : 'updated');
   }
 });
 
@@ -333,7 +377,7 @@ test('ADR-258 C5 (A12): update all includes and updates a harness the owner turn
     else getConnection().prepare('INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
       .run(HARNESS_AVAILABILITY_KEY, value);
   };
-  assert.deepEqual([...OWNER_TOGGLEABLE_HARNESS_IDS], [...BATCH_HARNESS_IDS], 'the owner list is the update-all list');
+  assert.deepEqual(sortByHarnessOrder(OWNER_TOGGLEABLE_HARNESS_IDS), [...BATCH_HARNESS_IDS], 'the owner list is the update-all list');
   try {
     for (const harnessId of OWNER_TOGGLEABLE_HARNESS_IDS) {
       store(JSON.stringify({
@@ -350,5 +394,116 @@ test('ADR-258 C5 (A12): update all includes and updates a harness the owner turn
     }
   } finally {
     store(null);
+  }
+});
+
+/** Per-provider deferred settlement so a test decides when each row finishes. */
+function gates() {
+  const map = new Map(BATCH_HARNESS_IDS.map(id => [id, Promise.withResolvers<void>()]));
+  return { open: (id: string) => map.get(id)!.resolve(), wait: (id: string) => map.get(id)!.promise };
+}
+
+test('owner 2026-12-19: every eligible row runs together, admitted one at a time in fixed order', async () => {
+  const g = gates();
+  const inspected = gates();
+  let inFlight = 0;
+  let peak = 0;
+  const { batches, calls } = fixture({
+    // Inspections finish in reverse order; admission order must still follow the fixed list.
+    inspect: async id => { await inspected.wait(id); return version(id); },
+    launch: async id => {
+      peak = Math.max(peak, ++inFlight);
+      await tick();
+      inFlight--;
+      return job(id);
+    },
+    settle: async id => { await g.wait(id); return job(id); },
+  });
+  batches.start(1, request());
+  for (const id of [...BATCH_HARNESS_IDS].reverse()) { inspected.open(id); await tick(); }
+  for (let i = 0; i < 12; i++) await tick();
+  assert.deepEqual(calls, BATCH_HARNESS_IDS, 'admission in the fixed order');
+  assert.equal(peak, 1, 'launch never overlaps');
+  const running = batches.current(1)!;
+  assert.deepEqual(running.rows.map(r => r.status), BATCH_HARNESS_IDS.map(() => 'running'));
+  assert.equal(running.status, 'running');
+  for (const id of BATCH_HARNESS_IDS) g.open(id);
+  await tick();
+  assert.equal(batches.current(1)!.status, 'finished');
+});
+
+test('parallel=1 keeps the old one-by-one behaviour; parallel=2 keeps the rest queued', async () => {
+  for (const width of [1, 2]) {
+    const g = gates();
+    const { batches, calls } = fixture({
+      parallel: () => width, settle: async id => { await g.wait(id); return job(id); },
+    });
+    batches.start(1, request());
+    await tick();
+    assert.deepEqual(calls, BATCH_HARNESS_IDS.slice(0, width));
+    const statuses = batches.current(1)!.rows.map(r => r.status);
+    assert.deepEqual(statuses.slice(width), BATCH_HARNESS_IDS.slice(width).map(() => 'queued'));
+    g.open(BATCH_HARNESS_IDS[0]);
+    await tick();
+    assert.deepEqual(calls, BATCH_HARNESS_IDS.slice(0, width + 1));
+    for (const id of BATCH_HARNESS_IDS) g.open(id);
+    await tick();
+    assert.equal(batches.current(1)!.status, 'finished');
+    assert.ok(batches.current(1)!.rows.every(r => r.status === 'updated'));
+  }
+});
+
+test('a row throwing in inspect, launch or settle never cancels the others nor leaves the batch running', async () => {
+  const { batches, calls } = fixture({
+    inspect: async id => { if (id === 'opencode') throw new Error('probe'); return version(id); },
+    launch: async id => { if (id === 'codex') throw new Error('launch'); return job(id); },
+    settle: async id => { if (id === 'antigravity') throw new Error('settle'); return job(id); },
+  });
+  batches.start(1, request());
+  await tick();
+  const done = batches.current(1)!;
+  assert.equal(done.status, 'finished');
+  assert.deepEqual(done.rows.map(r => r.status), ['failed', 'failed', 'updated', 'updated', 'failed']);
+  assert.deepEqual(calls, ['antigravity', 'codex', 'claude', 'dsh']);
+  assert.doesNotThrow(() => batches.start(1, request()));
+});
+
+test('losing the owner mid-admission stops only the later launches', async () => {
+  let owner = true;
+  const { batches, calls } = fixture({
+    owner: () => owner,
+    launch: async id => { owner = false; return job(id); },
+  });
+  batches.start(1, request());
+  await tick();
+  const rows = batches.current(1)!.rows;
+  assert.deepEqual(calls, [BATCH_HARNESS_IDS[0]]);
+  assert.equal(rows[0].status, 'updated');
+  assert.ok(rows.slice(1).every(r => r.reason === 'owner_lost'));
+});
+
+test('individual updates stay refused until the last parallel row settles', async () => {
+  const g = gates();
+  const { batches } = fixture({ settle: async id => { await g.wait(id); return job(id); } });
+  batches.start(1, request());
+  await tick();
+  for (const id of BATCH_HARNESS_IDS.slice(0, -1)) g.open(id);
+  await tick();
+  await assert.rejects(batches.individual(async () => job('codex')));
+  assert.equal(batches.current(1)!.status, 'running');
+  g.open(BATCH_HARNESS_IDS.at(-1)!);
+  await tick();
+  await batches.individual(async () => ({ cleared: true }));
+});
+
+test('NASSAJ_HARNESS_BATCH_PARALLEL: unset is all rows, valid is capped, invalid falls back to 1 with a warning', async () => {
+  const { batchParallelism } = await import('./update-batch-runtime.js');
+  const all = BATCH_HARNESS_IDS.length;
+  for (const [raw, want, warned] of [[undefined, all, false], ['', all, false], ['1', 1, false], ['3', 3, false],
+    ['99', all, false], ['0', 1, true], ['-2', 1, true], ['2.5', 1, true], ['two', 1, true]] as const) {
+    const warnings: object[] = [];
+    assert.equal(batchParallelism(raw, (_tag, detail) => warnings.push(detail)), want, String(raw));
+    assert.equal(warnings.length, warned ? 1 : 0, String(raw));
+    if (warned) assert.equal(JSON.stringify(warnings).includes(String(raw)), false, 'value never logged');
   }
 });

@@ -134,6 +134,11 @@ mock.module(url('./services/provider-run-presence.js'), {
 mock.module(url('./modules/providers/harness-update/spawn-admission.js'), {
   namedExports: { refuseSpawnIfHarnessUpdating: () => false },
 });
+// B-2080: the OpenCode version gate's probe; a gen-1 answer keeps the real run-command
+// (and its command-board/database imports) out of this unit's module graph.
+mock.module(url('./modules/providers/harness-update/run-command.js'), {
+  namedExports: { defaultRunVersion: async () => '1.19.6' },
+});
 mock.module(url('./services/isolation/opencode-baseurl-guard.js'), {
   namedExports: {
     ...realGuard,

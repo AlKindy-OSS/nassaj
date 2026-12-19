@@ -18,9 +18,13 @@ import { appConfigDb, closeConnection, getConnection, initializeDatabase, userDb
 import {
   BODY_AXIS_IDS,
   HARNESS_AVAILABILITY_KEY,
+  HARNESS_DEFAULT_CONFIRMED_KEY,
   OWNER_TOGGLEABLE_HARNESS_IDS,
   type BodyAxisId,
 } from '../../../shared/harness-availability.contract.js';
+
+/** The default with no stored choice: the first harness in body-axis order (claude). */
+const UNSET_DEFAULT = OWNER_TOGGLEABLE_HARNESS_IDS[0];
 
 import { createHarnessAvailabilityRouter } from './harness-availability.routes.js';
 import {
@@ -60,10 +64,13 @@ const storeRaw = (value: string) => getConnection()
   .prepare('INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
   .run(HARNESS_AVAILABILITY_KEY, value);
 
+const readStoredRow = () => (getConnection().prepare('SELECT value FROM app_config WHERE key = ?')
+  .get(HARNESS_AVAILABILITY_KEY) as { value: string }).value;
+
 /** A save that turns `id` off; names another default when `id` is the current one. */
 function disableBody(id: BodyAxisId, revision = 0) {
   const other = OWNER_TOGGLEABLE_HARNESS_IDS.find(candidate => candidate !== id) ?? null;
-  return { disabled: [id], defaultHarness: id === OWNER_TOGGLEABLE_HARNESS_IDS[0] ? other : null, revision };
+  return { disabled: [id], defaultHarness: id === UNSET_DEFAULT ? other : null, revision };
 }
 
 before(async () => {
@@ -106,7 +113,7 @@ test('no row: every toggleable harness is enabled, revision 0, the same answer f
   const memberView = await call('GET', member);
   assert.equal(ownerView.status, 200);
   assert.deepEqual(ownerView.json, {
-    enabled: [...OWNER_TOGGLEABLE_HARNESS_IDS], default: OWNER_TOGGLEABLE_HARNESS_IDS[0], revision: 0,
+    enabled: [...OWNER_TOGGLEABLE_HARNESS_IDS], default: UNSET_DEFAULT, revision: 0, defaultConfirmed: false,
   });
   assert.deepEqual(memberView.json, ownerView.json);
   for (const id of OWNER_TOGGLEABLE_HARNESS_IDS) assert.equal(availabilityRefusal(id), null, id);
@@ -240,10 +247,87 @@ test('a surface that runs only some harnesses gets the node default when it can,
   assert.equal(resolveDefaultHarnessAmong([first]), null);
 });
 
+test('no stored row: a surface without a named provider starts on claude (body-axis fallback)', () => {
+  // beforeEach already removed every harness_availability.* row.
+  assert.equal(resolveDefaultHarnessAmong(['claude', 'codex', 'opencode', 'glm']), 'claude');
+  assert.equal(resolveDefaultHarness(), 'claude');
+});
+
 test('the PUT is rate limited per user', async () => {
   const busyOwner = makeUser('ha_busy_owner', 'owner');
   const statuses: number[] = [];
   for (let attempt = 0; attempt < 21; attempt += 1) statuses.push((await call('PUT', busyOwner, [])).status);
   assert.deepEqual([...new Set(statuses)], [400, 429]);
   assert.equal(statuses.at(-1), 429);
+});
+
+// T-2237: the one-time "default agent confirmed" marker (onboarding and the
+// post-update prompt). Per node, stored beside the switch, never per browser.
+const markerRow = () => getConnection().prepare('SELECT value FROM app_config WHERE key = ?')
+  .get(HARNESS_DEFAULT_CONFIRMED_KEY) as { value: string } | undefined;
+
+// The write limiter is keyed by user, so each case saves as its own owner.
+test('T-2237: an upgraded node has no marker; an ordinary save does not set it', async () => {
+  const owner = makeUser('ha_marker_plain', 'owner');
+  const saved = await call('PUT', owner, { disabled: [], defaultHarness: UNSET_DEFAULT, revision: 0 });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.json.defaultConfirmed, false);
+  assert.equal((await call('GET', member)).json.defaultConfirmed, false);
+  assert.equal(markerRow(), undefined);
+});
+
+test('T-2237: the owner confirms the default once; the marker is stored per node and stays', async () => {
+  const owner = makeUser('ha_marker_confirm', 'owner');
+  const chosen = OWNER_TOGGLEABLE_HARNESS_IDS.find(id => id !== UNSET_DEFAULT) as BodyAxisId;
+  const saved = await call('PUT', owner, { disabled: [], defaultHarness: chosen, revision: 0, confirmDefault: true });
+  assert.equal(saved.status, 200, JSON.stringify(saved.json));
+  assert.equal(saved.json.default, chosen);
+  assert.equal(saved.json.defaultConfirmed, true);
+  assert.deepEqual((await call('GET', member)).json, saved.json, 'every member reads the same marker');
+  const firstStamp = markerRow()?.value;
+  assert.ok(firstStamp && !Number.isNaN(Date.parse(firstStamp)), 'the marker is an ISO time');
+  assert.equal(JSON.parse(auditRows()[0].metadata).defaultConfirmed, true);
+  assert.equal(auditRows()[0].user_id, owner.id);
+
+  const later = await call('PUT', owner, { disabled: [], defaultHarness: UNSET_DEFAULT, revision: 1 });
+  assert.equal(later.json.defaultConfirmed, true, 'a later ordinary save keeps the marker');
+  const again = await call('PUT', owner, { disabled: [], defaultHarness: chosen, revision: 2, confirmDefault: true });
+  assert.equal(again.status, 200);
+  assert.equal(markerRow()?.value, firstStamp, 'the first confirmation time is kept');
+  assert.deepEqual(JSON.parse(readStoredRow()), { disabled: [], defaultHarness: chosen, revision: 3 },
+    'the switch row keeps its closed three-key shape');
+});
+
+test('T-2237: a confirmation must name an enabled default and be exactly true', async () => {
+  const strictOwner = makeUser('ha_confirm_owner', 'owner');
+  for (const body of [
+    { disabled: [], defaultHarness: null, revision: 0, confirmDefault: true },
+    { disabled: [], defaultHarness: UNSET_DEFAULT, revision: 0, confirmDefault: false },
+    { disabled: [], defaultHarness: UNSET_DEFAULT, revision: 0, confirmDefault: 'yes' },
+  ]) {
+    const res = await call('PUT', strictOwner, body);
+    assert.equal(res.status, 400, JSON.stringify(body));
+    assert.equal(res.json.reason, 'malformed');
+  }
+  const off = await call('PUT', strictOwner,
+    { disabled: [UNSET_DEFAULT], defaultHarness: UNSET_DEFAULT, revision: 0, confirmDefault: true });
+  assert.equal(off.json.reason, 'default_disabled');
+  assert.equal(markerRow(), undefined);
+});
+
+test('T-2237: a member cannot confirm, and a stale confirmation changes nothing', async () => {
+  const owner = makeUser('ha_marker_stale', 'owner');
+  const body = { disabled: [], defaultHarness: UNSET_DEFAULT, revision: 0, confirmDefault: true };
+  assert.equal((await call('PUT', member, body)).status, 403);
+  assert.equal(markerRow(), undefined);
+  assert.equal((await call('PUT', owner, { disabled: [], defaultHarness: null, revision: 0 })).status, 200);
+  const stale = await call('PUT', owner, body);
+  assert.equal(stale.status, 409);
+  assert.equal(stale.json.defaultConfirmed, false);
+  assert.equal(markerRow(), undefined);
+});
+
+test('T-2237: a stored switch row that carries the confirmation key reads as corrupt', () => {
+  storeRaw(JSON.stringify({ disabled: [], defaultHarness: UNSET_DEFAULT, revision: 1, confirmDefault: true }));
+  assert.equal(availabilityRefusal(UNSET_DEFAULT)?.code, 'harness_availability_unavailable');
 });

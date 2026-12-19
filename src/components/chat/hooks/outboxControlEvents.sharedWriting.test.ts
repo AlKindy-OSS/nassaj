@@ -24,7 +24,6 @@ describe('every shared-writing refusal on the outbox card (P8 cosmetic)', () => 
     'shared_writing_forbidden',
     'shared_write_transcript_conflict',
     'shared_write_transcript_unavailable',
-    'shared_writing_cli_unproven',
   ])('%s keeps no server sentence beside the localized reason', (code) => {
     const verdict = resolveOutboxVerdict({
       kind: 'complete', success: false, notStarted: true, code, clientMsgId: 'cmid_x',

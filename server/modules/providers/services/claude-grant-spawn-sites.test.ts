@@ -76,7 +76,7 @@ beforeEach(async () => {
   resetWarmCredentialProcessesForTests();
   exchangeCalls = 0;
   setGrantBearerDepsForTests({
-    cliVersion: async () => '2.1.325',
+    lockProtocol: async () => ({ verified: true, fingerprint: '1:2:3:4', missing: [] }),
     exchange: async () => {
       exchangeCalls += 1;
       return { accessToken: 'at-new', refreshToken: 'rt-new', expiresAt: Date.now() + 8 * HOUR };

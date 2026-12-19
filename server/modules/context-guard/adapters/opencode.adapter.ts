@@ -13,7 +13,7 @@
 
 import fs from 'node:fs';
 
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
 
 import type { ContextFitAdapter, ModelWindow, Observation } from '../types.js';
 
@@ -22,9 +22,14 @@ export type LocalServerModels = {
   models: ReadonlyArray<{ id: string; contextWindow?: number; maxOutput?: number }>;
 };
 
+/** An open read-only store and the SQL relation of its messages in the gen-1 shape (ADR-268 §5). */
+export type OpenCodeGuardStore = { db: Database.Database; messages: string };
+
 export type OpenCodeAdapterDeps = {
   /** The opencode.db that holds the session, or null. */
   findDatabase: (sessionId: string) => string | null;
+  /** Opens `dbPath` with the reader of its generation; null when the store is refused. Throws when unreadable. */
+  openStore: (dbPath: string) => OpenCodeGuardStore | null;
   /** models.json of the tree that owns `dbPath`, or null when that tree has none. */
   modelsJsonPath: (dbPath: string) => string | null;
   /** Local model servers of the owner of `dbPath`. */
@@ -49,12 +54,13 @@ const tokens = (value: unknown): number =>
 const positive = (value: unknown): number | null =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : null;
 
-function withDatabase<T>(dbPath: string, read: (db: Database.Database) => T): T {
-  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+function withStore<T>(deps: OpenCodeAdapterDeps, dbPath: string, read: (store: OpenCodeGuardStore) => T): T | null {
+  const store = deps.openStore(dbPath);
+  if (!store) return null;
   try {
-    return read(db);
+    return read(store);
   } finally {
-    db.close();
+    store.db.close();
   }
 }
 
@@ -115,18 +121,18 @@ export function createOpenCodeContextAdapter(deps: OpenCodeAdapterDeps): Context
     async observationKey(session) {
       const dbPath = deps.findDatabase(session.sessionId);
       if (!dbPath) return null;
-      const row = withDatabase(dbPath, (db) => db.prepare(
-        'SELECT MAX(time_created) AS last FROM message WHERE session_id = ?',
+      const row = withStore(deps, dbPath, ({ db, messages }) => db.prepare(
+        `SELECT MAX(time_created) AS last FROM ${messages} AS m WHERE session_id = ?`,
       ).get(session.sessionId) as { last: number | null } | undefined);
       return row?.last == null ? null : `${dbPath}:${row.last}`;
     },
     async observe(session) {
       const dbPath = deps.findDatabase(session.sessionId);
       if (!dbPath) return { usedTokens: null, modelId: null };
-      const rows = withDatabase(dbPath, (db) => db.prepare(
-        'SELECT data FROM message WHERE session_id = ? ORDER BY time_created DESC, id DESC LIMIT ?',
+      const rows = withStore(deps, dbPath, ({ db, messages }) => db.prepare(
+        `SELECT data FROM ${messages} AS m WHERE session_id = ? ORDER BY time_created DESC, id DESC LIMIT ?`,
       ).all(session.sessionId, MESSAGE_SCAN_LIMIT) as Array<{ data: string }>);
-      return lastOpenCodeFill(rows);
+      return lastOpenCodeFill(rows ?? []);
     },
     async windowFor(modelId, session) {
       const dbPath = deps.findDatabase(session.sessionId);

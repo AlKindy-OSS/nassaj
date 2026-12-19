@@ -74,10 +74,10 @@ const publicServer = registerServer(owner.id, 'http://8.8.8.8:8080/v1', [{ id: '
 const modelOf = (server: { providerId: string }, id: string): string => `${server.providerId}/${id}`;
 
 /** Both steps of the production launch for a NEW chat by `userId`. */
-async function launch(userId: number, requestedModel: string, cliVersion = '0.166.0', codexBin = 'codex', cwd = sandbox) {
+async function launch(userId: number, requestedModel: string, codexBin = 'codex', cwd = sandbox) {
   const localPath = codexLocalPathOrThrow({ sessionId: null, requestedModel });
   assert.ok(localPath, 'a local model takes the local path');
-  return resolveCodexLocalRunOrThrow({ userId, storedEngine: localPath.storedEngine, requestedModel, cliVersion, codexBin, cwd });
+  return resolveCodexLocalRunOrThrow({ userId, storedEngine: localPath.storedEngine, requestedModel, codexBin, cwd });
 }
 
 const refusedWith = (reason: string) => (error: Error & { code?: string; reason?: string }) =>
@@ -99,8 +99,25 @@ describe('Codex chat on my local model server (T-2107)', () => {
     await assert.rejects(launch(owner.id, modelOf(mine, 'small')), refusedWith('context_too_small'));
   });
 
-  it('refuses a CLI version that has not passed the credential proof', async () => {
-    await assert.rejects(launch(owner.id, modelOf(mine, 'fits'), '0.1.0'), refusedWith('cli_version_unproven'));
+  it('ADR-269 G2: after updating Codex to any version (9.9.9), my chat starts and no login reaches it', async () => {
+    // My member home holds a ChatGPT login, as on a real node.
+    const memberHome = userConfigDir(owner.id, '.codex');
+    fs.mkdirSync(memberHome, { recursive: true });
+    const login = ['chatgpt', 'login', 'must', 'never', 'leave'].join('-');
+    fs.writeFileSync(path.join(memberHome, 'auth.json'), JSON.stringify({ tokens: { access_token: login } }));
+    try {
+      const run = await resolveCodexLocalRunOrThrow({
+        userId: owner.id, storedEngine: null, requestedModel: modelOf(mine, 'fits'),
+        codexBin: 'codex', cwd: sandbox, baseEnv: { ...process.env, OPENAI_API_KEY: login, CODEX_API_KEY: login },
+      });
+      assert.equal(run.config['model_providers.nassaj_local.base_url'], 'http://127.0.0.1:18080/v1');
+      assert.equal(fs.existsSync(path.join(run.env.CODEX_HOME as string, 'auth.json')), false);
+      assert.equal(run.env.OPENAI_API_KEY, undefined);
+      assert.equal(run.env.CODEX_API_KEY, undefined);
+      assert.ok(!JSON.stringify(run.env).includes(login), 'no subscription token in the env');
+    } finally {
+      fs.rmSync(path.join(memberHome, 'auth.json'), { force: true });
+    }
   });
 
   it('switch off: refused with no fallback; a cloud model never takes the local path', async () => {
@@ -149,7 +166,7 @@ it('a Codex chat on my real local model writes a file and reads it back', { skip
   const server = registerServer(owner.id, REAL.url, [{ id: REAL.model, contextWindow: REAL.window }], REAL.key || undefined);
   const cwd = fs.mkdtempSync(path.join(sandbox, 'chat-'));
   const codexBin = fs.realpathSync(CODEX_BIN as string);
-  const run = await launch(owner.id, modelOf(server, REAL.model), CODEX_VERSION as string, codexBin, cwd);
+  const run = await launch(owner.id, modelOf(server, REAL.model), codexBin, cwd);
   // T-2107 qa high 4: the exact config the spawn chokepoint composes.
   const config = composeCodexLaunchConfig({
     multiAgentConfig: codexMultiAgentConfig(null, true),
@@ -198,7 +215,7 @@ it('T-2128: a member home with only the old service-gate hook is upgraded and it
     ] }] } }));
     process.env.NASSAJ_CORE_DIR = seedCore();
     try {
-      const run = await launch(owner.id, modelOf(mine, 'fits'), '0.166.0', fs.realpathSync(CODEX_BIN as string));
+      const run = await launch(owner.id, modelOf(mine, 'fits'), fs.realpathSync(CODEX_BIN as string));
       const trust = fs.readFileSync(path.join(run.env.CODEX_HOME as string, 'config.toml'), 'utf8');
       assert.equal((trust.match(/trusted_hash/gu) ?? []).length, Object.keys(NASSAJ_CODEX_HOOK_MATCHERS).length,
         'every guard of the server\'s core is trusted');

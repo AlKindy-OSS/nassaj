@@ -5,7 +5,11 @@
  *    needed; an unreadable or unlistable DB is `unknown` → 409, nothing changed;
  *  - a present session's id must match `^ses_[A-Za-z0-9]+$` (children too), else 409;
  *  - fixed binary (OPENCODE_PATH or ~/.opencode/bin/opencode via the harness
- *    resolver, realpath recorded), `execFile` (no shell), `--pure` (no plugins);
+ *    resolver, realpath recorded), `execFile` (no shell), no plugins: ADR-268 the installed
+ *    generation picks argv and env (gen 1 `--pure`; gen 2 `--standalone`, empty `plugins`,
+ *    project config off, TMPDIR in the scratch dir);
+ *  - ADR-268 §5: every read goes through the store generation resolver; a store migrated by a
+ *    newer OpenCode than the installed one is refused (409), never read from its frozen tables;
  *  - neutral cwd: a fresh empty directory under /var/tmp (the CLI scopes `session
  *    list` by cwd, so nothing may depend on it) that is also HOME, so caches land
  *    there and are removed;
@@ -27,14 +31,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import Database from 'better-sqlite3';
-
 import { assertAnthropicBaseUrlAllowed } from '@/services/isolation/anthropic-base-url-guard.js';
 import { isProviderCredentialEnvName } from '@/services/isolation/provider-credential-env.js';
 import { tryResolveHarnessBinary } from '@/shared/harness-binaries.js';
 import { AppError } from '@/shared/utils.js';
 
+import type { OpenCodeAdapter } from '../list/opencode/adapter/opencode-adapter.js';
 import { locateOpenCodeSessionForDelete } from '../list/opencode/opencode-home.js';
+import { type OpenCodeStoreHandle, openOpenCodeStore } from '../list/opencode/opencode-store.js';
 
 const run = promisify(execFile);
 const OPENCODE_SESSION_ID = /^ses_[A-Za-z0-9]+$/;
@@ -48,30 +52,34 @@ const retry = (why: string) => new AppError(`The OpenCode conversation could not
   code: 'OPENCODE_DELETE_RETRY', statusCode: 409,
 });
 
-/** Child session ids (recursive), deepest first, read-only. */
-function listChildren(dbPath: string, sessionId: string): string[] {
-  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+/** Runs `read` on the store of `dbPath` read with `installedMajor`'s reader; 409 when refused. */
+function readStore<T>(dbPath: string, read: (store: OpenCodeStoreHandle) => T, installedMajor?: number): T {
+  const opened = openOpenCodeStore(dbPath, installedMajor);
+  if (!opened.ok) throw retry(opened.refusal);
   try {
-    const rows = db.prepare(`WITH RECURSIVE tree(id, depth) AS (
-        SELECT id, 1 FROM session WHERE parent_id = ?
-        UNION SELECT s.id, t.depth + 1 FROM session s JOIN tree t ON s.parent_id = t.id)
-      SELECT id FROM tree ORDER BY depth DESC, id`).all(sessionId) as Array<{ id: string }>;
-    return rows.map((row) => row.id);
+    return read(opened.store);
   } finally {
-    db.close();
+    opened.store.db.close();
   }
 }
 
-/** The ids of `ids` still present in `dbPath` (read-only); unreadable counts as present. */
+/** Child session ids (recursive), deepest first, read-only. */
+function listChildren(dbPath: string, sessionId: string): string[] {
+  return readStore(dbPath, ({ db, relations }) => (db.prepare(`WITH RECURSIVE tree(id, depth) AS (
+        SELECT id, 1 FROM ${relations.sessions} AS c WHERE parent_id = ?
+        UNION SELECT s.id, t.depth + 1 FROM ${relations.sessions} AS s JOIN tree t ON s.parent_id = t.id)
+      SELECT id FROM tree ORDER BY depth DESC, id`).all(sessionId) as Array<{ id: string }>).map((row) => row.id));
+}
+
+/**
+ * The ids of `ids` still present in `dbPath` (read-only); unreadable or refused counts as
+ * present. The reader is picked again: a gen-2 delete migrates a gen-1 store on its way.
+ */
 function stillPresent(dbPath: string, ids: readonly string[]): string[] {
   try {
-    const db = new Database(dbPath, { readonly: true, fileMustExist: true });
-    try {
-      const rows = db.prepare('SELECT id FROM session WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(ids)) as Array<{ id: string }>;
-      return rows.map((row) => row.id);
-    } finally {
-      db.close();
-    }
+    return readStore(dbPath, ({ db, relations }) => (db.prepare(
+      `SELECT id FROM ${relations.sessions} AS s WHERE id IN (SELECT value FROM json_each(?))`,
+    ).all(JSON.stringify(ids)) as Array<{ id: string }>).map((row) => row.id));
   } catch {
     return [...ids];
   }
@@ -96,10 +104,12 @@ function deleteEnv(dbPath: string, scratch: string): NodeJS.ProcessEnv {
   return env;
 }
 
-async function runDeletes(binary: string, ids: readonly string[], env: NodeJS.ProcessEnv, cwd: string): Promise<void> {
+async function runDeletes(
+  binary: string, adapter: OpenCodeAdapter, ids: readonly string[], env: NodeJS.ProcessEnv, cwd: string,
+): Promise<void> {
   for (const id of ids) {
     try {
-      await run(binary, ['session', 'delete', '--pure', id], { cwd, env, timeout: DELETE_TIMEOUT_MS, maxBuffer: 1024 * 1024 });
+      await run(binary, adapter.sessionDelete.argv(id), { cwd, env, timeout: DELETE_TIMEOUT_MS, maxBuffer: 1024 * 1024 });
     } catch (error) {
       // Exit codes are not trusted either way; the read-only verification decides.
       const failure = error as { code?: unknown; signal?: unknown; stderr?: unknown };
@@ -119,13 +129,30 @@ function resolveBinary(): string {
 }
 
 /**
+ * The installed generation's adapter (B-2078 version gate); 409 when that generation is not
+ * supported. Loaded lazily: the gate and its runner reach back into the provider registry.
+ */
+async function installedAdapter(binary: string): Promise<OpenCodeAdapter> {
+  const [{ resolveOpenCodeAdapter }, { defaultRunVersion }] = await Promise.all([
+    import('../list/opencode/opencode-version-gate.js'),
+    import('../harness-update/run-command.js'),
+  ]);
+  const { adapter } = await resolveOpenCodeAdapter({ resolveBinary: () => binary, runVersion: defaultRunVersion });
+  if (!adapter) throw retry('unsupported OpenCode version');
+  return adapter;
+}
+
+/**
  * Deletes an OpenCode session and all its children from the opencode.db that holds
  * it, verified read-only afterwards. The lookup comes first and is read-only, so a
  * session absent from every opencode.db is `absent` without the CLI and whatever its
  * id shape (legacy ids cannot block a project). A present session needs a safe id
  * (`^ses_[A-Za-z0-9]+$`, children too) and the CLI, else 409 with the reason.
  */
-export async function removeOpenCodeSession(sessionId: string): Promise<OpenCodeDeleteOutcome> {
+export async function removeOpenCodeSession(
+  sessionId: string,
+  adapterFor: (binary: string) => Promise<OpenCodeAdapter> = installedAdapter,
+): Promise<OpenCodeDeleteOutcome> {
   const lookup = locateOpenCodeSessionForDelete(sessionId);
   if (lookup.state === 'absent') return { state: 'absent', children: 0, binary: null };
   // qa round 2: an unreadable DB is never taken as "absent" (the tombstone would hide the content).
@@ -135,9 +162,14 @@ export async function removeOpenCodeSession(sessionId: string): Promise<OpenCode
   const children = listChildren(dbPath, sessionId);
   if (children.some((id) => !OPENCODE_SESSION_ID.test(id))) throw retry('unexpected child session id');
   const binary = resolveBinary();
+  const adapter = await adapterFor(binary);
+  // The installed generation, not the cached hint, decides whether this store may be touched.
+  readStore(dbPath, () => undefined, adapter.generation);
   const scratch = fs.mkdtempSync(path.join(NEUTRAL_ROOT, 'nassaj-opencode-delete-'));
   try {
-    await runDeletes(binary, [...children, sessionId], deleteEnv(dbPath, scratch), scratch);
+    const env = { ...deleteEnv(dbPath, scratch), ...adapter.sessionDelete.env(scratch) };
+    assertAnthropicBaseUrlAllowed(env);
+    await runDeletes(binary, adapter, [...children, sessionId], env, scratch);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }

@@ -28,8 +28,10 @@ import {
   isSecretRepositoryPath,
   hasSqliteHeader,
   isForbiddenProjectRoot,
+  isSecretFileKind,
   isSecretFileName,
   isSecretPath,
+  isPrivateKeyFileName,
   isSqliteFileName,
   resetSecretPathGuardCache,
   SQLITE_HEADER,
@@ -121,6 +123,17 @@ test('isSecretFileName matches dotenv files and spares templates', () => {
   for (const name of ['.env.example', '.ENV.EXAMPLE', '.env.sample', '.env.template', 'env', '.environment',
     'environment.ts', 'README.md', 'env.ts', '']) {
     assert.equal(isSecretFileName(name), false, name);
+  }
+});
+
+test('B-1581: isPrivateKeyFileName names keys whatever their content, never the public half', () => {
+  for (const name of ['id_rsa', 'id_ed25519', 'ID_ECDSA', 'id_ed25519_sk', 'id_dsa', 'server.key', 'tls.PEM',
+    'deploy.ppk', 'client.p12', 'bundle.pfx', 'server.key ', 'server.key.']) {
+    assert.equal(isPrivateKeyFileName(name), true, name);
+    assert.equal(isSecretFileKind(name), true, name);
+  }
+  for (const name of ['id_rsa.pub', 'id_ed25519.pub', 'id_mapping.json', 'keys.md', 'monkey.ts', 'key', 'pem', '']) {
+    assert.equal(isPrivateKeyFileName(name), false, name);
   }
 });
 

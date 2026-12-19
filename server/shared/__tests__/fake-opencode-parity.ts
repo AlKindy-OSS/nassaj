@@ -8,11 +8,17 @@
  * The rest of the fake runs only after `await globalThis.FAKE_OPENCODE_READY`.
  * Set FAKE_OPENCODE_SKIP_HELLO=1 in the server env to simulate a plugin that never loaded
  * (the fake then waits on stdin forever, as opencode would without a prompt).
+ * `--version` prints the gen-1 version line and exits, as the real binary does, so the
+ * B-2078 version gate reads OpenCode 1 and the launch path runs for real.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 
 export const FAKE_OPENCODE_PARITY_PRELUDE = `
+if (process.argv[2] === '--version' && process.argv.length === 3) {
+  process.stdout.write('1.19.6\\n');
+  process.exit(0);
+}
 globalThis.FAKE_OPENCODE_READY = (async () => {
   const parityFs = require('fs');
   const parityNet = require('net');

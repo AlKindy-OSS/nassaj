@@ -61,7 +61,7 @@ beforeEach(async () => {
   resetGrantBearerStateForTests();
   exchangeImpl = async () => { throw new Error('no exchange expected'); };
   setGrantBearerDepsForTests({
-    cliVersion: async () => '2.1.325',
+    lockProtocol: async () => ({ verified: true, fingerprint: '1:2:3:4', missing: [] }),
     exchange: (rt: string) => exchangeImpl(rt),
     lockWaitMs: 150,
     pollMs: 20,
@@ -175,7 +175,7 @@ describe('ADR-248 AT16 — bearer-free logs', () => {
     writeLogin(owner, SENT_AT, SENT_RT, 10 * 60_000);
     fs.rmSync(path.join(claudeDir(grantee), '.credentials.json'));
     resetGrantBearerStateForTests();
-    setGrantBearerDepsForTests({ cliVersion: async () => '2.1.325', exchange: async () => { throw new Error(`refused ${SENT_RT}`); } });
+    setGrantBearerDepsForTests({ lockProtocol: async () => ({ verified: true, fingerprint: '1:2:3:4', missing: [] }), exchange: async () => { throw new Error(`refused ${SENT_RT}`); } });
     await primeGrantBearerCliVersion();
     const refused = await captureConsole(() => resolveClaudeRunProfileOrThrow({ userId: grantee, cwd: sandbox }));
     texts.push(...refused.lines, JSON.stringify(credentialNotLinkedPayload(refused.error)), String((refused.error as Error)?.message));

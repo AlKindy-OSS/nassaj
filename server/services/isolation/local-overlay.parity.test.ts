@@ -45,8 +45,7 @@ const spawnDeps = (server: object) => ({
   listServers: () => [server],
   getSecret: () => null,
   resolvePrivate: async () => ({ address: ADDRESS, family: 4 }),
-  cliVersionProven: async () => true,
-  isVersionProven: async () => true,
+  leakObserved: async () => false,
 });
 
 /** The spawn's verdict per body, reduced to applied / the refusal reason. */
@@ -57,7 +56,7 @@ const SPAWN: Record<string, (server: object, model: string) => Promise<string>> 
   },
   codex: async (server, model) => {
     try {
-      await applyCodexLocalEngineEnvOrThrow({}, { userId: 7, requestedModel: model, cliVersion: '0' }, spawnDeps(server));
+      await applyCodexLocalEngineEnvOrThrow({}, { userId: 7, requestedModel: model }, spawnDeps(server));
       return 'applied';
     } catch (error) {
       return (error as { reason?: string }).reason ?? 'thrown';
@@ -65,7 +64,7 @@ const SPAWN: Record<string, (server: object, model: string) => Promise<string>> 
   },
   dsh: async (server, model) => {
     try {
-      await resolveDshLocalEngineOrThrow({ userId: 7, requestedModel: model, cliVersion: '0.0.0' }, spawnDeps(server));
+      await resolveDshLocalEngineOrThrow({ userId: 7, requestedModel: model }, spawnDeps(server));
       return 'applied';
     } catch (error) {
       return (error as { reason?: string }).reason ?? 'thrown';

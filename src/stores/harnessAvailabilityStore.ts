@@ -10,9 +10,9 @@
  * reads "every harness enabled", which is what an absent server row means.
  *
  * `resolveHarness()` is the ONE client resolver (D7, M2). Nothing else may
- * read the member's `selected-provider` key or default to a fixed harness; a
- * guard test enforces that. The stored member choice is never rewritten: it is
- * resolved on every read, so re-enabling a harness brings the choice back.
+ * default to a fixed harness; a guard test enforces that. Owner 2026-12-19
+ * (T-2236): new work starts on the server default for every member, never on
+ * the member's last-used agent; a pick inside a chat belongs to that chat.
  *
  * Scope: the body axis only (D10). Vendor keys, grants, history and the update
  * center never read this store.
@@ -29,9 +29,6 @@ import {
 } from '../../shared/harness-availability.contract';
 import { authenticatedFetch } from '../utils/api';
 
-/** The member's own harness choice (written by the pickers, read only here). */
-export const MEMBER_HARNESS_CHOICE_KEY = 'selected-provider';
-
 /**
  * The label of a session row that has no stored provider. Such rows were
  * written when `claude` was the only harness, so this is a fact about old
@@ -47,6 +44,11 @@ export type HarnessAvailabilitySnapshot = Readonly<{
   enabled: readonly BodyAxisId[];
   default: BodyAxisId | null;
   revision: number;
+  /**
+   * False only when the server says the owner has not chosen the default agent
+   * yet (T-2237). An answer without the field reads as true: nothing to ask.
+   */
+  defaultConfirmed: boolean;
   /** `initial` = no answer yet; `cached` = last answer from a previous load. */
   source: HarnessAvailabilitySource;
   /** Code of the last failed read, null after a good one. */
@@ -57,6 +59,7 @@ const INITIAL: HarnessAvailabilitySnapshot = Object.freeze({
   enabled: OWNER_TOGGLEABLE_HARNESS_IDS,
   default: deriveDefaultHarness(OWNER_TOGGLEABLE_HARNESS_IDS),
   revision: 0,
+  defaultConfirmed: true,
   source: 'initial',
   error: null,
 });
@@ -67,11 +70,12 @@ const isToggleable = (value: unknown): value is BodyAxisId =>
 /**
  * Strict read of a GET / PUT / 409 body: closed ids, at least one enabled
  * (D9 `last_enabled`), a default that is null or enabled, a safe revision.
- * `enabled` comes back in axis order.
+ * `enabled` comes back in axis order. `defaultConfirmed` is false only when
+ * the body says so explicitly.
  */
 export function parseHarnessAvailabilityResponse(body: unknown): HarnessAvailabilityResponse | null {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) return null;
-  const { enabled, default: fallback, revision } = body as Record<string, unknown>;
+  const { enabled, default: fallback, revision, defaultConfirmed } = body as Record<string, unknown>;
   if (!Array.isArray(enabled) || enabled.length === 0 || !enabled.every(isToggleable)) return null;
   if (fallback !== null && !(isToggleable(fallback) && enabled.includes(fallback))) return null;
   if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) return null;
@@ -79,6 +83,7 @@ export function parseHarnessAvailabilityResponse(body: unknown): HarnessAvailabi
     enabled: OWNER_TOGGLEABLE_HARNESS_IDS.filter((id) => enabled.includes(id)),
     default: fallback,
     revision,
+    defaultConfirmed: defaultConfirmed !== false,
   };
 }
 
@@ -164,30 +169,22 @@ export function ingestHarnessAvailabilityFrame(raw: unknown): boolean {
   return true;
 }
 
-/** The member's stored choice; the only read of that key in the client. */
-export function readMemberHarnessChoice(): string | null {
-  try {
-    return window.localStorage.getItem(MEMBER_HARNESS_CHOICE_KEY);
-  } catch {
-    return null;
-  }
-}
-
 /**
- * The harness for new work: the member's choice if enabled, else the node
- * default, else the first enabled harness. Pass `null` to skip the choice.
+ * The harness for new work: the server default if enabled, else the first
+ * enabled harness in body-axis order (claude first). `chatChoice` is a pick made
+ * inside one new chat; it wins only for that chat and only while enabled.
  */
-export function resolveNewWorkHarness(memberChoice: string | null = readMemberHarnessChoice()): BodyAxisId {
-  return deriveDefaultHarness(snapshot.enabled, memberChoice, snapshot.default)
+export function resolveNewWorkHarness(chatChoice: string | null = null): BodyAxisId {
+  return deriveDefaultHarness(snapshot.enabled, chatChoice, snapshot.default)
     ?? OWNER_TOGGLEABLE_HARNESS_IDS[0];
 }
 
 /**
  * The one client resolver (D7): the session's own provider when there is a
- * session, otherwise {@link resolveNewWorkHarness}.
+ * session (its engine stays pinned, ADR-088), otherwise {@link resolveNewWorkHarness}.
  */
-export function resolveHarness(sessionProvider?: string | null, memberChoice?: string | null): string {
-  return sessionProvider || resolveNewWorkHarness(memberChoice === undefined ? readMemberHarnessChoice() : memberChoice);
+export function resolveHarness(sessionProvider?: string | null): string {
+  return sessionProvider || resolveNewWorkHarness();
 }
 
 /** True when the owner switched this harness off (ids outside the switch: false). */
@@ -219,27 +216,13 @@ export function useHarnessAvailabilitySnapshot(): HarnessAvailabilitySnapshot {
   return useSyncExternalStore(subscribe, getHarnessAvailabilitySnapshot, getServerSnapshot);
 }
 
-/** Store changes plus another tab writing the member's choice. */
-function subscribeWithChoice(listener: () => void): () => void {
-  const unsubscribe = subscribe(listener);
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === MEMBER_HARNESS_CHOICE_KEY) listener();
-  };
-  window.addEventListener('storage', onStorage);
-  return () => {
-    unsubscribe();
-    window.removeEventListener('storage', onStorage);
-  };
-}
-
 /**
- * Reactive {@link resolveNewWorkHarness}: re-resolves when the answer changes
- * or another tab writes the member's choice. Pass a choice to resolve that one
- * instead of the stored one.
+ * Reactive {@link resolveNewWorkHarness}: re-resolves when the server answer
+ * changes. Pass a chat-local pick to resolve that one first.
  */
-export function useResolvedNewWorkHarness(memberChoice?: string | null): BodyAxisId {
-  const resolve = () => resolveNewWorkHarness(memberChoice === undefined ? readMemberHarnessChoice() : memberChoice);
-  return useSyncExternalStore(subscribeWithChoice, resolve, () => resolveNewWorkHarness(null));
+export function useResolvedNewWorkHarness(chatChoice: string | null = null): BodyAxisId {
+  const resolve = () => resolveNewWorkHarness(chatChoice);
+  return useSyncExternalStore(subscribe, resolve, () => resolveNewWorkHarness());
 }
 
 /** Tests only: back to the start state; `keepCache` simulates a reload. */

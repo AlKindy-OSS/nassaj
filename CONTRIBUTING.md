@@ -164,6 +164,15 @@ Two consequences worth knowing before you reach for tooling:
 - **Bump the version in the same commit as the change it describes**, so a
   deployed node's `/status` names exactly the code it is running.
 
+## Merging into main
+
+**Rule (owner, 2026-12-19), development repository only: run `npm run release:fast-checks` on the
+merged tree before moving `main`, and move it only when the checks pass.** No hook enforces it;
+details are in `docs/RELEASING.md`, "Fast checks before main".
+
+**القاعدة (المالك، 2026-12-19)، في مستودع التطوير وحده: شغّل `npm run release:fast-checks` على
+الشجرة المدموجة قبل تحريك `main`، ولا تحرّكه إلا إذا نجحت الفحوصات.** لا يفرضها خطّاف.
+
 ## Releases
 
 ### Release authorization / إذن الإصدار

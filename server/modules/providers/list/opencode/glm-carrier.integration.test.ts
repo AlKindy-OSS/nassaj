@@ -23,8 +23,8 @@
  *      when a different provider is caged.
  *   6. Governance fail-closed (GL-5, "رفض غير المحكوم"): ensureOpenCodeGovernance
  *      throws VendorGovernanceMissingError when no neutral source exists.
- *   7. Binary digest deviation (SL-7): verifyVendorBinaryDigest with enforced:true
- *      throws on a sha256 mismatch. Only the opt-in NASSAJ_VENDOR_BINARY_PIN arms it;
+ *   7. Binary digest deviation (SL-7): verifyVendorBinaryDigest with enforced:true warns and
+ *      audits a sha256 mismatch, never refuses (ADR-269 G5). Only the opt-in NASSAJ_VENDOR_BINARY_PIN arms it;
  *      the carrier no longer forces it (owner decision 2026-09-29).
  *   8. Localhost server confinement (GL-6, "حصر localhost"): assertOpenCodeCarrierServerLocal
  *      accepts the canonical run args and refuses `serve` and non-loopback binds.
@@ -119,7 +119,6 @@ const {
 } = await import('@/services/isolation/opencode-config-material.js');
 const {
   verifyVendorBinaryDigest,
-  VendorBinaryIntegrityError,
   PINNED_VENDOR_DIGESTS,
 } = await import('@/services/isolation/vendor-binary-integrity.js');
 const { CAGE_SHARED_CREDENTIALS } = await import(
@@ -553,37 +552,27 @@ describe('GL-10 — binary digest deviation (SL-7, opt-in pin)', () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('throws VendorBinaryIntegrityError when the binary has wrong bytes (enforced:true)', () => {
+  it('ADR-269 G5: wrong bytes warn and audit, the binary still runs (enforced:true)', () => {
     const fakeBinary = path.join(tempDir, 'opencode-wrong');
-    // Write random bytes — sha256 will NOT match the pinned digest.
+    // Write other bytes — sha256 will NOT match the pinned digest.
     fs.writeFileSync(fakeBinary, Buffer.from('this is not the vetted opencode binary'));
-
-    let caught: unknown;
-    try {
-      verifyVendorBinaryDigest('opencode', fakeBinary, { enforced: true });
-    } catch (err) {
-      caught = err;
-    }
-    assert.ok(caught instanceof VendorBinaryIntegrityError,
-      'must throw the typed binary integrity error');
-    const integrityErr = caught as InstanceType<typeof VendorBinaryIntegrityError>;
-    assert.equal(integrityErr.vendorId, 'opencode');
-    assert.equal(integrityErr.reason, 'mismatch');
-    assert.equal(integrityErr.expected, PINNED_VENDOR_DIGESTS.opencode.sha256);
+    const audits: Array<Record<string, unknown>> = [];
+    const result = verifyVendorBinaryDigest('opencode', fakeBinary, {
+      enforced: true, logWarn: () => {}, seen: new Set(), audit: (_action: string, metadata: Record<string, unknown>) => audits.push(metadata),
+    });
+    assert.equal(result, fakeBinary, 'a deviation never refuses the spawn');
+    assert.equal(audits[0]?.vendorId, 'opencode');
+    assert.equal(audits[0]?.reason, 'mismatch');
   });
 
-  it('throws with reason "unverifiable" when the path does not exist (fail-closed)', () => {
+  it('ADR-269 G5: a missing path is audited as "unverifiable" and still returned', () => {
     const missingPath = path.join(tempDir, 'opencode-does-not-exist');
-    // The binary does not exist → cannot be hashed → treated as tampered.
-    let caught: unknown;
-    try {
-      verifyVendorBinaryDigest('opencode', missingPath, { enforced: true });
-    } catch (err) {
-      caught = err;
-    }
-    assert.ok(caught instanceof VendorBinaryIntegrityError,
-      'missing binary must throw VendorBinaryIntegrityError');
-    assert.equal((caught as InstanceType<typeof VendorBinaryIntegrityError>).reason, 'unverifiable');
+    const audits: Array<Record<string, unknown>> = [];
+    const result = verifyVendorBinaryDigest('opencode', missingPath, {
+      enforced: true, logWarn: () => {}, seen: new Set(), audit: (_action: string, metadata: Record<string, unknown>) => audits.push(metadata),
+    });
+    assert.equal(result, missingPath);
+    assert.equal(audits[0]?.reason, 'unverifiable');
   });
 
   it('is a no-op when the guard is disabled (enforced:false) regardless of content', () => {

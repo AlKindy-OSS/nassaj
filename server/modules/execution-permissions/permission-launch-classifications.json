@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reviewedSiteDigest": "sha256:db38a29f81ccd3e3dafef93c387339d73f7c6808d6135143a82895e4c9e2d8d5",
+  "reviewedSiteDigest": "sha256:34afd378ae9d895cff5d3897e19c305ac0a3455b3d77d7dcb595023185bf6323",
   "exact": {
     "server/services/document-share-preview.js#child_process.spawn#1": {
       "classification": "bounded_local_compute",
@@ -419,15 +419,6 @@
       "adapter": "acquireLock",
       "test": "connector-auto-setup.test.ts"
     },
-    "server/modules/providers/harness-update/version-status.service.ts#http.fetch#2": {
-      "classification": "release_infrastructure_effect",
-      "owner": "harness latest-version GitHub probe (T-1871)",
-      "purpose": "latest_version_probe",
-      "actorSource": "authenticated settings reader; release URL comes from the fixed descriptor table",
-      "gate": "descriptor-fixed https://api.github.com/ URL only (other prefixes refused), no auth header, abort-controller timeout, tag_name used as a version-shaped string and never executed",
-      "adapter": "defaultFetchGithubLatest",
-      "test": "version-status.service.test.ts"
-    },
     "server/modules/websocket/services/chat-websocket.test-git-project.ts#child_process.execFileSync#1": {
       "classification": "test_only",
       "owner": "websocket test fixtures",
@@ -607,6 +598,24 @@
       "gate": "Two caller kinds, both only inside refreshClaudeCredential holding both CLI refresh locks on a proven CLI version: (a) usage/verify paths that call getUsage/verifyLink WITHOUT runEffect (claude-sdk.js wake-hold quota check, index.js session-relay readUsage, provider.routes.ts and routes/user.js verifyLink), each refreshing only the member's own credential; (b) the grant-bearer path via claudeGrantBearerEnv after credential-gate grant admission, including the supervisor (claude-sdk-adapter.ts via resolveClaudeModelRunEnvWithGrant) where there is no engine verdict: it relies on that role always being official Anthropic, and localEngineSpawnRefusal refuses local models. Fixed https://console.anthropic.com/v1/oauth/token URL and public client id, 12 s abort timeout, tokens never logged, persists nothing",
       "adapter": "exchangeClaudeRefreshToken",
       "test": "claude-credential-refresher.test.ts; claude-grant-own-dir.test.ts (Decision 3)"
+    },
+    "server/modules/providers/list/opencode/adapter/gen2/cli.ts#child_process.execFile#1": {
+      "classification": "connector_management_effect",
+      "owner": "OpenCode 2 credential writer (ADR-268 S5)",
+      "purpose": "credential_management",
+      "actorSource": "the authenticated member saving, removing or checking their own provider key in Settings (B-1251: their own tree, never a grantor's)",
+      "gate": "Only through createOpenCode2Credentials after the writer's target allow-list, the empty-key and subscription-token guards and the B-377 login guard: execFile (no shell) of the resolved OpenCode binary with an `auth list|import|logout` argv that passes assertGen2Argv (--standalone: never the background service or port 49374), the key only on stdin, env built from nothing (member's own XDG_DATA_HOME, scratch HOME/XDG/TMPDIR under /var/tmp removed afterwards, project config off, plugins empty) and vetted by assertAnthropicBaseUrlAllowed, 30 s timeout, 1 MiB output, output never logged. Gen 2 is not selectable (supported set {1})",
+      "adapter": "runOpenCode2Cli",
+      "test": "server/modules/providers/list/opencode/adapter/gen2/opencode2-credentials.test.ts and opencode2-credentials.real-binary.test.ts"
+    },
+    "server/modules/providers/list/opencode/adapter/gen2/serve.ts#http.fetch#1": {
+      "classification": "provider_effect_enclosed",
+      "owner": "OpenCode 2 adapter: the per-directory plugin load of Nassaj's own serve (ADR-268 S2)",
+      "purpose": "spawn",
+      "actorSource": "the enclosed WS/REST caller of spawnOpenCode (same turn, same member)",
+      "gate": "Only inside spawnOpenCode2Turn after the caller's ADR-134 LaunchPermit, the version gate and the parity engine: GET /api/location on the http://127.0.0.1:<port> URL built from the port of the serve Nassaj spawned for this turn (listener ownership checked via /proc), Basic auth with that turn's 32-byte password, x-opencode-directory = the turn's cwd; sends no prompt, reads no body. Gen 2 is not selectable (supported set {1})",
+      "adapter": "triggerPluginLoad",
+      "test": "server/modules/providers/list/opencode/adapter/gen2/opencode2-turn.real-binary.test.ts and gen2-launch.test.ts"
     }
   },
   "rules": [
@@ -1056,8 +1065,8 @@
       "owner": "harness latest-version probe (T-1749/ADR-159)",
       "purpose": "latest_version_probe",
       "actorSource": "authenticated settings reader; package name comes from the fixed descriptor table",
-      "gate": "fixed code-owned URL only: npm registry URL built from the descriptor package id, or the descriptor's fixed https://api.github.com/ releases/latest URL (prefix-checked); no auth, abort-controller timeout, response used only as a version string and never executed",
-      "adapter": "defaultFetchNpmLatest / defaultFetchGithubLatest",
+      "gate": "fixed code-owned URL only: npm registry URL built from the descriptor package id; no auth, abort-controller timeout, response used only as a version string and never executed",
+      "adapter": "defaultFetchNpmLatest",
       "test": "version-status.service.test.ts"
     },
     {

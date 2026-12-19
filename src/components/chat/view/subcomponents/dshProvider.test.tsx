@@ -240,7 +240,6 @@ describe('DeepSeek Harness send path', () => {
   });
 
   it('sends dsh-command with the model and Claude restriction inputs', async () => {
-    localStorage.setItem('selected-provider', 'dsh');
     const view = renderComposer({ id: 's1', __provider: 'dsh' });
     act(() => view.hook.result.current.composer.setInput('hello'));
     await act(async () => view.hook.result.current.composer.handleSubmit({ preventDefault: noop } as any));

@@ -88,6 +88,9 @@ const DENY_EXACT = new Set([
     'scripts/lib/release-remote-marker.mjs',
     // ADR-265 A1.1: the release-Node test drives the excluded fedora wrapper's local fallback.
     'scripts/release-node.test.mjs',
+    // T-2244: the fast checks runner calls the excluded orchestrator's fastChecks on OUR main.
+    'scripts/release-fast-checks.mjs',
+    'scripts/lib/release-open-next-commit.mjs',
 ]);
 
 // Directory trees that must not ship even though they sit under an allowed prefix.

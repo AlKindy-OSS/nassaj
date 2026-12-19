@@ -1,8 +1,6 @@
 import fsSync from 'node:fs';
 import path from 'node:path';
 
-import Database from 'better-sqlite3';
-
 import { participantsDb, sessionsDb, sessionTombstonesDb } from '@/modules/database/index.js';
 import { redactLiteralSecrets } from '@/services/isolation/opencode-qwen-plan.js';
 import { redactTitleText } from '@/services/permission-parity/server-tool-output-redactor.js';
@@ -29,6 +27,7 @@ import {
   resolveOpenCodeDataHomes,
 } from './opencode-home.js';
 import { collectOpenCodeSessionSecrets } from './opencode-redaction-secrets.js';
+import { type OpenCodeStoreHandle, type OpenCodeStoreOpening, openOpenCodeStore } from './opencode-store.js';
 import { unwrapOpenCodeRunArgument } from './opencode-sessions.provider.js';
 
 type OpenCodeSessionRow = {
@@ -45,6 +44,16 @@ type SynchronizeRowsResult = {
   processed: number;
   firstSessionId: string | null;
 };
+
+/** Opens the store; a database that cannot be read is warned about and skipped like a failed query. */
+function openStoreOrWarn(dbPath: string): OpenCodeStoreOpening | null {
+  try {
+    return openOpenCodeStore(dbPath);
+  } catch (error) {
+    console.warn('[OpenCodeProvider] Failed to synchronize sessions:', error instanceof Error ? error.message : String(error));
+    return null;
+  }
+}
 
 /**
  * Session indexer for OpenCode's SQLite-backed session store.
@@ -102,7 +111,17 @@ export class OpenCodeSessionSynchronizer implements IProviderSessionSynchronizer
       return { processed: 0, firstSessionId: null };
     }
 
-    const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    const opened = openStoreOrWarn(dbPath);
+    if (!opened) {
+      return { processed: 0, firstSessionId: null };
+    }
+    if (!opened.ok) {
+      // ADR-268 §5: a store migrated by a newer OpenCode than the installed one is not listed.
+      console.warn('[OpenCodeProvider] Skipped an OpenCode database:', opened.refusal);
+      return { processed: 0, firstSessionId: null };
+    }
+    const { store } = opened;
+    const { db, relations } = store;
     try {
       const sinceMillis = since?.getTime() ?? null;
       const limitClause = limit ? 'LIMIT ?' : '';
@@ -116,7 +135,7 @@ export class OpenCodeSessionSynchronizer implements IProviderSessionSynchronizer
           s.time_created AS time_created,
           s.time_updated AS time_updated,
           p.worktree AS worktree
-        FROM session s
+        FROM ${relations.sessions} AS s
         LEFT JOIN project p ON p.id = s.project_id
         WHERE s.time_archived IS NULL
           AND (? IS NULL OR COALESCE(s.time_updated, s.time_created, 0) >= ?)
@@ -147,7 +166,7 @@ export class OpenCodeSessionSynchronizer implements IProviderSessionSynchronizer
       let processed = 0;
       let firstSessionId: string | null = null;
       for (const row of parentRows) {
-        const indexedSessionId = this.upsertSession(db, row, ownerUserId);
+        const indexedSessionId = this.upsertSession(store, row, ownerUserId);
         if (!indexedSessionId) {
           continue;
         }
@@ -173,7 +192,7 @@ export class OpenCodeSessionSynchronizer implements IProviderSessionSynchronizer
   }
 
   private upsertSession(
-    db: Database.Database,
+    store: OpenCodeStoreHandle,
     row: OpenCodeSessionRow,
     ownerUserId: number | null,
   ): string | null {
@@ -196,9 +215,9 @@ export class OpenCodeSessionSynchronizer implements IProviderSessionSynchronizer
     // first prompt; it is redacted with the model profile too (known values, shapes).
     const redact = (text: string | undefined) => redactTitleText(redactLiteralSecrets(
       text,
-      collectOpenCodeSessionSecrets(sessionId, { dataHome: path.dirname(db.name), extraUserIds: [ownerUserId] }),
+      collectOpenCodeSessionSecrets(sessionId, { dataHome: path.dirname(store.db.name), extraUserIds: [ownerUserId] }),
     ));
-    const nextName = this.resolveSessionName(db, sessionId, row.title, existingName, redact);
+    const nextName = this.resolveSessionName(store, sessionId, row.title, existingName, redact);
 
     // OpenCode stores every session in one shared sqlite database, so jsonl_path
     // must stay null to avoid deleting opencode.db when one app session is removed.
@@ -279,7 +298,7 @@ export class OpenCodeSessionSynchronizer implements IProviderSessionSynchronizer
    * and a stored name that is only that title is replaced too.
    */
   private resolveSessionName(
-    db: Database.Database,
+    store: OpenCodeStoreHandle,
     sessionId: string,
     rawRowTitle: string | null,
     existingName: string | null | undefined,
@@ -287,7 +306,7 @@ export class OpenCodeSessionSynchronizer implements IProviderSessionSynchronizer
   ): string | undefined {
     const rowTitle = toTitleText(readOptionalString(rawRowTitle));
     const generatedTitle = rowTitle && !isPlaceholderSessionTitle(rowTitle) ? redact(rowTitle) : undefined;
-    const prompt = this.readFirstPrompt(db, sessionId, redact);
+    const prompt = this.readFirstPrompt(store, sessionId, redact);
     const realRowTitle = prompt.injectedPrefix ? undefined : generatedTitle;
 
     if (existingName && !isReplaceableStoredTitle(existingName)) {
@@ -303,7 +322,7 @@ export class OpenCodeSessionSynchronizer implements IProviderSessionSynchronizer
    * scan), and whether the first user text carried the runtime prefix.
    */
   private readFirstPrompt(
-    db: Database.Database,
+    { db, relations }: OpenCodeStoreHandle,
     sessionId: string,
     redact: (text: string | undefined) => string | undefined,
   ): { title: string | undefined; injectedPrefix: boolean } {
@@ -311,8 +330,8 @@ export class OpenCodeSessionSynchronizer implements IProviderSessionSynchronizer
     try {
       const rows = db.prepare(`
         SELECT p.data AS data
-        FROM message m
-        INNER JOIN part p
+        FROM ${relations.messages} AS m
+        INNER JOIN ${relations.parts} AS p
           ON p.session_id = m.session_id
          AND p.message_id = m.id
         WHERE m.session_id = ?

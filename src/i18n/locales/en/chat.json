@@ -259,6 +259,7 @@
     "backgroundHoldClosed": {
       "drain_proven_idle": "The wait for background tasks ended for a server restart: no task was still running."
     },
+    "sharedWriteLinkReplaced": "This turn wasn't saved in the shared conversation: Claude wrote it to a private copy of yours. That copy was kept aside, nothing was deleted, and the conversation is linked again for the next turn.",
     "redactionHookDrift": "Hiding secrets from the model is incomplete on this server (the protection files changed or are missing). The session continues; tell the owner.",
     "hookDetails": "Show details",
     "sessionWritesLost": {
@@ -522,7 +523,8 @@
     "open": "Schedule this message",
     "title": "Schedule message",
     "editTitle": "Edit scheduled message",
-    "description": "Nassaj will send it in this conversation at the local time you choose.",
+    "description": "Nassaj will send it at the local time you choose.",
+    "newSession": "Send the message in a new session in the same project",
     "message": "Message",
     "quickTime": "Quick time",
     "date": "Date",
@@ -994,6 +996,7 @@
     "PERMISSION_EFFECTIVE_POLICY_REQUIRED": "Not started: a Claude settings file exists but cannot be read, so its permission rules cannot be applied",
     "opencode_parity_rules_invalid": "Blocked: the permission rules could not be applied, so every tool was refused",
     "opencode_parity_unavailable": "Not started: nassaj's OpenCode permission plugin is not intact",
+    "opencode_major_unsupported": "Not sent: the installed OpenCode is OpenCode 2, which this version of nassaj does not support yet. Reinstall OpenCode 1 to continue",
     "opencode_parity_not_loaded": "Not sent: OpenCode did not load nassaj's permission plugin, so nothing was sent to the model",
     "opencode_parity_selftest_failed": "Not started: the installed OpenCode does not apply nassaj's permission rules",
     "opencode_parity_selftest_unavailable": "Not started: the OpenCode permission check could not run; it will be retried shortly",
@@ -1037,7 +1040,6 @@
     "shared_writing_unsupported": "Not sent: only the member who started this conversation can continue it on this provider. Branch it to continue on your own account",
     "shared_write_transcript_conflict": "Not sent: your account already holds a different record under this conversation's name, so it can't be continued from your account. Branch it instead",
     "shared_write_transcript_unavailable": "Not sent: this conversation's record can't be reached right now, so it can't be continued from your account. Try again later or branch it",
-    "shared_writing_cli_unproven": "Not sent: the installed Claude version hasn't been verified for continuing another member's conversation. Ask the administrator to verify it, or branch the conversation",
     "shared_writing_forbidden": "Not sent: you don't have permission to write in this conversation",
     "turn_stop_forbidden": "Not stopped: only the member who started this reply, the project owner or an administrator can stop it now; other members can stop it once it is stuck",
     "orphan_run_unstoppable": "This reply is still running after a server restart and cannot be stopped from here for this provider. It will appear in full when it ends"

@@ -114,6 +114,7 @@
     "showThinking": "Düşünmeyi göster",
     "showToolCalls": "Araç çağrılarını göster",
     "hideErrors": "Hataları gizle",
+    "hideSchedulingTools": "Zamanlama araçlarını gizle",
     "autoScrollToBottom": "Otomatik en alta kaydır",
     "showHardwareUsage": "Donanım kullanımını göster",
     "dragHandle": {
@@ -1297,6 +1298,12 @@
     "defaultHelp": "Yalnızca açık bir ajan varsayılan olabilir.",
     "isDefault": "Varsayılan",
     "toggleLabel": "{{name}} yeni iş için kullanılabilir",
+    "defaultPrompt": {
+      "title": "Varsayılan ajanı seçin",
+      "description": "Bu sürümden itibaren her yeni sohbet, tüm üyeler için sunucunun belirlediği tek bir ajanla başlar. Şimdi seçin; daha sonra Ayarlar'dan değiştirebilirsiniz.",
+      "confirm": "Onayla",
+      "close": "Kapat"
+    },
     "state": {
       "on": "Açık: üyeler bununla yeni iş başlatabilir",
       "off": "Kapalı: kurulu kalır ve güncellenir; eski sohbetleri okunabilir"

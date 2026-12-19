@@ -11,7 +11,8 @@
  *     what the CLI wrote without spending the refresh token; a lock never released
  *     falls back to copying a token with ≥ 30 min left, else to the member's own;
  *   • AT4: a refresh token rotated under Nassaj is never dropped (sidecar + audit);
- *   • AT5: on an unproven CLI version Nassaj never refreshes a grantor;
+ *   • AT5 (flipped by ADR-269 G3): on any CLI version, even one whose file no
+ *     longer names the lock protocol, Nassaj refreshes a grantor under the locks;
  *   • AT15: an unobtainable bearer reads the same everywhere (grantor_not_linked);
  *   • AT17: the bearer read set is the gate's CLAUDE_SETTINGS_KEYS;
  *   • the margin must stay below the measured token lifetime minus one hour.
@@ -45,7 +46,7 @@ const { enforceGrantMarginAtBoot, claudeGrantOwnDirEnabled, resetGrantMarginGuar
 );
 const { registerWarmCredentialProcess, resetWarmCredentialProcessesForTests, terminateStaleWarmProcesses } =
   await import('@/services/isolation/warm-credential-processes.js');
-const { setGrantBearerDepsForTests, resetGrantBearerStateForTests, primeGrantBearerCliVersion } = await import(
+const { setGrantBearerDepsForTests, resetGrantBearerStateForTests, primeGrantBearerLockProbe } = await import(
   '@/modules/providers/services/claude-grant-bearer.service.js'
 );
 const { claudeSelectionState } = await import('@/modules/providers/services/claude-usage-sources.js');
@@ -59,14 +60,15 @@ after(() => {
 });
 
 const HOUR = 3_600_000;
-const PROVEN = '2.1.325';
+type LockVerdict = { verified: boolean; fingerprint: string | null; missing: string[] };
+const VERIFIED: LockVerdict = { verified: true, fingerprint: '1:2:3:4', missing: [] };
 let seq = 0;
 const member = () => userDb.createUser(`adr244-${(seq += 1)}`, 'hash', 'user');
 
 type Exchange = (rt: string) => Promise<{ accessToken: string; refreshToken: string; expiresAt: number }>;
 let exchangeCalls: string[] = [];
 let exchangeImpl: Exchange = async () => { throw new Error('no exchange expected'); };
-let cliVersion: string | null = PROVEN;
+let lockVerdict: LockVerdict = VERIFIED;
 
 beforeEach(async () => {
   process.env.NASSAJ_CLAUDE_GRANT_OWN_DIR = '1';
@@ -77,14 +79,14 @@ beforeEach(async () => {
   resetWarmCredentialProcessesForTests();
   exchangeCalls = [];
   exchangeImpl = async () => { throw new Error('no exchange expected'); };
-  cliVersion = PROVEN;
+  lockVerdict = VERIFIED;
   setGrantBearerDepsForTests({
-    cliVersion: async () => cliVersion,
+    lockProtocol: async () => lockVerdict,
     exchange: async (rt: string) => { exchangeCalls.push(rt); return exchangeImpl(rt); },
     lockWaitMs: 2_000,
     pollMs: 25,
   });
-  await primeGrantBearerCliVersion();
+  await primeGrantBearerLockProbe();
 });
 
 afterEach(() => { delete process.env.NASSAJ_CLAUDE_GRANT_OWN_DIR; });
@@ -277,17 +279,14 @@ describe('ADR-248 Decision 3 — grantor refresh under the CLI locks', () => {
     assert.ok(!audit.metadata.includes('rt-2'));
   });
 
-  it('AT5: an unproven CLI never refreshes a grantor: copy with ≥ 30 min, else grantor_not_linked', async () => {
-    cliVersion = '9.9.9';
-    const { owner, grantee } = grantPair(2 * HOUR);
-    const credBefore = fs.readFileSync(credFile(owner), 'utf8');
-    const copied = await runProfile(grantee);
-    assert.equal(copied.env.CLAUDE_CODE_OAUTH_TOKEN, 'at-1');
-    assert.equal(fs.readFileSync(credFile(owner), 'utf8'), credBefore);
-    writeLogin(owner, 'at-1', 'rt-1', Date.now() + 10 * 60_000);
-    const payload = await profileRefusal(grantee);
-    assert.equal(payload.reason, 'grantor_not_linked');
-    assert.equal(exchangeCalls.length, 0);
+  it('AT5 (ADR-269 G3): an unverified CLI still refreshes a grantor near expiry; the grantee keeps the grant', async () => {
+    lockVerdict = { verified: false, fingerprint: '1:2:3:9', missing: ['.oauth_refresh.lock.owner'] };
+    exchangeImpl = async () => ({ accessToken: 'at-2', refreshToken: 'rt-2', expiresAt: Date.now() + 8 * HOUR });
+    const { owner, grantee } = grantPair(10 * 60_000);
+    const profile = await runProfile(grantee);
+    assert.equal(profile.env.CLAUDE_CODE_OAUTH_TOKEN, 'at-2');
+    assert.deepEqual(exchangeCalls, ['rt-1']);
+    assert.equal(JSON.parse(fs.readFileSync(credFile(owner), 'utf8')).claudeAiOauth.refreshToken, 'rt-2');
   });
 });
 

@@ -74,6 +74,12 @@ test('CLI 2.1.325 is proven for both link modes in the shipped registry, its too
   }
 });
 
+test('CLI 2.1.353 is proven for file_link, the mode the bridge uses (probe run 2026-12-19)', () => {
+  assert.equal(isSharedResumeModeProven('2.1.353', 'file_link'), true);
+  assert.equal(readSharedResumeProven()['2.1.353'].modes.file_link.cleanup_safe, 'pass');
+  assert.equal(readSharedResumeProven()['2.1.353'].modes.file_link.tool_result, 'fail', 'inline truncation kept as data');
+});
+
 test('the shipped registry holds only well-formed versions with both modes recorded', () => {
   for (const [version, entry] of Object.entries(readSharedResumeProven())) {
     assert.match(version, /^\d+\.\d+\.\d+$/u);

@@ -1,17 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import DocumentShareButton from '../../../document-sharing/DocumentShareButton';
 import ImageCropStage from '../../../image-tools/ImageCropStage';
 import ImageToolsButtons from '../../../image-tools/ImageToolsButtons';
 import { useImageTools } from '../../../image-tools/useImageTools';
-import { authenticatedFetch, fileContentUrl } from '../../../../utils/api';
+import { api, authenticatedFetch, fileContentUrl } from '../../../../utils/api';
 import { useFileChangeRevision } from '../../hooks/useFileChangeRevision';
 import type { CodeEditorFile } from '../../types/types';
-import { getPreviewMimeType, type PreviewKind } from '../../utils/previewableFile';
+import { PreviewTooLargeError } from '../../utils/office/readBounded';
+import { getPreviewMimeType, isMissingFileResponse, type PreviewKind } from '../../utils/previewableFile';
+
+import CodeEditorBinaryFile from './CodeEditorBinaryFile';
 
 type CodeEditorMediaPreviewProps = {
   file: CodeEditorFile;
-  kind: PreviewKind;
+  // HTML enters only after a file-specific 404 from the session editor.
+  kind: PreviewKind | 'html';
+  canPreviewProjectCopy?: boolean;
   // DB projectId used to build the raw-content URL; falls back to projectPath
   // for older callers, mirroring useCodeEditorDocument.
   projectId?: string;
@@ -41,6 +47,39 @@ const looksLikePdf = async (blob: Blob): Promise<boolean> => {
 
 type PreviewBlob = { blob: Blob; etag: string | null };
 
+type PreviewFailure = 'unavailable' | 'tooLarge' | 'denied' | 'failed' | 'empty';
+
+class PreviewError extends Error {
+  constructor(readonly reason: PreviewFailure) {
+    super(reason);
+  }
+}
+
+function previewFailure(error: unknown): PreviewFailure {
+  if (error instanceof PreviewTooLargeError) return 'tooLarge';
+  return error instanceof PreviewError ? error.reason : 'failed';
+}
+
+async function checkPreviewResponse(response: Response) {
+  if (response.ok) return;
+  if (await isMissingFileResponse(response)) throw new PreviewError('unavailable');
+  if (response.status === 413) throw new PreviewError('tooLarge');
+  if ([401, 403, 428].includes(response.status)) throw new PreviewError('denied');
+  throw new PreviewError('failed');
+}
+
+async function fetchProjectHtml(projectId: string, path: string, signal: AbortSignal) {
+  const response = await api.readFile(projectId, path);
+  await checkPreviewResponse(response);
+  const { content } = await response.json();
+  if (typeof content !== 'string') throw new PreviewError('failed');
+  if (!content.trim()) throw new PreviewError('empty');
+  signal.throwIfAborted();
+  const { prepareProjectHtml } = await import('../../utils/prepareProjectHtml');
+  signal.throwIfAborted();
+  return prepareProjectHtml(projectId, path, content, signal);
+}
+
 /**
  * Fetches the raw bytes with a MIME type the browser can render. The content
  * endpoint requires the auth header, so the media element gets a blob URL
@@ -54,9 +93,7 @@ const fetchPreviewBlob = async (
   signal: AbortSignal,
 ): Promise<PreviewBlob> => {
   const response = await authenticatedFetch(contentUrl, { signal });
-  if (!response.ok) {
-    throw new Error(`Request failed with status ${response.status}`);
-  }
+  await checkPreviewResponse(response);
   const etag: string | null = response.headers.get('etag');
   const blob = await response.blob();
 
@@ -86,6 +123,7 @@ const fetchPreviewBlob = async (
 export default function CodeEditorMediaPreview({
   file,
   kind,
+  canPreviewProjectCopy = false,
   projectId,
   isSidebar,
   isFullscreen,
@@ -93,14 +131,19 @@ export default function CodeEditorMediaPreview({
   onToggleFullscreen,
   labels,
 }: CodeEditorMediaPreviewProps) {
+  const { t } = useTranslation('codeEditor');
+  // CodeEditor keys this view to the original project, session and path.
+  // Opting in here never replaces the session's editor document or save target.
+  const [projectCopy, setProjectCopy] = useState(false);
+  const [html, setHtml] = useState<string | null>(null);
   const [url, setUrl] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<PreviewFailure | null>(kind === 'html' ? 'unavailable' : null);
+  const [loading, setLoading] = useState(kind !== 'html');
   // Identifies which file the current `url` was loaded for. Rendering is gated on
   // this so a blob from a previously-opened file can never show under the new
   // file (the editor reuses this component instance across files).
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
-  const fileSessionId = file.sessionId ?? null;
+  const fileSessionId = projectCopy ? null : file.sessionId ?? null;
   const sourceKey = `${projectId ?? ''}:${fileSessionId ?? ''}:${file.path}:${kind}`;
 
   // ETag of the shown bytes; when the server sends one, a change on disk is
@@ -112,15 +155,16 @@ export default function CodeEditorMediaPreview({
     projectId,
     filePath: file.path,
     sessionId: fileSessionId,
-    enabled: loadedKey === sourceKey && Boolean(etag),
+    enabled: !projectCopy && loadedKey === sourceKey && Boolean(etag),
     knownEtag: etag,
   });
 
   useEffect(() => {
+    if (kind === 'html' && !projectCopy) return;
     if (!projectId) {
       setUrl(null);
       setLoadedKey(null);
-      setError(labels.error);
+      setError('failed');
       setLoading(false);
       return;
     }
@@ -136,6 +180,11 @@ export default function CodeEditorMediaPreview({
           setError(null);
           setUrl(null);
         }
+        if (kind === 'html') {
+          const prepared = await fetchProjectHtml(projectId, file.path, controller.signal);
+          if (!controller.signal.aborted) setHtml(prepared);
+          return;
+        }
         // B-1689: the chat session's overlay copy when opened from that chat.
         const contentUrl = fileContentUrl(projectId, file.path, fileSessionId);
         const loaded = await fetchPreviewBlob(contentUrl, file.name, kind, controller.signal);
@@ -147,17 +196,16 @@ export default function CodeEditorMediaPreview({
         setLoadedKey(sourceKey);
       } catch (loadError: unknown) {
         if (controller.signal.aborted) return;
-        console.error('Error loading preview:', loadError);
         // A failed reload keeps the last good view.
-        if (!background) setError(labels.error);
+        if (!background) setError(previewFailure(loadError));
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
 
     loadMedia();
     return () => controller.abort();
-  }, [file.path, file.name, fileSessionId, projectId, kind, sourceKey, labels.error, revision]);
+  }, [file.path, file.name, fileSessionId, projectId, kind, sourceKey, projectCopy, revision]);
 
   // Frees each blob URL once it is replaced or the preview closes.
   useEffect(() => () => {
@@ -216,18 +264,57 @@ export default function CodeEditorMediaPreview({
     }
   };
 
+  const offerProjectCopy = canPreviewProjectCopy && !projectCopy && error === 'unavailable';
+  const projectCopyAction = offerProjectCopy && (
+    <button
+      type="button"
+      onClick={() => { setLoading(true); setProjectCopy(true); }}
+      className="min-h-11 rounded-md bg-primary px-4 py-2 font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:bg-primary/80"
+    >
+      {t('projectCopy.open')}
+    </button>
+  );
+  if (kind === 'html' && !projectCopy) {
+    return (
+      <CodeEditorBinaryFile
+        file={file}
+        projectId={projectId}
+        isSidebar={isSidebar}
+        isFullscreen={isFullscreen}
+        onClose={onClose}
+        onToggleFullscreen={onToggleFullscreen}
+        title={t('loadError.failedTitle')}
+        message={t('projectCopy.sessionUnavailable')}
+        projectCopyAction={projectCopyAction}
+      />
+    );
+  }
+
+  const errorMessage = () => {
+    if (offerProjectCopy) return t('projectCopy.sessionUnavailable');
+    if (!projectCopy) return labels.error;
+    if (error === 'tooLarge') return t('projectCopy.tooLarge');
+    if (error === 'denied') return t('projectCopy.denied');
+    if (error === 'empty') return t('projectCopy.empty');
+    return t('projectCopy.failed');
+  };
+
   const previewBody = (
-    <div className="relative flex h-full w-full flex-col items-center justify-center bg-muted/30 p-2">
+    <div className="relative flex min-h-0 w-full flex-1 flex-col items-center justify-center overflow-auto bg-muted/30 p-2">
       {loading && (
-        <div className="text-sm text-muted-foreground">{labels.loading}</div>
+        <div role="status" className="text-sm text-muted-foreground">{labels.loading}</div>
       )}
 
       {!loading && currentUrl && renderMedia()}
+      {!loading && html && (
+        <iframe title={file.name} sandbox="" referrerPolicy="no-referrer" srcDoc={html} className="h-full w-full border-0 bg-card" />
+      )}
 
-      {!loading && !currentUrl && (
-        <div className="flex flex-col items-center gap-3 p-8 text-center text-muted-foreground">
-          <p className="text-sm">{error || labels.error}</p>
-          <p className="break-all text-xs">{file.path}</p>
+      {!loading && !currentUrl && !html && (
+        <div className="my-auto flex max-w-full shrink-0 flex-col items-center gap-3 p-4 text-center">
+          <p role="alert" className="leading-relaxed text-foreground">{errorMessage()}</p>
+          <bdi dir="ltr" className="max-w-full break-all text-sm text-muted-foreground">{file.path}</bdi>
+          {projectCopyAction}
         </div>
       )}
     </div>
@@ -236,7 +323,7 @@ export default function CodeEditorMediaPreview({
   const headerActions = (
     <div className="flex shrink-0 items-center gap-0.5">
       {kind === 'image' && <ImageToolsButtons tools={imageTools} />}
-      <DocumentShareButton projectId={projectId} filePath={file.path} />
+      {!projectCopy && <DocumentShareButton projectId={projectId} filePath={file.path} />}
       {canOpenInNewTab && currentUrl && (
         <a
           href={currentUrl}
@@ -286,8 +373,11 @@ export default function CodeEditorMediaPreview({
 
   const header = (
     <div className="flex flex-shrink-0 items-center justify-between border-b border-border px-3 py-1.5">
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        <h3 className="truncate text-sm font-medium text-foreground">{file.name}</h3>
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+        <h3 className="truncate text-sm font-medium text-foreground"><bdi>{file.name}</bdi></h3>
+        {projectCopy && (
+          <span role="status" className="max-w-full shrink-0 text-sm text-muted-foreground">{t('projectCopy.readOnly')}</span>
+        )}
       </div>
       {headerActions}
     </div>

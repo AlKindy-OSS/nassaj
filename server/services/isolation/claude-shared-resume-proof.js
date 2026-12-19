@@ -6,11 +6,12 @@
  * Two link modes: `file_link` (the writer has a real project dir holding a link
  * `<sid>.jsonl` → the recorded file and a link `<sid>/` → its sidecar dir) and
  * `dir_link` (the writer's encoded project dir is itself a link). A mode is
- * admitted for a version only after `node scripts/prove-claude-shared-resume.mjs`
- * passed every required check live against that CLI. The registry is committed,
- * so a node admits a version only once a release ships its proof. Fails closed.
- * The bridge uses `file_link` only (ADR-173 M-d: a dir link would share the creator's
- * `memory/`); `dir_link` is still probed and recorded as data.
+ * recorded as proven for a version after `node scripts/prove-claude-shared-resume.mjs`
+ * passed every required check live against that CLI.
+ * ADR-269: diagnostics only. No runtime path admits or refuses a CLI by this registry
+ * (the bridge checks the link after each turn instead); the inventory test
+ * `proof-registry-readers.inventory.test.ts` keeps readers out of runtime paths.
+ * `dir_link` is probed and recorded as data (ADR-173 M-d: the bridge never makes one).
  */
 
 import fs from 'node:fs';

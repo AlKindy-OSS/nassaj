@@ -1251,14 +1251,15 @@ export default function ChatComposer({
     displayProvider, requestedLevel, requestedThinkingMode,
   );
   const saveScheduledMessage = useCallback(async (
-    content: string, scheduledFor: string | undefined, correctedOptions?: ScheduledMessage['options'],
+    content: string, scheduledFor: string | undefined, scheduleOptions?: ScheduledMessage['options'],
   ) => {
     if (scheduledEdit) {
-      await scheduled.update(scheduledEdit.id, content, scheduledFor, correctedOptions);
+      await scheduled.update(scheduledEdit.id, content, scheduledFor, scheduleOptions);
       return;
     }
     if (!scheduledFor) throw new Error('scheduled_for_required');
     const options: Record<string, unknown> = {};
+    if (scheduleOptions?.sessionTarget === 'new') options.sessionTarget = 'new';
     if (sessionCurrentModel) options.model = sessionCurrentModel;
     if (thinkingMode !== 'none') options.effort = thinkingMode;
     // B-2043: the composer bar's own mode, whatever it is; the server checks it

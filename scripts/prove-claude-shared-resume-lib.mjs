@@ -68,6 +68,36 @@ export function filesUnder(dir, pattern) {
     .map((entry) => path.join(entry.parentPath, entry.name));
 }
 
+/** The Linux managed-policy file of the Claude CLI; it outranks the scratch home's settings. */
+export const MANAGED_SETTINGS_FILE = '/etc/claude-code/managed-settings.json';
+
+/**
+ * The managed policy's `cleanupPeriodDays` (ADR-259 D1 pins 3650), or null when the policy is
+ * absent, unreadable, or carries no positive integer.
+ * @param {string} [file]
+ * @returns {number|null}
+ */
+export function managedCleanupPeriodDays(file = MANAGED_SETTINGS_FILE) {
+  try {
+    const days = JSON.parse(fs.readFileSync(file, 'utf8'))?.cleanupPeriodDays;
+    return Number.isInteger(days) && days > 0 ? days : null;
+  } catch {
+    return null;
+  }
+}
+
+const BASE_SWEEP_AGE_DAYS = 40;
+
+/**
+ * Age (days) of the sweep check's seeded files: past the retention the CLI applies, so a sweep
+ * must fire. A managed policy overrides the scratch home's `cleanupPeriodDays: 1`.
+ * @param {number|null} managedDays
+ * @returns {number}
+ */
+export function sweepAgeDays(managedDays) {
+  return Math.max(BASE_SWEEP_AGE_DAYS, (managedDays ?? 0) + 30);
+}
+
 /**
  * The mode's check verdicts from the turn records; a check never observed is `unproven`.
  * @param {Record<string, 'pass'|'fail'|'unproven'>} observed

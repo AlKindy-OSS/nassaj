@@ -19,7 +19,8 @@ export const MANIFEST_SCHEMA = 1;
 /** File name of the manifest inside a job snapshot dir. */
 export const MANIFEST_FILE = 'manifest.json';
 
-export const MANIFEST_KINDS = ['update', 'restore-compatible', 'manual-rollback'] as const;
+/** `crossing`: the OpenCode 1 → 2 move (ADR-268 §6); kept outside the age and count caps. */
+export const MANIFEST_KINDS = ['update', 'restore-compatible', 'manual-rollback', 'crossing'] as const;
 export const MANIFEST_STATES = [
   'queued', 'preflight', 'snapshotting', 'snapshotted', 'recheck', 'mutating', 'verifying',
   'succeeded', 'noop', 'recovering', 'rolled_back', 'rollback_failed', 'abandoned',

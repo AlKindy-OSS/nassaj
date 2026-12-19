@@ -380,3 +380,48 @@ test('C-1: an updater whose group cannot be recorded is killed at once (the run 
   assert.notEqual(result.code, 0);
   assert.ok(Date.now() - started < 10_000, 'killed, not waited out');
 });
+
+test('ADR-267: the snapshot is on disk the moment startSnapshotJob returns (serial admission covers disk)', async () => {
+  installCodex(w, '1.0.0');
+  w.updater = codexInstaller(w, '2.0.0');
+  const initial = await startHarnessUpdate('codex', { userId: 1 });
+  const jobDir = path.join(w.snapshotRoot, 'codex', initial.jobId);
+  assert.ok(fs.existsSync(path.join(jobDir, 'binary')), 'binary snapshot already written');
+  assert.notEqual(loadManifest(jobDir).binary, null);
+  await _awaitHarnessJob(initial.jobId);
+  assert.equal(getHarnessUpdateJob(initial.jobId)!.status, 'succeeded');
+});
+
+test('ADR-267: jobs for two different harnesses overlap and both succeed', async () => {
+  codexWithStores();
+  const agy = installSingleFile(w, '.local/bin/agy', 'agy 1.2.12');
+  const toCodex = codexInstaller(w, '2.0.0');
+  w.updater = (cmd, args, env) => {
+    if (path.basename(cmd) !== 'agy') return toCodex(cmd, args, env);
+    fs.writeFileSync(agy, 'agy 1.3.0');
+    return ok();
+  };
+  // Each updater waits until the other one is also running: proves real overlap.
+  const both = Promise.withResolvers<void>();
+  let entered = 0;
+  const runCommand = w.rt.runCommand!;
+  _setSnapshotRuntimeOverrides({
+    ...w.rt,
+    runCommand: async (...args) => {
+      if (++entered === 2) both.resolve();
+      await both.promise;
+      return runCommand(...args);
+    },
+  });
+  const first = await startHarnessUpdate('codex', { userId: 1 });
+  const second = await startHarnessUpdate('agy', { userId: 1 });
+  assert.equal(isHarnessLeased('codex'), true, 'codex still in flight');
+  assert.equal(isHarnessLeased('antigravity'), true);
+  await Promise.all([_awaitHarnessJob(first.jobId), _awaitHarnessJob(second.jobId)]);
+  assert.equal(getHarnessUpdateJob(first.jobId)!.status, 'succeeded');
+  assert.equal(getHarnessUpdateJob(second.jobId)!.status, 'succeeded');
+  assert.equal(liveVersion(launcher()), '2.0.0');
+  assert.equal(fs.readFileSync(agy, 'utf8'), 'agy 1.3.0');
+  assert.equal(isHarnessRecoveryBlocked('codex'), false);
+  assert.equal(isHarnessRecoveryBlocked('antigravity'), false);
+});

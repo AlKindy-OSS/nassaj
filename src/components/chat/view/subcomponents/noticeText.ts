@@ -37,6 +37,8 @@ export function noticeText(
   }
   if (message.noticeCode === 'hook_failed') return t('chatNotice.hookFailed');
   if (message.noticeCode === 'redaction_hook_drift') return t('chatNotice.redactionHookDrift');
+  // ADR-269: a shared writer's turn landed in a private copy; the link was restored.
+  if (message.noticeCode === 'shared_write_link_replaced') return t('chatNotice.sharedWriteLinkReplaced');
   if (message.noticeCode === 'session_writes_lost') return writesLostText(message, t);
   // B-1132: a drain proved the held background task gone and ended the wait.
   if (message.noticeCode === 'background_hold_closed' && message.noticeReason === 'drain_proven_idle') {

@@ -42,6 +42,7 @@ import { prepareCodexLocalHome } from './codex-local-home.js';
 import {
   assertRecorderCatches, netnsAvailable, packetRecorderAvailable, recordInNetns, strayAttempts, type Attempt, type Listen,
 } from './netns-recorder.fixture-helper.js';
+import { assertNoCredentialLeak } from './local-leak-assertion.fixture-helper.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HARNESS = path.join(HERE, 'codex-local-header-echo.fixture.mjs');
@@ -133,13 +134,13 @@ type Resolved = { address: string; family: 4 | 6 };
 /** The production local sequence (codex-local-run.js), no DB. */
 async function protectedLaunch(sb: Sandbox, key: string | null, server = SERVER, resolved: Resolved = { address: ECHO.host, family: 4 }) {
   const env = memberEnv(sb);
-  const applied = await applyCodexLocalEngineEnvOrThrow(env, { userId: 7, requestedModel: MODEL, storedPin: null, cliVersion: '0.0.0' }, {
+  const applied = await applyCodexLocalEngineEnvOrThrow(env, { userId: 7, requestedModel: MODEL, storedPin: null }, {
     enabled: () => true,
     runnable: () => true,
     listServers: () => [{ ...server, verifiedAddresses: [resolved.address] }],
     getSecret: () => key,
     resolvePrivate: async () => resolved,
-    isVersionProven: () => true,
+    leakObserved: async () => false,
   });
   assert.ok(applied, 'a local model id takes the local path');
   env.CODEX_HOME = await prepareCodexLocalHome(env.CODEX_HOME as string, applied.local.serverId, {
@@ -172,6 +173,8 @@ function runRecorded(sb: Sandbox, tag: string, launch: { env: NodeJS.ProcessEnv;
 }
 
 function assertLocalKeyOnly(run: { requests: Request[]; attempts: Attempt[] }, listen: Listen = ECHO): void {
+  // ADR-269 G2: the only assertion that feeds the leak kill switch (a vendor credential on the wire).
+  assertNoCredentialLeak('codex', 'codex-local-engine.header-echo.test.ts', run.requests);
   const responses = run.requests.filter((request) => request.path.startsWith('/v1/responses'));
   assert.ok(responses.length > 0, 'the protected CLI reached my server');
   for (const request of run.requests) {

@@ -80,13 +80,14 @@ describe('CLI_PROVIDERS — auth-status probe fan-out', () => {
   it('still probes the enabled providers (without cursor/kimi/glm/hermes/qwen)', () => {
     // Probing glm is what produced the misleading standalone "Connected" badge
     // fed by a key store the OpenCode carrier never reads.
+    // In the one harness order (shared/harnessOrder.ts).
     expect(CLI_PROVIDERS).toEqual([
-      'claude',
-      'codex',
       'antigravity',
-      'opencode',
+      'codex',
+      'claude',
       // T-2086: dsh is probed through the DeepSeek key status it runs on.
       'dsh',
+      'opencode',
     ]);
   });
 });

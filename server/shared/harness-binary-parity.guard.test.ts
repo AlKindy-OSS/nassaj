@@ -530,6 +530,9 @@ const SINK_ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({
   'modules/turn-supervisor/adapters/isolated-cli-cage.ts#systemctl': 'systemctl control of that unit',
   // Extended adapter: `binary` is pinned by probe() from resolveOpenCodeBinaryPath.
   'modules/turn-supervisor/adapters/extended-cli-adapter.ts#binary': 'pinned at probe() from resolveOpenCodeBinaryPath',
+  // ADR-268 S2: gen-2 serve runs the `binary` spawnOpenCode resolved from the registry and
+  // handed unchanged through launch.spawnTurn (the same value gen 1 spawns).
+  'modules/providers/list/opencode/adapter/gen2/serve.ts#binary': 'registry opencode binary passed through launch.spawnTurn',
   // Managed claude terminal: realBinary is resolveRealClaudeBinary() (registry),
   // carried server → PTY env contract.
   'services/isolation/managed-claude-launcher.ts#realBinary': 'server-resolved resolveRealClaudeBinary() via the PTY contract',

@@ -52,6 +52,9 @@ const TOOL_ERROR_MARK = /nassaj:(permission_denied_by_claude_rule|opencode_parit
 /** Env families stripped from the child (stage 0 item 10 lists the 1.19.5 members). */
 const STRIPPED_ENV = /^OPENCODE_(EXPERIMENTAL|ENABLE)_|^OPENCODE_EXPERIMENTAL$|^OPENCODE_PURE$|^NASSAJ_OPENCODE_PARITY_/;
 
+/** One Claude rule as the L1 emitters read it (claude-permission-rules.js IR). */
+export type OpenCodeRuleIr = { tool: string; kind: string; match: string | null; pattern: string | null; effect: 'deny' | 'ask' };
+
 /** A refusal carrying the error code the client shows. */
 export class OpenCodeParityRefusal extends Error {
   code: string;
@@ -73,24 +76,24 @@ export function parityRoot(env: NodeJS.ProcessEnv = process.env): string {
 
 const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 
-/** True when `dir` holds exactly the plugin file with the expected content. */
-function pluginDirIntact(dir: string, source: Buffer): boolean {
+/** True when `dir` holds exactly the plugin file `name` with the expected content. */
+function pluginDirIntact(dir: string, source: Buffer, name: string): boolean {
   try {
     const names = fs.readdirSync(dir);
-    return names.length === 1 && names[0] === PLUGIN_NAME
-      && fs.readFileSync(path.join(dir, PLUGIN_NAME)).equals(source);
+    return names.length === 1 && names[0] === name
+      && fs.readFileSync(path.join(dir, name)).equals(source);
   } catch {
     return false;
   }
 }
 
 /** Writes the plugin into a fresh staging dir and moves it to `dir` (first writer wins). */
-function stagePluginDir(root: string, dir: string, source: Buffer): void {
+function stagePluginDir(root: string, dir: string, source: Buffer, name: string): void {
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const staging = fs.mkdtempSync(path.join(root, '.staging-'));
   // Owner-only directory, read-only file. Not a config dir (opencode never writes
   // here); integrity is the per-spawn check, not the mode bits.
-  fs.writeFileSync(path.join(staging, PLUGIN_NAME), source, { mode: 0o444 });
+  fs.writeFileSync(path.join(staging, name), source, { mode: 0o444 });
   try {
     fs.renameSync(staging, dir);
   } catch {
@@ -108,12 +111,14 @@ function stagePluginDir(root: string, dir: string, source: Buffer): void {
  * @returns {{ dir: string, file: string, hash: string }}
  */
 export function ensureParityPluginDir(root: string = parityRoot(), sourceFile: string = PLUGIN_SOURCE) {
+  // ADR-268: the file keeps its source name (gen 1 `nassaj-claude-parity.js`, gen 2 `index.js`).
+  const name = path.basename(sourceFile);
   const source = fs.readFileSync(sourceFile);
   const hash = sha256(source);
   const dir = path.join(root, `nassaj-parity-${hash.slice(0, 32)}`);
-  const file = path.join(dir, PLUGIN_NAME);
-  if (!fs.existsSync(dir)) stagePluginDir(root, dir, source);
-  if (pluginDirIntact(dir, source)) return { dir, file, hash };
+  const file = path.join(dir, name);
+  if (!fs.existsSync(dir)) stagePluginDir(root, dir, source, name);
+  if (pluginDirIntact(dir, source, name)) return { dir, file, hash };
   const quarantine = `${dir}.quarantine-${Date.now()}-${randomUUID().slice(0, 8)}`;
   try {
     fs.renameSync(dir, quarantine);
@@ -124,8 +129,8 @@ export function ensureParityPluginDir(root: string = parityRoot(), sourceFile: s
   console.warn('[OpenCode] parity plugin dir was not intact; quarantined and re-staged', {
     code: 'opencode_parity_plugin_quarantined', quarantine: path.basename(quarantine),
   });
-  if (!fs.existsSync(dir)) stagePluginDir(root, dir, source);
-  if (!pluginDirIntact(dir, source)) {
+  if (!fs.existsSync(dir)) stagePluginDir(root, dir, source, name);
+  if (!pluginDirIntact(dir, source, name)) {
     throw new OpenCodeParityRefusal(PARITY_CODES.unavailable, 'The OpenCode parity plugin directory is not intact.');
   }
   return { dir, file, hash };
@@ -144,6 +149,8 @@ export function prepareOpenCodeL1(input: {
   userId: string | number | null;
   disallowedTools?: unknown[];
   managedSettingsDir?: string;
+  /** ADR-268: the generation's L1 emitter (default: OpenCode 1's `OPENCODE_PERMISSION` map). */
+  emit?: (input: { plan: boolean; rules: OpenCodeRuleIr[] }) => unknown;
 }): string {
   const ctx = { userId: input.userId, managedSettingsDir: input.managedSettingsDir };
   let sources = readClaudeSpawnSettings(input.claudeEnv ?? { HOME: os.homedir() }, input.cwd, ctx);
@@ -152,11 +159,11 @@ export function prepareOpenCodeL1(input: {
   if (unreadable.length) {
     throw new OpenCodeParityRefusal(PARITY_CODES.policy, `Claude settings cannot be read: ${unreadable.join(', ')}.`);
   }
-  return JSON.stringify(emitOpenCodeRules({ plan: input.claudeMode === 'plan', rules }));
+  return JSON.stringify((input.emit ?? emitOpenCodeRules)({ plan: input.claudeMode === 'plan', rules }));
 }
 
 /** The inline config nassaj already built (or a new one); throws when it is not a JSON object. */
-function readInlineConfig(text: string | undefined): Record<string, unknown> {
+export function readInlineConfig(text: string | undefined): Record<string, unknown> {
   if (text === undefined) return {};
   let inline: unknown;
   try {

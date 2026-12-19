@@ -28,7 +28,7 @@ import {
   type SessionBucketKey,
   type SessionBuckets,
 } from '../../shared/sessionBuckets';
-import { resolveNewWorkHarness } from '../stores/harnessAvailabilityStore';
+import { getSelectedProvider } from '../stores/selectedProviderStore';
 
 import {
   addDeepLinkedRow,
@@ -1019,8 +1019,9 @@ export function useProjectsState({
       return;
     }
 
-    // ADR-258 D7: the message went to the harness the one resolver picked.
-    const normalizedProvider = resolveNewWorkHarness() as LLMProvider;
+    // The first message went to the new chat's live provider (the server
+    // default or this chat's own pick, T-2236), mirrored by the chat hook.
+    const normalizedProvider = getSelectedProvider() as LLMProvider;
 
     setSelectedSession({
       id: sessionId,
@@ -1081,7 +1082,7 @@ export function useProjectsState({
 
       setActiveTab('chat');
 
-      if (resolveNewWorkHarness() === 'cursor') {
+      if (session.__provider === 'cursor') {
         sessionStorage.setItem('cursorSessionId', session.id);
       }
 

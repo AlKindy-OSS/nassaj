@@ -61,6 +61,11 @@ export const TOOL_DISPLAY_TOGGLES: PreferenceToggleItem[] = [
     labelKey: 'quickSettings.hideErrors',
     icon: EyeOff,
   },
+  {
+    key: 'hideSchedulingTools',
+    labelKey: 'quickSettings.hideSchedulingTools',
+    icon: EyeOff,
+  },
 ];
 
 export const VIEW_OPTION_TOGGLES: PreferenceToggleItem[] = [

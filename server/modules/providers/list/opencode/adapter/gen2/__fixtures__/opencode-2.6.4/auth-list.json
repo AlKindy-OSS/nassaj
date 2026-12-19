@@ -1,0 +1,44 @@
+[
+  {
+    "id": "anthropic",
+    "name": "Anthropic",
+    "connections": [
+      {
+        "type": "credential",
+        "id": "cred_nassaj_a",
+        "label": "API key",
+        "method": "key"
+      }
+    ]
+  },
+  {
+    "id": "openai",
+    "name": "OpenAI",
+    "connections": [
+      {
+        "type": "credential",
+        "id": "cred_nassaj_o",
+        "label": "API key",
+        "method": "key"
+      },
+      {
+        "type": "credential",
+        "id": "cred_nassaj_x",
+        "label": "Login",
+        "method": "oauth"
+      }
+    ]
+  },
+  {
+    "id": "openrouter",
+    "name": "OpenRouter",
+    "connections": [
+      {
+        "type": "credential",
+        "id": "cred_nassaj_r",
+        "label": "API key",
+        "method": "key"
+      }
+    ]
+  }
+]

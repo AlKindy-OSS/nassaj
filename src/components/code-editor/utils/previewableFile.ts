@@ -5,6 +5,13 @@
 
 export type PreviewKind = 'image' | 'pdf' | 'video' | 'audio';
 
+/** Both file routes also return 404 for an inaccessible project or session. */
+export async function isMissingFileResponse(response: Response): Promise<boolean> {
+  if (response.status !== 404 || !response.headers.get('content-type')?.includes('application/json')) return false;
+  const body = await response.json().catch(() => null);
+  return body?.error === 'File not found';
+}
+
 // Single source of truth: every extension the browser can preview, mapped to the
 // MIME type we apply when the server response has a missing/generic Content-Type.
 // The preview kind is derived from the MIME type so the two never drift apart.

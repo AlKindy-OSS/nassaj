@@ -185,7 +185,7 @@ export function normalizeScheduledOptions(value: unknown): ScheduledMessageOptio
     throw new ScheduledMessageError('invalid_options', 400);
   }
   const input = value as Record<string, unknown>;
-  const allowed = new Set(['model', 'effort', 'permissionMode', 'mode', 'coordinationLevel', 'excerptInclude']);
+  const allowed = new Set(['model', 'effort', 'permissionMode', 'mode', 'coordinationLevel', 'excerptInclude', 'sessionTarget']);
   if (Object.keys(input).some((key) => !allowed.has(key))) {
     throw new ScheduledMessageError('unsupported_option', 400);
   }
@@ -198,6 +198,7 @@ export function normalizeScheduledOptions(value: unknown): ScheduledMessageOptio
     output.model = input.model.trim();
   }
   const enums: Record<string, readonly string[]> = {
+    sessionTarget: ['current', 'new'],
     effort: TURN_EFFORTS,
     permissionMode: KNOWN_PERMISSION_MODES,
     mode: ['chat', 'agent'],
@@ -224,7 +225,7 @@ export function scheduledTurnOptions(provider: string, input: unknown) {
   if (availability) throw new ScheduledMessageError(availability.code, availability.retryable ? 503 : 409);
   const stored = normalizeScheduledOptions(input);
   assertHarnessPermissionMode(provider, stored.permissionMode);
-  const { effort, coordinationLevel, ...other } = stored;
+  const { effort, coordinationLevel, sessionTarget: _target, ...other } = stored;
   const result = resolveTurnOptions(provider, { effort, coordinationLevel });
   if (!result.ok) throw new ScheduledMessageError(result.code, 400);
   return { stored, runtime: { ...other, ...result.options } };
@@ -278,7 +279,7 @@ export function createScheduledMessagesService(deps: {
   sessionExists(sessionId: string): boolean;
   getSessionProvider(sessionId: string): string | null | undefined;
   canWriteSession(sessionId: string, userId: number): boolean;
-  dispatch(message: ScheduledMessage, user: ActiveUser): Promise<ScheduledDispatchAcceptance>;
+  dispatch(message: ScheduledMessage, user: ActiveUser, onCreated: (id: string) => void): Promise<ScheduledDispatchAcceptance>;
   /** ADR-243 §4 (M1): classifier port; absent = person-addressed texts are refused. */
   personNoteCheck?: PersonNoteCheck;
   audit(action: AuditAction, metadata: Record<string, unknown>, userId: number): void;
@@ -304,13 +305,14 @@ export function createScheduledMessagesService(deps: {
   // turn completes, and every pre-acceptance delivery is tracked in `inflight`
   // so stop() can drain it. Both are in-process state only.
   let claiming: Promise<Array<Promise<void>> | null> | null = null;
-  const busySessions = new Map<string, number>();
+  // The source reserves the queue slot. Only the actual provider session counts in the drain.
+  const busySessions = new Map<string, { userId: number; turnId: string | null }>();
   const inflight = new Set<Promise<void>>();
 
   /** Users already running their per-user share of scheduled turns. */
   const saturatedUsers = (): number[] => {
     const load = new Map<number, number>();
-    for (const userId of busySessions.values()) load.set(userId, (load.get(userId) ?? 0) + 1);
+    for (const { userId } of busySessions.values()) load.set(userId, (load.get(userId) ?? 0) + 1);
     return [...load].filter(([, count]) => count >= MAX_CONCURRENT_SCHEDULED_PER_USER).map(([userId]) => userId);
   };
 
@@ -424,7 +426,10 @@ export function createScheduledMessagesService(deps: {
     try {
       let dispatched: Promise<ScheduledDispatchAcceptance>;
       try {
-        dispatched = Promise.resolve(deps.dispatch(message, user));
+        const slot = busySessions.get(message.sessionId);
+        dispatched = Promise.resolve(deps.dispatch(message, user, id => {
+          if (slot && slot.turnId === null) slot.turnId = id;
+        }));
       } catch {
         return { success: false, retryable: true, errorCode: 'dispatch_unavailable' };
       }
@@ -559,7 +564,10 @@ export function createScheduledMessagesService(deps: {
         new Date(now()).toISOString(), leaseMs, [...busySessions.keys()], saturatedUsers(),
       );
       if (!message?.leaseToken) break;
-      busySessions.set(message.sessionId, message.userId);
+      busySessions.set(message.sessionId, {
+        userId: message.userId,
+        turnId: message.options?.sessionTarget === 'new' ? null : message.sessionId,
+      });
       preSpawn.add(message.sessionId);
       const task: Promise<void> = deliver(message).finally(() => { inflight.delete(task); });
       inflight.add(task);
@@ -735,7 +743,8 @@ export function createScheduledMessagesService(deps: {
     },
     /** B-1394: session ids of this queue's turns that may already be provider sessions (spawned, not ended). */
     drainSessionTurnIds(): string[] {
-      return [...busySessions.keys()].filter((sessionId) => !preSpawn.has(sessionId));
+      return [...busySessions].flatMap(([source, slot]) =>
+        !preSpawn.has(source) && slot.turnId ? [slot.turnId] : []);
     },
     /**
      * B-1394 (H1): the dispatcher's last step before spawning a provider turn.

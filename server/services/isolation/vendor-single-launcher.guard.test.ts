@@ -176,9 +176,14 @@ const SERVER_DIR = path.join(REPO_ROOT, 'server');
 /**
  * A spawn primitive invocation: spawn / spawnSync / spawnFunction / crossSpawn /
  * execa / execFile / execFileSync, plus the `spawn.sync|.async` member forms.
+ *
+ * `spawnTurn(` is the OpenCode adapter's turn start (ADR-268): since a71eb9fef the
+ * launcher resolves the binary, builds and sanitizes the env, then hands its spawn
+ * function to `openCode.launch.spawnTurn`, which only calls it. That call is the
+ * launcher's spawn site; the adapter files receive binary and env and resolve neither.
  */
 const SPAWN_PRIMITIVE =
-  /\b(spawn|spawnSync|spawnFunction|crossSpawn|execa|execFile|execFileSync)\s*(\.\s*(sync|async))?\s*\(/;
+  /\b(spawn|spawnSync|spawnFunction|crossSpawn|execa|execFile|execFileSync|spawnTurn)\s*(\.\s*(sync|async))?\s*\(/;
 
 /**
  * A reference to the canonical way to LOCATE/IMPORT a governed vendor CLI binary.

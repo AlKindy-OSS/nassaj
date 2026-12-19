@@ -982,7 +982,7 @@ async function queryCodexOwned(invocation) {
       await assertCodexRuntimeCompatible(launchIdentity);
       localRun = localPath ? await resolveCodexLocalRunOrThrow({
         userId: ws?.userId, storedEngine: localPath.storedEngine,
-        requestedModel: resolvedModel ?? null, cliVersion: launchIdentity.version,
+        requestedModel: resolvedModel ?? null,
         codexBin: launchIdentity.executablePath, cwd: workingDirectory,
         // T-2107 qa high 6: no explicit re-pick → a bare rollout id may be the pinned server's.
         qualifyBareModel: Boolean(sessionId)

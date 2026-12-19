@@ -51,7 +51,18 @@ export const OPENCODE_STORE: StoreSpec = {
   relDir: path.join('.local', 'share', 'opencode'),
   matchBase: (n) => n === 'opencode.db',
 };
-const STORE_SPECS: Record<string, StoreSpec> = { codex: CODEX_STORE, opencode: OPENCODE_STORE };
+/**
+ * opencode keys: `auth.json` beside the store (ADR-268 §6). Gen 2 imports it once into the
+ * store, so the crossing snapshot keeps it with the database it belongs to.
+ */
+export const OPENCODE_AUTH_STORE: StoreSpec = {
+  id: 'opencode-auth',
+  relDir: OPENCODE_STORE.relDir,
+  matchBase: (n) => n === 'auth.json',
+};
+const STORE_SPECS: Record<string, StoreSpec> = {
+  codex: CODEX_STORE, opencode: OPENCODE_STORE, [OPENCODE_AUTH_STORE.id]: OPENCODE_AUTH_STORE,
+};
 
 const SUFFIXES: StoreSuffix[] = ['', '-wal', '-shm'];
 
@@ -200,9 +211,12 @@ function planStaging(dir: string, rec: StoreBackupRecord, jobId: string): { op: 
   }));
 }
 
-/** Every current store file in covered dirs (backed-up names, stale sidecars, new stores). */
+/**
+ * Every current store file in covered dirs (backed-up names, stale sidecars, new stores). Two
+ * store kinds may share a dir (opencode db and auth.json): each file is moved aside once.
+ */
 function planAsides(rec: StoreBackupRecord, jobId: string): RestoreFileOp[] {
-  const ops: RestoreFileOp[] = [];
+  const ops = new Map<string, RestoreFileOp>();
   for (const c of rec.coverage) {
     if (!lstatOrNull(c.dir)?.isDirectory()) continue;
     const knownBases = new Set(rec.sets.filter((s) => s.dir === c.dir).map((s) => s.base));
@@ -211,10 +225,10 @@ function planAsides(rec: StoreBackupRecord, jobId: string): RestoreFileOp[] {
       const base = d.name.replace(/-(wal|shm)$/, '');
       if (!knownBases.has(base) && !STORE_SPECS[c.storeId].matchBase(base)) continue;
       const target = path.join(c.dir, d.name);
-      ops.push({ op: 'aside', target, aside: asidePath(target, jobId) });
+      ops.set(target, { op: 'aside', target, aside: asidePath(target, jobId) });
     }
   }
-  return ops.sort((a, b) => (a.target < b.target ? -1 : 1));
+  return [...ops.values()].sort((a, b) => (a.target < b.target ? -1 : 1));
 }
 
 function fsyncParents(ops: RestoreFileOp[]): void {

@@ -26,6 +26,15 @@
     "editMarkdown": "Edit markdown",
     "previewHtml": "Open HTML preview in new tab"
   },
+  "projectCopy": {
+    "sessionUnavailable": "Could not read this file in the current session.",
+    "open": "View project copy",
+    "readOnly": "Read-only project copy",
+    "tooLarge": "The project copy is too large to preview.",
+    "denied": "Your current permissions don’t allow this preview.",
+    "empty": "The project copy is empty.",
+    "failed": "Could not preview the project copy."
+  },
   "filePreview": {
     "loading": "Loading preview...",
     "error": "Unable to display this file.",
@@ -42,6 +51,7 @@
     "message": "The file \"{{fileName}}\" cannot be displayed in the text editor because it is a binary file.",
     "close": "Close",
     "download": "Download",
+    "sessionDownload": "Download session copy",
     "downloadError": "Unable to download the file."
   },
   "loadError": {

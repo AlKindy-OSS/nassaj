@@ -48,6 +48,7 @@ function npmLockContext(rt: SnapshotRuntime, job: InternalJob): NpmLockContext {
     stagingParent: NPM_LOCK_STAGING_PARENT,
     log: (line) => appendLog(job, line),
     onLine: (line) => appendLog(job, line),
+    ownerExplicit: job.trigger === 'manual' && job.userId !== null,
   };
 }
 
@@ -67,9 +68,11 @@ function settleSwitch(rt: SnapshotRuntime, d: HarnessDescriptor, job: InternalJo
     /* ledger unavailable — drift may be over-reported once, never hidden */
   }
   appendLog(job, `${d.id} ${sw.fromVersion ?? 'none'} → ${sw.toVersion}`);
+  if (sw.note) appendLog(job, `Note: ${sw.note}.`);
   setJob(job, { status: 'succeeded', phase: 'done', percent: 100, error: null, finished: true, finishedAt: rt.now() });
   rt.audit('harness_update_succeeded', {
     provider: d.id, fromVersion: sw.fromVersion, toVersion: sw.toVersion, pruned: sw.pruned, trigger: job.trigger,
+    ...(sw.note ? { note: sw.note } : {}),
   }, job.userId);
 }
 

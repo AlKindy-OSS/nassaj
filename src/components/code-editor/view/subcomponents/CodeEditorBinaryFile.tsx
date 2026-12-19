@@ -1,7 +1,8 @@
-import type { CodeEditorFile } from '../../types/types';
-import DocumentShareButton from '../../../document-sharing/DocumentShareButton';
 import { useTranslation } from 'react-i18next';
 import { Download } from 'lucide-react';
+
+import type { CodeEditorFile } from '../../types/types';
+import DocumentShareButton from '../../../document-sharing/DocumentShareButton';
 import { useBinaryFileDownload } from '../../hooks/useBinaryFileDownload';
 
 type CodeEditorBinaryFileProps = {
@@ -13,6 +14,7 @@ type CodeEditorBinaryFileProps = {
   onToggleFullscreen: () => void;
   title: string;
   message: string;
+  projectCopyAction?: React.ReactNode;
 };
 
 export default function CodeEditorBinaryFile({
@@ -24,12 +26,13 @@ export default function CodeEditorBinaryFile({
   onToggleFullscreen,
   title,
   message,
+  projectCopyAction,
 }: CodeEditorBinaryFileProps) {
   const { t } = useTranslation('codeEditor');
   const { isDownloading, hasError, download } = useBinaryFileDownload(projectId, file.path, file.name, file.sessionId);
   const binaryContent = (
-    <div className="flex h-full w-full flex-col items-center justify-center bg-background p-8 text-muted-foreground">
-      <div className="flex max-w-md flex-col items-center gap-4 text-center">
+    <div className="flex h-full w-full flex-col items-center overflow-auto bg-background p-8 text-muted-foreground">
+      <div className="my-auto flex max-w-md shrink-0 flex-col items-center gap-4 text-center">
         <div className="flex h-16 w-16 items-center justify-center rounded-full bg-muted">
           <svg className="h-8 w-8 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
@@ -37,9 +40,10 @@ export default function CodeEditorBinaryFile({
         </div>
         <div>
           <h3 className="mb-2 text-lg font-medium text-foreground">{title}</h3>
-          <p className="text-sm text-muted-foreground">{message}</p>
+          <p role={projectCopyAction ? 'alert' : undefined} className="text-sm text-muted-foreground">{message}</p>
         </div>
         <div className="flex flex-wrap items-center justify-center gap-2">
+          {projectCopyAction}
           <button
             type="button"
             onClick={download}
@@ -48,7 +52,7 @@ export default function CodeEditorBinaryFile({
             className="inline-flex min-h-11 items-center justify-center gap-2 rounded-md border border-input bg-background px-4 py-2 text-sm text-foreground transition-colors hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
           >
             <Download className="h-4 w-4" aria-hidden="true" />
-            {t('binaryFile.download')}
+            {projectCopyAction ? t('binaryFile.sessionDownload') : t('binaryFile.download')}
           </button>
           <DocumentShareButton projectId={projectId} filePath={file.path} />
         </div>

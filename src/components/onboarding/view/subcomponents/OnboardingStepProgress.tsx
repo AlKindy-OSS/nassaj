@@ -1,19 +1,26 @@
-import { Check, GitBranch, LogIn } from 'lucide-react';
+import { Check, GitBranch, LogIn, Power } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+/** `harnesses` is the owner's step (T-2237): which agents are enabled, and the default. */
+export type OnboardingStepId = 'git' | 'harnesses' | 'agents';
+
 type OnboardingStepProgressProps = {
+  /** The steps this person walks, in order. */
+  steps: readonly OnboardingStepId[];
   currentStep: number;
 };
 
 // العناوين مفاتيح لا نصوصاً: مصفوفة ثابتة على مستوى الوحدة لا يمرّ بها `t`،
 // فكانت تعرض الإنجليزية في كل لغة (B-524).
-const onboardingSteps = [
-  { titleKey: 'onboarding.steps.git', icon: GitBranch, required: true },
-  { titleKey: 'onboarding.steps.agents', icon: LogIn, required: false },
-];
+const STEP_DISPLAY = {
+  git: { titleKey: 'onboarding.steps.git', icon: GitBranch, required: true },
+  harnesses: { titleKey: 'onboarding.steps.harnesses', icon: Power, required: true },
+  agents: { titleKey: 'onboarding.steps.agents', icon: LogIn, required: false },
+};
 
-export default function OnboardingStepProgress({ currentStep }: OnboardingStepProgressProps) {
+export default function OnboardingStepProgress({ steps, currentStep }: OnboardingStepProgressProps) {
   const { t } = useTranslation('common');
+  const onboardingSteps = steps.map((id) => STEP_DISPLAY[id]);
 
   return (
     <div className="mb-8">

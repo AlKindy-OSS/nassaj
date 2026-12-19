@@ -5,7 +5,7 @@ import { VendorCatalogClient } from '@/modules/providers/shared/vendor/vendor-ca
 /**
  * Kimi (Moonshot) live model-catalog client. Hard-coded Anthropic-compatible
  * base URL (`api.moonshot.ai/anthropic`); the only per-user value is the API key,
- * read from KIMI_API_KEY (operator env) or the asking user's secrets store. Never
+ * read from the asking user's secrets store only (B-487). Never
  * reads or sets any variable under the ANTHROPIC or CLAUDE namespace.
  */
 export const kimiCatalogClient = new VendorCatalogClient({
@@ -16,6 +16,6 @@ export const kimiCatalogClient = new VendorCatalogClient({
   // per-user stores it found nothing and the live catalog silently never ran.
   // B-436: عضو بلا مفتاح شخصي يُشغَّل بمفتاح المؤسسة، فيجب أن يُسرَد به أيضاً
   // — التفاوت بين المسارين كان يعرض نموذجاً واحداً بينما المزوّد يخدم ثمانية.
-  getApiKey: (identity) => process.env.KIMI_API_KEY ?? resolveVendorCatalogKey(identity, 'kimi'),
+  getApiKey: (identity) => resolveVendorCatalogKey(identity, 'kimi'),
   fallback: VENDOR_RUNTIME.kimi.fallbackModels,
 });

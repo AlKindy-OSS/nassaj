@@ -225,6 +225,24 @@ export function getProviderSecretsKey() {
 }
 
 /**
+ * ADR-266: where the provider secrets key comes from and, for the default file
+ * source, whether that file exists. Reads no key bytes and never throws.
+ * @returns {{ source: 'file'|'environment'|'descriptor', filePresent: boolean|null }}
+ */
+export function describeProviderSecretsKeySource(env = process.env) {
+  if (env[CAPABILITY_FD_ENV] !== undefined || env[KEY_FD_ENV] !== undefined) {
+    return { source: 'descriptor', filePresent: null };
+  }
+  if (env[KEY_ENV] !== undefined) return { source: 'environment', filePresent: null };
+  try {
+    const stat = fs.lstatSync(path.join(os.homedir(), '.nassaj-provider-secrets.key'));
+    return { source: 'file', filePresent: stat.isFile() };
+  } catch {
+    return { source: 'file', filePresent: false };
+  }
+}
+
+/**
  * B-1575: the time this process generated the server key file, or null when
  * the key was read from an existing file, a descriptor or the environment.
  * @returns {number|null} epoch milliseconds

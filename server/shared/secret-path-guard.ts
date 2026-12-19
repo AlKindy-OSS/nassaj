@@ -391,6 +391,19 @@ export function isSecretByContent(content: Uint8Array | string, scope: LiveCrede
   return containsLiveCredential(content, scope);
 }
 
+/**
+ * B-1581: private-key files by name, whatever their content (a DER `.key` or a
+ * PuTTY `.ppk` carries no PEM line for the content scan): OpenSSH identities
+ * (`id_rsa`, `id_ed25519_sk` …, never the `.pub` half) and `.key`, `.pem`,
+ * `.ppk`, `.p12`, `.pfx` files.
+ */
+const PRIVATE_KEY_FILE_NAME = /^id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?$|\.(?:key|pem|ppk|p12|pfx)$/i;
+
+/** True when `fileName` (a basename) names a private key (B-1581). */
+export function isPrivateKeyFileName(fileName: string): boolean {
+  return typeof fileName === 'string' && PRIVATE_KEY_FILE_NAME.test(normalizeSecretFileName(fileName));
+}
+
 /** True when `fileName` (a basename) names an SQLite database or sidecar. */
 export function isSqliteFileName(fileName: string): boolean {
   return typeof fileName === 'string' && SQLITE_FILE_NAME.test(normalizeSecretFileName(fileName));
@@ -742,9 +755,9 @@ export function isSecretPath(targetPath: string): boolean {
     || current.harnessHomes.some((home) => isUnderHarnessSecretEntry(candidate, home)));
 }
 
-/** True when `fileName` (a basename) is a dotenv or SQLite file. */
+/** True when `fileName` (a basename) is a dotenv, SQLite or private-key (B-1581) file. */
 export function isSecretFileKind(fileName: string): boolean {
-  return isSecretFileName(fileName) || isSqliteFileName(fileName);
+  return isSecretFileName(fileName) || isSqliteFileName(fileName) || isPrivateKeyFileName(fileName);
 }
 
 /**
