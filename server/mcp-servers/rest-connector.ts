@@ -26,14 +26,15 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
+import { checkResponse, ConnectorNotice, toolFailure } from './connector-errors.js';
 import { REST_SPECS, type RestSpec } from './rest-specs.js';
 
 const specId = process.argv[2] ?? '';
 const found: RestSpec | undefined = REST_SPECS[specId];
 
-if (!found) {
+if (!Object.hasOwn(REST_SPECS, specId) || !found) {
   process.stderr.write(
-    `rest-connector: unknown platform "${specId}". Known: ${Object.keys(REST_SPECS).join(', ')}\n`,
+    `rest-connector: unknown platform. Known: ${Object.keys(REST_SPECS).join(', ')}\n`,
   );
   process.exit(1);
 }
@@ -44,7 +45,7 @@ function authHeader(): string {
   if (spec.auth.kind === 'bearer') {
     const token = process.env[spec.auth.env];
     if (!token) {
-      throw new Error(
+      throw new ConnectorNotice(
         `${spec.auth.env} غير مضبوط. ألصق المفتاح في صفحة الموصلات أو ضعه في ملف .env.`,
       );
     }
@@ -53,7 +54,7 @@ function authHeader(): string {
   const user = process.env[spec.auth.userEnv];
   const pass = process.env[spec.auth.passEnv];
   if (!user || !pass) {
-    throw new Error(
+    throw new ConnectorNotice(
       `${spec.auth.userEnv} و${spec.auth.passEnv} مطلوبان معاً. ` +
         'ألصق كلمة مرور الواجهة في صفحة الموصلات وضع المفتاح العام في الحقل المرافق.',
     );
@@ -70,23 +71,9 @@ async function request(path: string, query: URLSearchParams): Promise<unknown> {
     headers: { Authorization: header, Accept: 'application/json' },
   });
 
-  if (response.status === 401 || response.status === 403) {
-    throw new Error(
-      `${spec.displayName} رفض الاعتماد (${response.status}). تأكّد أن المفتاح صحيح وأن الحساب يسمح بالوصول البرمجي.`,
-    );
-  }
-  if (response.status === 404) {
-    // Worth saying plainly: on these gateways a 404 usually means the RECORD is
-    // absent, but it can also mean the path moved — and the reader is the only
-    // one who knows which they asked for.
-    throw new Error(`${spec.displayName} لم يجد المطلوب (404): ${url.replace(base, '')}`);
-  }
-  if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    throw new Error(
-      `${spec.displayName} ردّ ${response.status}${detail ? `: ${detail.slice(0, 300)}` : ''}`,
-    );
-  }
+  checkResponse(response,
+    `${spec.displayName} رفض الاعتماد (${response.status}). تأكّد أن المفتاح صحيح وأن الحساب يسمح بالوصول البرمجي.`,
+  );
   return response.json();
 }
 
@@ -110,14 +97,14 @@ server.setRequestHandler(ListToolsRequestSchema, () => ({
 
 server.setRequestHandler(CallToolRequestSchema, async (request_) => {
   const tool = spec.tools.find((candidate) => candidate.name === request_.params.name);
-  if (!tool) throw new Error(`أداة غير معروفة: ${request_.params.name}`);
+  if (!tool) return toolFailure(new ConnectorNotice('أداة غير معروفة.'));
 
   const args = (request_.params.arguments ?? {}) as Record<string, unknown>;
   try {
     let path = tool.path;
     for (const name of tool.pathParams ?? []) {
       const value = args[name];
-      if (typeof value !== 'string' || !value.trim()) throw new Error(`المعامل ${name} مطلوب.`);
+      if (typeof value !== 'string' || !value.trim()) throw new ConnectorNotice(`المعامل ${name} مطلوب.`);
       path = path.replace(`:${name}`, encodeURIComponent(value.trim()));
     }
     const query = new URLSearchParams();
@@ -130,10 +117,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request_) => {
     const payload = await request(path, query);
     return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
   } catch (error) {
-    return {
-      content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }],
-      isError: true,
-    };
+    return toolFailure(error);
   }
 });
 

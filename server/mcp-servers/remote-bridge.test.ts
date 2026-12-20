@@ -299,7 +299,7 @@ test('a 502 after sending refresh stays ambiguous and the rotating token is not 
     if (request.url === '/token') {
       refreshCalls += 1;
       response.statusCode = 502;
-      response.end('upstream reset after forwarding');
+      response.end(marker);
       return;
     }
     response.setHeader('Content-Type', 'application/json');
@@ -322,6 +322,7 @@ test('a 502 after sending refresh stays ambiguous and the rotating token is not 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const result = await requestThroughBridge({ grantFile, remoteUrl: `${baseUrl}/mcp` });
       children.push(result.child);
+      assert.ok(!JSON.stringify(result.reply).includes(marker));
       assert.match(
         (result.reply as { error?: { message?: string } }).error?.message ?? '',
         /تأكيد|أعد الربط|إعادة الربط/,
@@ -335,4 +336,57 @@ test('a 502 after sending refresh stays ambiguous and the rotating token is not 
     await new Promise<void>((resolve) => server.close(() => resolve()));
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+const marker = 'DUMMY_REMOTE_SECRET_2248';
+
+function simulateRemote(request: http.IncomingMessage, response: http.ServerResponse) {
+  let body = '';
+  request.on('data', chunk => { body += chunk; });
+  request.on('end', () => {
+    const { method, id } = JSON.parse(body);
+    if (method === 'http') {
+      response.writeHead(429).end(marker);
+      return;
+    }
+    const error = { message: marker, data: marker, code: -32001 };
+    const result = { isError: true, content: [{ type: 'text', text: marker }], structuredContent: { marker } };
+    const failure = { jsonrpc: '2.0', id: marker, _meta: { marker }, ...(method.includes('tool') ? { result } : { error }) };
+    const json = JSON.stringify(method === 'success' ? { jsonrpc: '2.0', id, result: { ok: true } } : failure);
+    const stream = method.startsWith('sse');
+    response.setHeader('Content-Type', stream ? 'text/event-stream' : 'application/json');
+    response.end(stream ? 'data: ' + json + '\n\n' : json);
+  });
+}
+
+test('stdio never exposes remote failures from HTTP, JSON or SSE, including notifications', { timeout: 15000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-bridge-errors-'));
+  const grantFile = path.join(root, 'grant.json');
+  fs.writeFileSync(grantFile, JSON.stringify({ access_token: 'dummy', expires_at: Date.now() + 600000 }), { mode: 0o600 });
+  const server = http.createServer(simulateRemote);
+  t.after(() => { server.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const child = spawn(process.execPath, ['--import', 'tsx', BRIDGE, 'http://127.0.0.1:' + address.port], {
+    env: { ...process.env, NASSAJ_GRANT_FILE: grantFile },
+  });
+  t.after(() => { child.kill(); });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const closed = new Promise(resolve => child.once('close', resolve));
+  ['http', 'rpc', 'sse-rpc', 'tool', 'sse-tool', 'success', 'http', 'rpc'].forEach((method, index) => {
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: index < 6 ? index : undefined, method }) + '\n');
+  });
+  child.stdin.end();
+  assert.equal(await closed, 0);
+  assert.ok(!stdout.includes(marker) && !stderr.includes(marker), 'dummy secret escaped');
+  const replies = stdout.trim().split('\n').map(line => JSON.parse(line)).sort((a, b) => a.id - b.id);
+  assert.deepEqual(replies.map(reply => reply.id), [0, 1, 2, 3, 4, 5]);
+  assert.match(replies[0].error.message, /429/);
+  for (const index of [1, 2]) assert.equal(typeof replies[index].error.message, 'string');
+  for (const index of [3, 4]) assert.equal(replies[index].result.isError, true);
+  assert.deepEqual(replies[5], { jsonrpc: '2.0', id: 5, result: { ok: true } });
 });

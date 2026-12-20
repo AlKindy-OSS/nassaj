@@ -33,6 +33,7 @@ import readline from 'node:readline';
 
 import {
   GrantRefreshError,
+  GrantRevocationPendingError,
   assertGrantActive,
   refreshGrantSingleFlight,
   repairGrantPermissions,
@@ -77,8 +78,11 @@ const startupProblem = !REMOTE_URL
     ? 'remote-bridge: لم يُحدَّد ملف المنحة (NASSAJ_GRANT_FILE) — أعد توزيع الموصل.'
     : null;
 
+/** Only local guidance may reach the model. */
+class BridgeNotice extends Error {}
+
 async function accessToken(): Promise<string> {
-  if (startupProblem) throw new Error(startupProblem);
+  if (startupProblem) throw new BridgeNotice(startupProblem);
   if (V2_CONFIGURED) {
     const { withProductionOAuthTokenBundle } = await import(
       '../modules/connectors/connector-user-grant.production.js'
@@ -91,17 +95,17 @@ async function accessToken(): Promise<string> {
           accessToken?: unknown; expiresAt?: unknown;
         };
         if (typeof parsed.accessToken !== 'string' || parsed.accessToken.length === 0) {
-          throw new Error('مادة OAuth المركزية غير صالحة — أعد ربط الحساب.');
+          throw new BridgeNotice('مادة OAuth المركزية غير صالحة — أعد ربط الحساب.');
         }
         if (typeof parsed.expiresAt === 'number' && parsed.expiresAt <= Date.now()) {
-          throw new Error('انتهت مادة OAuth المركزية — جدّد الربط من صفحة الموصلات.');
+          throw new BridgeNotice('انتهت مادة OAuth المركزية — جدّد الربط من صفحة الموصلات.');
         }
         return parsed.accessToken;
       },
     });
   }
   if (!fs.existsSync(GRANT_FILE)) {
-    throw new Error('لم يُربط هذا الحساب بعد — افتح الإعدادات ← الموصلات واضغط «اربط الحساب».');
+    throw new BridgeNotice('لم يُربط هذا الحساب بعد — افتح الإعدادات ← الموصلات واضغط «اربط الحساب».');
   }
   assertGrantActive(GRANT_FILE);
   repairGrantPermissions(GRANT_FILE);
@@ -110,7 +114,7 @@ async function accessToken(): Promise<string> {
     return grant.access_token;
   }
   if (!grant.refresh_token) {
-    throw new Error('انتهت صلاحية الربط ولا يوجد رمز تجديد — أعد الربط من صفحة الموصلات.');
+    throw new BridgeNotice('انتهت صلاحية الربط ولا يوجد رمز تجديد — أعد الربط من صفحة الموصلات.');
   }
 
   const next = await refreshGrantSingleFlight({
@@ -147,11 +151,9 @@ async function accessToken(): Promise<string> {
         body: body.toString(),
       });
       if (!response.ok) {
-        const detail = await response.text().catch(() => '');
+        await response.body?.cancel().catch(() => {});
         throw new GrantRefreshError(
-          `تعذّر تأكيد نتيجة تجديد الربط (${response.status}) — أعد الربط من صفحة الموصلات.${
-            detail ? ` التفصيل: ${detail.slice(0, 200)}` : ''
-          }`,
+          `تعذّر تأكيد نتيجة تجديد الربط (${response.status}) — أعد الربط من صفحة الموصلات.`,
           // Once the request left nassaj, even a 5xx/502 can mean a rotating
           // token was consumed before an upstream proxy produced the error.
           // No provider-specific contract currently proves a safe retry.
@@ -213,10 +215,13 @@ async function forward(message: unknown): Promise<unknown | null> {
     if (issued) sessionId = issued;
 
     if (response.status === 202) return null; // notification accepted
-    const text = await response.text();
     if (!response.ok) {
-      throw new Error(`الخادم البعيد ردّ ${response.status}: ${text.slice(0, 200)}`);
+      await response.body?.cancel().catch(() => {});
+      const hint = response.status === 429 ? 'حاول لاحقًا.'
+        : response.status === 401 ? 'أعد الربط من صفحة الموصلات.' : 'تعذّر تنفيذ الطلب.';
+      throw new BridgeNotice(`الخادم البعيد ردّ ${response.status}. ${hint}`);
     }
+    const text = await response.text();
     if (!text.trim()) return null;
 
     if ((response.headers.get('content-type') ?? '').includes('text/event-stream')) {
@@ -234,30 +239,47 @@ async function forward(message: unknown): Promise<unknown | null> {
 
 const out = (value: unknown) => process.stdout.write(`${JSON.stringify(value)}\n`);
 
+function errorReply(id: string | number, message: string) {
+  return { jsonrpc: '2.0', id, error: { code: -32000, message } };
+}
+
+function safeNotice(error: unknown) {
+  if (error instanceof BridgeNotice || error instanceof GrantRevocationPendingError) return error.message;
+  if (error instanceof GrantRefreshError) return 'تعذّر تأكيد نتيجة التجديد. أعد الربط من صفحة الموصلات.';
+  return 'تعذّر إتمام طلب الموصل.';
+}
+
+/** Build failures from scratch so neither remote metadata nor nested error details escape. */
+function safeReply(id: string | number, reply: unknown) {
+  if (!reply || typeof reply !== 'object' || 'error' in reply || !('result' in reply)) {
+    return errorReply(id, 'تعذّر تنفيذ الطلب على الخادم البعيد.');
+  }
+  const { result } = reply;
+  if (result && typeof result === 'object' && 'isError' in result && result.isError !== false) {
+    const content = [{ type: 'text', text: 'تعذّر تنفيذ الأداة البعيدة.' }];
+    return { jsonrpc: '2.0', id, result: { isError: true, content } };
+  }
+  return { ...reply, id };
+}
+
 const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', (line) => {
-  const trimmed = line.trim();
-  if (!trimmed) return;
-
-  let message: { id?: unknown; method?: string };
+  let message: unknown;
   try {
-    message = JSON.parse(trimmed);
+    message = JSON.parse(line);
   } catch {
     return;
   }
+  if (!message || typeof message !== 'object' || !('method' in message) || typeof message.method !== 'string') return;
+  const id = 'id' in message ? message.id : undefined;
+  if (id !== undefined && id !== null && typeof id !== 'string' && typeof id !== 'number') return;
 
+  // Notifications never receive a reply, even on an upstream error.
   void forward(message)
     .then((reply) => {
-      if (reply !== null) out(reply);
+      if (id != null && reply !== null) out(safeReply(id, reply));
     })
     .catch((error: unknown) => {
-      const text = error instanceof Error ? error.message : String(error);
-      // A request gets an error REPLY; a notification has no id and gets
-      // silence, because inventing a response for one breaks the client.
-      if (message.id !== undefined && message.id !== null) {
-        out({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: text } });
-      } else {
-        process.stderr.write(`${text}\n`);
-      }
+      if (id != null) out(errorReply(id, safeNotice(error)));
     });
 });

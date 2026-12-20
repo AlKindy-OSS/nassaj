@@ -39,12 +39,15 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 
 import {
   GrantRefreshError,
+  GrantRevocationPendingError,
   assertGrantActive,
   refreshGrantSingleFlight,
   repairGrantPermissions,
   type StoredGrant,
   withGrantRequestLease,
 } from '../modules/connectors/grant-file.js';
+
+import { checkResponse, ConnectorNotice, toolFailure } from './connector-errors.js';
 
 const API_BASE = (process.env.CANVA_API_BASE ?? 'https://api.canva.com/rest/v1').replace(/\/$/, '');
 const GRANT_FILE = process.env.NASSAJ_GRANT_FILE ?? '';
@@ -63,7 +66,7 @@ const REFRESH_MARGIN_MS = 60_000;
 
 function readGrant(): StoredGrant {
   if (!GRANT_FILE || !fs.existsSync(GRANT_FILE)) {
-    throw new Error(
+    throw new ConnectorNotice(
       'لم يُربط حساب Canva بعد. افتح الإعدادات ← الموصلات واضغط «اربط الحساب».',
     );
   }
@@ -93,10 +96,10 @@ async function accessToken(): Promise<string> {
           accessToken?: unknown; expiresAt?: unknown;
         };
         if (typeof bundle.accessToken !== 'string' || bundle.accessToken.length === 0) {
-          throw new Error('مادة OAuth المركزية لـCanva غير صالحة — أعد الربط.');
+          throw new ConnectorNotice('مادة OAuth المركزية لـCanva غير صالحة — أعد الربط.');
         }
         if (typeof bundle.expiresAt === 'number' && bundle.expiresAt <= Date.now()) {
-          throw new Error('انتهت مادة OAuth المركزية لـCanva — جدّد الربط.');
+          throw new ConnectorNotice('انتهت مادة OAuth المركزية لـCanva — جدّد الربط.');
         }
         return bundle.accessToken;
       },
@@ -107,10 +110,10 @@ async function accessToken(): Promise<string> {
     return grant.access_token;
   }
   if (!grant.refresh_token) {
-    throw new Error('انتهت صلاحية ربط Canva ولا يوجد رمز تجديد — أعد الربط من صفحة الموصلات.');
+    throw new ConnectorNotice('انتهت صلاحية ربط Canva ولا يوجد رمز تجديد — أعد الربط من صفحة الموصلات.');
   }
   if (!CLIENT_ID) {
-    throw new Error(
+    throw new ConnectorNotice(
       'تعذّر تجديد ربط Canva: تطبيق المشغّل غير مضبوط (NASSAJ_OAUTH_CANVA_CLIENT_ID).',
     );
   }
@@ -137,10 +140,9 @@ async function accessToken(): Promise<string> {
         }).toString(),
       });
       if (!response.ok) {
-        const detail = await response.text().catch(() => '');
+        void response.body?.cancel().catch(() => {});
         throw new GrantRefreshError(
-          `تعذّر تأكيد نتيجة تجديد ربط Canva (${response.status}). أعد الربط من صفحة الموصلات.` +
-            (detail ? ` التفصيل: ${detail.slice(0, 200)}` : ''),
+          `تعذّر تأكيد نتيجة تجديد ربط Canva (${response.status}). أعد الربط من صفحة الموصلات.`,
           // Canva rotates refresh tokens. A non-2xx received after sending the
           // request cannot prove an upstream did not consume the old token.
           true,
@@ -184,15 +186,9 @@ async function canvaGet(path: string, query: URLSearchParams): Promise<unknown> 
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
     });
 
-    if (response.status === 401 || response.status === 403) {
-      throw new Error(
-        `Canva رفض الطلب (${response.status}). قد يكون الربط سُحب من إعدادات حسابك في Canva — أعد الربط.`,
-      );
-    }
-    if (!response.ok) {
-      const detail = await response.text().catch(() => '');
-      throw new Error(`Canva ردّ ${response.status}${detail ? `: ${detail.slice(0, 300)}` : ''}`);
-    }
+    checkResponse(response,
+      `Canva رفض الطلب (${response.status}). قد يكون الربط سُحب من إعدادات حسابك في Canva — أعد الربط.`,
+    );
     return response.json();
   });
 }
@@ -296,9 +292,7 @@ server.setRequestHandler(ListToolsRequestSchema, () => ({
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   const tool = TOOLS.find((candidate) => candidate.name === request.params.name);
-  if (!tool) {
-    throw new Error(`أداة غير معروفة: ${request.params.name}`);
-  }
+  if (!tool) return toolFailure(new ConnectorNotice('أداة غير معروفة.'));
 
   const args = (request.params.arguments ?? {}) as Record<string, unknown>;
 
@@ -307,7 +301,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     for (const name of tool.required ?? []) {
       const value = args[name];
       if (typeof value !== 'string' || !value.trim()) {
-        throw new Error(`المعامل ${name} مطلوب.`);
+        throw new ConnectorNotice(`المعامل ${name} مطلوب.`);
       }
       path = path.replace(`:${name}`, encodeURIComponent(value.trim()));
     }
@@ -321,12 +315,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const payload = await canvaGet(path, query);
     return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
   } catch (error) {
-    // Reported as content, not thrown: the member needs to read "link Canva
-    // first", not "tool failed".
-    return {
-      content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }],
-      isError: true,
-    };
+    if (error instanceof GrantRevocationPendingError) {
+      return toolFailure(new ConnectorNotice('تم طلب إبطال هذا الموصل. أُوقفت الطلبات الجديدة.'));
+    }
+    if (error instanceof GrantRefreshError) {
+      return toolFailure(new ConnectorNotice('تعذّر تجديد ربط Canva. أعد الربط من صفحة الموصلات.'));
+    }
+    return toolFailure(error);
   }
 });
 

@@ -3453,11 +3453,15 @@
     "coverage": {
       "title": "What each agent protects",
       "levels": {
+        "off": "Redaction off",
+        "uncertain": "Protection unverified",
         "enforced": "Protected",
         "best_effort": "Partly protected",
         "unenforced": "Not protected"
       },
       "explain": {
+        "off": "Secret redaction is turned off in Settings.",
+        "uncertain": "Secret redaction could not be verified. Check the warnings above.",
         "enforced": "Hides secrets before the AI reads them.",
         "best_effort": "Hides most secrets, not all. Avoid showing it passwords or keys.",
         "unenforced": "Does not hide secrets from the AI."

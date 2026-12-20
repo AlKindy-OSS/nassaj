@@ -39,6 +39,8 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 
 import { wafeqAuthorizationValue } from '../../shared/connector-api-key-auth.js';
 
+import { checkResponse, ConnectorNotice, toolFailure } from './connector-errors.js';
+
 const API_BASE = (process.env.WAFEQ_API_BASE ?? 'https://api.wafeq.com/v1').replace(/\/$/, '');
 const API_KEY = process.env.WAFEQ_API_KEY ?? '';
 
@@ -160,7 +162,7 @@ function inputSchemaFor(tool: ToolDef): Record<string, unknown> {
  */
 async function wafeqGet(path: string, query: URLSearchParams): Promise<unknown> {
   if (!API_KEY) {
-    throw new Error(
+    throw new ConnectorNotice(
       'WAFEQ_API_KEY غير مضبوط. ضع مفتاح وافق في إعدادات الموصل أو في ملف .env الخاص بنسّاج.',
     );
   }
@@ -174,20 +176,10 @@ async function wafeqGet(path: string, query: URLSearchParams): Promise<unknown> 
     },
   });
 
-  if (response.status === 401 || response.status === 403) {
-    throw new Error(
-      `وافق رفض المفتاح (${response.status}). تأكّد أنه مفتاح API من app.wafeq.com → Developer ` +
+  checkResponse(response,
+    `وافق رفض المفتاح (${response.status}). تأكّد أنه مفتاح API من app.wafeq.com → Developer ` +
         'وأن الباقة تسمح بالوصول البرمجي.',
-    );
-  }
-  if (response.status === 429) {
-    throw new Error('تجاوزتَ حدّ معدّل وافق (429). أعد المحاولة بعد قليل.');
-  }
-  if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    throw new Error(`وافق ردّ ${response.status}${detail ? `: ${detail.slice(0, 300)}` : ''}`);
-  }
-
+  );
   return response.json();
 }
 
@@ -232,48 +224,41 @@ server.setRequestHandler(ListToolsRequestSchema, () => ({
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   const tool = TOOLS.find((candidate) => candidate.name === request.params.name);
-  if (!tool) {
-    throw new Error(`أداة غير معروفة: ${request.params.name}`);
-  }
+  if (!tool) return toolFailure(new ConnectorNotice('أداة غير معروفة.'));
 
   const args = (request.params.arguments ?? {}) as Record<string, unknown>;
-  const query = new URLSearchParams();
-
-  if (!tool.singular) {
-    const pageSize = Math.min(
-      MAX_PAGE_SIZE,
-      Math.max(1, Number(args.page_size) || DEFAULT_PAGE_SIZE),
-    );
-    const page = Math.max(1, Number(args.page) || 1);
-    query.set('page', String(page));
-    query.set('page_size', String(pageSize));
-    // Sent alongside page/page_size because some Wafeq endpoints read one pair
-    // and some the other; wafeq-connect learned this the same way.
-    query.set('limit', String(pageSize));
-    query.set('offset', String((page - 1) * pageSize));
-    if (typeof args.search === 'string' && args.search.trim()) {
-      query.set('search', args.search.trim());
-    }
-  }
-
-  for (const filter of tool.filters ?? []) {
-    const value = args[filter.name];
-    if (typeof value === 'string' && value.trim()) {
-      query.set(filter.name, value.trim());
-    }
-  }
-
   try {
+    const query = new URLSearchParams();
+
+    if (!tool.singular) {
+      const pageSize = Math.min(
+        MAX_PAGE_SIZE,
+        Math.max(1, Number(args.page_size) || DEFAULT_PAGE_SIZE),
+      );
+      const page = Math.max(1, Number(args.page) || 1);
+      query.set('page', String(page));
+      query.set('page_size', String(pageSize));
+      // Sent alongside page/page_size because some Wafeq endpoints read one pair
+      // and some the other; wafeq-connect learned this the same way.
+      query.set('limit', String(pageSize));
+      query.set('offset', String((page - 1) * pageSize));
+      if (typeof args.search === 'string' && args.search.trim()) {
+        query.set('search', args.search.trim());
+      }
+    }
+
+    for (const filter of tool.filters ?? []) {
+      const value = args[filter.name];
+      if (typeof value === 'string' && value.trim()) {
+        query.set(filter.name, value.trim());
+      }
+    }
+
     const payload = await wafeqGet(tool.path, query);
     const shaped = summarise(tool.path, payload, args.full === true);
     return { content: [{ type: 'text', text: JSON.stringify(shaped, null, 2) }] };
   } catch (error) {
-    // Reported as tool content rather than thrown so the model can read the
-    // reason and tell the member, instead of surfacing "tool failed".
-    return {
-      content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }],
-      isError: true,
-    };
+    return toolFailure(error);
   }
 });
 

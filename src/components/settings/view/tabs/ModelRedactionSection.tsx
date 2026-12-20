@@ -39,7 +39,10 @@ const HARNESS_LABEL: Record<string, string> = {
   dsh: 'DeepSeek Harness', codex: 'Codex', antigravity: 'Antigravity',
 };
 
-const LEVEL_TONE: Record<RedactionCoverage, 'success' | 'warning' | 'danger'> = {
+type DisplayLevel = RedactionCoverage | 'off' | 'uncertain';
+
+const LEVEL_TONE: Record<DisplayLevel, 'success' | 'warning' | 'danger' | 'neutral'> = {
+  off: 'neutral', uncertain: 'warning',
   enforced: 'success', best_effort: 'warning', unenforced: 'danger',
 };
 
@@ -136,8 +139,17 @@ function ClaudeHook({ view }: { view: ModelRedactionView }) {
   );
 }
 
+// The API reports harness capability separately from the switch and the active host set.
+function displayLevel({ switchMacOk, enabled, status }: ModelRedactionView, level: RedactionCoverage): DisplayLevel {
+  if (switchMacOk !== true) return 'uncertain';
+  if (enabled === false) return 'off';
+  if (enabled !== true || status.enabled !== true || status.provisioned !== true
+    || status.macOk !== true || status.stale !== false) return 'uncertain';
+  return level;
+}
+
 /** One harness: its level, a plain sentence on what it protects, and the tools no guard checks. */
-function CoverageRow({ harness, level }: { harness: string; level: RedactionCoverage }) {
+function CoverageRow({ harness, level }: { harness: string; level: DisplayLevel }) {
   const { t } = useTranslation('settings');
   const known = Object.prototype.hasOwnProperty.call(LEVEL_TONE, level) ? level : 'unenforced';
   return (
@@ -160,7 +172,7 @@ function Coverage({ view }: { view: ModelRedactionView }) {
     <div className="space-y-2">
       <p className="text-[13px] font-medium text-foreground">{t('modelRedaction.coverage.title')}</p>
       <ul className="space-y-2">
-        {view.coverage.map(({ harness, level }) => <CoverageRow key={harness} harness={harness} level={level} />)}
+        {view.coverage.map(({ harness, level }) => <CoverageRow key={harness} harness={harness} level={displayLevel(view, level)} />)}
       </ul>
       {view.gaps && view.gaps.length > 0 && (
         <div>

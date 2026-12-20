@@ -91,6 +91,24 @@ describe('<ModelRedactionSection />', () => {
     expect(screen.getByText('modelRedaction.gaps.claude_failed_bash')).toBeTruthy();
   });
 
+  it.each([
+    [{ enabled: false }, {}, 'off'],
+    [{ enabled: false, switchMacOk: false }, {}, 'uncertain'],
+    [{ switchMacOk: false }, {}, 'uncertain'],
+    [{}, { provisioned: false }, 'uncertain'],
+    [{}, { stale: true }, 'uncertain'],
+    [{}, { macOk: false }, 'uncertain'],
+    [{}, { enabled: false }, 'uncertain'],
+  ] as const)('does not promise protection with %j / %j', async (overrides, statusOverrides, state) => {
+    await renderLoaded(view(overrides, statusOverrides));
+    expect(screen.getAllByText(`modelRedaction.coverage.levels.${state}`)).toHaveLength(3);
+    expect(screen.getAllByText(`modelRedaction.coverage.explain.${state}`)).toHaveLength(3);
+    expect(screen.queryByText(/coverage\.(levels|explain)\.(enforced|best_effort)/)).toBeNull();
+    expect(screen.queryByText(/warnings\.nativeHook/)).toBeNull();
+    expect(screen.getByText('modelRedaction.gaps.mcp_errors')).toBeTruthy();
+    expect(screen.getByText('modelRedaction.coverage.guardGaps.codex_write_stdin')).toBeTruthy();
+  });
+
   it('asks for confirmation before turning OFF; Cancel keeps it ON', async () => {
     const toggle = await renderLoaded();
     fireEvent.click(toggle);
