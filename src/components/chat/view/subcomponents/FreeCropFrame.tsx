@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 
-import { HANDLES, setCapture } from '../../../image-tools/cropHandles';
+import { HANDLE_CLASS, HANDLES, handleStyle, setCapture } from '../../../image-tools/cropHandles';
 import { resizeFreeCrop, type CropSize, type FreeCropHandle } from '../../utils/freeCrop';
 
 type FreeCropFrameProps = {
@@ -12,11 +12,9 @@ type FreeCropFrameProps = {
 
 type Drag = { handle: FreeCropHandle; x: number; y: number; start: CropSize };
 
-const TOUCH_NONE = { touchAction: 'none' } as const;
-
 /**
- * Resize handles drawn over react-easy-crop's crop area in free mode. Only the
- * handles take pointer input, so dragging elsewhere still pans the image.
+ * Resize handles drawn over react-easy-crop's crop area in free mode. Dragging
+ * any edge resizes the frame. Dragging inside still pans the image.
  * `dir="ltr"` because image pixels have no reading direction.
  */
 export default function FreeCropFrame({ size, limit, onChange }: FreeCropFrameProps) {
@@ -51,13 +49,8 @@ export default function FreeCropFrame({ size, limit, onChange }: FreeCropFramePr
             onPointerMove={move}
             onPointerUp={end}
             onPointerCancel={end}
-            className="pointer-events-auto absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-sm border border-black/40 bg-white shadow before:absolute before:-inset-2.5 before:content-['']"
-            style={{
-              ...TOUCH_NONE,
-              insetInlineStart: `${handle.x * 100}%`,
-              insetBlockStart: `${handle.y * 100}%`,
-              cursor: handle.cursor,
-            }}
+            className={HANDLE_CLASS}
+            style={handleStyle(handle)}
           />
         ))}
       </div>

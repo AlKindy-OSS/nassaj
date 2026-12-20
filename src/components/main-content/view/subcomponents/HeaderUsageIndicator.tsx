@@ -30,7 +30,7 @@ import {
 } from '../../../../stores/selectedProviderStore';
 import { useProviderCycles } from '../../../quick-settings-panel/hooks/useProviderCycles';
 import { useCycleCountdown } from '../../../quick-settings-panel/hooks/useCycleCountdown';
-import { useCycleElapsedResolver } from '../../../quick-settings-panel/hooks/useCycleElapsed';
+import { type CycleElapsedView, useCycleElapsedResolver } from '../../../quick-settings-panel/hooks/useCycleElapsed';
 import {
   CLAUDE_WINDOW_CYCLE_MS,
   windowSecondsToCycleMs,
@@ -52,6 +52,39 @@ import {
 
 import ApiSpendBadge from './ApiSpendBadge';
 import QuotaErrorBadge from './QuotaErrorBadge';
+
+function QuotaWindowTooltip({ label, used, elapsed, reset }: {
+  label: string;
+  used: number;
+  elapsed: CycleElapsedView | null;
+  reset: string | null;
+}) {
+  return (
+    <div className="w-40 space-y-1">
+      <div className="font-medium">{label}</div>
+      <div className="relative">
+        <div
+          className="h-2 overflow-hidden rounded-full bg-background/20"
+          role="progressbar"
+          aria-label={label}
+          aria-valuenow={used}
+        >
+          <div className={`h-full rounded-full ${usageBarColorClass(used)}`} style={{ width: `${used}%` }} />
+        </div>
+        {elapsed && (
+          <span
+            aria-hidden="true"
+            data-testid="cycle-elapsed-tick"
+            className="absolute -inset-y-0.5 w-0.5 rounded-full bg-background"
+            style={{ insetInlineStart: `${elapsed.fraction * 100}%`, marginInlineStart: '-1px' }}
+          />
+        )}
+      </div>
+      {elapsed && <div>{elapsed.caption}</div>}
+      {reset && <div>{reset}</div>}
+    </div>
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Window definitions — order determines display order.
@@ -236,29 +269,12 @@ export default function HeaderUsageIndicator({ sessionProvider }: HeaderUsageInd
               horizon: horizonText,
             })}${nowCaption ? ` — ${nowCaption}` : ''}`;
             const tooltip = (
-              <div className="w-40 space-y-1">
-                <div className="font-medium">{windowLabel}</div>
-                <div className="relative">
-                  <div
-                    className="h-2 overflow-hidden rounded-full bg-background/20"
-                    role="progressbar"
-                    aria-label={windowLabel}
-                    aria-valuenow={used}
-                  >
-                    <div className={`h-full rounded-full ${usageBarColorClass(used)}`} style={{ width: `${used}%` }} />
-                  </div>
-                  {elapsed && (
-                    <span
-                      aria-hidden="true"
-                      data-testid="cycle-elapsed-tick"
-                      className="absolute -inset-y-0.5 w-0.5 rounded-full bg-background"
-                      style={{ insetInlineStart: `${elapsed.fraction * 100}%`, marginInlineStart: '-1px' }}
-                    />
-                  )}
-                </div>
-                {nowCaption && <div>{nowCaption}</div>}
-                <div>{t('providerQuota.resetsIn', { horizon: isolateBidi(horizonText) })}</div>
-              </div>
+              <QuotaWindowTooltip
+                label={windowLabel}
+                used={used}
+                elapsed={elapsed}
+                reset={t('providerQuota.resetsIn', { horizon: isolateBidi(horizonText) })}
+              />
             );
 
             return (
@@ -497,29 +513,11 @@ export default function HeaderUsageIndicator({ sessionProvider }: HeaderUsageInd
         const windowKey = WINDOWS.find((w) => w.letter === letter)!.key;
         const label = t(`claudeUsage.windows.${windowKey}`);
         const resetText = formatResetTime(resetsAt, i18n.language);
-        const nowCaption = resolveCycleElapsed(resetsAt, CLAUDE_WINDOW_CYCLE_MS[windowKey])?.caption;
-        // aria-label carries both the percentage and optional reset time so
-        // screen-reader users receive the full context (the percentage is
-        // visually rendered but the tooltip alone omits it when no reset time
-        // is present, and even with it the percentage is buried).
-        const ariaLabel = [
-          `${label}: ${percent}`,
-          resetText && t('claudeUsage.resetsIn', { time: resetText }),
-          nowCaption,
-        ].filter(Boolean).join(' — ');
-
-        // Structured tooltip content with real line breaks — the `title`
-        // attribute doesn't support multi-line display on desktop and is
-        // invisible on touch. Tooltip with tapToToggle handles both.
+        const elapsed = resolveCycleElapsed(resetsAt, CLAUDE_WINDOW_CYCLE_MS[windowKey]);
+        const reset = resetText && t('claudeUsage.resetsIn', { time: resetText });
+        const ariaLabel = [`${label}: ${percent}`, reset, elapsed?.caption].filter(Boolean).join(' — ');
         const tooltipContent = (
-          <div className="space-y-0.5">
-            <div className="font-medium">{label}</div>
-            <div className="opacity-75">{percent}</div>
-            {resetText && (
-              <div className="opacity-75">{t('claudeUsage.resetsIn', { time: resetText })}</div>
-            )}
-            {nowCaption && <div className="opacity-75">{nowCaption}</div>}
-          </div>
+          <QuotaWindowTooltip label={label} used={clamped} elapsed={elapsed} reset={reset} />
         );
 
         return (

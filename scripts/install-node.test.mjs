@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -79,9 +80,10 @@ function fakeSpawn(handlers) {
     const calls = [];
     const spawn = (command, args, options) => {
         calls.push({ command, args, options });
-        const handler = handlers.find((entry) => entry.match(command, args));
+        const query = args.includes('--get-all') ? [...args.slice(0, 2), 'remote', 'get-url'] : args;
+        const handler = handlers.find((entry) => entry.match(command, query));
         if (!handler) throw new Error(`unexpected command: ${command} ${args.join(' ')}`);
-        return { status: handler.status ?? 0, stdout: handler.stdout ?? '', stderr: handler.stderr ?? '' };
+        return { status: handler.status ?? 0, stdout: (handler.stdout ?? '') + (args.includes('-z') ? '\0' : ''), stderr: handler.stderr ?? '' };
     };
     spawn.calls = calls;
     return spawn;
@@ -103,7 +105,7 @@ test('the release source is derived from origin, in either supported URL shape (
 
 test('a credentialed or non-GitHub remote is refused rather than written raw (ADR-156 هـ.2.2)', () => {
     for (const url of ['https://user:token@github.com/your-org/nassaj-dev', 'https://gitlab.com/a/b', 'origin']) {
-        assert.throws(() => deriveReleaseSource(url), (error) => error.code === 'remote_not_derivable');
+        assert.throws(() => deriveReleaseSource(url), (error) => error.code === 'remote_not_derivable' && !error.message.includes(url));
     }
 });
 
@@ -548,3 +550,78 @@ test('an un-confirmed release source is never written on a non-interactive run (
 function existsOrNull(file) {
     try { return readFileSync(file, 'utf8'); } catch { return null; }
 }
+
+const PUBLIC_URL = 'https://github.com/AlKindy-OSS/nassaj.git';
+
+function publicInstallFixture(t, remote = PUBLIC_URL) {
+    const appRoot = fixtureAppRoot(t);
+    const homeDir = temporaryDirectory(t, 'nassaj-empty-home-');
+    const configDir = path.join(appRoot, 'config');
+    mkdirSync(configDir);
+    const env = { HOME: homeDir, PATH: process.env.PATH, GIT_SSH_COMMAND: 'false' };
+    const git = (...args) => execFileSync('git', args, { cwd: appRoot, encoding: 'utf8', env }).trim();
+    git('init', '-q');
+    git('remote', 'add', 'origin', remote);
+    const spawn = (cmd, args, opts) => {
+        if (cmd === process.execPath) return { status: 0, stdout: 'ok' };
+        assert.equal(cmd, 'git');
+        if (!args.includes('ls-remote')) return spawnSync(cmd, args, opts);
+        assert.ok(args.includes(PUBLIC_URL));
+        assert.equal(opts.env.GIT_TERMINAL_PROMPT, '0');
+        return { status: 0, stdout: 'a'.repeat(40) + '\tHEAD' };
+    };
+    const options = {
+        appRoot, homeDir, env, spawn, node: 'demo', assumeYes: true, output: { write() {} },
+        fetch: async () => assert.fail('public installs do not request SSH keys'),
+        releaseCheckout: async ({ configuredRemoteUrl }) => assert.equal(configuredRemoteUrl, PUBLIC_URL),
+    };
+    return { git, options, configDir };
+}
+
+test('public checkout installs anonymously over HTTPS with no SSH files and preserves settings', async (t) => {
+    const { git, options, configDir } = publicInstallFixture(t, 'git@github.com:AlKindy-OSS/nassaj.git');
+    const settings = '# custom\nCUSTOM="quoted value"\nTMPDIR=/var/custom\n';
+    writeFileSync(path.join(configDir, 'node.env'), settings);
+    const result = await installNode(options);
+    assert.equal(git('remote', 'get-url', 'origin'), PUBLIC_URL);
+    assert.equal(result.lock.pinned.repositoryUrl, PUBLIC_URL);
+    assert.ok(readFileSync(result.nodeEnv.path, 'utf8').includes(settings));
+    assert.equal(result.nodeEnv.values.NASSAJ_RELEASE_SOURCE, PUBLIC_URL);
+    assert.equal(existsOrNull(path.join(options.homeDir, '.ssh')), null);
+});
+
+test('installer refuses conflicting pin, mismatched source, rewritten or multiple URLs before writes', async (t) => {
+    const { git, options, configDir } = publicInstallFixture(t);
+    writeFileSync(path.join(configDir, 'node.env'), 'NASSAJ_RELEASE_SOURCE=git@github.com:private/repo.git\n');
+    await assert.rejects(installNode(options), { code: 'release_source_conflict' });
+    writeFileSync(path.join(configDir, 'node.env'), '');
+    writeReleaseSourceLock({ configDir, identity: 'github.com/private/repo', repositoryUrl: 'git@github.com:private/repo.git', confirmedBy: 'test' });
+    await assert.rejects(installNode(options), { code: 'release_source_lock_conflict' });
+    git('config', 'url.https://github.com/other/repo.insteadOf', PUBLIC_URL);
+    await assert.rejects(installNode(options), { code: 'remote_not_derivable' });
+    git('remote', 'set-url', '--add', 'origin', PUBLIC_URL);
+    await assert.rejects(installNode(options), { code: 'remote_not_derivable' });
+    assert.equal(existsOrNull(path.join(options.homeDir, '.ssh')), null);
+});
+
+test('public HTTPS re-install keeps operator settings and pin stable', async (t) => {
+    const { options, configDir } = publicInstallFixture(t);
+    const before = writeReleaseSourceLock({
+        configDir, identity: 'github.com/alkindy-oss/nassaj', repositoryUrl: 'git@github.com:AlKindy-OSS/nassaj.git',
+        confirmedBy: 'previous', now: () => '2026-01-01',
+    });
+    const first = await installNode(options);
+    const text = readFileSync(first.nodeEnv.path, 'utf8');
+    const second = await installNode(options);
+    assert.deepEqual(second.lock.pinned, { ...before.pinned, repositoryUrl: PUBLIC_URL });
+    assert.equal(readFileSync(second.nodeEnv.path, 'utf8'), text);
+});
+
+test('installer refuses empty additional URL and HTTP overrides before writing', async (t) => {
+    const { git, options } = publicInstallFixture(t);
+    git('config', 'http.extraHeader', 'X-Test: prohibited');
+    await assert.rejects(installNode(options), { code: 'remote_not_derivable' });
+    git('config', '--unset', 'http.extraHeader');
+    git('config', '--add', 'remote.origin.url', '');
+    await assert.rejects(installNode(options), { code: 'remote_not_derivable' });
+});

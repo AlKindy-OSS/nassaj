@@ -14,6 +14,22 @@ export const HANDLES: Array<{ id: CropHandle; x: number; y: number; cursor: stri
   { id: 'w', x: 0, y: 0.5, cursor: 'ew-resize' },
 ];
 
+// Each corner gets half a target on either adjoining edge. On small
+// selections shrink the targets together so the centre still accepts drags.
+const corner = 'min(2rem, 50%)';
+const edge = `calc(100% - ${corner})`;
+
+/** Keep grips centred while covering the entire border with resize targets. */
+export const handleStyle = ({ x, y, cursor }: typeof HANDLES[number]) => ({
+  insetInlineStart: `${x * 100}%`,
+  insetBlockStart: `${y * 100}%`,
+  width: x === 0.5 ? edge : corner,
+  height: y === 0.5 ? edge : corner,
+  cursor,
+});
+
+export const HANDLE_CLASS = 'pointer-events-auto absolute flex -translate-x-1/2 -translate-y-1/2 touch-none items-center justify-center before:pointer-events-none before:h-3 before:w-3 before:flex-none before:rounded-sm before:border before:border-black/40 before:bg-white before:shadow';
+
 // Capture keeps the drag alive when the pointer leaves the image; a pointer the
 // browser no longer tracks makes it throw, which must not abort the drag.
 export const setCapture = (el: HTMLElement | null, pointerId: number, on: boolean) => {

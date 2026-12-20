@@ -1,3 +1,4 @@
+import { publicReleaseTransport } from '../../server/services/public-release-git.js';
 /**
  * ADR-216 — governed re-attach of a detached release checkout.
  *
@@ -114,9 +115,13 @@ function runAttachGit({ appRoot, args, env, timeoutMs, signal }) {
 export function createAttachGit({ appRoot, env = process.env, timeoutMs = DEFAULT_GIT_TIMEOUT_MS } = {}) {
     if (!appRoot) throw new TypeError('createAttachGit requires appRoot');
     const gitEnv = { ...releaseGitEnvironment(env, { appRoot }), GIT_OPTIONAL_LOCKS: '0' };
-    return (args, options = {}) => runAttachGit({
-        appRoot, args, env: gitEnv, timeoutMs: options.timeoutMs ?? timeoutMs, signal: options.signal,
-    });
+    return (args, options = {}) => {
+        const transport = options.remote ? publicReleaseTransport({ appRoot, env, remote: options.remote,
+            configuredRemoteUrl: options.configuredRemoteUrl }) : null;
+        if (transport?.safe === false) return Promise.resolve({ code: 1, stdout: '', stderr: '' });
+        return runAttachGit({ appRoot, args, env: transport?.env ?? gitEnv,
+            timeoutMs: options.timeoutMs ?? timeoutMs, signal: options.signal });
+    };
 }
 
 const trimmed = (result) => (result.code === 0 ? String(result.stdout).trim() : null);
@@ -253,7 +258,7 @@ export async function proveReleaseCommit({
         if (!isNassajReleaseVersion(version)) return { ok: false, code: 'head_not_release' };
         const tag = releaseTagForVersion(version);
         const fetched = await git(['fetch', '--no-tags', '--refmap=', '--no-write-fetch-head', remote,
-            `refs/tags/${tag}:${refs.tagRef}`, `refs/heads/${branch}:${refs.branchRef}`], { timeoutMs: deadlineMs, signal });
+            `refs/tags/${tag}:${refs.tagRef}`, `refs/heads/${branch}:${refs.branchRef}`], { timeoutMs: deadlineMs, signal, remote, configuredRemoteUrl });
         if (fetched.code !== 0) return { ok: false, code: 'release_fetch_failed' };
         const after = await checkReleaseRemote(git, { remote, configuredRemoteUrl });
         if (!after.ok || after.identity !== before.identity) return { ok: false, code: 'remote_changed' };
@@ -291,8 +296,10 @@ export async function proveHeadOnBranch({ remote, branch, configuredRemoteUrl, g
         if (!head) return { ok: false, code: 'head_unavailable' };
         const fetched = await git(['fetch', '--no-tags', '--refmap=', '--no-write-fetch-head', remote,
             `refs/heads/${branch}:${refs.branchRef}`],
-            { timeoutMs: deadlineMs });
+            { timeoutMs: deadlineMs, remote, configuredRemoteUrl });
         if (fetched.code !== 0) return { ok: false, code: 'release_fetch_failed' };
+        const after = await checkReleaseRemote(git, { remote, configuredRemoteUrl });
+        if (!after.ok || after.identity !== before.identity) return { ok: false, code: 'remote_changed' };
         const ancestry = await git(['merge-base', '--is-ancestor', head, refs.branchRef]);
         if (ancestry.code === 1) return { ok: false, code: 'head_not_on_release_branch' };
         if (ancestry.code !== 0) return { ok: false, code: 'ancestry_unproven' };

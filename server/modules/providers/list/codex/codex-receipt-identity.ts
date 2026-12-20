@@ -38,7 +38,7 @@ export function createCodexReceiptCollector() {
 }
 
 /** A display row must still contain every submitted part after renderer sanitization and eviction. */
-function completeDisplay(message: NormalizedMessage, proof: CodexUserProof): boolean {
+function completeDisplay(message: NormalizedMessage, proof: Pick<CodexUserProof, 'payloadSha256'>): boolean {
   return message.role === 'user' && message.kind === 'text' && message.provider === 'codex'
     && !message.imagesOmitted && codexReceiptPayloadHash(message.content, message.images ?? []) === proof.payloadSha256;
 }
@@ -64,7 +64,8 @@ export function copyCodexHistoryIdentities(source: FetchHistoryResult, clone: Fe
 }
 
 /** Only exact, successful, scoped stored verdicts may link to a canonical native user. */
-function readProof(row: { clientMsgId: string; verdictJson: string }, sessionId: string): CodexUserProof | null {
+function readProof(row: { clientMsgId: string; verdictJson: string | null }, sessionId: string): CodexUserProof | null {
+  if (!row.verdictJson) return null;
   try {
     const v = JSON.parse(row.verdictJson), proof = v?.codexUserProof;
     if (v.kind !== 'complete' || v.provider !== 'codex' || v.sessionId !== sessionId || v.clientMsgId !== row.clientMsgId
@@ -78,20 +79,32 @@ function readProof(row: { clientMsgId: string; verdictJson: string }, sessionId:
   } catch { return null; }
 }
 
+/** Display evidence can never acknowledge delivery. Require an exact requesting sender and session. */
+function displayProof(row: { clientMsgId: string; displayJson?: string | null }, sessionId: string, userId: number) {
+  if (!row.displayJson || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(row.clientMsgId)) return null;
+  try {
+    const proof = JSON.parse(row.displayJson);
+    if (proof?.userId !== userId || proof.sessionId !== sessionId || proof.clientMsgId !== row.clientMsgId
+      || !boundedId(proof.userMessageId) || !boundedId(proof.turnId) || !/^[0-9a-f]{64}$/u.test(proof.payloadSha256)) return null;
+    return { userMessageId: proof.userMessageId, turnId: proof.turnId, payloadSha256: proof.payloadSha256 };
+  } catch { return null; }
+}
+
 /** Fresh owner-only projection; never alter a shared cached DTO or infer identity from text. */
 export function projectCodexHistoryIdentities(result: FetchHistoryResult, sessionId: string, userId: number | null,
   lease: Parameters<typeof messageCoordinationDb.readCodexVerdicts>[2], read: typeof messageCoordinationDb.readCodexVerdicts): FetchHistoryResult {
   const clone = { ...result, messages: result.messages.map(message => ({ ...message })) };
-  // displayClientMsgId is set only by the Claude owner projection (B-1078); never let it through here.
+  // Neither identity can originate in a shared cache or provider payload.
   for (const message of clone.messages) { delete message.clientMsgId; delete message.displayClientMsgId; }
   if (!Number.isSafeInteger(userId) || userId! <= 0) return clone;
   const rows = read(userId!, sessionId, lease);
-  const byNative = new Map<string, Array<{ clientMsgId: string; proof: CodexUserProof }>>();
+  const byNative = new Map<string, Array<{ clientMsgId: string; proof: Omit<CodexUserProof, 'version'>; delivered: boolean }>>();
   for (const row of rows) {
-    const proof = readProof(row, sessionId);
+    const delivered = readProof(row, sessionId);
+    const proof = delivered ?? displayProof(row, sessionId, userId!);
     if (!proof) continue;
     const matches = byNative.get(proof.userMessageId) ?? [];
-    matches.push({ clientMsgId: row.clientMsgId, proof }); byNative.set(proof.userMessageId, matches);
+    matches.push({ clientMsgId: row.clientMsgId, proof, delivered: !!delivered }); byNative.set(proof.userMessageId, matches);
   }
   const natives = histories.get(result) ?? [];
   const nativeCounts = new Map<string, number>(), clientCounts = new Map<string, number>();
@@ -107,7 +120,9 @@ export function projectCodexHistoryIdentities(result: FetchHistoryResult, sessio
     const { proof, clientMsgId } = binding[0];
     if (clientCounts.get(clientMsgId) !== 1 || proof.turnId !== native.turnId || proof.payloadSha256 !== native.payloadSha256) continue;
     const messages = displayRows.get(native.displayId) ?? [];
-    if (messages.length === 1 && messages[0].sessionId === sessionId && completeDisplay(messages[0], proof)) messages[0].clientMsgId = clientMsgId;
+    if (messages.length !== 1 || messages[0].sessionId !== sessionId || !completeDisplay(messages[0], proof)) continue;
+    if (binding[0].delivered) messages[0].clientMsgId = clientMsgId;
+    else messages[0].displayClientMsgId = clientMsgId;
   }
   return clone;
 }

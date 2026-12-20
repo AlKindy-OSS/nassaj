@@ -6,9 +6,9 @@
  * a fleet node across two consecutive upgrades and seven manual
  * interventions (B-1050…B-1057). Each step closes a named failure:
  *
- *   1. `origin` on SSH + a `ls-remote` probe under the *fetch* environment
+ *   1. Anonymous HTTPS for the official repository, private remotes on SSH + a `ls-remote` probe under the *fetch* environment
  *      (B-1053: a credential-free fetch against a private HTTPS remote).
- *   2. GitHub's three published host keys written at install time from
+ *   2. Private sources only: GitHub's three published host keys written at install time from
  *      `https://api.github.com/meta` — never a digest pinned in this file, which
  *      would turn a key rotation into a silently disabled updater — plus the
  *      `ssh.github.com:443` fallback when port 22 is blocked (ADR-156 ك.2).
@@ -58,8 +58,9 @@ import readline from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 
 import { resolveDatabaseFilePath } from '../server/modules/database/database-path.js';
-import { normalizeGitHubRepositoryIdentity, RELEASE_SOURCE_LOCK_SCHEMA } from '../server/services/release-source-config.js';
+import { DEFAULT_PUBLIC_RELEASE_REPOSITORY_URL, normalizeGitHubRepositoryIdentity, readReleaseSourceLock, RELEASE_SOURCE_LOCK_SCHEMA } from '../server/services/release-source-config.js';
 import { advanceRemoteTrackingRef, defaultSourceUpdateControlRoot, releaseGitEnvironment } from '../server/services/source-updater.js';
+import { publicReleaseGitConfigSafe, publicReleaseGitEnvironment } from '../server/services/public-release-git.js';
 import { verifySignedReleasePort } from '../server/services/update-prestager.js';
 
 import { prepareClientPublicationAssets } from './lib/client-publication-archive.mjs';
@@ -155,8 +156,8 @@ function git(spawn, appRoot, args, env) {
 }
 
 /** Read the configured update remote; a node without one is not a git-checkout install. */
-export function readRemoteUrl({ appRoot = ROOT, remote = 'origin', spawn = nodeSpawnSync } = {}) {
-    const result = git(spawn, appRoot, ['remote', 'get-url', remote], process.env);
+export function readRemoteUrl({ appRoot = ROOT, remote = 'origin', spawn = nodeSpawnSync, env = process.env } = {}) {
+    const result = git(spawn, appRoot, ['remote', 'get-url', '--all', remote], env);
     if (result.status !== 0 || !result.stdout) {
         throw new NodeInstallError('remote_absent', `The '${remote}' remote is not configured in ${appRoot}.`,
             `Add it: git -C ${appRoot} remote add ${remote} git@github.com:<owner>/<repo>.git`);
@@ -175,7 +176,7 @@ export function deriveReleaseSource(remoteUrl) {
     const parsed = normalizeGitHubRepositoryIdentity(remoteUrl);
     if (!parsed) {
         throw new NodeInstallError('remote_not_derivable',
-            `'${remoteUrl}' is not a credential-free GitHub repository URL.`,
+            'The remote must be a single credential-free GitHub repository URL.',
             'Point the remote at git@github.com:<owner>/<repo>.git, then re-run.');
     }
     return {
@@ -382,9 +383,18 @@ function renderNodeEnv(values) {
 }
 
 /** Node values live in `config/node.env`, which is gitignored ahead of any writer (B-1050). */
-export function writeNodeEnv({ configDir, values, writeFile = writeFileAtomic } = {}) {
+export function writeNodeEnv({ configDir, values, existingText = '', writeFile = writeFileAtomic } = {}) {
     const file = path.join(configDir, 'node.env');
-    writeFile(file, renderNodeEnv(values), 0o600);
+    const pending = new Set(Object.keys(values));
+    const preserved = existingText.replace(/\r?\n$/, '').split(/\r?\n/).flatMap((line) => {
+        const key = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(line)?.[1];
+        if (!Object.hasOwn(values, key)) return [line];
+        return pending.delete(key) ? [`${key}=${values[key]}`] : [];
+    });
+    const content = existingText
+        ? [...preserved, ...Array.from(pending, (key) => `${key}=${values[key]}`)].join('\n') + '\n'
+        : renderNodeEnv(values);
+    writeFile(file, content, 0o600);
     return { path: file, values };
 }
 
@@ -412,8 +422,8 @@ export function writeReleaseSourceLock({
             `This node is already pinned to ${existing.identity}; the remote now derives ${identity}.`,
             'Decide which repository owns this node\'s releases; the installer will not re-pin silently.');
     }
-    if (existing && existing.identity === identity) return { path: file, pinned: existing, changed: false };
-    const pinned = {
+    if (existing && existing.repositoryUrl === repositoryUrl) return { path: file, pinned: existing, changed: false };
+    const pinned = existing ? { ...existing, repositoryUrl } : {
         schema: RELEASE_SOURCE_LOCK_SCHEMA, identity, repositoryUrl, pinnedAt: now(), confirmedBy,
     };
     writeFile(file, `${JSON.stringify(pinned, null, 2)}\n`, 0o600);
@@ -694,8 +704,8 @@ export function assertNoUntrackedTrace({ appRoot = ROOT, paths, spawn = nodeSpaw
     return { checked: relative };
 }
 
-async function confirmDerivedSource({ identity, sshUrl, assumeYes, input = process.stdin, output = process.stdout }) {
-    const line = `Derived release source: ${identity}  (NASSAJ_RELEASE_SOURCE=${sshUrl})`;
+async function confirmDerivedSource({ identity, repositoryUrl, assumeYes, input = process.stdin, output = process.stdout }) {
+    const line = `Derived release source: ${identity}  (NASSAJ_RELEASE_SOURCE=${repositoryUrl})`;
     if (assumeYes) {
         output.write(`${line}\n  confirmed by --yes\n`);
         return true;
@@ -810,7 +820,7 @@ export async function runReleaseCheckoutStep({
     if (unshallow && inspection.shallow) {
         const deepened = await context.git(['fetch', '--unshallow', '--no-tags', '--refmap=', '--no-write-fetch-head', remote,
             `refs/heads/${branch}`],
-            { timeoutMs: context.deadlineMs });
+            { timeoutMs: context.deadlineMs, remote, configuredRemoteUrl });
         if (deepened.code !== 0) {
             throw new NodeInstallError('unshallow_failed', 'The optional --unshallow fetch failed; the checkout is attached and usable.',
                 'Re-run without --unshallow, or retry when the network is stable.');
@@ -820,43 +830,67 @@ export async function runReleaseCheckoutStep({
     return outcome;
 }
 
-/** Run every step in order, stopping at the first one with a single named action. */
-export async function installNode({
-    appRoot = ROOT,
-    layout = GIT_CHECKOUT_LAYOUT,
-    deployRoot,
-    node,
-    port = '3004',
-    databasePath,
-    processName = 'nassaj-dev',
-    remote = 'origin',
-    assumeYes = false,
-    writeSshConfigAllowed = false,
-    homeDir = os.homedir(),
-    env = process.env,
-    spawn = nodeSpawnSync,
-    fetch: fetchImpl = globalThis.fetch,
-    now = () => new Date().toISOString(),
-    confirm = confirmDerivedSource,
-    output = process.stdout,
-    unshallow = false,
-    releaseCheckout = runReleaseCheckoutStep,
-} = {}) {
-    const steps = [];
-    const record = (name, detail) => { steps.push({ step: name, ...detail }); return detail; };
-    const configDir = path.join(appRoot, 'config');
+const PUBLIC_REMOTE = `${DEFAULT_PUBLIC_RELEASE_REPOSITORY_URL}.git`;
+
+function checkedRemote({ appRoot, remote, spawn, env }) {
+    if (!/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(remote)) {
+        throw new NodeInstallError('remote_invalid', 'Invalid Git remote name.', 'Use a simple remote name.');
+    }
+    const isolated = publicReleaseGitEnvironment(env);
+    const url = readRemoteUrl({ appRoot, remote, spawn, env: isolated });
+    const raw = git(spawn, appRoot, ['config', '--local', '-z', '--get-all', `remote.${remote}.url`], isolated);
+    if (raw.status !== 0 || raw.stdout !== `${url}\0` || url.includes('\n')) {
+        throw new NodeInstallError('remote_not_derivable', 'Remote is ambiguous or rewritten.',
+            'Use a single GitHub URL without URL rewrites.');
+    }
+    return url;
+}
+
+function checkExistingSource({ configDir, identity, env }) {
+    const pinned = readReleaseSourceLock(path.join(configDir, 'release-source.lock.json'));
+    if (pinned && pinned.identity !== identity) {
+        throw new NodeInstallError('release_source_lock_conflict', 'This node trusts a different release source.',
+            'Use a separate checkout and the migration procedure.');
+    }
+    const file = path.join(configDir, 'node.env');
+    const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+    const settings = parseEnvFileText(text);
+    for (const configured of [settings.NASSAJ_RELEASE_SOURCE, env.NASSAJ_RELEASE_SOURCE]) {
+        if (configured && normalizeGitHubRepositoryIdentity(configured)?.identity !== identity) {
+            throw new NodeInstallError('release_source_conflict', 'The configured source differs from the remote.',
+                'Use the checkout corresponding to the configured release source.');
+        }
+    }
+    return { text, settings };
+}
+
+function configurePublicSource({ appRoot, remote, spawn, env, current, record }) {
+    if (!publicReleaseGitConfigSafe({ appRoot, env })) {
+        throw new NodeInstallError('remote_not_derivable', 'Unsafe local Git configuration.',
+            'Remove URL rewrites and authentication overrides before retrying.');
+    }
+    const isolated = publicReleaseGitEnvironment(env);
+    const result = git(spawn, appRoot, ['ls-remote', '--exit-code', PUBLIC_REMOTE, 'HEAD'], isolated);
+    if (result.status !== 0 || !/^[a-f0-9]{40}\tHEAD$/.test(result.stdout)) {
+        throw new NodeInstallError('release_fetch_failed', 'Anonymous public HTTPS probe failed.',
+            'Verify HTTPS access to github.com and retry.');
+    }
+    record('release-fetch', { ok: true, url: PUBLIC_REMOTE });
+    const changed = current !== PUBLIC_REMOTE;
+    if ((changed && git(spawn, appRoot, ['remote', 'set-url', remote, PUBLIC_REMOTE], isolated).status !== 0)
+        || checkedRemote({ appRoot, remote, spawn, env }) !== PUBLIC_REMOTE) {
+        throw new NodeInstallError('remote_set_failed', 'Cannot establish the public HTTPS remote.',
+            'Check the local repository configuration.');
+    }
+    record('remote', { remote, url: PUBLIC_REMOTE, changed, previousUrl: current });
+}
+
+async function configurePrivateSource({
+    appRoot, remote, spawn, env, source, homeDir, fetchImpl, writeSshConfigAllowed, record,
+}) {
     const sshDir = path.join(homeDir, '.ssh');
     const knownHostsPath = path.join(sshDir, 'known_hosts');
-    const resolvedLayout = resolveInstallLayout(layout);
-    // Before any write: the release entry boots only a sealed store (C3).
-    if (resolvedLayout === RELEASE_LAYOUT) assertSealedReleaseLayout(deployRoot);
-    mkdirSync(configDir, { recursive: true, mode: 0o700 });
     mkdirSync(sshDir, { recursive: true, mode: 0o700 });
-
-    const source = deriveReleaseSource(readRemoteUrl({ appRoot, remote, spawn }));
-    record('derive-release-source', { identity: source.identity, sshUrl: source.sshUrl });
-    await confirm({ identity: source.identity, sshUrl: source.sshUrl, assumeYes, output });
-
     const keys = await fetchGitHubHostKeys({ fetch: fetchImpl });
     record('host-keys', writeKnownHosts({ knownHostsPath, keys }));
 
@@ -890,25 +924,67 @@ export async function installNode({
 
     record('remote', setRemoteSsh({ appRoot, remote, sshUrl: source.sshUrl, spawn }));
     record('release-fetch', verifyReleaseFetch({ appRoot, sshUrl: source.sshUrl, spawn, env, knownHostsPath }));
+}
+
+/** Run every step in order, stopping at the first one with a single named action. */
+export async function installNode({
+    appRoot = ROOT,
+    layout = GIT_CHECKOUT_LAYOUT,
+    deployRoot,
+    node,
+    port = '3004',
+    databasePath,
+    processName = 'nassaj-dev',
+    remote = 'origin',
+    assumeYes = false,
+    writeSshConfigAllowed = false,
+    homeDir = os.homedir(),
+    env = process.env,
+    spawn = nodeSpawnSync,
+    fetch: fetchImpl = globalThis.fetch,
+    now = () => new Date().toISOString(),
+    confirm = confirmDerivedSource,
+    output = process.stdout,
+    unshallow = false,
+    releaseCheckout = runReleaseCheckoutStep,
+} = {}) {
+    const steps = [];
+    const record = (name, detail) => { steps.push({ step: name, ...detail }); return detail; };
+    const configDir = path.join(appRoot, 'config');
+    const resolvedLayout = resolveInstallLayout(layout);
+    // Before any write: the release entry boots only a sealed store (C3).
+    if (resolvedLayout === RELEASE_LAYOUT) assertSealedReleaseLayout(deployRoot);
+    const current = checkedRemote({ appRoot, remote, spawn, env });
+    const source = deriveReleaseSource(current);
+    const isPublic = source.identity === normalizeGitHubRepositoryIdentity(PUBLIC_REMOTE).identity;
+    const repositoryUrl = isPublic ? PUBLIC_REMOTE : source.sshUrl;
+    const { text, settings } = checkExistingSource({ configDir, identity: source.identity, env });
+    record('derive-release-source', { identity: source.identity, repositoryUrl });
+    await confirm({ identity: source.identity, repositoryUrl, assumeYes, output });
+    if (isPublic) configurePublicSource({ appRoot, remote, spawn, env, current, record });
+    else await configurePrivateSource({ appRoot, remote, spawn, env, source, homeDir, fetchImpl, writeSshConfigAllowed, record });
+    mkdirSync(configDir, { recursive: true, mode: 0o700 });
+    const effectiveDatabasePath = databasePath || settings.DATABASE_PATH;
+
     // ADR-216 §3.6: before any node state is written, the checkout must be on the
     // release branch (a detached clone is repaired; anything else stops here).
     record('release-checkout', await releaseCheckout({
-        appRoot, remote, branch: env.NASSAJ_UPDATE_BRANCH || 'main', configuredRemoteUrl: source.sshUrl, env,
-        databasePath, updateMode: resolveNodeUpdateMode(appRoot, env), unshallow,
+        appRoot, remote, branch: settings.NASSAJ_UPDATE_BRANCH || env.NASSAJ_UPDATE_BRANCH || 'main', configuredRemoteUrl: repositoryUrl, env,
+        databasePath: effectiveDatabasePath, updateMode: resolveNodeUpdateMode(appRoot, env), unshallow,
     }));
 
     const confirmedBy = `${env.SUDO_USER || env.USER || env.LOGNAME || 'unknown'}@${os.hostname()}`;
     const nodeEnv = record('node-env', writeNodeEnv({
-        configDir,
+        configDir, existingText: text,
         values: {
-            NASSAJ_RELEASE_SOURCE: source.sshUrl,
+            NASSAJ_RELEASE_SOURCE: repositoryUrl,
             NASSAJ_UPDATE_REMOTE: remote,
-            TMPDIR: '/var/tmp',
+            ...(!settings.TMPDIR ? { TMPDIR: '/var/tmp' } : {}),
             ...(databasePath ? { DATABASE_PATH: databasePath } : {}),
         },
     }));
     const lock = record('release-source-lock', writeReleaseSourceLock({
-        configDir, identity: source.identity, repositoryUrl: source.sshUrl, confirmedBy, now,
+        configDir, identity: source.identity, repositoryUrl, confirmedBy, now,
     }));
 
     const entry = resolvedLayout === RELEASE_LAYOUT

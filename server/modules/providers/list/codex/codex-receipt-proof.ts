@@ -281,6 +281,11 @@ class ReceiptReducer {
     this.completed = p.turn_id;
     this.turnDone = p.turn_id === this.turn;
   }
+  /** One native human inside this run's pinned window, without a completion assertion. */
+  displayIdentity() {
+    if ((this.mode === 'new' && this.metas !== 1) || this.starts !== 1 || !this.user || this.turn !== this.user.turnId) return null;
+    return { userMessageId: this.user.id, turnId: this.user.turnId, payloadSha256: this.user.hash };
+  }
   finish(): CodexUserProof | null {
     if ((this.mode === 'new' && this.metas !== 1) || !this.user || !this.final || this.completed !== this.user.turnId) return null;
     // Without a follow-up the prompt turn is the last one; with one, the last follow-up must have completed.
@@ -463,7 +468,7 @@ async function scanReceiptRecords(file: FileHandle, window: CodexReceiptWindow, 
 }
 
 async function readCodexProofSnapshot(window: CodexReceiptWindow, expectedHash: string, budget: ReceiptBudget,
-  steerHashes: ReadonlySet<string>): Promise<CodexUserProof | null> {
+  steerHashes: ReadonlySet<string>): Promise<ReceiptReducer> {
   budget.check();
   const file = await openWindowFile(window);
   if (!file) invalid();
@@ -475,7 +480,7 @@ async function readCodexProofSnapshot(window: CodexReceiptWindow, expectedHash: 
     const reducer = new ReceiptReducer(window.sessionId, window.mode, expectedHash, budget, steerHashes);
     await scanReceiptRecords(file, window, size, budget, reducer);
     await verifyReceiptSnapshot(file, window, before, budget);
-    budget.check(); return reducer.finish();
+    budget.check(); return reducer;
   } finally { await file.close(); }
 }
 
@@ -490,7 +495,7 @@ export async function resolveCodexUserProof(sessionId: string, window: CodexRece
       window ??= newThread ? await captureCodexReceiptWindow(sessionId, 'new') : null;
       budget.check();
       if (window) {
-        const proof = await readCodexProofSnapshot(window, expectedHash, budget, steerHashes);
+        const proof = (await readCodexProofSnapshot(window, expectedHash, budget, steerHashes)).finish();
         budget.check();
         if (proof) return proof;
       }
@@ -501,4 +506,30 @@ export async function resolveCodexUserProof(sessionId: string, window: CodexRece
     }
   } catch { return null; }
   return null;
+}
+
+/** Bind a render-only identity while the caller still owns this session's turn lock. */
+export async function bindCodexDisplayReceipt(scope: { sessionId: string; userId: number; clientMsgId: string },
+  window: CodexReceiptWindow | null, newThread: boolean, expectedHash: string | null,
+  steerHashes: ReadonlySet<string> = new Set(), retryBeforeOutput = false): Promise<boolean> {
+  if (!expectedHash || !boundedId(scope.clientMsgId) || !Number.isSafeInteger(scope.userId) || scope.userId <= 0
+    || (!window && !newThread)) return false;
+  const budget = new ReceiptBudget();
+  // The SDK can announce the turn just before the prompt is flushed. Retry even during model silence.
+  for (const delay of retryBeforeOutput ? [0, 35, 100] : [0]) {
+    try {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      budget.check();
+      window ??= await captureCodexReceiptWindow(scope.sessionId, 'new');
+      if (!window) continue;
+      if (window.sessionId !== scope.sessionId || window.mode !== (newThread ? 'new' : 'resume')) return false;
+      const reducer = await readCodexProofSnapshot(window, expectedHash, budget, steerHashes);
+      const identity = reducer.displayIdentity();
+      if (identity) return database.messageCoordinationDb.bindCodexDisplay(scope, identity);
+    } catch {
+      // Concurrent appends can invalidate a snapshot. Never infer a match if reads keep failing.
+      if (performance.now() >= budget.deadline) break;
+    }
+  }
+  return false;
 }

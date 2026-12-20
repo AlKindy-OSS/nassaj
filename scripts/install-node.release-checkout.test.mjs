@@ -9,6 +9,7 @@ import test from 'node:test';
 
 import { defaultGitCheckoutProbe } from '../server/services/source-updater.js';
 
+import { createAttachGit } from './lib/release-branch-attach.mjs';
 import { installNode, runReleaseCheckoutStep } from './install-node.mjs';
 import { runUpdatePreflightChecks } from './lib/update-preflight-checks.mjs';
 import {
@@ -47,7 +48,7 @@ async function detachedHeadCheck(ctx) {
 /** The installer's other steps, faked as in install-node.test.mjs. */
 function fakeSpawn() {
     return (command, args) => {
-        if (command === 'git' && args.includes('get-url')) return { status: 0, stdout: GITHUB_REMOTE, stderr: '' };
+        if (command === 'git' && (args.includes('get-url') || args.includes('--get-all'))) return { status: 0, stdout: GITHUB_REMOTE + (args.includes('-z') ? '\0' : ''), stderr: '' };
         if (command === 'git' && args.includes('check-ignore')) return { status: 0, stdout: args.slice(args.indexOf('--') + 1).join('\n'), stderr: '' };
         if (command === 'ssh') return { status: 1, stdout: '', stderr: "Hi node! You've successfully authenticated" };
         if (command === process.execPath) return { status: 0, stdout: 'update pre-flight: ok', stderr: '' };
@@ -138,7 +139,14 @@ test('11 an attached checkout without upstream gets it set and the tracking ref 
 
 test('11 --unshallow deepens a repaired shallow clone', async (t) => {
     const ctx = node(t, 'install-unshallow');
-    const outcome = await step(ctx, { unshallow: true });
+    const run = createAttachGit(ctx);
+    const outcome = await step(ctx, { unshallow: true, git: (args, options) => {
+        if (args.includes('--unshallow')) {
+            assert.equal(options.remote, 'origin');
+            assert.equal(options.configuredRemoteUrl, GITHUB_REMOTE);
+        }
+        return run(args, options);
+    } });
     assert.equal(outcome.repaired, true);
     assert.equal(outcome.unshallowed, true);
     assert.equal(git(ctx.appRoot, ['rev-parse', '--is-shallow-repository']), 'false');

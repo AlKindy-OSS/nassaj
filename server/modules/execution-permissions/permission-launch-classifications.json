@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reviewedSiteDigest": "sha256:34afd378ae9d895cff5d3897e19c305ac0a3455b3d77d7dcb595023185bf6323",
+  "reviewedSiteDigest": "sha256:c9e10e8bea84acaabeb56dfa21a0b7efcc321d64a30261fe302ce56f0652699d",
   "exact": {
     "server/services/document-share-preview.js#child_process.spawn#1": {
       "classification": "bounded_local_compute",
@@ -310,6 +310,24 @@
       "gate": "caller consumes ADR-134 permit before SDK invokes cage",
       "adapter": "buildCagedSdkSpawn",
       "test": "provider cage and enclosing lifecycle tests"
+    },
+    "server/services/git-tag-release-discovery.js#child_process.spawnSync#1": {
+      "classification": "read_only_process_query",
+      "owner": "git-checkout-v2 release discovery",
+      "purpose": "verify_release_remote",
+      "actorSource": "release discovery, fixed git remote get-url --all with validated remote",
+      "gate": "read-only local Git query, 3000 ms timeout, shell disabled",
+      "adapter": "verifiedRemote",
+      "test": "git-tag-release-discovery.test.js and permission inventory classification gate"
+    },
+    "server/services/public-release-git.js#child_process.spawnSync#1": {
+      "classification": "read_only_process_query",
+      "owner": "public release transport",
+      "purpose": "verify_repository_transport_configuration",
+      "actorSource": "installer and updater, git config --includes with fixed read-only query forms",
+      "gate": "no system/global config, 3000 ms timeout, shell disabled, no network",
+      "adapter": "localConfig",
+      "test": "source-updater.test.js and permission inventory classification gate"
     },
     "server/services/git-tag-release-discovery.js#child_process.spawn#1": {
       "classification": "read_only_process_query",

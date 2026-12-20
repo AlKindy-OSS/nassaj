@@ -75,3 +75,30 @@ test('actual resumed caller captures pre-effect window and transports successful
   assert.equal(JSON.stringify(complete).includes('codexUserProof'), false);
   assert.equal(readCodexCompletionProof({ ...complete }), undefined);
 });
+
+for (const mode of ['new', 'resume']) {
+  test(`B-2097 actual ${mode} caller requests display pairing before the first model output`, async () => {
+    const id = mode === 'new' ? 'minted-display' : 'parent';
+    let captured: unknown[] | undefined;
+    let beforeOutput: unknown[] | undefined;
+    class SDK {
+      id = id; startThread() { return this; } resumeThread() { return this; }
+      async runStreamed() {
+        return { events: (async function* () {
+          yield { type: 'thread.started', thread_id: id };
+          yield { type: 'turn.started' };
+          beforeOutput = captured;
+          yield { type: 'turn.completed', usage: {} };
+        })() };
+      }
+    }
+    const f = createCodexReceiptCallerFixture({ installedSdk: { Codex: SDK }, receiptBindings: {
+      captureCodexReceiptWindow: async (sessionId: string, kind: string) => ({ sessionId, mode: kind }),
+      codexReceiptPayloadHash: () => 'a'.repeat(64),
+      bindCodexDisplayReceipt: async (...args: unknown[]) => { captured = args; return true; },
+    } });
+    await f.run({ clientMsgId: 'cmid_display', sessionId: mode === 'new' ? null : id });
+    assert.deepEqual(beforeOutput?.slice(0, 4), [{ sessionId: id, userId: 1, clientMsgId: 'cmid_display' },
+      { sessionId: id, mode }, mode === 'new', 'a'.repeat(64)]);
+  });
+}

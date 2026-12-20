@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "generatedBy": "scripts/permission-launch-inventory.mjs",
-  "siteDigest": "sha256:34afd378ae9d895cff5d3897e19c305ac0a3455b3d77d7dcb595023185bf6323",
-  "digest": "sha256:58094a4cb45302edec878c1f8fc89598cb1ceb048d9267d425194d4abf86eefe",
+  "siteDigest": "sha256:c9e10e8bea84acaabeb56dfa21a0b7efcc321d64a30261fe302ce56f0652699d",
+  "digest": "sha256:eca5552daec63a8265c383b73ee0398d4250ebc6e0b4547290dde6a671e5d56b",
   "entries": [
     {
       "id": "runtime#claude.managed-launcher",
@@ -1998,6 +1998,19 @@
       "test": "git-tag-release-discovery.test.js and permission inventory classification gate"
     },
     {
+      "id": "server/services/git-tag-release-discovery.js#child_process.spawnSync#1",
+      "file": "server/services/git-tag-release-discovery.js",
+      "primitive": "child_process.spawnSync",
+      "expression": "spawnSync",
+      "classification": "read_only_process_query",
+      "owner": "git-checkout-v2 release discovery",
+      "purpose": "verify_release_remote",
+      "actorSource": "release discovery, fixed git remote get-url --all with validated remote",
+      "gate": "read-only local Git query, 3000 ms timeout, shell disabled",
+      "adapter": "verifiedRemote",
+      "test": "git-tag-release-discovery.test.js and permission inventory classification gate"
+    },
+    {
       "id": "server/services/isolation/codex-local-header-echo.fixture.mjs#codex_sdk.runStreamed#1",
       "file": "server/services/isolation/codex-local-header-echo.fixture.mjs",
       "primitive": "codex_sdk.runStreamed",
@@ -2139,6 +2152,19 @@
       "gate": "fixed /usr/bin/flock argv, private verified lock descriptor inherited as fd 3, bounded wait, shell false and PATH/LANG/LC_ALL-only environment; the parent retains the descriptor until release",
       "adapter": "acquirePublicPageLock",
       "test": "server/services/public-page-publisher-lock.test.mjs and permission inventory classification gate"
+    },
+    {
+      "id": "server/services/public-release-git.js#child_process.spawnSync#1",
+      "file": "server/services/public-release-git.js",
+      "primitive": "child_process.spawnSync",
+      "expression": "spawnSync",
+      "classification": "read_only_process_query",
+      "owner": "public release transport",
+      "purpose": "verify_repository_transport_configuration",
+      "actorSource": "installer and updater, git config --includes with fixed read-only query forms",
+      "gate": "no system/global config, 3000 ms timeout, shell disabled, no network",
+      "adapter": "localConfig",
+      "test": "source-updater.test.js and permission inventory classification gate"
     },
     {
       "id": "server/services/source-update-candidate-retention.js#child_process.spawn#1",

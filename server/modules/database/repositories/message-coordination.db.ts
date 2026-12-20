@@ -164,18 +164,34 @@ function fingerprint(input: {
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
+const CODEX_PROVIDER = 'codex';
+
 const messageCoordinationDbUnguarded = {
-  /** Bounded successful Codex verdicts within the authenticated owner/session; no schema change. */
+  /** Private render evidence only. Never change lifecycle or report delivery on this write. */
+  bindCodexDisplay(scope: { sessionId: string; userId: number; clientMsgId: string },
+    proof: { userMessageId: string; turnId: string; payloadSha256: string }): boolean {
+    const evidence = { sessionId: scope.sessionId, clientMsgId: scope.clientMsgId, userId: scope.userId,
+      userMessageId: proof.userMessageId, turnId: proof.turnId, payloadSha256: proof.payloadSha256 };
+    return getConnection().prepare(`UPDATE message_coordination_ingress SET verdict_json = ?
+      WHERE provider = ? AND session_id = ? AND user_id = ? AND client_msg_id = ?
+      AND lifecycle_status IN ('claimed', 'started') AND verdict_json IS NULL AND delivery_kind = 'message'`)
+      .run(JSON.stringify({ codexDisplayProof: evidence }), CODEX_PROVIDER, scope.sessionId, scope.userId, scope.clientMsgId).changes === 1;
+  },
+
+  /** Include render evidence scoped to the authenticated owner. Only terminal rows carry verdicts. */
   readCodexVerdicts(userId: number, sessionId: string,
     lease?: { queryRows: (db: ReturnType<typeof getConnection>, sql: string, parameters: any[]) => unknown[] }) {
     if (!Number.isSafeInteger(userId) || userId <= 0 || !sessionId || sessionId.length > 256) return [];
     const db = getConnection(), sql = `SELECT client_msg_id AS clientMsgId,
-      CASE WHEN length(verdict_json) <= 8192 THEN verdict_json ELSE NULL END AS verdictJson
+      CASE WHEN lifecycle_status = 'terminal' AND length(verdict_json) <= 8192 THEN verdict_json ELSE NULL END AS verdictJson,
+      CASE WHEN length(verdict_json) <= 8192 AND json_valid(verdict_json)
+        THEN json_extract(verdict_json, '$.codexDisplayProof') END AS displayJson
       FROM message_coordination_ingress INDEXED BY idx_message_coordination_session
-      WHERE session_id = ? AND user_id = ? AND provider = 'codex' AND lifecycle_status = 'terminal'
-      ORDER BY id LIMIT 1001`;
-    const rows = (lease ? lease.queryRows(db, sql, [sessionId, userId])
-      : db.prepare(sql).all(sessionId, userId)) as Array<{ clientMsgId: string; verdictJson: string }>;
+      WHERE session_id = ? AND user_id = ? AND provider = ? AND lifecycle_status IN ('claimed', 'started', 'terminal')
+        AND verdict_json IS NOT NULL ORDER BY id LIMIT 1001`;
+    const params = [sessionId, userId, CODEX_PROVIDER];
+    const rows = (lease ? lease.queryRows(db, sql, params)
+      : db.prepare(sql).all(...params)) as Array<{ clientMsgId: string; verdictJson: string | null; displayJson?: string | null }>;
     return rows.length > 1000 ? [] : rows;
   },
   /** Reads one durable receipt only within its authenticated ownership scope. */
@@ -281,6 +297,7 @@ const messageCoordinationDbUnguarded = {
       try {
         const verdict = JSON.parse(existing.verdictJson) as unknown;
         if (verdict && typeof verdict === 'object' && !Array.isArray(verdict)) {
+          delete (verdict as Record<string, unknown>).codexDisplayProof;
           return { action: 'replay_verdict', verdict: verdict as Record<string, unknown> };
         }
       } catch {
@@ -336,16 +353,22 @@ const messageCoordinationDbUnguarded = {
   ): void {
     let verdictJson: string;
     try {
-      verdictJson = JSON.stringify(verdict);
+      // Render evidence may only come from bindCodexDisplay, never a provider frame.
+      const { codexDisplayProof: _display, ...publicVerdict } = verdict;
+      verdictJson = JSON.stringify(publicVerdict);
     } catch {
       return;
     }
     const allowedPrior = status === 'not_started' ? "lifecycle_status = 'claimed'" : "lifecycle_status IN ('claimed', 'started')";
     getConnection().prepare(
       `UPDATE message_coordination_ingress
-       SET lifecycle_status = ?, verdict_json = ?
+       SET lifecycle_status = ?, verdict_json = CASE
+         WHEN provider = ? AND ? AND json_valid(verdict_json)
+         THEN json_set(?, '$.codexDisplayProof', json_extract(verdict_json, '$.codexDisplayProof'))
+         ELSE ? END
        WHERE client_msg_id = ? AND user_id = ? AND provider = ? AND session_id IS ? AND ${allowedPrior}`,
-    ).run(status, verdictJson, scope.clientMsgId, scope.userId, scope.provider, scope.sessionId);
+    ).run(status, CODEX_PROVIDER, Number(status === 'terminal' && !verdict.codexUserProof),
+      verdictJson, verdictJson, scope.clientMsgId, scope.userId, scope.provider, scope.sessionId);
   },
 
   bindSession(clientMsgId: string, userId: number, sessionId: string, provider: string): boolean {
@@ -474,7 +497,7 @@ const messageCoordinationDbUnguarded = {
 export const messageCoordinationDb = guardSchemaGroup('session_excerpt', guardSchemaGroup('ingress_delivery',
   guardSchemaGroup('ingress_receipt', messageCoordinationDbUnguarded,
     ['bindClaudeIdentity', 'readClaudeIdentities', 'insertSteer', 'listSteerBySession']),
-  ['readClaudeIdentities', 'transitionStarted', 'insertSteer', 'updateSteerStatus', 'reconcileQueuedSteersAtBoot',
+  ['bindCodexDisplay', 'readClaudeIdentities', 'transitionStarted', 'insertSteer', 'updateSteerStatus', 'reconcileQueuedSteersAtBoot',
     'listSteerBySession', 'listBySession',
     'findDelivered']), ['findDelivered']);
 ;

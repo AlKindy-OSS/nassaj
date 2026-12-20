@@ -1275,11 +1275,11 @@ describe('B-1034 — إخلاء تلقائي في مسار v2', () => {
  * only. It is set whatever the turn state (running, error), so it must never be
  * outbox deletion proof: only `clientMsgId` (terminal success) may retire a copy.
  */
-describe('B-1078 outbox proof ignores displayClientMsgId', () => {
+describe.each(['claude', 'codex'] as const)('B-1078/B-2097 %s outbox proof ignores displayClientMsgId', (provider) => {
   let fakeIDB: ReturnType<typeof makeMemoryIDB>;
   const TEXT = 'سوي تجربة أبغا اشوف ';
   const row = (identity: { clientMsgId?: string; displayClientMsgId?: string }) => ({
-    id: 'uuid-transcript', sessionId: SESSION, kind: 'text', role: 'user', provider: 'claude', content: TEXT, ...identity,
+    id: 'uuid-transcript', sessionId: SESSION, kind: 'text', role: 'user', provider, content: TEXT, ...identity,
   });
 
   beforeEach(async () => {
@@ -1303,7 +1303,7 @@ describe('B-1078 outbox proof ignores displayClientMsgId', () => {
 
   async function durable(id: string) {
     const entry = await recordOutboxEntryDurably({
-      id, projectId: PROJECT, sessionId: SESSION, text: TEXT, historyEligibility: 'text_only', intent: { provider: 'claude' },
+      id, projectId: PROJECT, sessionId: SESSION, text: TEXT, historyEligibility: 'text_only', intent: { provider },
     });
     await flushIDB();
     expect(entry).not.toBeNull();

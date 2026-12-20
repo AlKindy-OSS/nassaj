@@ -130,3 +130,30 @@ describe('production-shaped row (B-1078 incident)', () => {
     expect(visibleUserBubbles(result.current.getMessages(SID))).toHaveLength(2);
   });
 });
+
+it('B-2097 Codex pairs each send once during a turn and on reread after an error', async () => {
+  const text = 'انشر وادفع';
+  const first = { ...optimistic('cmid_first', text, '2026-12-20T15:49:17Z'), provider: 'codex' as const };
+  const second = { ...first, id: 'cmid_second', timestamp: '2026-12-20T15:49:21Z' };
+  const saved = { ...first, id: 'codex-history-first', displayClientMsgId: first.id, timestamp: '2026-12-20T15:49:20Z' };
+  const savedAgain = { ...second, id: 'codex-history-second', displayClientMsgId: second.id };
+  const { result } = renderHook(() => useSessionStore());
+  const userRows = () => normalizedToChatMessages(result.current.getMessages(SID)).filter(row => row.type === 'user');
+
+  act(() => {
+    result.current.appendRealtime(SID, first);
+    result.current.applyHistorySnapshot(SID, snapshot([saved]));
+  });
+  expect(userRows().map(row => row.content)).toEqual([text]);
+
+  // A failed turn still returns only the display binding on reconnect, never delivery proof.
+  authenticatedFetch.mockResolvedValue({ ok: true, json: async () => snapshot([saved]) });
+  await act(async () => { await result.current.mergeTailFromServer(SID); });
+  expect(result.current.getMessages(SID).map(row => row.id)).toEqual([saved.id]);
+
+  act(() => result.current.appendRealtime(SID, second));
+  expect(userRows()).toHaveLength(2);
+  act(() => result.current.applyHistorySnapshot(SID, { ...snapshot([saved, savedAgain]), revision: 'r2' }));
+  expect(result.current.getMessages(SID).map(row => row.id)).toEqual([saved.id, savedAgain.id]);
+  expect(userRows().map(row => row.content)).toEqual([text, text]);
+});

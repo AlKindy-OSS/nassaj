@@ -22,6 +22,7 @@ import path from 'node:path';
 import { compareNassajReleaseVersions, isNassajReleaseVersion, releaseTagForVersion } from '../../shared/release-version-policy.js';
 import { selectLatestAnnotatedReleaseTag } from '../../server/services/git-tag-release-discovery.js';
 import { normalizeGitHubRepositoryIdentity, resolveReleaseSource } from '../../server/services/release-source-config.js';
+import { publicReleaseTransport } from '../../server/services/public-release-git.js';
 import { releaseGitEnvironment, resolveGovernedSshCommand } from '../../server/services/source-updater.js';
 import { resolveDatabaseFilePath } from '../../server/modules/database/database-path.js';
 
@@ -414,7 +415,7 @@ function checkReleaseSourceLock({ readLockFile, source }) {
     return clear('release_source_lock', { ar: `القفل يصادق على «${source.identity}».`, en: `The lock attests "${source.identity}".` });
 }
 
-async function checkFetchCapability({ networkGit, remote, source, ssh }) {
+async function checkFetchCapability({ networkGit, remote, source, ssh, anonymous }) {
     if (ssh?.conflict) {
         // The updater refuses this before its fetch (`ssh_command_conflict`), so
         // the probe must not run the conflicting command and read green over it.
@@ -432,6 +433,14 @@ async function checkFetchCapability({ networkGit, remote, source, ssh }) {
             fetch: blocker('fetch_capability',
                 { ar: 'تجاوز الاتصال بمصدر الإصدار المهلة المقررة.', en: 'Contacting the release source exceeded the deadline.' },
                 { ar: 'تحقّق من الشبكة والوكيل ثم أعد الفحص.', en: 'Check network and proxy reachability, then re-run.', command: `git ls-remote --tags ${remote}` }),
+            stdout: null,
+        };
+    }
+    if (!result.ok && anonymous) {
+        return {
+            fetch: blocker('fetch_capability',
+                { ar: 'تعذرت قراءة وسوم نسّاج العامة عبر HTTPS.', en: 'Could not read the public Nassaj tags over HTTPS.' },
+                { ar: 'تحقق من الاتصال بـ GitHub عبر HTTPS ثم أعد الفحص.', en: 'Check HTTPS access to GitHub and retry.' }),
             stdout: null,
         };
     }
@@ -1145,7 +1154,8 @@ export async function runUpdatePreflightChecks({
     if (!appRoot) throw new TypeError('Update preflight requires appRoot');
     // Built once, lazily: composing the governed ssh command reads the
     // repository's core.sshCommand, which an injected `git` never needs.
-    let fetchEnvironment = null;
+    const transport = publicReleaseTransport({ appRoot, env, remote, configuredRemoteUrl: source.repositoryUrl });
+    let fetchEnvironment = transport?.safe ? { ...transport.env, ...FETCH_ENVIRONMENT_DEVIATIONS } : null;
     const governedEnvironment = () => (fetchEnvironment ??= releaseFetchEnvironment(env, { appRoot }));
     const localGit = git || ((args) => runGitRead({ appRoot, args, env: governedEnvironment(), timeoutMs }));
     const remoteGit = networkGit || localGit;
@@ -1172,8 +1182,14 @@ export async function runUpdatePreflightChecks({
     checks.set('release_source_lock', checkReleaseSourceLock({ readLockFile: lockReader, source }));
 
     let ssh;
-    try { ssh = resolveSsh(); } catch { ssh = null; }
-    const { fetch, stdout } = await checkFetchCapability({ networkGit: remoteGit, remote, source, ssh });
+    try { ssh = transport?.safe ? null : resolveSsh(); } catch { ssh = null; }
+    const trusted = checks.get('remote_mismatch').ok && checks.get('release_source_lock').ok;
+    const unavailable = trusted ? blocker : warning;
+    const { fetch, stdout } = trusted && transport?.safe !== false
+        ? await checkFetchCapability({ networkGit: remoteGit, remote, source, ssh, anonymous: transport?.safe })
+        : { fetch: unavailable('fetch_capability',
+            { ar: 'تعذر التحقق من مصدر التحديث.', en: 'Cannot verify release transport.' },
+            { ar: 'تحقق من عنوان المستودع وقفل المصدر وإعدادات Git.', en: 'Check the remote, source lock and local Git settings.' }), stdout: null };
     checks.set('fetch_capability', fetch);
     const { tag, target } = checkAnnotatedTag({ lsRemoteStdout: stdout, source, selectTag });
     checks.set('annotated_tag', tag);

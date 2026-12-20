@@ -86,8 +86,10 @@ function checkOf(command, args, options, state) {
     if (joined.includes('--untracked-files=no')) return 'tracked-clean';
     if (joined.includes('--untracked-files=all')) return state.queued ? 'live-status' : 'scoped-clean';
     if (joined.includes('symbolic-ref')) return 'branch';
-    if (joined.includes('remote get-url --all')) return 'remote';
-    if (joined.includes('remote get-url')) return 'remote-recheck';
+    if (joined.includes('remote get-url --all')) {
+        state.remoteReads = (state.remoteReads || 0) + 1;
+        return state.remoteReads === 1 ? 'remote' : 'remote-recheck';
+    }
     if (joined.includes(' fetch ')) return 'fetch';
     if (joined.includes('/tag^{commit}')) return 'tag';
     if (joined.includes(`--is-ancestor ${RELEASE} ${LOADED}`)) return 'not-older';

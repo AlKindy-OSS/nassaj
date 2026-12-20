@@ -529,6 +529,7 @@ test('an ssh command conflict is a fetch_capability blocker and the probe never 
 
 test('against a real repository a conflicting core.sshCommand is caught by the real resolver', async (t) => {
     const root = realRepository(t);
+    execFileSync('git', ['remote', 'set-url', 'origin', 'git@github.com:AlKindy-OSS/nassaj.git'], { cwd: root });
     execFileSync('git', ['config', 'core.sshCommand', 'ssh -o StrictHostKeyChecking=no'], { cwd: root });
     assert.equal(resolveGovernedSshCommand({ env: {}, appRoot: root }).conflict, 'StrictHostKeyChecking=no');
     let probed = false;
@@ -775,4 +776,22 @@ test('remoteTagCommit prefers the peeled line and ignores other tags', () => {
     assert.equal(remoteTagCommit(`${OTHER}\trefs/tags/v1.0.0.1\n`, 'v1.0.0.1'), OTHER);
     assert.equal(remoteTagCommit(`${OTHER}\trefs/tags/v1.0.0.10^{}\n`, 'v1.0.0.1'), null);
     assert.equal(remoteTagCommit(null, 'v1.0.0.1'), null);
+});
+
+test('verified public HTTPS ignores SSH conflicts, rejects local rewrites, and never requests a key', async (t) => {
+    const root = realRepository(t);
+    const git = (...args) => execFileSync('git', args, { cwd: root });
+    git('config', 'core.sshCommand', 'ssh -o StrictHostKeyChecking=no');
+    let calls = 0;
+    const probe = () => againstRealRepo(root, { networkGit: async () => {
+        calls++;
+        return { ok: false, code: 128, stdout: '' };
+    } });
+    const result = await probe();
+    assert.equal(calls, 1);
+    assert.match(byCode(result, 'fetch_capability').reason_en, /public Nassaj tags over HTTPS/);
+    git('config', 'extensions.worktreeConfig', 'true');
+    git('config', '--worktree', 'http.extraHeader', 'dummy');
+    assert.equal(byCode(await probe(), 'fetch_capability').severity, 'blocker');
+    assert.equal(calls, 1);
 });

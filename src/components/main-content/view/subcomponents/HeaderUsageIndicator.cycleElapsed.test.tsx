@@ -4,7 +4,7 @@
  *
  * RUNNER: vitest (jsdom).
  */
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
@@ -30,7 +30,7 @@ vi.mock('../../../quick-settings-panel/hooks/useClaudeUsageShared', () => ({
       session: { utilization: 10, resetsAt: new Date(NOW + 1.5 * HOUR).toISOString() },
       // 4.5 days into the week → day 5 of 7.
       weeklyAllModels: { utilization: 40, resetsAt: new Date(NOW + 60 * HOUR).toISOString() },
-      weeklySonnet: null,
+      weeklySonnet: { utilization: 93, resetsAt: new Date(NOW + 60 * HOUR).toISOString() },
       weeklyOpus: { utilization: 5, resetsAt: null },
       extraUsage: null,
       fetchedAt: new Date(NOW).toISOString(),
@@ -73,5 +73,30 @@ describe('HeaderUsageIndicator time-elapsed caption', () => {
     const opus = labels(container).find((l) => l.startsWith('claudeUsage.windows.weeklyOpus'));
     expect(opus).toBeDefined();
     expect(opus).not.toContain('usageCycle');
+  });
+});
+
+describe('Claude quota tooltips', () => {
+  it.each([
+    ['C', 'session', 10, 'usageCycle.nowHour:4/5'],
+    ['W', 'weeklyAllModels', 40, 'usageCycle.nowDay:5/7'],
+    ['S', 'weeklySonnet', 93, 'usageCycle.nowDay:5/7'],
+    ['O', 'weeklyOpus', 5, null],
+  ] as const)('%s shows usage once and marks known cycle times', (letter, key, used, caption) => {
+    render(<HeaderUsageIndicator sessionProvider="claude" />);
+    const label = `claudeUsage.windows.${key}`;
+    const badge = screen.getByLabelText(new RegExp(`^${label}: ${used}%`));
+    expect(badge.textContent).toBe(`${letter}${used}%`);
+    fireEvent.mouseEnter(badge);
+    act(() => vi.advanceTimersByTime(400));
+
+    const tooltip = screen.getByRole('tooltip');
+    const bar = within(tooltip).getByRole('progressbar', { name: label });
+    expect(bar.getAttribute('aria-valuenow')).toBe(String(used));
+    expect(bar.firstElementChild?.getAttribute('style')).toBe(`width: ${used}%;`);
+    expect(tooltip.textContent).not.toMatch(/%|max/);
+    expect(within(tooltip).queryAllByTestId('cycle-elapsed-tick')).toHaveLength(caption ? 1 : 0);
+    expect(within(tooltip).queryAllByText('claudeUsage.resetsIn')).toHaveLength(caption ? 1 : 0);
+    if (caption) expect(tooltip.textContent).toContain(caption);
   });
 });

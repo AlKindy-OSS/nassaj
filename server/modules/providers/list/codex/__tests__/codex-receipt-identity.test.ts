@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test, { before, after } from 'node:test';
-import { writeFile } from 'node:fs/promises';
+import { appendFile, writeFile } from 'node:fs/promises';
 
 import { initializeDatabase, closeConnection, sessionsDb, userDb, messageCoordinationDb, participantsDb } from '@/modules/database/index.js';
 
 import { CodexSessionsProvider } from '../codex-sessions.provider.js';
-import { codexRolloutPath, codexSessionsSandbox, withCodexSessionMeta } from '@/shared/__tests__/provider-root-sandbox.js';
+import { codexSessionMetaLine, codexRolloutPath, codexSessionsSandbox, withCodexSessionMeta } from '@/shared/__tests__/provider-root-sandbox.js';
 import { projectCodexHistoryIdentities as projectWithReader, copyCodexHistoryIdentities, createCodexReceiptCollector, codexHistoryIdentity } from '../codex-receipt-identity.js';
-import { codexReceiptPayloadHash } from '../codex-receipt-proof.js';
+import { bindCodexDisplayReceipt, captureCodexReceiptWindow, codexReceiptPayloadHash } from '../codex-receipt-proof.js';
 import { sessionsService } from '../../../services/sessions.service.js';
 import { projectLightHistory } from '../../../services/session-history-light.service.js';
 
@@ -54,7 +54,7 @@ test('native identity reconciles while preserving display ID and private cache i
   assert.equal(JSON.stringify(projectCodexHistoryIdentities(f.result, f.session, owner)).includes('native-human'), false);
   const cloned = copyCodexHistoryIdentities(f.result, structuredClone(f.result));
   assert.equal(projectCodexHistoryIdentities(cloned, f.session, owner).messages[0].clientMsgId, f.clientMsgId);
-  // B-1078: only the Claude owner projection may set displayClientMsgId; a cached/normalizer value is stripped.
+  // B-1078: a cached or normalizer value must never become a trusted display binding.
   for (const row of cloned.messages) row.displayClientMsgId = 'injected-display';
   assert.ok([owner, other, null].every(requester => projectCodexHistoryIdentities(cloned, f.session, requester).messages
     .every(row => row.displayClientMsgId === undefined)));
@@ -163,3 +163,79 @@ for (const reason of ['reject', 'identifier-limit'] as const) {
     assert.equal(retainedCounts.size, 0); assert.equal(retainedCandidates.length, 0);
   });
 }
+
+test('B-2097 mid-turn history pairs each repeated send once for its owner, including after failure and reload', async () => {
+  const sessionId = 'mid-turn-identity', file = codexRolloutPath(rollouts, sessionId);
+  await writeFile(file, codexSessionMetaLine(sessionId).trim() + '\n');
+  sessionsDb.createSession(sessionId, 'codex', '/fixture', undefined, undefined, undefined, withCodexSessionMeta(file, sessionId));
+  const prompt = 'انشر وادفع';
+  const read = async (user: number) => {
+    const result = await new CodexSessionsProvider().fetchHistory(sessionId);
+    return projectCodexHistoryIdentities(result, sessionId, user).messages.map(m => [m.displayClientMsgId, m.clientMsgId]);
+  };
+  const expected: (string | undefined)[][] = [];
+  for (const clientMsgId of ['cmid_first', 'cmid_second']) {
+    const scope = { clientMsgId, sessionId, userId: owner, provider: 'codex' };
+    messageCoordinationDb.claim({ ...scope, canonicalContent: prompt, coordinationLevel: 'direct' });
+    const window = await captureCodexReceiptWindow(sessionId, 'resume');
+    assert.ok(window);
+    const turn_id = 'turn-' + clientMsgId;
+    await appendFile(file, [{ type: 'event_msg', payload: { type: 'task_started', turn_id } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', id: 'native-' + clientMsgId,
+        internal_chat_message_metadata_passthrough: { turn_id }, content: [{ type: 'input_text', text: prompt }] } }]
+      .map(row => JSON.stringify(row)).join('\n') + '\n');
+    assert.equal(await bindCodexDisplayReceipt({ ...scope, userId: other }, window, false, codexReceiptPayloadHash(prompt)), false);
+    assert.equal(await bindCodexDisplayReceipt(scope, window, false, codexReceiptPayloadHash('different')), false);
+    assert.equal(await bindCodexDisplayReceipt(scope, window, false, codexReceiptPayloadHash(prompt)), true);
+    assert.equal(messageCoordinationDb.claim({ ...scope, canonicalContent: prompt, coordinationLevel: 'direct' }).action, 'ambiguous_started');
+    messageCoordinationDb.markStarted(scope);
+    expected.push([clientMsgId, undefined]);
+    assert.deepEqual(await read(owner), expected);
+    assert.deepEqual(await read(other), expected.map(() => [undefined, undefined]));
+    const verdict = { kind: 'error', clientMsgId, sessionId, provider: 'codex' };
+    messageCoordinationDb.recordVerdict(scope, 'terminal', verdict);
+    assert.deepEqual(messageCoordinationDb.claim({ ...scope, canonicalContent: prompt, coordinationLevel: 'direct' }),
+      { action: 'replay_verdict', verdict });
+    assert.deepEqual(await read(owner), expected);
+  }
+});
+
+test('B-2097 a delayed new rollout binds only its original user, never an identical steer or another session', async t => {
+  const prior = process.env.NASSAJ_LIGHT_HISTORY_ENABLED;
+  process.env.NASSAJ_LIGHT_HISTORY_ENABLED = '1';
+  t.after(() => {
+    if (prior === undefined) delete process.env.NASSAJ_LIGHT_HISTORY_ENABLED;
+    else process.env.NASSAJ_LIGHT_HISTORY_ENABLED = prior;
+  });
+  const sessionId = 'mid-turn-new', file = codexRolloutPath(rollouts, sessionId);
+  await writeFile(file, codexSessionMetaLine(sessionId).trim() + '\n');
+  sessionsDb.createSession(sessionId, 'codex', '/fixture', undefined, undefined, undefined, withCodexSessionMeta(file, sessionId));
+  const scope = { sessionId, clientMsgId: 'cmid_new', provider: 'codex', userId: owner };
+  const text = 'same prompt', hash = codexReceiptPayloadHash(text)!;
+  messageCoordinationDb.claim({ ...scope, coordinationLevel: 'direct', canonicalContent: text });
+  const turn_id = 'native-turn';
+  const human = (id: string) => ({ type: 'response_item', payload: { type: 'message', role: 'user', id,
+    internal_chat_message_metadata_passthrough: { turn_id }, content: [{ type: 'input_text', text }] } });
+  const window = await captureCodexReceiptWindow(sessionId, 'new');
+  assert.ok(window);
+  assert.equal(await bindCodexDisplayReceipt({ ...scope, sessionId: 'foreign' }, window, true, hash), false);
+  const pending = bindCodexDisplayReceipt(scope, window, true, hash, new Set([hash]), true);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  await appendFile(file, [{ type: 'event_msg', payload: { type: 'task_started', turn_id } },
+    human('native-first'), human('native-steer')].map(row => JSON.stringify(row)).join('\n') + '\n');
+  assert.equal(await pending, true);
+  const result = await new CodexSessionsProvider().fetchHistory(sessionId);
+  participantsDb.recordSpawn(sessionId, owner);
+  participantsDb.recordSpawn(sessionId, other);
+  const projected = await sessionsService.fetchHistory(sessionId, owner, { limit: 20, payloadMode: 'light' });
+  const shared = await sessionsService.fetchHistory(sessionId, other, { limit: 20, payloadMode: 'full' });
+  assert.ok(shared.messages.every(m => !m.displayClientMsgId && !m.clientMsgId));
+  assert.deepEqual(projected.messages.map(m => [m.displayClientMsgId, m.clientMsgId]),
+    [[scope.clientMsgId, undefined], [undefined, undefined]]);
+  assert.ok(result.messages.every(m => !m.displayClientMsgId));
+  const proof = { version: 'codex_user_v1', userMessageId: 'native-first', turnId: turn_id, payloadSha256: hash };
+  messageCoordinationDb.recordVerdict(scope, 'terminal', { kind: 'complete', ...scope, codexUserProof: proof });
+  const completed = projectCodexHistoryIdentities(result, sessionId, owner);
+  assert.deepEqual(completed.messages.map(m => [m.displayClientMsgId, m.clientMsgId]),
+    [[undefined, scope.clientMsgId], [undefined, undefined]]);
+});

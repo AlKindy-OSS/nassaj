@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { publicReleaseTransport } from './public-release-git.js';
 import os from 'os';
 import crypto from 'crypto';
 import path from 'path';
@@ -699,7 +700,9 @@ function createGuardedRunner({ commandRunner, jobIdentity, assertFence, onOutput
 function createUpdateContext(deps, expectedVersion, jobIdentity) {
     // Resolved per update: core.sshCommand may change between two updates.
     const ssh = resolveGovernedSshCommand({ env: deps.env, appRoot: deps.appRoot });
-    const gitEnv = { ...releaseGitEnvironment(deps.env), GIT_SSH_COMMAND: ssh.command };
+    const transport = publicReleaseTransport(deps);
+    if (transport && !transport.safe) throw new SourceUpdateError('unsafe_remote', 'Unsafe public release transport.');
+    const gitEnv = transport?.env ?? { ...releaseGitEnvironment(deps.env), GIT_SSH_COMMAND: ssh.command };
     const assertFence = typeof jobIdentity.assertFence === 'function' ? jobIdentity.assertFence : () => true;
     // B-1585: renew the worker lease around long synchronous steps (they
     // block the heartbeat timer); falls back to a plain fence check.
@@ -721,7 +724,7 @@ function createUpdateContext(deps, expectedVersion, jobIdentity) {
         (await requireGitRaw(args, code, operation, commandEnv)).trim()
     );
     return {
-        ...deps, expectedVersion, jobIdentity, ssh, gitEnv, assertFence, renewLease, onOutput,
+        ...deps, expectedVersion, jobIdentity, ssh, transport, gitEnv, assertFence, renewLease, onOutput,
         guardedRun, git, requireGitRaw, requireGit, step, maintenance: null, run: null,
     };
 }
@@ -750,7 +753,7 @@ function assertUpdateEntry(ctx) {
             'The previous update left the source tree at its release commit. Run `npm run doctor -- --reopen-gate --complete-source-rollback --yes` as the service account, then retry.',
             409, { exitPath: gateStatus.exitPath });
     }
-    if (ssh.conflict) {
+    if (!ctx.transport && ssh.conflict) {
         throw new SourceUpdateError('ssh_command_conflict',
             `The ssh command from ${ssh.source} sets ${ssh.conflict}; governed updates require BatchMode=yes and StrictHostKeyChecking=yes. Remove that option, then retry.`,
             409);
@@ -877,8 +880,10 @@ async function resolveReleaseIdentity(ctx, { runtimeRemote }) {
     await requireGit(['fetch', '--no-tags', ...(run.emptyRefmap ? ['--refmap='] : []), remote,
         `refs/tags/${tag}:${run.tagRef}`, `refs/heads/${branch}:${run.branchRef}`], 'release_fetch_failed', 'fetch the exact release', ctx.gitEnv);
     run.fetchedTemporaryRefs = true;
-    const remoteAfterFetch = normalizeGitHubRemote(await requireGit(['remote', 'get-url', remote], 'remote_unavailable', 're-verify the configured remote'));
-    if (remoteAfterFetch !== runtimeRemote) throw new SourceUpdateError('remote_changed', 'The update remote changed during the update.');
+    const after = await checkReleaseRemote(git, { remote, configuredRemoteUrl: ctx.configuredRemoteUrl });
+    if (!after.ok && after.code === 'remote_unavailable') throw commandFailure(after.code, 're-verify the configured remote');
+    const remoteAfterFetch = after.identity;
+    if (!after.ok || remoteAfterFetch !== runtimeRemote || (ctx.transport && publicReleaseTransport(ctx)?.url !== ctx.transport.url)) throw new SourceUpdateError('remote_changed', 'The update remote changed during the update.');
 
     const releaseCommit = await requireGit(['rev-parse', '--verify', `${run.tagRef}^{commit}`], 'tag_mismatch', 'resolve the release tag');
     // B-1585: never stage the commit the running server already runs
@@ -1395,7 +1400,9 @@ function updateInProgress() {
 function createUpdaterDeps(options) {
     return {
         ...options,
-        configuredRemoteUrl: resolveReleaseSource(options.env).repositoryUrl,
+        configuredRemoteUrl: resolveReleaseSource(options.env, {
+            lockPath: path.join(options.appRoot, 'config', 'release-source.lock.json'),
+        }).repositoryUrl,
         // PM2 runs Nassaj with NODE_ENV=production, which makes a plain `npm ci`
         // omit the toolchain required to build the newly fetched source. HUSKY=0
         // also prevents npm's prepare hook from requiring an interactive checkout

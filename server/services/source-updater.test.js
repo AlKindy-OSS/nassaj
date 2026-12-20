@@ -1196,3 +1196,39 @@ test('B-1625: a throw after update-ref was spawned logs "may be unchanged"', asy
     assert.equal(outcome, 'git_failed');
     assert.match(lines.join(''), /may be unchanged \(git_failed\)/);
 });
+
+test('public updates fetch anonymously over HTTPS despite unrelated SSH settings', async (t) => {
+    const appRoot = fs.mkdtempSync(path.join(process.env.TMPDIR || '/var/tmp', 'anonymous-update-'));
+    t.after(() => fs.rmSync(appRoot, { recursive: true, force: true }));
+    const git = (...args) => execFileSync('git', args, { cwd: appRoot });
+    const remoteUrl = 'https://github.com/AlKindy-OSS/nassaj.git';
+    git('init', '-q');
+    git('remote', 'add', 'origin', remoteUrl);
+    fs.writeFileSync(path.join(appRoot, 'package-lock.json'), '{}');
+    fs.mkdirSync(path.join(appRoot, 'scripts'));
+    fs.writeFileSync(path.join(appRoot, 'scripts', 'source-update-candidate.mjs'), '// fixture');
+    const env = { PATH: process.env.PATH, GIT_SSH_COMMAND: 'ssh -oBatchMode=no', GIT_ASKPASS: 'steal',
+        SSH_AUTH_SOCK: 'agent', GIT_CONFIG_PARAMETERS: "'credential.helper=steal'", GITHUB_TOKEN: 'secret' };
+    let fetched;
+    const fake = governedRunner({ remoteUrl, onFetch: ({ options }) => { fetched = options.env; } });
+    const update = createSourceUpdater({ appRoot, activeSessionCount: () => 0, commandRunner: fake.runner, env });
+    await update('1.42.0.1');
+    assert.equal(fetched.GIT_ALLOW_PROTOCOL, 'https');
+    for (const key of ['SSH_AUTH_SOCK', 'GIT_CONFIG_PARAMETERS', 'GITHUB_TOKEN']) assert.equal(fetched[key], undefined);
+    assert.equal(fetched.GIT_ASKPASS, '/bin/false');
+    fetched = null;
+    git('config', 'url.https://evil.invalid/.insteadOf', 'https://github.com/');
+    await assert.rejects(update('1.42.0.1'), { code: 'unsafe_remote' });
+    assert.equal(fetched, null);
+});
+
+test('the updater rejects a private pin before fetching a public release', (t) => {
+    const appRoot = fs.mkdtempSync(path.join(process.env.TMPDIR || '/var/tmp', 'pinned-update-'));
+    t.after(() => fs.rmSync(appRoot, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(appRoot, 'config'));
+    fs.writeFileSync(path.join(appRoot, 'config', 'release-source.lock.json'), JSON.stringify({
+        schema: 'nassaj-release-source-lock/v1', identity: 'github.com/example-org/private-fork',
+        repositoryUrl: 'git@github.com:example-org/private-fork.git', pinnedAt: '2026-12-20', confirmedBy: 'owner',
+    }));
+    assert.throws(() => createSourceUpdater({ appRoot, env: {}, activeSessionCount: () => 0 }), /release_source_lock_mismatch/);
+});

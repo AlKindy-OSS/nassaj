@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { execFileSync } from 'child_process';
 import test from 'node:test';
+import { GITHUB_REMOTE, remoteEnv } from '../../scripts/lib/release-branch-attach.test-fixture.mjs';
 
 import {
     createGitTagReleaseDiscovery, selectLatestAnnotatedReleaseTag,
@@ -105,7 +106,8 @@ test('discovers the latest annotated tag from a real remote via the node git cre
     git(work, 'push', '-q', '--tags', 'origin', 'HEAD');
     const expectedCommit = git(work, 'rev-parse', 'HEAD^{commit}').toString().trim();
 
-    const discover = createGitTagReleaseDiscovery({ appRoot: work, remote: 'origin', env });
+    git(work, 'remote', 'set-url', 'origin', GITHUB_REMOTE);
+    const discover = createGitTagReleaseDiscovery({ appRoot: work, remote: 'origin', env: remoteEnv(root, source, { base: env }) });
     return discover().then(({ release }) => {
         assert.equal(release.version, '1.47.0.0');
         assert.equal(release.commit, expectedCommit);

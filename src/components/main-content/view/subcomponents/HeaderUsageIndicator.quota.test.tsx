@@ -391,6 +391,15 @@ describe('HeaderUsageIndicator — نوافذ حصّة المزوّد', () => {
     assert.equal(success.badges, 2);
     assert.equal(success.text.includes('12%'), true);
     assert.equal(success.text.includes('34%'), true);
+    const badge = success.container.querySelector('span[aria-label*="34%"]');
+    assert.ok(badge);
+    fireEvent.mouseEnter(badge);
+    act(() => vi.advanceTimersByTime(400));
+    const tooltip = screen.getByRole('tooltip');
+    assert.equal(tooltip.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow'), '34');
+    assert.ok(tooltip.querySelector('[data-testid="cycle-elapsed-tick"]'));
+    assert.match(tooltip.textContent ?? '', /providerQuota.resetsIn/);
+    assert.doesNotMatch(tooltip.textContent ?? '', /providerQuota\.(plan|used)|plus|34%/);
     assert.equal(cycleEnabledCalls.includes(true), false);
   });
 

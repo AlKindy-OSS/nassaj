@@ -4,7 +4,7 @@ import {
   moveRect, rectFromPoints, resizeRect,
   type CropAspect, type CropHandle, type CropPoint, type CropRect,
 } from './cropMath';
-import { HANDLES, setCapture } from './cropHandles';
+import { HANDLE_CLASS, HANDLES, handleStyle, setCapture } from './cropHandles';
 import type { ImageBox } from './useCropSelection';
 
 type DragState =
@@ -112,8 +112,8 @@ export default function CropOverlay({ box, rect, aspect, onChange, label, select
             onPointerDown={(event) => begin(event, {
               mode: 'resize', handle: handle.id, origin: pointOf(event), start: rect,
             })}
-            className="absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-sm border border-black/40 bg-white shadow before:absolute before:-inset-2.5 before:content-['']"
-            style={{ insetInlineStart: `${handle.x * 100}%`, insetBlockStart: `${handle.y * 100}%`, cursor: handle.cursor }}
+            className={HANDLE_CLASS}
+            style={handleStyle(handle)}
           />
         ))}
       </div>

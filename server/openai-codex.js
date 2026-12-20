@@ -122,7 +122,7 @@ import {
 } from './modules/providers/list/codex/codex-turn-metrics.js';
 import { settleTurnTiming } from './modules/providers/services/turn-timing.service.js';
 import { markRunVerdictSeen } from './modules/websocket/index.js';
-import { captureCodexReceiptWindow, resolveCodexUserProof, codexReceiptPayloadHash } from './modules/providers/list/codex/codex-receipt-proof.js';
+import { bindCodexDisplayReceipt, captureCodexReceiptWindow, resolveCodexUserProof, codexReceiptPayloadHash } from './modules/providers/list/codex/codex-receipt-proof.js';
 
 // Track active sessions
 const activeCodexSessions = new Map();
@@ -1189,6 +1189,8 @@ async function queryCodexOwned(invocation) {
       }));
     }
 
+    // Try before the first output. A busy or unindexed rollout gets two later chances.
+    let displayAttempts = 0;
     while (true) {
       const step = transferHandle ? await nextCodexHistoryEvent(streamIterator, abortController.signal) : await streamIterator.next();
       if (step.done) { iteratorDone = true; break; }
@@ -1288,6 +1290,16 @@ async function queryCodexOwned(invocation) {
 
       // B-2038: the native turn is bound now; tell the starter and every mirror they may steer it.
       if (event.type === 'turn.started') codexSteer?.announce();
+
+      if (displayAttempts < 3 && capturedSessionId && requesterUserId && clientMsgIdField.clientMsgId
+        && receiptPayloadHash && (event.type === 'turn.started' || ['item.started', 'item.completed', 'turn.failed', 'error'].includes(event.type))) {
+        displayAttempts++;
+        const bound = await bindCodexDisplayReceipt({
+          sessionId: capturedSessionId, userId: requesterUserId, clientMsgId: clientMsgIdField.clientMsgId,
+        }, receiptWindow, reservedNewReceiptSession === capturedSessionId, receiptPayloadHash,
+        new Set(codexSteer?.sentHashes() ?? []), displayAttempts === 1);
+        if (bound) displayAttempts = 3;
+      }
 
       // Check if session was aborted
       if (abortController.signal.aborted) {

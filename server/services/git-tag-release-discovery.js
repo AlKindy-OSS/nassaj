@@ -1,11 +1,14 @@
-import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { hardenGitArgs } from '../../shared/git-safety.js';
 
 import {
     compareNassajReleaseVersions, isNassajReleaseVersion,
 } from '../../shared/release-version-policy.js';
 
 import { ReleaseDiscoveryError } from './release-discovery.js';
-import { resolveReleaseSource } from './release-source-config.js';
+import { publicReleaseTransport } from './public-release-git.js';
+import { DEFAULT_PUBLIC_RELEASE_REPOSITORY_URL, normalizeGitHubRepositoryIdentity, resolveReleaseSource } from './release-source-config.js';
 
 const DEFAULT_TTL_MS = 5 * 60_000;
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -17,27 +20,35 @@ function positiveInteger(value, fallback, maximum) {
     return Number.isSafeInteger(parsed) && parsed > 0 && parsed <= maximum ? parsed : fallback;
 }
 
-/**
- * Run `git ls-remote --tags <remote>` in the source tree. The git environment
- * is neutralized against an untrusted *system* config and interactive prompts,
- * but — unlike the read-only capability probe — the user's global config and SSH
- * agent are deliberately preserved so the node's own git credentials reach a
- * private release source. No GitHub API token is used; a public source needs no
- * credential at all.
- */
-function defaultLsRemote({ appRoot, remote, env, timeoutMs }) {
+function verifiedRemote(appRoot, remote, env, source) {
+    const result = spawnSync('git', hardenGitArgs(['remote', 'get-url', '--all', remote]), {
+        cwd: appRoot, env, encoding: 'utf8', timeout: 3000,
+    });
+    const url = result.stdout?.replace(/\n$/, '');
+    if (result.status !== 0 || url?.includes('\n')) return null;
+    return normalizeGitHubRepositoryIdentity(url)?.identity === source.identity ? url : null;
+}
+
+/** Check the installed pin and effective Git transport before and after tag discovery. */
+function defaultLsRemote({ appRoot, remote, env, timeoutMs, source }) {
+    const pinned = resolveReleaseSource(env, { lockPath: path.join(appRoot, 'config', 'release-source.lock.json') });
+    if (pinned.identity !== source.identity) return { ok: false };
+    const transport = publicReleaseTransport({ appRoot, env, remote, configuredRemoteUrl: source.repositoryUrl });
+    if (transport?.safe === false) return { ok: false };
+    const isPublic = source.identity === normalizeGitHubRepositoryIdentity(DEFAULT_PUBLIC_RELEASE_REPOSITORY_URL).identity;
+    if (isPublic && !transport) return { ok: false };
+    const gitEnv = {
+        ...(transport?.env ?? env), GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_OPTIONAL_LOCKS: '0',
+    };
+    const url = verifiedRemote(appRoot, remote, gitEnv, source);
+    if (!url || (transport && transport.url !== url)) return { ok: false };
     return new Promise((resolve) => {
         let child;
         try {
             child = spawn('git', ['-c', 'core.hooksPath=/dev/null', 'ls-remote', '--tags', '--', remote], {
                 cwd: appRoot,
-                env: {
-                    ...env,
-                    GIT_TERMINAL_PROMPT: '0',
-                    GIT_CONFIG_NOSYSTEM: '1',
-                    GIT_CONFIG_SYSTEM: '/dev/null',
-                    GIT_OPTIONAL_LOCKS: '0',
-                },
+                env: gitEnv,
                 stdio: ['ignore', 'pipe', 'pipe'],
             });
         } catch { resolve({ ok: false }); return; }
@@ -51,7 +62,7 @@ function defaultLsRemote({ appRoot, remote, env, timeoutMs }) {
         });
         child.stderr.on('data', () => {}); // drained but never surfaced (no secrets in logs)
         child.once('error', () => finish({ ok: false }));
-        child.once('close', (code) => finish({ ok: code === 0, stdout }));
+        child.once('close', (code) => finish({ ok: code === 0 && verifiedRemote(appRoot, remote, gitEnv, source) === url, stdout }));
     });
 }
 
@@ -131,7 +142,7 @@ export function createGitTagReleaseDiscovery({
     let inFlight = null;
 
     const refresh = async () => {
-        const result = await lsRemote({ appRoot, remote, env, timeoutMs });
+        const result = await lsRemote({ appRoot, remote, env, timeoutMs, source });
         if (!result?.ok) {
             throw new ReleaseDiscoveryError('release_source_unavailable', 'The git release source is unavailable.');
         }
