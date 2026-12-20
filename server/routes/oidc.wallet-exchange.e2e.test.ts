@@ -55,7 +55,7 @@ stopReconcileScheduler();
 const { default: authRouter } = await import('./auth.js');
 const { authenticateToken, generateToken } = await import('../middleware/auth.js');
 const app = express();
-app.use(express.json());
+// T-2200: production composition, no app-wide body parser.
 app.use('/api/auth', authRouter);
 app.get('/api/probe', authenticateToken, (req, res) => {
   res.json({ userId: (req as unknown as { user: { id: number } }).user.id });

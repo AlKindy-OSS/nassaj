@@ -34,6 +34,7 @@ import {
 } from '../modules/account-wallet/issue-device-session.js';
 import * as databaseModule from '../modules/database/index.js';
 import * as authMiddleware from '../middleware/auth.js';
+import { parseAuthenticatedBody, parsePublicBody } from '../middleware/global-body-limits.js';
 import { createRateLimiter } from '../middleware/rate-limit.js';
 import { verifyPassword, needsRehash, hashPassword } from '../services/password.service.js';
 import { createInvite, acceptInvite, InviteError } from '../services/invite.service.js';
@@ -229,7 +230,8 @@ const walletAuth = (req, res, next) => {
   req.wallet = resolved.wallet;
   req.devicePrincipal = resolved.principal;
   renewDeviceCookie(res, secret, resolved.principal.deviceSessionId);
-  next();
+  // T-2200: the device session is the credential; the body is read after it.
+  return parseAuthenticatedBody(req, res, next);
 };
 const walletError = (res, error, principal) => {
   if (WalletConflictError && error instanceof WalletConflictError) {
@@ -551,7 +553,7 @@ async function upgradeLegacyPasswordHash(user, password) {
   return userDb.getRawById(user.id) ?? user;
 }
 
-router.post('/login', authLimiter, async (req, res) => {
+router.post('/login', authLimiter, parsePublicBody, async (req, res) => {
   try {
     if (multiAccountSwitchingEnabled() && !isTrustedOrigin(req)) {
       return res.status(403).set('Cache-Control', 'no-store').json({
@@ -981,7 +983,7 @@ router.post('/logout-all', walletAuth, walletCsrf('logout_all'), (req,res) => {
 // ---------------------------------------------------------------------------
 
 // Accept an invite → creates a `user` account (public, rate-limited).
-router.post('/invite/accept', authLimiter, async (req, res) => {
+router.post('/invite/accept', authLimiter, parsePublicBody, async (req, res) => {
   // T-1939: with SSO live, team accounts come from the IdP; an invite may not
   // mint a local-password account. Refused before the token is touched.
   if (localAccountCreationClosed()) {

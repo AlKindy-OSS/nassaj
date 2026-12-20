@@ -6,7 +6,6 @@ import SettingsSection from '../SettingsSection';
 
 import PrestageSettingsSection from './PrestageSettingsSection';
 import HarnessUpdatesSection from './HarnessUpdatesSection';
-import HarnessAvailabilitySection from './HarnessAvailabilitySection';
 import CodexTransportSection from './CodexTransportSection';
 import PeerRelayBudgetSection from './PeerRelayBudgetSection';
 import TmpfsCapSection from './TmpfsCapSection';
@@ -43,8 +42,6 @@ export default function SystemSettingsTab({ fenceFilter }: SystemSettingsTabProp
       <div className="space-y-8">
         <PrestageSettingsSection viewerRole={user?.role} />
         <HarnessUpdatesSection />
-        {/* ADR-258: the owner's switch sits in the agent update center. */}
-        <HarnessAvailabilitySection />
         {/* B-2038: the Codex transport switch sits next to the harness switch. */}
         <CodexTransportSection />
         <PeerRelayBudgetSection viewerRole={user?.role} />

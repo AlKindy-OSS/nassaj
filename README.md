@@ -41,7 +41,16 @@
 
 كل وكيل برمجي اختياري: يظهر في المنتقي إن كان **مثبَّتاً ومصادَقاً** على الجهاز، ويختفي وإلا. لا يشحن نسّاج مفاتيح ولا يطلبها لنفسه.
 
-## التثبيت
+<a id="install-and-update"></a>
+## التثبيت والتحديث
+
+**باختصار:**
+
+1. **التثبيت:** نسخة الإنتاج تُثبَّت من حزمة الإصدار المنشورة على صفحة [الإصدارات](https://github.com/AlKindy-OSS/nassaj/releases) بالأمر الموجود في الفقرة التالية. لا حاجة إلى نسخ المستودع ولا إلى `npm`.
+2. **التشغيل الأول:** ينتهي المثبّت بنسخة جاهزة غير مفعّلة. اضبط الخدمة على المسار الذي يطبعه، ثم فعّلها بإعادة تشغيل آمنة.
+3. **التحديث:** يصل بالإصدارات فقط. زر التحديث داخل نسّاج يجلب أحدث إصدار منشور ويجهّزه، ثم يفعّله حين تخلو العقدة من الجلسات دون إنهاء أي جلسة.
+4. **ما لا يُحدِّث نسّاج:** سحب المستودع (`git pull`)، أو `npm install`، أو البناء اليدوي في المكان. نسّاج غير منشور على npm، وأي حزمة npm تحمل اسماً مشابهاً ليست نسّاج.
+5. **نسخة لا يظهر فيها زر التحديث:** هذه نسخة لم تُثبَّت بالطريقة الرسمية. أعد تثبيتها بالأمر أدناه لتصلها التحديثات.
 
 ### تثبيت إصدار إنتاجي قابل للتحديث
 
@@ -165,6 +174,14 @@ Arabic and RTL are first-class throughout, not a translation layer.
 Claude Code, Codex, OpenCode, DeepSeek Harness,
 Antigravity. GLM runs as a model through OpenCode (as a carrier), and DeepSeek is a model
 provider whose coding agent is DeepSeek Harness. nassaj ships no keys and asks for none of its own.
+
+### Install and update in short
+
+1. **Install:** production copies install from the release bundle published on [Releases](https://github.com/AlKindy-OSS/nassaj/releases), using the command block in the Arabic section above. No checkout and no `npm` are needed.
+2. **First start:** the installer ends with a prepared, not-yet-activated copy. Point the service at the launcher it prints, then activate it with a safe restart.
+3. **Update:** updates ship only as releases. The Update button inside nassaj fetches the latest published release, prepares it, and activates it once the node has no running sessions, without ending any session.
+4. **What does not update nassaj:** `git pull`, `npm install`, or an in-place build. nassaj is not published on npm; any npm package with a similar name is not nassaj.
+5. **No Update button?** That copy was not installed the official way. Reinstall it with the command above to receive updates.
 
 **Production release install** requires Node 24 on Linux x64 with glibc 2.39 or newer, plus `curl`, `jq`, and `tar`. It needs no checkout, npm, or GitHub token: use the Arabic command block above to resolve `latest` from the public `AlKindy-OSS/nassaj` release channel, verify the standalone installer asset against GitHub's API digest, and pass that exact release receipt and resolved commit to the installer.
 

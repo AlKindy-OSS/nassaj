@@ -1,3 +1,4 @@
+import './shared/__tests__/sandbox-home.ts';
 import assert from 'node:assert/strict';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { mkdirSync, writeFileSync } from 'node:fs';

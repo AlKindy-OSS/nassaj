@@ -334,6 +334,36 @@ const baseline = [
   },
   {
     "phase": "security_startup_authorized",
+    "method": "all",
+    "sql": "PRAGMA table_info(push_subscriptions)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "ALTER TABLE push_subscriptions ADD COLUMN event_level TEXT NOT NULL DEFAULT 'all' CHECK (event_level IN ('all', 'important', 'none'))",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE TABLE IF NOT EXISTS push_outbox (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  endpoint TEXT NOT NULL REFERENCES push_subscriptions(endpoint) ON DELETE CASCADE,\n  payload_json TEXT NOT NULL,\n  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),\n  next_attempt_at INTEGER NOT NULL,\n  expires_at INTEGER NOT NULL,\n  created_at INTEGER NOT NULL\n)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE INDEX IF NOT EXISTS idx_push_outbox_next_attempt_at ON push_outbox(next_attempt_at)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE INDEX IF NOT EXISTS idx_push_outbox_endpoint ON push_outbox(endpoint)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
     "method": "exec",
     "sql": "CREATE TABLE IF NOT EXISTS run_liveness (\n  session_id TEXT NOT NULL,\n  provider TEXT NOT NULL,\n  boot_id TEXT NOT NULL,\n  cli_pid INTEGER NOT NULL,\n  cli_start_ticks TEXT NOT NULL,\n  run_tag TEXT,\n  starter_user_id INTEGER,\n  server_pid INTEGER NOT NULL,\n  server_start_ticks TEXT NOT NULL,\n  recorded_at INTEGER NOT NULL,\n  PRIMARY KEY (session_id, boot_id, cli_pid, cli_start_ticks)\n)",
     "shadow": null

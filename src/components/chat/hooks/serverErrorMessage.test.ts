@@ -224,11 +224,14 @@ describe('B-1776 OpenCode parity runtime refusals are classified', () => {
   });
 });
 
-describe('B-2078 an installed OpenCode 2 is refused by name', () => {
+describe('ADR-268 an unsupported OpenCode version is refused', () => {
   it.each([['ar', ar], ['en', en]] as const)('maps opencode_major_unsupported in %s', (_name, locale) => {
     const code = 'opencode_major_unsupported';
     const text = (locale.serverError as Record<string, string>)[code];
+    expect(text).toContain('OpenCode');
+    expect(text).toContain('OpenCode 1');
     expect(text).toContain('OpenCode 2');
+    expect(text).toMatch(/unknown|غير معروف/u);
     expect(resolveServerErrorMessage({ kind: 'error', code } as never, translate(locale)))
       .toBe(`${text}. ${locale.serverError.codeLabel}: ${code}`);
   });

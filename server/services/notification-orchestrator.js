@@ -3,6 +3,7 @@ import webPush from 'web-push';
 import { notificationPreferencesDb, pushSubscriptionsDb, sessionsDb } from '../modules/database/index.js';
 
 import { getAppTitle } from './branding-config.js';
+import { createPushOutbox } from './push-outbox.js';
 
 const KIND_TO_PREF_KEY = {
   action_required: 'actionRequired',
@@ -17,17 +18,7 @@ const PROVIDER_LABELS = {
   system: 'System'
 };
 
-const recentEventKeys = new Map();
 const DEDUPE_WINDOW_MS = 20000;
-
-const cleanupOldEventKeys = () => {
-  const now = Date.now();
-  for (const [key, timestamp] of recentEventKeys.entries()) {
-    if (now - timestamp > DEDUPE_WINDOW_MS) {
-      recentEventKeys.delete(key);
-    }
-  }
-};
 
 function shouldSendPush(preferences, event) {
   const webPushEnabled = Boolean(preferences?.channels?.webPush);
@@ -37,14 +28,36 @@ function shouldSendPush(preferences, event) {
   return webPushEnabled && eventEnabled;
 }
 
-function isDuplicate(event) {
-  cleanupOldEventKeys();
-  const key = event.dedupeKey || `${event.provider}:${event.kind || 'info'}:${event.code || 'generic'}:${event.sessionId || 'none'}`;
-  if (recentEventKeys.has(key)) {
-    return true;
-  }
-  recentEventKeys.set(key, Date.now());
-  return false;
+/** Events an 'important' device still receives: failures, approvals and warnings (T-2202). */
+function isImportantEvent(event) {
+  return event.kind === 'error'
+    || event.kind === 'action_required'
+    || event.requiresUserAction === true
+    || event.severity === 'error'
+    || event.severity === 'warning';
+}
+
+/** Per-device filter; an unknown or missing level behaves as 'all' (today's behaviour). */
+function deviceAccepts(level, event) {
+  if (level === 'none') return false;
+  if (level === 'important') return isImportantEvent(event);
+  return true;
+}
+
+/** In-memory duplicate suppression within DEDUPE_WINDOW_MS, one map per orchestrator. */
+function createDedupe(now) {
+  const recentEventKeys = new Map();
+  return (userId, event) => {
+    const at = now();
+    for (const [key, timestamp] of recentEventKeys.entries()) {
+      if (at - timestamp > DEDUPE_WINDOW_MS) recentEventKeys.delete(key);
+    }
+    const identity = event.dedupeKey || `${event.provider}:${event.kind || 'info'}:${event.code || 'generic'}:${event.sessionId || 'none'}`;
+    const key = userId + ":" + identity;
+    if (recentEventKeys.has(key)) return true;
+    recentEventKeys.set(key, at);
+    return false;
+  };
 }
 
 function createNotificationEvent({
@@ -143,94 +156,79 @@ function buildPushBody(event) {
   };
 }
 
-async function sendWebPush(userId, event) {
-  const subscriptions = pushSubscriptionsDb.getSubscriptions(userId);
-  if (!subscriptions.length) return;
-
+/** Persists the push for every device of the user whose level accepts the event. */
+function enqueueWebPush(outbox, userId, event) {
+  const devices = pushSubscriptionsDb.getSubscriptions(userId)
+    .filter((device) => deviceAccepts(device.event_level, event));
+  if (!devices.length) return;
   const details = buildPushBody(event);
+  for (const device of devices) {
+    const binding = pushSubscriptionsDb.deviceBinding(userId, device.endpoint, device.keys_p256dh);
+    outbox.enqueue(userId, device, JSON.stringify({
+      title: getAppTitle(),
+      protectedPush: { binding, ...details },
+    }));
+  }
+}
 
-  const results = await Promise.allSettled(
-    subscriptions.map((sub) =>
-      webPush.sendNotification(
-        {
-          endpoint: sub.endpoint,
-          keys: {
-            p256dh: sub.keys_p256dh,
-            auth: sub.keys_auth
-          }
-        },
-        // Legacy workers display only these generic fields, even after an account switch.
-        // B-2029: the branded title alone; a fixed body would be one language for every device.
-        JSON.stringify({
-          title: getAppTitle(),
-          protectedPush: {
-            binding: pushSubscriptionsDb.deviceBinding(userId, sub.endpoint, sub.keys_p256dh),
-            ...details,
-          },
-        })
-      )
-    )
-  );
-
-  // Clean up gone subscriptions (410 Gone or 404)
-  results.forEach((result, index) => {
-    if (result.status === 'rejected') {
-      const statusCode = result.reason?.statusCode;
-      if (statusCode === 410 || statusCode === 404) {
-        pushSubscriptionsDb.disableDevice(userId, subscriptions[index].endpoint, subscriptions[index]);
-      }
-    }
+function runStoppedEvent({ provider, sessionId = null, stopReason = 'completed', sessionName = null }) {
+  return createNotificationEvent({
+    provider,
+    sessionId,
+    kind: 'stop',
+    code: 'run.stopped',
+    meta: { stopReason, sessionName },
+    severity: 'info',
+    dedupeKey: `${provider}:run:stop:${sessionId || 'none'}:${stopReason}`
   });
 }
 
-function notifyUserIfEnabled({ userId, event }) {
-  if (!userId || !event) {
-    return;
-  }
-
-  const preferences = notificationPreferencesDb.getPreferences(userId);
-  if (!shouldSendPush(preferences, event)) {
-    return;
-  }
-  if (isDuplicate(event)) {
-    return;
-  }
-
-  sendWebPush(userId, event).catch(() => {
-    console.error('Web push send error');
-  });
-}
-
-function notifyRunStopped({ userId, provider, sessionId = null, stopReason = 'completed', sessionName = null }) {
-  notifyUserIfEnabled({
-    userId,
-    event: createNotificationEvent({
-      provider,
-      sessionId,
-      kind: 'stop',
-      code: 'run.stopped',
-      meta: { stopReason, sessionName },
-      severity: 'info',
-      dedupeKey: `${provider}:run:stop:${sessionId || 'none'}:${stopReason}`
-    })
-  });
-}
-
-function notifyRunFailed({ userId, provider, sessionId = null, error, sessionName = null }) {
+function runFailedEvent({ provider, sessionId = null, error, sessionName = null }) {
   const errorMessage = normalizeErrorMessage(error);
-
-  notifyUserIfEnabled({
-    userId,
-    event: createNotificationEvent({
-      provider,
-      sessionId,
-      kind: 'error',
-      code: 'run.failed',
-      meta: { error: errorMessage, sessionName },
-      severity: 'error',
-      dedupeKey: `${provider}:run:error:${sessionId || 'none'}:${errorMessage}`
-    })
+  return createNotificationEvent({
+    provider,
+    sessionId,
+    kind: 'error',
+    code: 'run.failed',
+    meta: { error: errorMessage, sessionName },
+    severity: 'error',
+    dedupeKey: `${provider}:run:error:${sessionId || 'none'}:${errorMessage}`
   });
+}
+
+const defaultSendNotification = (subscription, payload) => webPush.sendNotification(subscription, payload);
+
+/**
+ * Builds an orchestrator bound to one durable outbox. The module exports a
+ * default instance; tests build their own (a second instance on the same
+ * database is what a restarted process looks like).
+ */
+function createNotificationOrchestrator({
+  sendNotification = defaultSendNotification, now = Date.now, autoDrain = true
+} = {}) {
+  const outbox = createPushOutbox({ sendNotification, now, autoDrain });
+  const isDuplicate = createDedupe(now);
+
+  function notifyUserIfEnabled({ userId, event }) {
+    if (!userId || !event) return;
+    try {
+      const preferences = notificationPreferencesDb.getPreferences(userId);
+      if (!shouldSendPush(preferences, event) || isDuplicate(userId, event)) return;
+      enqueueWebPush(outbox, userId, event);
+    } catch (error) {
+      // Code only: a SQLite or push error can quote an endpoint or payload.
+      console.error('[web-push] enqueue failed', { error: error?.code || error?.name || 'unknown' });
+    }
+  }
+
+  return {
+    notifyUserIfEnabled,
+    notifyRunStopped: (args) => notifyUserIfEnabled({ userId: args.userId, event: runStoppedEvent(args) }),
+    notifyRunFailed: (args) => notifyUserIfEnabled({ userId: args.userId, event: runFailedEvent(args) }),
+    drainOutbox: () => outbox.drain(),
+    startOutbox: () => outbox.start(),
+    stopOutbox: () => outbox.stop(),
+  };
 }
 
 /**
@@ -252,11 +250,23 @@ function notifyRetentionReview({ userId, count, retentionDays, holdReason }) {
     })
   });
 }
+const defaultOrchestrator = createNotificationOrchestrator();
+
+/** Queues a push for the user's devices when their preferences allow the event. */
+const notifyUserIfEnabled = (args) => defaultOrchestrator.notifyUserIfEnabled(args);
+/** Queues the "run stopped" push. */
+const notifyRunStopped = (args) => defaultOrchestrator.notifyRunStopped(args);
+/** Queues the "run failed" push. */
+const notifyRunFailed = (args) => defaultOrchestrator.notifyRunFailed(args);
+/** Boot hook: resumes pushes a previous process queued but did not send. */
+const startPushOutbox = () => defaultOrchestrator.startOutbox();
 
 export {
   createNotificationEvent,
+  createNotificationOrchestrator,
   notifyUserIfEnabled,
   notifyRunStopped,
   notifyRunFailed,
-  notifyRetentionReview
+  notifyRetentionReview,
+  startPushOutbox
 };

@@ -129,6 +129,7 @@ import {
   invalidateRefreshCache,
   requireRole,
 } from '../middleware/auth.js';
+import { parsePublicBody } from '../middleware/global-body-limits.js';
 import { createRateLimiter } from '../middleware/rate-limit.js';
 import { verifyPassword } from '../services/password.service.js';
 import {
@@ -1017,7 +1018,7 @@ function redeemIntoDeviceSession(req, res, redeemed) {
 // session). It must prove it is the browser that started the authorization
 // transaction by presenting the secure transaction cookie. The one-time code
 // remains single-use.
-router.post('/exchange', oidcExchangeLimiter, (req, res) => {
+router.post('/exchange', oidcExchangeLimiter, parsePublicBody, (req, res) => {
   setNoStore(res);
   if (!ssoLoginAvailable()) {
     return res.status(501).json({ error: 'OIDC is not enabled' });

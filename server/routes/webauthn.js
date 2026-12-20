@@ -42,6 +42,7 @@ import express from 'express';
 import * as authMiddleware from '../middleware/auth.js';
 import { authenticateToken, generateToken } from '../middleware/auth.js';
 import { createKeyedLimiter } from '../middleware/keyed-limiter.js';
+import { parsePublicBody } from '../middleware/global-body-limits.js';
 import { createRateLimiter } from '../middleware/rate-limit.js';
 import { auditLogDb, userDb, webauthnCredentialsDb } from '../modules/database/index.js';
 import { clientIp } from '../utils/client-ip.js';
@@ -333,7 +334,7 @@ function answerPasskeyLogin(res, user, issued) {
 }
 
 // Verifies the assertion and issues a JWT with the same contract as /login.
-router.post('/login/verify', loginLimiter, async (req, res) => {
+router.post('/login/verify', loginLimiter, parsePublicBody, async (req, res) => {
   try {
     if (refuseUntrustedOrigin(req, res)) return;
     const { response } = req.body ?? {};

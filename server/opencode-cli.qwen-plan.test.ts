@@ -184,6 +184,10 @@ mock.module(url('./modules/providers/list/opencode/opencode-run-permissions.js')
   namedExports: { ...realPermissions, resolveOpenCodePermissionParity: fakeOpenCodePermissionParity },
 });
 mock.module(url('./modules/providers/list/opencode/opencode-parity-runtime.js'), { namedExports: fakeOpenCodeParityRuntime });
+// Gen-1 launches never use the gen-2 engine or its database dependencies.
+mock.module(url('./modules/providers/list/opencode/adapter/gen2/index.js'), {
+  namedExports: { OPENCODE_GEN2_ADAPTER: { generation: 2 } },
+});
 const { spawnOpenCode } = await import('./opencode-cli.js');
 after(() => mock.restoreAll());
 

@@ -1,6 +1,6 @@
 /**
- * Update timing: per-stage durations and the total update time, computed only
- * from the server's job record (`createdAtMs`, `completedAtMs`, `stageTimeline`).
+ * Update timing: per-stage durations, computed only from the server's job
+ * record (`stageTimeline`).
  * Nothing here falls back to the client's click time: a figure the server has
  * no timestamp for is `null`, and the dialog then shows nothing.
  */
@@ -99,41 +99,31 @@ export function stageDuration(
   return known ? { ms, live } : null;
 }
 
-/**
- * Total update time: from job creation to `nowMs` while it runs, or to the
- * server's completion time once it is terminal. Null when a needed timestamp
- * is missing (a terminal job with no completion time never counts to "now").
- */
-export function totalUpdateDuration(job: UpdateJobSnapshot, nowMs: number, terminal: boolean): number | null {
-  const timeline = job.stageTimeline;
-  const start = job.createdAtMs ?? timeline?.[0]?.enteredAtMs ?? null;
-  if (start === null) return null;
-  if (!terminal) return nowMs - start;
-  const last = timeline?.[timeline.length - 1];
-  const end = last && last.state === job.state ? last.enteredAtMs : job.completedAtMs ?? null;
-  return end === null ? null : end - start;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Whole calendar days from `nowMs` to `atMs` in local time (0 today, 1 tomorrow). */
+function calendarDaysUntil(atMs: number, nowMs: number): number {
+  const startOfDay = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
+  return Math.round((startOfDay(atMs) - startOfDay(nowMs)) / DAY_MS);
 }
 
-/** States that wait (for sessions to end or the node to go idle) rather than work. */
-const WAITING_STATES: ReadonlyArray<UpdateJobState> = ['awaiting_sessions', 'restart_queued'];
-
 /**
- * The total split into waiting time and actual update time. Null unless the
- * job went through a waiting state and the total is known.
+ * A deadline in plain words: "today 21:30", "tomorrow 00:20", or a short date
+ * with the time further out. Western digits always, so it matches every other
+ * figure in the dialog. Empty when there is no deadline.
  */
-export function waitingSplit(
-  job: UpdateJobSnapshot,
-  nowMs: number,
-  terminal: boolean,
-): { waitMs: number; workMs: number } | null {
-  const total = totalUpdateDuration(job, nowMs, terminal);
-  if (total === null) return null;
-  let waitMs = 0;
-  let waited = false;
-  for (const state of WAITING_STATES) {
-    const span = stageDuration(job, state, nowMs, terminal);
-    if (span) { waitMs += span.ms; waited = true; }
+export function formatDeadline(deadlineAt: number | null | undefined, locale: string, nowMs = Date.now()): string {
+  if (!deadlineAt) return '';
+  try {
+    const numbering = { numberingSystem: 'latn' } as const;
+    const days = calendarDaysUntil(deadlineAt, nowMs);
+    if (days !== 0 && days !== 1) {
+      return new Date(deadlineAt).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short', ...numbering });
+    }
+    const day = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(days, 'day');
+    const time = new Date(deadlineAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', ...numbering });
+    return `${day} ${time}`;
+  } catch {
+    return new Date(deadlineAt).toLocaleString();
   }
-  if (!waited) return null;
-  return { waitMs, workMs: Math.max(0, total - waitMs) };
 }

@@ -87,52 +87,14 @@ afterEach(() => {
 // ── STATE 1: Consent panel ────────────────────────────────────────────────────
 
 describe('T-1730 visual gate', () => {
-  it('STATE 1 — consent panel: shows three guarantee bullets and confirm button', async () => {
-    // Pre-flight returns clear — mocked three times: (1) the active-job discovery
-    // fetch the mount effect fires unconditionally (added in c1415cfdf, "recover
-    // active owner jobs without browser state"; it has no `job` field here, so
-    // the modal ignores it), (2) the auto-run preflight on mount, and (3)
-    // handleUpdateNow's own preflight re-run before showing the consent panel.
+  it('STATE 1 — start frame: the consent line beside the button, and the click sends the consent', async () => {
+    // Mocked in order: (1) the active-job discovery fetch the mount effect fires
+    // unconditionally (no `job` field here, so the modal ignores it), (2) the
+    // auto-run preflight on mount, (3) handleUpdateNow's own preflight re-run,
+    // (4) the job POST.
     authenticatedFetch.mockResolvedValueOnce(response(200, {}));
     authenticatedFetch.mockResolvedValueOnce(response(200, { ok: true, blocker: null }));
     authenticatedFetch.mockResolvedValueOnce(response(200, { ok: true, blocker: null }));
-
-    renderModal();
-
-    // Wait for the auto-preflight to clear (which also implies capability.ready = true).
-    // Only then is the "Update Now" button enabled and safe to click.
-    await screen.findByText(/Readiness check passed/i);
-
-    // Trigger: click "Update Now"
-    const updateBtn = screen.getByRole('button', {
-      name: (name) => name.includes('Update Now'),
-    });
-
-    // Wrap click in act so React flushes async state updates (setShowConsent).
-    // The auto-preflight mock is already consumed; only the click-triggered
-    // preflight (second mock) remains, and it resolves in the microtask queue.
-    await act(async () => {
-      fireEvent.click(updateBtn);
-      // Flush enough microtask rounds for the async handler to complete.
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-    });
-
-    // Wait for consent panel (preflight resolves)
-    const consentTitle = await screen.findByText('Confirm starting the update');
-    expect(consentTitle).toBeTruthy();
-
-    // Three guarantee bullets
-    expect(screen.getByText(/safe restart runs automatically/i)).toBeTruthy();
-    expect(screen.getByText(/No session or running work will be stopped/i)).toBeTruthy();
-    expect(screen.getByText(/Maximum restart window: 24 hours/i)).toBeTruthy();
-
-    // Confirm button (accessible name comes from aria-label, not visible text)
-    const confirmBtn = screen.getByRole('button', { name: /Agree to update to version/i });
-    expect(confirmBtn).toBeTruthy();
-    // Visible button text
-    expect(screen.getByText(/I agree — start the update/i)).toBeTruthy();
-
-    // Clicking confirm sends activateWhenIdle + consent
     authenticatedFetch.mockResolvedValueOnce(response(202, {
       state: 'accepted',
       jobId: 'j-consent',
@@ -143,7 +105,28 @@ describe('T-1730 visual gate', () => {
       state: 'accepted', statusUrl: '/api/system/update/jobs/j-consent',
     }));
 
-    fireEvent.click(confirmBtn);
+    renderModal();
+
+    // Wait for the auto-preflight to clear (which also implies capability.ready = true).
+    // Only then is the "Update Now" button enabled and safe to click.
+    await screen.findByText(/Readiness check passed/i);
+
+    // What the click agrees to, in one line: automatic safe restart, no session stopped.
+    const terms = screen.getByText(enCommon.versionUpdate.consentLine);
+    expect(terms.textContent).toMatch(/restart runs by itself/i);
+    expect(terms.textContent).toMatch(/No session will be stopped/i);
+    // The release highlights and the link to the full notes sit in the same frame.
+    expect(screen.getByText('Feature A')).toBeTruthy();
+    expect(screen.getByRole('link', { name: enCommon.versionUpdate.viewFullRelease }).getAttribute('href')).toBe('https://example.com');
+    // No separate confirmation step.
+    expect(screen.queryByText('Confirm starting the update')).toBeNull();
+
+    const updateBtn = screen.getByRole('button', { name: (name) => name.includes('Update Now') });
+    await act(async () => {
+      fireEvent.click(updateBtn);
+      // Flush enough microtask rounds for the async handler to complete.
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
 
     // calls[0]=active-job discovery, calls[1]=auto-preflight,
     // calls[2]=button-click preflight, calls[3]=POST job
@@ -174,18 +157,19 @@ describe('T-1730 visual gate', () => {
 
     renderModal();
 
-    // ADR-252 S6: the parked job reads as scheduled.
-    const waitingTitle = await screen.findByText('Scheduled');
-    expect(waitingTitle).toBeTruthy();
-    expect(screen.getByText(/3 live session/i)).toBeTruthy();
+    // ADR-252 S6: the parked job reads as scheduled, and the wait is the current step.
+    expect(await screen.findByRole('heading', { name: 'Update scheduled' })).toBeTruthy();
+    const step = screen.getByText('Waiting for 3 open sessions').closest('li') as HTMLElement;
+    expect(step.getAttribute('aria-current')).toBe('step');
     // gateReason must be translated — raw code "live_sessions" must NOT appear
     expect(screen.queryByText(/live_sessions/i)).toBeNull();
     expect(screen.getByText(/Gate reason:.*Live sessions are active/i)).toBeTruthy();
     expect(screen.getByText(/No session will be stopped/i)).toBeTruthy();
-    expect(screen.getByRole('button', { name: /cancel deferred update/i })).toBeTruthy();
+    expect(step.textContent).toMatch(/Max deadline:/);
+    expect(screen.getByRole('button', { name: /cancel update/i })).toBeTruthy();
 
-    // PhaseStepper must NOT be rendered
-    expect(screen.queryByRole('list', { name: /update phases/i })).toBeNull();
+    // No progress while the update only waits.
+    expect(screen.queryByRole('progressbar')).toBeNull();
   });
 
   // ── STATE 3: Awaiting your confirmation (restart_queued without autoActivate) ──

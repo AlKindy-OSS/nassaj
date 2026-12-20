@@ -169,9 +169,8 @@ describe('gen-2 credentials through the vendor CLI', () => {
 function writeMigratedStore(rows: Array<{ id: string; integration: string; type: string; active: number }>): void {
   fs.mkdirSync(dataHome, { recursive: true });
   const db = new Database(path.join(dataHome, 'opencode.db'));
-  db.exec(`CREATE TABLE session_v2 (id TEXT PRIMARY KEY);
-    CREATE TABLE credential (id text PRIMARY KEY, integration_id text, label text NOT NULL, value text NOT NULL,
-      connector_id text, method_id text, active integer, time_created integer NOT NULL, time_updated integer NOT NULL)`);
+  db.exec('CREATE TABLE session_v2 (id TEXT PRIMARY KEY)');
+  db.exec(fs.readFileSync(path.join(HERE, '__fixtures__', 'opencode-2.6.4', 'credential.sql'), 'utf8'));
   const insert = db.prepare('INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, ?, 1, 1)');
   for (const row of rows) insert.run(row.id, row.integration, 'API key', JSON.stringify({ type: row.type, key: 'secret' }), row.active);
   db.close();

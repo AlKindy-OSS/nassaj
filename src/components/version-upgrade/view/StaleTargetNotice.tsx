@@ -3,6 +3,8 @@ import { Loader2 } from 'lucide-react';
 
 import type { StaleTarget } from '../updateJobReplace';
 
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from './updateStyles';
+
 /** Reasons that mean the old version's activation already began (ADR-253 F7). */
 const ACTIVATION_BEGAN = new Set(['activation_started', 'restart_claimed', 'in_flight_restart']);
 
@@ -36,13 +38,13 @@ export function StaleTargetNotice({ stale, busy, message, onReplace, onContinue 
     <section
       data-stale-target
       aria-labelledby="stale-target-title"
-      className="space-y-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-3 text-sm text-amber-950 dark:border-amber-700/50 dark:bg-amber-950/30 dark:text-amber-100"
+      className="mx-6 mb-3 space-y-1 rounded-lg bg-warning/10 px-3 py-2 text-sm leading-6 text-foreground"
     >
       <p id="stale-target-title" className="font-semibold">
         {t('versionUpdate.staleTarget.title', versions)}
       </p>
-      <p className={`text-xs leading-relaxed ${ACTIVATION_BEGAN.has(reason ?? '') ? 'font-medium' : ''}`}>{detail}</p>
-      {message && <p role="alert" className="text-xs font-medium text-red-700 dark:text-red-300">{message}</p>}
+      <p className={`text-[13px] leading-6 ${ACTIVATION_BEGAN.has(reason ?? '') ? 'font-medium' : 'text-muted-foreground'}`}>{detail}</p>
+      {message && <p role="alert" className="text-[13px] font-medium leading-6 text-danger">{message}</p>}
       <div className="flex flex-wrap gap-2 pt-1">
         {stale.replaceable.ok && (
           <button data-keep-fill
@@ -50,7 +52,7 @@ export function StaleTargetNotice({ stale, busy, message, onReplace, onContinue 
             onClick={onReplace}
             disabled={busy}
             aria-busy={busy || undefined}
-            className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-blue-400"
+            className={PRIMARY_BUTTON}
           >
             {busy && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin motion-reduce:animate-none" />}
             {t('versionUpdate.staleTarget.replace', { version: stale.latestVersion })}
@@ -60,7 +62,7 @@ export function StaleTargetNotice({ stale, busy, message, onReplace, onContinue 
           type="button"
           onClick={onContinue}
           disabled={busy}
-          className="rounded-md bg-muted px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60"
+          className={SECONDARY_BUTTON}
         >
           {t('versionUpdate.staleTarget.continue', { version: stale.pendingVersion })}
         </button>

@@ -21,6 +21,18 @@ import TokenUsageSummary from './TokenUsageSummary';
 afterEach(cleanup);
 
 describe('Codex context-window usage', () => {
+  it.each([
+    [42485, 16, 'success'], [192500, 74, 'success'], [193800, 75, 'warning'],
+    [227636, 88, 'warning'], [232555, 90, 'danger'],
+  ])('colors %i tokens by displayed occupancy, independently of alerts', (usedTokens, percent, color) => {
+    const contextSnapshot = nativeSnapshot({ usedTokens, windowTokens: 258400, nativeCompactTokens: null, proposedCompactTokens: null });
+    render(<TokenUsageSummary provider="codex" sessionId="s1" modelId="m1" usage={{ contextSnapshot }} />);
+    const bar = screen.getByRole('progressbar');
+    expect(bar.getAttribute('aria-valuenow')).toBe(String(percent));
+    expect(bar.querySelector('svg')?.getAttribute('class')).toContain('text-' + color);
+    expect(bar.classList.contains('animate-pulse')).toBe(false);
+  });
+
   it('distinguishes a confirmed compaction awaiting a measurement from a failed lookup', () => {
     const contextSnapshot = nativeSnapshot({ usageKind: 'unknown', usedTokens: null, invalidatedBy: 'compact_boundary' });
     render(<TokenUsageSummary provider="codex" sessionId="s1" modelId="m1" usage={{ contextSnapshot }} />);

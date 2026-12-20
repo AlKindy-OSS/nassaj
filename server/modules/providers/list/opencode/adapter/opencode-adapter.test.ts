@@ -1,8 +1,4 @@
-/**
- * ADR-268 S1: the generation-aware seam. The supported set stays {1}; an unreadable version
- * keeps the B-2078 admission (gen 1, the parity hello is the gate); major 2 or more is
- * refused. Gen-1 concerns are today's functions, bound unchanged.
- */
+/** ADR-268: only known, supported generations may run. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -17,13 +13,13 @@ import { prepareOpenCodeParityTurn } from '../opencode-parity-runtime.js';
 import { createOpenCodeStderrReader, resolveOpenCodePermissionParity } from '../opencode-run-permissions.js';
 import { OPENCODE_MAJOR_UNSUPPORTED_CODE, resolveOpenCodeAdapter } from '../opencode-version-gate.js';
 
-import { OPENCODE_SUPPORTED_MAJOR, openCodeAdapterFor } from './opencode-adapter.js';
+import { OPENCODE_GEN2_ADAPTER } from './gen2/index.js';
+import { openCodeAdapterFor } from './opencode-adapter.js';
 
-test('the supported set stays {1}; an unreadable major keeps the B-2078 admission', () => {
-  assert.equal(OPENCODE_SUPPORTED_MAJOR, 1);
+test('exactly majors 1 and 2 select their own launchers', () => {
   assert.equal(openCodeAdapterFor(1)?.generation, 1);
-  assert.equal(openCodeAdapterFor(null)?.generation, 1);
-  for (const major of [2, 3, 10]) assert.equal(openCodeAdapterFor(major), null, `major ${major}`);
+  assert.equal(openCodeAdapterFor(2), OPENCODE_GEN2_ADAPTER);
+  for (const major of [null, 0, 3, 10]) assert.equal(openCodeAdapterFor(major), null, `major ${major}`);
 });
 
 test('gen-1 concerns are today\'s functions, unchanged', () => {
@@ -88,13 +84,14 @@ function gateDeps(output: string | null) {
 }
 
 test('the installed binary selects the adapter or the typed refusal', async () => {
-  for (const output of ['1.18.32\n', null, 'unknown']) {
+  for (const output of ['opencode v2.6.4\n', '2.6.4']) {
     const admission = await resolveOpenCodeAdapter(gateDeps(output), new Map());
-    assert.equal(admission.refusal, null, String(output));
-    assert.equal(admission.adapter?.generation, 1, String(output));
+    assert.equal(admission.refusal, null, output);
+    assert.equal(admission.adapter, OPENCODE_GEN2_ADAPTER);
   }
-  const refused = await resolveOpenCodeAdapter(gateDeps('opencode v2.6.4'), new Map());
-  assert.equal(refused.adapter, null);
-  assert.equal(refused.refusal?.code, OPENCODE_MAJOR_UNSUPPORTED_CODE);
-  assert.equal(refused.refusal?.installedVersion, '2.6.4');
+  for (const output of [null, 'unknown', '0.1.0', 'opencode v3.0.0']) {
+    const refused = await resolveOpenCodeAdapter(gateDeps(output), new Map());
+    assert.equal(refused.adapter, null, String(output));
+    assert.equal(refused.refusal?.code, OPENCODE_MAJOR_UNSUPPORTED_CODE);
+  }
 });

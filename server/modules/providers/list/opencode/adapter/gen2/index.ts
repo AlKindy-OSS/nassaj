@@ -1,8 +1,4 @@
-/**
- * ADR-268: OpenCode generation 2 (`@opencode/cli` 2.x). Built in S2 and exercised by the
- * real-binary suite; not selectable by members until the supported set becomes {1, 2} in the
- * release that carries S2 to S6.
- */
+/** ADR-268: OpenCode generation 2 (`@opencode/cli` 2.x). */
 import type { OpenCodeAdapter } from '../opencode-adapter.js';
 
 import { OPENCODE_GEN2_EVENTS } from './events.js';

@@ -62,7 +62,10 @@ export interface CrossingFacts {
 
 /** memberDataRestore facts (ADR-268 rollback): member stores returned to the crossing snapshot. */
 export interface MemberDataRestoreFacts {
+  /** Snapshot store groups returned to the pre-OpenCode-2 copy. */
   storeCount: number;
+  /** Live stores absent from the snapshot (made after the crossing): moved aside, not deleted. */
+  newStores: number;
   migratedStores: number;
   backupAt: number;
 }
@@ -211,11 +214,15 @@ export function crossingTexts(f: CrossingFacts): { en: string; ar: string } {
 export function memberDataRestoreTexts(f: MemberDataRestoreFacts): { en: string; ar: string } {
   const at = iso(f.backupAt);
   return {
-    en: `Returns ${f.storeCount} OpenCode store(s) and keys to the copy taken before OpenCode 2 at ${at} `
-      + `(${f.migratedStores} already migrated). Conversations made on OpenCode 2 cannot be opened after this. `
+    en: `${f.storeCount} OpenCode store(s) return to the copy taken before OpenCode 2 at ${at} `
+      + `(${f.migratedStores} already migrated). ${f.newStores} store(s) created after it are moved aside, `
+      + 'kept on disk, not deleted. API keys stay as they are now. '
+      + 'Conversations made on OpenCode 2 cannot be opened after this. '
       + 'This is a separate permission, asked for every restore.',
-    ar: `يعيد ${f.storeCount} من مخازن OpenCode ومفاتيحها إلى النسخة المأخوذة قبل OpenCode 2 في ${at} `
-      + `(رُحِّل منها ${f.migratedStores}). لن تُفتح بعدها محادثات OpenCode 2. هذا إذن مستقل يُطلب عند كل استعادة.`,
+    ar: `يعيد ${f.storeCount} من مخازن OpenCode إلى النسخة المأخوذة قبل OpenCode 2 في ${at} `
+      + `(رُحِّل منها ${f.migratedStores}). و${f.newStores} من المخازن المنشأة بعدها تُنقل جانباً `
+      + 'وتبقى على القرص ولا تُحذف. مفاتيح API تبقى كما هي الآن. '
+      + 'لن تُفتح بعدها محادثات OpenCode 2. هذا إذن مستقل يُطلب عند كل استعادة.',
   };
 }
 

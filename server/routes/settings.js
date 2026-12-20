@@ -7,6 +7,8 @@ import multer from 'multer';
 
 import { ApiKeyInputError, apiKeyFenceOf } from '../modules/database/repositories/api-keys.js';
 import { apiKeysDb, auditLogDb, credentialsDb, notificationPreferencesDb, pushSubscriptionsDb, appConfigDb, uiPreferencesDb } from '../modules/database/index.js';
+// Direct import: tests mock the database index with a fixed export list (T-2202).
+import { isPushEventLevel } from '../modules/database/repositories/push-subscriptions.js';
 import { requireRole } from '../middleware/auth.js';
 import { createRateLimiter } from '../middleware/rate-limit.js';
 import { getPublicKey } from '../services/vapid-keys.js';
@@ -868,6 +870,45 @@ function confirmPushSubscription(userId) {
     console.error('Push confirmation failed');
   }
 }
+
+// T-2202: per-device event level. The endpoint travels in the body (never the
+// URL, which access logs keep) and must belong to the caller: a foreign or
+// unknown endpoint answers 404 without saying which.
+const readPushEndpoint = (body) => validPushEndpoint(body?.endpoint) ? body.endpoint : null;
+
+// curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+//   -d '{"endpoint":"https://push.example/..."}' $HOST/api/settings/push/device-level/lookup
+router.post('/push/device-level/lookup', (req, res) => {
+  const endpoint = readPushEndpoint(req.body);
+  if (!endpoint) return res.status(400).json({ error: 'Missing or invalid endpoint' });
+  try {
+    const level = pushSubscriptionsDb.getEventLevel(req.user.id, endpoint);
+    if (!level) return res.status(404).json({ error: 'Device not found' });
+    res.json({ level });
+  } catch (error) {
+    console.error('Error reading push device level:', { error: error?.code || error?.name });
+    res.status(500).json({ error: 'Failed to read device level' });
+  }
+});
+
+// curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+//   -d '{"endpoint":"https://push.example/...","level":"important"}' $HOST/api/settings/push/device-level
+router.put('/push/device-level', (req, res) => {
+  const endpoint = readPushEndpoint(req.body);
+  const level = req.body?.level;
+  if (!endpoint || !isPushEventLevel(level)) {
+    return res.status(400).json({ error: 'Missing or invalid endpoint or level' });
+  }
+  try {
+    if (!pushSubscriptionsDb.setEventLevel(req.user.id, endpoint, level)) {
+      return res.status(404).json({ error: 'Device not found' });
+    }
+    res.json({ level });
+  } catch (error) {
+    console.error('Error saving push device level:', { error: error?.code || error?.name });
+    res.status(500).json({ error: 'Failed to save device level' });
+  }
+});
 
 router.post('/push/status', pushDeviceRoute('status'));
 router.post('/push/subscribe', pushDeviceRoute('subscribe'));

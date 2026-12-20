@@ -29,7 +29,7 @@ import { pushSubscriptionsDb } from '@/modules/database/repositories/push-subscr
 
 import { getAppTitle } from '../services/branding-config.js';
 import { hashPassword } from '../services/password.service.js';
-import { notifyRunStopped } from '../services/notification-orchestrator.js';
+import { createNotificationOrchestrator } from '../services/notification-orchestrator.js';
 
 import settingsRouter from './settings.js';
 
@@ -235,7 +235,9 @@ test('legacy workers see generic notifications and each device receives its own 
   const userId = await createUser('push_worker');
   const endpoints = ['https://push.example/bound1', 'https://push.example/bound2'];
   for (const endpoint of endpoints) pushSubscriptionsDb.enableDevice(userId, endpoint, keys);
-  notifyRunStopped({ userId, provider: 'codex', sessionId: 'fixture-private', sessionName: 'fixture-name', stopReason: 'fixture-stop' });
+  const notifications = createNotificationOrchestrator({ autoDrain: false });
+  notifications.notifyRunStopped({ userId, provider: 'codex', sessionId: 'fixture-private', sessionName: 'fixture-name', stopReason: 'fixture-stop' });
+  await notifications.drainOutbox();
   assert.equal(payloads.length, 2);
   const actual = payloads.map(text => {
     const { protectedPush, ...legacy } = JSON.parse(text);

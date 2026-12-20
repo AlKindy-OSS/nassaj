@@ -755,27 +755,3 @@ export function isScheduledUpdate(job: UpdateJobSnapshot | null | undefined): bo
   if (job.state === 'awaiting_sessions') return true;
   return job.state === 'restart_queued' && job.autoActivate === true && isIdleWait(job.autoActivation);
 }
-
-/** The activation itself is running: the gate closed, or the safe restart began. */
-function isActivationInFlight(job: UpdateJobSnapshot): boolean {
-  if (job.state === 'activating' || job.state === 'runtime_verifying') return true;
-  return job.state === 'restart_queued' && job.autoActivation?.state === 'restarting';
-}
-
-/**
- * Where the dialog's elapsed clock starts (ADR-252 S6): null until activation
- * actually starts; then the server's T0 (`activationIdleAtMs`) when it knows
- * one, else the origin already held (T0 survives the restart that the new
- * process no longer remembers), else `now`, the first moment it was seen.
- * Never the click.
- */
-export function activationClockOrigin(
-  previous: number | null,
-  job: UpdateJobSnapshot | null | undefined,
-  now: number,
-): number | null {
-  if (!job || !isActivationInFlight(job)) return null;
-  const idleAt = job.activationIdleAtMs;
-  if (typeof idleAt === 'number' && idleAt <= now) return idleAt;
-  return previous ?? now;
-}

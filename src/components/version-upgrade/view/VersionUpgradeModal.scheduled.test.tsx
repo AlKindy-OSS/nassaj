@@ -97,12 +97,13 @@ describe('VersionUpgradeModal scheduled state and T0 clock (ADR-252 S6)', () => 
     serveJob({ state: 'restart_queued', autoActivate: true,
       autoActivation: { state: 'waiting_sessions', code: 'live_sessions', liveSessions: 2 } });
     renderModal();
-    expect(await screen.findByText(enCommon.versionUpdate.scheduled.title)).not.toBeNull();
-    expect(screen.getByText(enCommon.versionUpdate.scheduled.body.sessions)).not.toBeNull();
-    expect(screen.getByText(/^2 live session/)).not.toBeNull();
+    expect(await screen.findByRole('heading', { name: enCommon.versionUpdate.heading.scheduled })).not.toBeNull();
+    const step = screen.getByText('Waiting for 2 open sessions').closest('li') as HTMLElement;
+    expect(step.getAttribute('aria-current')).toBe('step');
+    expect(step.textContent).toContain(enCommon.versionUpdate.wait.sessionsBody);
     expect(screen.queryByRole('progressbar')).toBeNull();
     expect(screen.queryByText(/\d+%/)).toBeNull();
-    expect(screen.queryByText('Update Progress:')).toBeNull();
+    expect(screen.queryByText(/Step \d+ of \d+/)).toBeNull();
   });
 
   it('names terminals as the holder while open terminals hold it', async () => {
@@ -110,7 +111,10 @@ describe('VersionUpgradeModal scheduled state and T0 clock (ADR-252 S6)', () => 
       code: 'open_terminals', liveSessions: 0,
       openTerminals: { count: 1, attached: 1, detached: 0, usernames: ['sara'], detachedClosesAt: null } } });
     renderModal();
-    expect(await screen.findByText(enCommon.versionUpdate.scheduled.body.terminals)).not.toBeNull();
+    expect(await screen.findByRole('heading', { name: enCommon.versionUpdate.heading.scheduled })).not.toBeNull();
+    const step = screen.getByText('Waiting for 1 open terminals').closest('li') as HTMLElement;
+    expect(step.textContent).toContain(enCommon.versionUpdate.wait.terminalsBody);
+    expect(step.textContent).toContain('Held by: sara');
     expect(screen.queryByRole('progressbar')).toBeNull();
     expect(screen.queryByText(/\d+%/)).toBeNull();
   });
@@ -119,10 +123,11 @@ describe('VersionUpgradeModal scheduled state and T0 clock (ADR-252 S6)', () => 
     activeLocale = 'ar';
     serveJob({ state: 'awaiting_sessions', deferral: { deadlineAt: null, sessionCount: 3, gateReason: null, rearmCount: 0 } });
     renderModal();
-    expect(await screen.findByText(arCommon.versionUpdate.scheduled.title)).not.toBeNull();
-    expect(screen.getByText(arCommon.versionUpdate.scheduled.body.awaiting)).not.toBeNull();
+    expect(await screen.findByRole('heading', { name: arCommon.versionUpdate.heading.scheduled })).not.toBeNull();
+    const step = screen.getByText('بانتظار 3 جلسات مفتوحة').closest('li') as HTMLElement;
+    expect(step.textContent).toContain(arCommon.versionUpdate.wait.sessionsBodyPrepare);
     expect(screen.queryByRole('progressbar')).toBeNull();
-    expect(screen.queryByText(arCommon.versionUpdate.updateProgress)).toBeNull();
+    expect(document.body.textContent).not.toMatch(/الخطوة \d+ من \d+/);
   });
 
   it('keeps the normal progress for a lock wait, which is not a session wait', async () => {
@@ -130,26 +135,31 @@ describe('VersionUpgradeModal scheduled state and T0 clock (ADR-252 S6)', () => 
       autoActivation: { state: 'waiting_sessions', code: 'update_lock_contended', liveSessions: null } });
     renderModal();
     expect(await screen.findByRole('progressbar')).not.toBeNull();
-    expect(screen.queryByText(enCommon.versionUpdate.scheduled.title)).toBeNull();
+    expect(screen.queryByRole('heading', { name: enCommon.versionUpdate.heading.scheduled })).toBeNull();
   });
 
-  it('counts the activation clock from T0, not from the click', async () => {
+  it('counts the activation step from when it began, not from the click', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(T0 + 75_000);
-    serveJob({ state: 'activating', autoActivate: true, activationIdleAtMs: T0 });
+    serveJob({
+      state: 'activating', autoActivate: true, activationIdleAtMs: T0, createdAtMs: CLICKED_AT,
+      stageTimeline: [{ state: 'accepted', enteredAtMs: CLICKED_AT }, { state: 'activating', enteredAtMs: T0 }],
+    });
     renderModal();
-    expect(await screen.findByText(/1:15/)).not.toBeNull();
+    expect(await screen.findByText(/^1:15$/)).not.toBeNull();
     expect(screen.queryByText(/11:15/)).toBeNull();
-    expect(screen.queryByText(enCommon.versionUpdate.scheduled.title)).toBeNull();
+    // The step's time is shown once, on its own row (T-2216).
+    expect(screen.getAllByText(/^1:15$/)).toHaveLength(1);
+    expect(screen.queryByRole('heading', { name: enCommon.versionUpdate.heading.scheduled })).toBeNull();
   });
 
-  it('shows no activation clock while the update is only scheduled', async () => {
+  it('shows no clock while the update is only scheduled and the server timed no stage', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(T0 + 75_000);
     serveJob({ state: 'restart_queued', autoActivate: true, activationIdleAtMs: T0,
       autoActivation: { state: 'waiting_sessions', code: 'live_sessions', liveSessions: 1 } });
     renderModal();
-    await screen.findByText(enCommon.versionUpdate.scheduled.title);
+    await screen.findByRole('heading', { name: enCommon.versionUpdate.heading.scheduled });
     expect(screen.queryByText(/\d+:\d\d/)).toBeNull();
   });
 });

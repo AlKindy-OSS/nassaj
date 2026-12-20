@@ -6,7 +6,7 @@
  */
 import { createRef } from 'react';
 import type { ComponentProps } from 'react';
-import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { authenticatedFetch } = vi.hoisted(() => ({ authenticatedFetch: vi.fn() }));
@@ -67,16 +67,21 @@ describe('composer without the team-chat mode (T-2166)', () => {
   // Harvested from the team mode: a colleague can be written to while the model replies.
   it('keeps the send button usable for a person note while a reply streams', () => {
     authenticatedFetch.mockResolvedValue(response({}));
-    const streaming = { ...composerProps, isLoading: true, isWsConnected: true, sessionId: 's1' } as typeof composerProps;
+    const onSubmit = vi.fn((event: { preventDefault(): void }) => event.preventDefault());
+    const streaming = { ...composerProps, onSubmit, isLoading: true, isWsConnected: true, sessionId: 's1' } as typeof composerProps;
     const { container, rerender } = render(<ChatComposer {...streaming} />);
-    const submit = () => container.querySelector('button[aria-label^="input.send"]') as HTMLButtonElement;
+    const submit = () => container.querySelector('button[aria-label="input.send"], button[aria-label="input.sendBusy"]') as HTMLButtonElement;
     expect(submit().type).toBe('submit');
     expect(submit().disabled).toBe(false);
     expect(submit().getAttribute('aria-label')).toBe('input.send');
+    fireEvent.click(submit());
+    expect(onSubmit).toHaveBeenCalledTimes(1);
     rerender(<ChatComposer {...({ ...streaming, noteAddressees: null } as typeof composerProps)} />);
     // A model prompt still waits for the running reply (busy glyph, disabled).
     expect(submit().getAttribute('aria-label')).toBe('input.sendBusy');
     expect(submit().disabled).toBe(true);
+    fireEvent.click(submit());
+    expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 });
 

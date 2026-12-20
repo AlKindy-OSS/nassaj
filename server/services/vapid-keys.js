@@ -47,6 +47,11 @@ function configureWebPush() {
     keys.privateKey
   );
   console.log('Web Push notifications configured');
+  // T-2202: resume pushes a previous process queued but did not send. Dynamic
+  // import: route tests mock the orchestrator without this export.
+  import('./notification-orchestrator.js')
+    .then((orchestrator) => orchestrator.startPushOutbox?.())
+    .catch((error) => console.error('[web-push] outbox start failed', { error: error?.code || error?.name }));
 }
 
 export { ensureVapidKeys, getPublicKey, configureWebPush };

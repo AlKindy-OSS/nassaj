@@ -24,6 +24,7 @@ import {
   Loader2Icon,
   Slash,
   Terminal,
+  CalendarClock,
 } from 'lucide-react';
 
 import { useVoiceDictation, voiceConsentStorageKey } from '../../hooks/useVoiceDictation';
@@ -98,6 +99,8 @@ import CredentialSwitcher from '../../../credential-switch/CredentialSwitcher';
 import { useClaudeCredentialSwitch } from '../../../credential-switch/useClaudeCredentialSwitch';
 import type { CredentialNotLinkedInfo } from '../../../credential-link/credentialNotLinked';
 import TokenUsageSummary from './TokenUsageSummary';
+import ComposerSendOptionsMenu from './ComposerSendOptionsMenu';
+import type { SendOptionItem } from './ComposerSendOptionsMenu';
 import AttachmentSendStatus from './AttachmentSendStatus';
 import type { AttachmentSendStatus as AttachmentSendStatusValue } from '../../utils/chatImageUpload';
 import { attachmentSendBlockedReasonKey, collectAttachmentRejections } from '../../utils/attachmentSendBlock';
@@ -1795,6 +1798,41 @@ export default function ChatComposer({
 
   const permissionModeLabel = t(permissionModeLabelKey(permissionMode));
   const modeAriaLabel = `${t('input.clickToChangeMode')}: ${permissionModeLabel}`;
+  const permissionDotClass = permissionModeDotClass(permissionMode);
+  const scheduleDisabled = shellMode.active || !sessionId || !input.trim() || attachedImages.length > 0
+    || attachedFiles.length > 0 || isSubmitSealed || Boolean(executingCommand);
+  // T-2203: the phone row's secondary controls, in the order they sit in the desktop row.
+  const sendOptionItems: SendOptionItem[] = [
+    {
+      key: 'permission-mode',
+      label: permissionModeLabel,
+      description: t('input.sendOptions.permissionMode'),
+      leading: <span className={`h-2 w-2 rounded-full ${permissionDotClass}`} />,
+      onSelect: onModeSwitch,
+      keepOpen: true,
+    },
+    ...(agentModeAvailable ? [{
+      key: 'composer-mode',
+      label: t(`composerMode.${composerMode}`),
+      description: t('input.sendOptions.composerMode'),
+      leading: <span className={`h-2 w-2 rounded-full ${composerMode === 'agent' ? 'bg-violet-500' : 'bg-muted-foreground/50'}`} />,
+      onSelect: () => setComposerMode(composerMode === 'agent' ? 'chat' : 'agent'),
+      keepOpen: true,
+    }] : []),
+    {
+      key: 'schedule',
+      label: t('scheduled.open'),
+      leading: <CalendarClock />,
+      onSelect: openNewSchedule,
+      disabled: scheduleDisabled,
+    },
+    ...(hasInput ? [{
+      key: 'clear',
+      label: t('input.clearInput', { defaultValue: 'Clear input' }),
+      leading: <XIcon />,
+      onSelect: onClearInput,
+    }] : []),
+  ];
 
   return (
     <div className="flex-shrink-0 px-2 py-3 sm:px-4">
@@ -2006,6 +2044,20 @@ export default function ChatComposer({
           onCancel={(id) => { void scheduled.cancel(id).catch(() => undefined); }}
           onRefresh={() => { void scheduled.refresh(); }}
         />
+
+        {/* T-2203: on phones the context reading is a thin always-visible bar
+            above the composer instead of the ring in its crowded row. Same
+            component and data as the ring, so the percentage and tone match. */}
+        <div className="mb-1 sm:hidden" data-testid="context-usage-bar">
+          <TokenUsageSummary
+            variant="bar"
+            usage={tokenBudget}
+            provider={displayProvider}
+            modelId={sessionCurrentModel || null}
+            sessionStartedAt={sessionStartedAt}
+            sessionId={sessionId ?? null}
+          />
+        </div>
 
         <PromptInput
           onSubmit={shellMode.active
@@ -2362,7 +2414,8 @@ export default function ChatComposer({
             <button
               type="button"
               onClick={onModeSwitch}
-              className="flex h-8 shrink-0 items-center rounded-lg px-2 text-xs font-medium text-muted-foreground transition-all duration-200 hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:px-2.5"
+              // T-2203: below sm the mode lives in the send-options menu.
+              className="hidden h-8 shrink-0 items-center rounded-lg px-2 text-xs font-medium text-muted-foreground transition-all duration-200 hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:flex sm:px-2.5"
               title={t('input.clickToChangeMode')}
               aria-label={modeAriaLabel}
             >
@@ -2423,7 +2476,8 @@ export default function ChatComposer({
                 onClick={() => setComposerMode(composerMode === 'agent' ? 'chat' : 'agent')}
                 aria-pressed={composerMode === 'agent'}
                 aria-label={t(`composerMode.${composerMode}`)}
-                className={`flex h-8 shrink-0 items-center rounded-lg border px-2 text-xs font-medium transition-all duration-200 sm:px-2.5 ${
+                // T-2203: below sm the chat/agent switch lives in the send-options menu.
+                className={`hidden h-8 shrink-0 items-center rounded-lg border px-2 text-xs font-medium transition-all duration-200 sm:flex sm:px-2.5 ${
                   composerMode === 'agent'
                     ? 'border-violet-300/60 bg-violet-50 text-violet-700 hover:bg-violet-100 dark:border-violet-500/40 dark:bg-violet-900/20 dark:text-violet-300 dark:hover:bg-violet-900/30'
                     : 'border-border/60 bg-muted/50 text-muted-foreground hover:bg-muted'
@@ -2462,7 +2516,8 @@ export default function ChatComposer({
                 with a hidden scrollbar, so on a tight composer (tablet with sidebar open)
                 the ring, its last item, was scrolled out of view. shrink-0 keeps the
                 slot from collapsing under the fixed 32px ring. */}
-            <span className="inline-flex shrink-0" data-testid="context-ring-slot">
+            {/* T-2203: below sm the thin bar above the composer carries this reading. */}
+            <span className="hidden shrink-0 sm:inline-flex" data-testid="context-ring-slot">
               <TokenUsageSummary
                 usage={tokenBudget}
                 provider={displayProvider}
@@ -2471,9 +2526,15 @@ export default function ChatComposer({
                 sessionId={sessionId ?? null}
               />
             </span>
-            <ScheduleMessageButton
-              disabled={shellMode.active || !sessionId || !input.trim() || attachedImages.length > 0 || attachedFiles.length > 0 || isSubmitSealed || Boolean(executingCommand)}
-              onClick={openNewSchedule}
+            <span className="hidden shrink-0 sm:inline-flex">
+              <ScheduleMessageButton disabled={scheduleDisabled} onClick={openNewSchedule} />
+            </span>
+            <ComposerSendOptionsMenu
+              className="sm:hidden"
+              items={sendOptionItems}
+              triggerLabel={t('input.sendOptions.open')}
+              menuLabel={t('input.sendOptions.title')}
+              triggerDotClass={permissionMode === 'default' ? null : permissionDotClass}
             />
             <PromptInputSubmit
               status={shellMode.active ? 'ready' : promptSubmitStatus}

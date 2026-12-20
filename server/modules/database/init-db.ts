@@ -40,6 +40,7 @@ import { migrateUserHarnessFilesMode } from './harness-files-mode.migration.js';
 import { migrateAuthTokenEpoch } from './auth-token-epoch.migration.js';
 import { migrateShellOneShotRuns } from './shell-oneshot-runs.migration.js';
 import { migrateRunLiveness } from './run-liveness.migration.js';
+import { migratePushOutbox } from './push-outbox.migration.js';
 import { migrateSsoLinkedSessions } from './sso-linked-sessions.migration.js';
 import { migratePeerMessages } from './peer-messages.migration.js';
 import { migratePeerHolds } from './peer-holds.migration.js';
@@ -106,6 +107,10 @@ export const initializeAdmittedDatabase = (db: ReturnType<typeof getConnection>,
     // ADR-213 (T-2037): the durable one-shot runId ledger. Without it a restart
     // would let a client's re-sent runId run its command again.
     migrateShellOneShotRuns(db);
+    // T-2202: the durable push outbox and per-device event level. Without them
+    // every push on update-button nodes fails to enqueue (no notification lost
+    // silently: the send path logs a code-only line).
+    migratePushOutbox(db);
     // B-213: the run liveness ledger. Without it a reply that outlived a restart
     // reads as idle (the ledger fails open to today's answer).
     migrateRunLiveness(db);
@@ -197,6 +202,7 @@ const runSecondaryMigrations = (db: ReturnType<typeof getConnection>, freshInsta
     migrateAuthTokenEpoch(db);
     // ADR-213 (T-2037): durable one-shot runId ledger (idempotent).
     migrateShellOneShotRuns(db);
+    migratePushOutbox(db);
     // B-213: run liveness ledger (idempotent).
     migrateRunLiveness(db);
     // ADR-H20 (S6): linked sign-in and sign-out tables (idempotent).

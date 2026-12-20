@@ -3,7 +3,7 @@
  * the "prepared in advance" mark on the job's build stage.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import arCommon from '../../../i18n/locales/ar/common.json';
 import { UPDATE_ATTEMPT_STORAGE_KEY } from '../updateJobClient';
@@ -68,7 +68,9 @@ const updateButton = () => screen.getByRole('button', { name: arCommon.versionUp
 describe('prestage line before the click', () => {
   it('ready for the offered release: success line, button still enabled', async () => {
     renderModal(P({ state: 'ready', version: LATEST }));
-    const line = screen.getByText('محضَّر مسبقاً — التحديث سيكون أسرع');
+    const line = screen.getByText('محضَّر مسبقاً، التحديث سيكون أسرع');
+    // One hint line beside the actions, in the footer.
+    expect(line.closest('footer')).not.toBeNull();
     expect(line.closest('[data-prestage-tone]')?.getAttribute('data-prestage-tone')).toBe('ready');
     await waitFor(() => expect((updateButton() as HTMLButtonElement).disabled).toBe(false));
   });
@@ -80,8 +82,8 @@ describe('prestage line before the click', () => {
     renderModal(prestage);
     await waitFor(() => expect((updateButton() as HTMLButtonElement).disabled).toBe(false));
     const button = updateButton();
-    expect(button.classList.contains('bg-blue-600')).toBe(true);
-    expect(button.classList.contains('text-white')).toBe(true);
+    expect(button.classList.contains('bg-primary')).toBe(true);
+    expect(button.classList.contains('text-primary-foreground')).toBe(true);
     // Opted out of the touch-screen hover reset that strips the fill after a tap.
     expect(button.hasAttribute('data-keep-fill')).toBe(true);
   });
@@ -157,11 +159,12 @@ describe('prestaged job', () => {
       : response(200, { job: null }));
   }
 
-  it('marks the build stage as prepared in advance and hides the pre-click line', async () => {
+  it('an adopted prepared build adds no badge to the build step, and the pre-click line is gone', async () => {
     resumeJob({ state: 'candidate_sealed', prestaged: true, prestageRejectedReason: null });
     renderModal(P({ state: 'adopted', version: LATEST }));
-    const badge = await screen.findByText('محضَّر مسبقاً');
-    expect(badge.closest('li')?.textContent).toContain(arCommon.versionUpdate.phases.staging.name);
+    fireEvent.click(await screen.findByRole('button', { name: /4 خطوات مكتملة/ }));
+    expect(screen.getByText(arCommon.versionUpdate.phases.staging.name)).not.toBeNull();
+    expect(document.body.textContent).not.toContain('محضَّر مسبقاً');
     expect(document.querySelector('[data-prestage-tone]')).toBeNull();
   });
 

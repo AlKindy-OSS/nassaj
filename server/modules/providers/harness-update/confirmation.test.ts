@@ -13,6 +13,7 @@ import {
   dataLossTexts,
   defaultAckKeyPath,
   loadOrCreateAckKey,
+  memberDataRestoreTexts,
   pinBreakTexts,
   type AckContext,
   type RequiredAck,
@@ -128,4 +129,16 @@ test('texts: pinBreak all, dataLoss known and unknown ledger (ar/en exact)', () 
   const unknown = dataLossTexts('Codex', { ...facts, spawnCount: null, firstSpawnAt: null });
   assert.match(unknown.en, /was started an unknown number of time\(s\), first at an unknown time,/);
   assert.match(unknown.ar, /شُغِّل Codex عدداً غير معروف من المرات، أولها في وقت غير معروف،/);
+});
+
+test('B-2083: memberDataRestore text promises no keys and shows restored and moved-aside counts', () => {
+  const t = memberDataRestoreTexts({ storeCount: 3, newStores: 2, migratedStores: 1, backupAt: Date.UTC(2026, 8, 27, 9) });
+  assert.doesNotMatch(t.en, /keys? to the copy|and keys/u);
+  assert.doesNotMatch(t.ar, /ومفاتيحها/u);
+  assert.match(t.en, /3 OpenCode store\(s\) return to the copy taken before OpenCode 2/u);
+  assert.match(t.en, /2 store\(s\) created after it are moved aside, kept on disk, not deleted/u);
+  assert.match(t.en, /API keys stay as they are now/u);
+  assert.match(t.ar, /يعيد 3 من مخازن OpenCode إلى النسخة المأخوذة قبل OpenCode 2/u);
+  assert.match(t.ar, /2 من المخازن المنشأة بعدها تُنقل جانباً وتبقى على القرص ولا تُحذف/u);
+  assert.match(t.ar, /مفاتيح API تبقى كما هي الآن/u);
 });

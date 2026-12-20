@@ -1,16 +1,17 @@
 /**
- * B-1448 slice 2 — the terminal wait and the owner's "close N terminals and update".
+ * B-1448 slice 2 — the terminal wait as the dialog's current step, with the
+ * owner's "close N terminals and update".
  *
  * Shown while `autoActivation.state` is `waiting_terminals`. Everyone sees the
- * wait message; only the owner gets the action (the endpoint is owner-only).
+ * wait; only the owner gets the action (the endpoint is owner-only).
  *
  * One reading at a time (owner, 2026-11-24): the status poll can lag behind a
  * close, because the activator keeps its last `waiting_terminals` reading until
  * its next check settles. While the poll still carries the set that was closed,
  * the close response is the newer server reading, so the result replaces the
- * wait message instead of sitting under a "waiting for N terminals" line. A
- * partial-close result stays beside a later wait only while both name the same
- * count of open terminals.
+ * wait (title and lines) instead of sitting under a "waiting for N terminals"
+ * row. A partial-close result stays beside a later wait only while both name
+ * the same count of open terminals.
  *
  * The click never closes anything by
  * itself: it opens a confirmation that names the count and the holders and
@@ -19,34 +20,39 @@
  */
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertCircle, AlertTriangle, CheckCircle2, Loader2, SquareTerminal } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { Loader2 } from 'lucide-react';
 
 import { useOptionalAuth } from '../../auth/context/AuthContext';
 import type { OpenTerminals } from '../updateJobClient';
 import { closeTerminalsErrorKey, useCloseTerminals, type CloseTerminalsError } from '../useCloseTerminals';
 
-interface CloseTerminalsActionProps {
+import { CurrentStepRow } from './CurrentStepRow';
+import { UpdateNotice } from './UpdateNotice';
+import { DANGER_BUTTON, DETAIL_TEXT, STEP_BUTTON } from './updateStyles';
+
+interface TerminalsWaitStepProps {
   /** Extracted from statusUrl; the action is hidden without it. */
   jobId: string | null;
   /** The set the status poll shows now. */
   openTerminals: OpenTerminals | null;
-  /** The poll's wait message for that set. */
-  waitMessage: string;
+  /** The step's own name, shown once a close result replaced the wait. */
+  stepName: string;
+  /** The step's elapsed time. */
+  aside: ReactNode;
+  /** No step follows this row. */
+  isLast: boolean;
 }
 
 const BASE = 'versionUpdate.closeTerminals';
-/** The modal's own error-notice style: token contrast >= 4.5:1 in light and dark. */
-const NOTICE = 'flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 '
-  + 'dark:border-red-900/40 dark:bg-red-900/20 dark:text-red-200';
 
 function ErrorNotice({ error }: { error: CloseTerminalsError }) {
   const { t } = useTranslation('common');
   const key = closeTerminalsErrorKey(error);
   return (
-    <div role="alert" className={NOTICE}>
-      <AlertCircle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-      <span>{t(`${BASE}.errors.${key}`, { code: error.code || String(error.status) })}</span>
-    </div>
+    <UpdateNotice tone="danger" role="alert">
+      {t(`${BASE}.errors.${key}`, { code: error.code || String(error.status) })}
+    </UpdateNotice>
   );
 }
 
@@ -68,43 +74,36 @@ function Confirmation({ terminals, changed, busy, onConfirm, onCancel }: Confirm
   useEffect(() => { headingRef.current?.focus(); }, [changed, terminals?.snapshot]);
 
   return (
-    <div role="group" aria-labelledby="close-terminals-title" className="space-y-2 rounded-md border border-border bg-card p-3">
-      <h4 id="close-terminals-title" ref={headingRef} tabIndex={-1} className="text-sm font-semibold text-foreground focus:outline-none">
+    <div role="group" aria-labelledby="close-terminals-title" className="mt-2 space-y-2 rounded-md border border-border bg-card p-3">
+      <h4 id="close-terminals-title" ref={headingRef} tabIndex={-1} className="text-sm font-semibold leading-6 text-foreground focus:outline-none">
         {t(`${BASE}.confirmTitle`)}
       </h4>
-      {changed && <p role="alert" className="text-xs font-medium text-foreground">{t(`${BASE}.changed`)}</p>}
-      <p className="text-xs text-muted-foreground">{t(`${BASE}.confirmMessage`, { count })}</p>
+      {changed && <p role="alert" className="text-[13px] font-medium leading-6 text-foreground">{t(`${BASE}.changed`)}</p>}
+      <p className={DETAIL_TEXT}>{t(`${BASE}.confirmMessage`, { count })}</p>
       {terminals?.usernames.length ? (
-        <div className="text-xs text-foreground">
+        <div className="text-[13px] leading-6 text-foreground">
           <p className="font-medium">{t(`${BASE}.usersLabel`)}</p>
-          <ul className="mt-1 list-disc space-y-0.5 ps-5">
+          <ul className="list-disc ps-5">
             {terminals.usernames.map((name, index) => <li key={`${index}:${name}`}><bdi>{name}</bdi></li>)}
           </ul>
         </div>
       ) : (
-        <p className="text-xs text-muted-foreground">{t(`${BASE}.noUsers`)}</p>
+        <p className={DETAIL_TEXT}>{t(`${BASE}.noUsers`)}</p>
       )}
-      <p className={NOTICE}>
-        <AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-        <span>{t(`${BASE}.warning`)}</span>
-      </p>
+      <UpdateNotice tone="danger">{t(`${BASE}.warning`)}</UpdateNotice>
       <div className="flex flex-wrap gap-2">
         <button
+          data-keep-fill
           type="button"
           onClick={onConfirm}
           disabled={busy}
           aria-busy={busy || undefined}
-          className="flex items-center gap-2 rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-red-700 dark:hover:bg-red-800"
+          className={DANGER_BUTTON}
         >
-          {busy && <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />}
+          {busy && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin motion-reduce:animate-none" />}
           <span>{busy ? t(`${BASE}.closing`) : t(`${BASE}.confirm`, { count })}</span>
         </button>
-        <button
-          type="button"
-          onClick={onCancel}
-          disabled={busy}
-          className="rounded-md bg-muted px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60"
-        >
+        <button type="button" onClick={onCancel} disabled={busy} className={STEP_BUTTON}>
           {t(`${BASE}.cancel`)}
         </button>
       </div>
@@ -128,18 +127,32 @@ function closeResultText(
   return t(`${BASE}.done`, { count: state.closedCount });
 }
 
-function WaitMessage({ text }: { text: string }) {
+/** Whose terminals hold the update, what happens next, and which close by themselves. */
+function WaitLines({ terminals }: { terminals: OpenTerminals | null }) {
+  const { t, i18n } = useTranslation('common');
+  const detached = terminals?.detached && terminals.detachedClosesAt !== null
+    ? t('versionUpdate.autoActivate.detachedTerminals', {
+      count: terminals.detached,
+      time: new Date(terminals.detachedClosesAt).toLocaleTimeString(i18n.language, {
+        hour: 'numeric', minute: '2-digit', numberingSystem: 'latn',
+      }),
+    })
+    : null;
   return (
-    <div
-      role="status"
-      className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900 dark:border-blue-800/50 dark:bg-blue-950/30 dark:text-blue-200"
-    >
-      {text}
+    <div role="status">
+      {terminals?.usernames.length ? (
+        <p className={DETAIL_TEXT}>
+          <bdi>{t('versionUpdate.wait.terminalsUsers', { users: terminals.usernames.join(', ') })}</bdi>
+        </p>
+      ) : null}
+      <p className={DETAIL_TEXT}>{t('versionUpdate.wait.terminalsBody')}</p>
+      {detached && <p className={DETAIL_TEXT}>{detached}</p>}
     </div>
   );
 }
 
-export function CloseTerminalsAction({ jobId, openTerminals, waitMessage }: CloseTerminalsActionProps) {
+/** The current step while open terminals hold the update back. */
+export function TerminalsWaitStep({ jobId, openTerminals, stepName, aside, isLast }: TerminalsWaitStepProps) {
   const { t } = useTranslation('common');
   const auth = useOptionalAuth();
   const state = useCloseTerminals(jobId, openTerminals);
@@ -152,22 +165,19 @@ export function CloseTerminalsAction({ jobId, openTerminals, waitMessage }: Clos
     wasConfirming.current = state.phase === 'confirming' || state.phase === 'closing';
   }, [state.phase]);
 
-  if (auth?.user?.role !== 'owner' || !jobId) return <WaitMessage text={waitMessage} />;
-
-  const result = (
-    <p role="status" className="flex items-center gap-2 text-xs font-medium text-foreground">
-      <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-      <span>{closeResultText(t, state)}</span>
-    </p>
+  const waitTitle = t('versionUpdate.wait.terminalsTitle', { count: openTerminals?.count ?? 0 });
+  const row = (title: string, children: ReactNode) => (
+    <CurrentStepRow tone="wait" title={title} aside={aside} isLast={isLast}>{children}</CurrentStepRow>
   );
+  if (auth?.user?.role !== 'owner' || !jobId) return row(waitTitle, <WaitLines terminals={openTerminals} />);
 
+  const result = <UpdateNotice tone="success" role="status">{closeResultText(t, state)}</UpdateNotice>;
   // `done` lasts only while the poll still shows the closed set: it predates the close.
-  if (state.phase === 'done') return result;
-
+  if (state.phase === 'done') return row(stepName, result);
   if (state.phase === 'confirming' || state.phase === 'closing') {
-    return (
-      <div className="space-y-2">
-        <WaitMessage text={waitMessage} />
+    return row(waitTitle, (
+      <>
+        <WaitLines terminals={openTerminals} />
         <Confirmation
           terminals={state.confirmSet}
           changed={state.changed}
@@ -176,28 +186,22 @@ export function CloseTerminalsAction({ jobId, openTerminals, waitMessage }: Clos
           onCancel={state.cancel}
         />
         {state.error && <ErrorNotice error={state.error} />}
-      </div>
-    );
+      </>
+    ));
   }
 
   // A partial close stays in view only while the poll agrees on how many are still open.
   const resultAgrees = state.remainingCount > 0 && state.remainingCount === openTerminals?.count;
-  return (
-    <div className="space-y-2">
-      <WaitMessage text={waitMessage} />
+  return row(waitTitle, (
+    <>
+      <WaitLines terminals={openTerminals} />
       {resultAgrees && result}
       {state.error && <ErrorNotice error={state.error} />}
       {openTerminals && (
-        <button
-          ref={triggerRef}
-          type="button"
-          onClick={state.open}
-          className="flex items-center gap-2 rounded-md border border-border bg-muted px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
-        >
-          <SquareTerminal aria-hidden="true" className="h-3.5 w-3.5" />
-          <span>{t(`${BASE}.button`, { count: openTerminals.count })}</span>
+        <button ref={triggerRef} type="button" onClick={state.open} className={`${STEP_BUTTON} mt-2`}>
+          {t(`${BASE}.button`, { count: openTerminals.count })}
         </button>
       )}
-    </div>
-  );
+    </>
+  ));
 }

@@ -1,9 +1,11 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Copy, SquareTerminal } from "lucide-react";
 
 import { authenticatedFetch } from "../../../utils/api";
 import { copyTextToClipboard } from "../../../utils/clipboard";
+
+import { INLINE_BUTTON } from "./updateStyles";
 
 const POLL_MS = 1_500;
 const RETRY_MS = 3_000;
@@ -76,17 +78,17 @@ interface UpdateTerminalLogProps {
     statusUrl?: string;
     /** The job is still running, so the log may still grow. */
     live: boolean;
-    /** Secondary actions placed at the end of the toggle row (e.g. cancel the update). */
-    actions?: ReactNode;
+    /** Start with the console open, e.g. under a failed step. */
+    defaultOpen?: boolean;
 }
 
 /**
- * A collapsible console under the update stepper, like a Linux installer's
- * "show details": every command the updater runs and its output, live.
+ * A collapsible console behind the "Terminal output" toggle, like a Linux
+ * installer's "show details": every command the updater runs and its output, live.
  */
-export function UpdateTerminalLog({ statusUrl, live, actions }: UpdateTerminalLogProps) {
+export function UpdateTerminalLog({ statusUrl, live, defaultOpen = false }: UpdateTerminalLogProps) {
     const { t } = useTranslation('common');
-    const [open, setOpen] = useState(false);
+    const [open, setOpen] = useState(defaultOpen);
     const panelId = useId();
     const scrollRef = useRef<HTMLPreElement | null>(null);
     const stickRef = useRef(true);
@@ -108,32 +110,27 @@ export function UpdateTerminalLog({ statusUrl, live, actions }: UpdateTerminalLo
 
     return (
         <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
                 <button
                     type="button"
                     onClick={() => setOpen(value => !value)}
                     aria-expanded={open}
                     aria-controls={panelId}
-                    className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+                    className={INLINE_BUTTON}
                 >
-                    <SquareTerminal aria-hidden="true" className="h-3.5 w-3.5" />
-                    {open ? t('versionUpdate.terminal.hide') : t('versionUpdate.terminal.show')}
-                    <ChevronDown aria-hidden="true" className={`h-3.5 w-3.5 transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
+                    <SquareTerminal aria-hidden="true" className="h-4 w-4 text-muted-foreground" />
+                    {t('versionUpdate.terminal.toggle')}
+                    <ChevronDown aria-hidden="true" className={`h-4 w-4 text-muted-foreground transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
                 </button>
                 {open && text && (
-                    <button
-                        type="button"
-                        onClick={() => copyTextToClipboard(text)}
-                        className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
-                    >
-                        <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+                    <button type="button" onClick={() => copyTextToClipboard(text)} className={INLINE_BUTTON}>
+                        <Copy aria-hidden="true" className="h-4 w-4 text-muted-foreground" />
                         {t('versionUpdate.terminal.copy')}
                     </button>
                 )}
-                {actions}
             </div>
             {open && (
-                <div id={panelId} className="overflow-hidden rounded-md border border-zinc-800 bg-zinc-950">
+                <div id={panelId} className="overflow-hidden rounded-md bg-zinc-950">
                     {hidden > 0 && (
                         <p className="border-b border-zinc-800 px-3 py-1 text-[11px] text-zinc-400">
                             {t('versionUpdate.terminal.truncatedView', { count: MAX_RENDERED_LINES })}
@@ -153,7 +150,7 @@ export function UpdateTerminalLog({ statusUrl, live, actions }: UpdateTerminalLo
                         className="max-h-72 overflow-auto whitespace-pre-wrap break-all p-3 text-start font-mono text-[11px] leading-5"
                     >
                         {shown.length === 0
-                            ? <span className="text-zinc-400">{t('versionUpdate.terminal.empty')}</span>
+                            ? <span className="font-sans text-zinc-400">{t('versionUpdate.terminal.empty')}</span>
                             : shown.map((line, index) => (
                                 <span key={hidden + index} className={`block ${lineClass(line)}`}>{line || ' '}</span>
                             ))}

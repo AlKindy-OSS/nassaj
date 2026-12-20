@@ -169,10 +169,11 @@ test('B-1625 (S3): a fetch with --refmap= never moves origin/main; without it gi
     assert.equal(git(local, 'rev-parse', 'refs/remotes/origin/main'), tip, 'control: the job fetch moves it opportunistically');
 });
 
-test('S3 launcher: an async registration opens the gate only once settled; the child runs at nice 19 / oom 1000, the launcher does not', async (t) => {
+test('S3 launcher: an async registration opens the gate only once settled; the child runs at nice 19 / oom 1000, the launcher retains its inherited oom setting', async (t) => {
     const base = fs.mkdtempSync(path.join('/var/tmp', 'nassaj-prestage-launcher-'));
     t.after(() => fs.rmSync(base, { recursive: true, force: true }));
     const marker = path.join(base, 'started');
+    const inheritedOom = fs.readFileSync('/proc/self/oom_score_adj', 'utf8').trim();
     let startedBeforeRegistration = null;
     const result = await runFile('/bin/sh', ['-c',
         `touch '${marker}'; sleep 0.3; cat /proc/self/oom_score_adj; cut -d' ' -f19 /proc/self/stat; cat /proc/$PPID/oom_score_adj`], {
@@ -187,7 +188,7 @@ test('S3 launcher: an async registration opens the gate only once settled; the c
     const [childOom, childNice, launcherOom] = result.stdout.trim().split('\n');
     assert.equal(childOom, '1000');
     assert.equal(childNice, '19');
-    assert.notEqual(launcherOom, '1000', 'oom_score_adj is never applied to the launcher');
+    assert.equal(launcherOom, inheritedOom, 'oom_score_adj is never applied to the launcher');
 });
 
 test('S3 launcher: a rejected async registration kills the inert launcher and never runs the command', async (t) => {

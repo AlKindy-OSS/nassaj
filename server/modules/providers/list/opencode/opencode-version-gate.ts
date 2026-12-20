@@ -1,16 +1,9 @@
 /**
- * B-2078: OpenCode 2 (`@opencode/cli`) does not load nassaj's V1 parity plugin, so
- * every OpenCode/GLM turn on it would wait for the parity hello and fail closed after
- * 30 s. This gate reads the installed binary's `--version` before a spawn; the ADR-268
- * adapter seam picks the generation from its major, and a major it does not support is
- * refused at once with a typed code the client localises.
- *
+ * ADR-268 §2: read the installed binary's version before launch. An unreadable version
+ * cannot safely select either generation's launch plan and parity plugin.
  * Only a whole `--version` output in one of the two real forms parses: gen 1 prints
  * `1.19.6`, gen 2 prints `opencode v2.6.4` (B-2078 follow-up: a fake or broken binary that
  * prints usage text with stray digits was read as a major and refused).
- * A binary that does not resolve, or a version that cannot be read or parsed, is
- * admitted unchanged: the launch path reports a missing binary on its own, and the
- * parity hello remains the fail-closed gate, so no turn runs ungoverned either way.
  * Only a parsed version is cached, keyed by the binary's on-disk identity, so an
  * update or reinstall is re-read on the next spawn.
  */
@@ -24,13 +17,12 @@ export const OPENCODE_MAJOR_UNSUPPORTED_CODE = 'opencode_major_unsupported';
 
 /** Server-side text (Arabic UI); the client shows its own localised text by code. */
 export const OPENCODE_MAJOR_UNSUPPORTED_TEXT =
-  'لم تُرسَل: نسخة OpenCode المثبّتة هي OpenCode 2، وهذه النسخة من نسّاج لا تدعمها بعد. '
-  + 'أعد تثبيت OpenCode 1 للمتابعة';
+  'لم تُرسَل الرسالة لأن إصدار OpenCode غير معروف أو غير مدعوم. تأكد من تثبيت OpenCode 1 أو OpenCode 2';
 
 /** The refusal thrown into the spawn's pre-launch refusal path. */
 export interface OpenCodeMajorUnsupportedError extends Error {
   code: typeof OPENCODE_MAJOR_UNSUPPORTED_CODE;
-  installedVersion: string;
+  installedVersion: string | null;
 }
 
 /** Injected effects of one gate check. */
@@ -101,11 +93,7 @@ export type OpenCodeAdmission =
   | { adapter: OpenCodeAdapter; refusal: null }
   | { adapter: null; refusal: OpenCodeMajorUnsupportedError };
 
-/**
- * ADR-268: reads the installed major and hands it to the adapter seam, which decides. An
- * unresolved or unreadable version is passed on as null (admitted on gen 1 while the
- * supported set is {1}). Never throws.
- */
+/** Return a typed refusal when no supported launch plan can be identified. */
 export async function resolveOpenCodeAdapter(
   deps: OpenCodeVersionGateDeps,
   cache: VersionCache = processCache,

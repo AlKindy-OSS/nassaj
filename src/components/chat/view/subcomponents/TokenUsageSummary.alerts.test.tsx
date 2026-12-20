@@ -66,12 +66,12 @@ describe('operator alerts — carrier thresholds and age', () => {
 
   // B-1665 (owner decision): the card used to open by itself here and covered
   // the last message / the composer. It now opens on a user click only.
-  it('blinks the ring at 400K on a 1M window but never opens the card by itself', () => {
+  it('pulses the 40% green ring at the 400K alert without opening the card', () => {
     render(<TokenUsageSummary provider="claude" modelId="m1" usage={usage(400_000)} sessionId="s1" />);
     const t = trigger();
     expect(t.getAttribute('aria-label')).toContain('At 400K tokens');
     expect(t.querySelector('.animate-pulse')).not.toBeNull();
-    expect(t.querySelector('svg')?.getAttribute('class')).toContain('text-danger');
+    expect(t.querySelector('svg')?.getAttribute('class')).toContain('text-success');
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.click(t);
     expect(screen.getByRole('dialog').textContent).toContain('/compact');

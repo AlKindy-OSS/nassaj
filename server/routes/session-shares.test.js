@@ -221,6 +221,19 @@ test('live create: expiry keys (7d default), strict body, placeholders, no secre
     (await f.createLive(3)).body.share.id).ref_key), 'one random ref key per link');
 });
 
+test('T-2200: management bodies are parsed only after authentication', async (t) => {
+  const f = await fixture(t);
+  const send = (headers, body) => fetch(`${f.base}/api/sessions/s1/shares`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers }, body });
+  assert.equal((await send({}, '{"broken":')).status, 401, 'no credential: refused before the parser');
+  assert.equal((await send({}, JSON.stringify({ pad: 'x'.repeat(16 * 1024) }))).status, 401, 'no 413 before auth');
+  const malformed = await send(f.bearer(3), '{"broken":');
+  assert.deepEqual([malformed.status, (await malformed.json()).error.code], [400, 'INVALID_INPUT']);
+  const oversized = await send(f.bearer(3), JSON.stringify({ pad: 'x'.repeat(16 * 1024) }));
+  assert.deepEqual([oversized.status, (await oversized.json()).error.code], [413, 'PAYLOAD_TOO_LARGE']);
+  assert.equal((await f.createLive(3, { expiry: '24h' })).status, 201, 'an authenticated body still parses');
+});
+
 test('D6 retirement: preview answers 410 and builds nothing; management is rate limited per IP bucket', async (t) => {
   const f = await fixture(t);
   const retired = await f.preview(3);

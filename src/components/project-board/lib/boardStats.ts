@@ -95,24 +95,25 @@ export function phaseProgress(state: ProjectBoardState, phase: BoardPhase): numb
 }
 
 /**
- * Project-wide completion percentage (spec: ~/.claude/wiki/project-board.md,
- * "متوسط progress المراحل غير الملغاة، مرجّحاً بعدد مهام كل مرحلة إن وُجدت مهام،
- * وإلا متوسطاً بسيطاً") — computed in the UI, never read from the file.
+ * Project-wide completion percentage (spec: wiki/project-board.md — "mean
+ * progress of non-cancelled phases, weighted by each phase's task count when
+ * tasks exist, otherwise a simple mean") — computed in the UI, never read from
+ * the file.
  *
- * Average of the non-cancelled phases' `phaseProgress`, where a phase that has
- * tasks weighs its NON-CANCELLED task count and a taskless phase weighs 1. That
- * is the spec's two clauses in one pass: boards whose phases all carry tasks get
- * the weighted average, a board with no tasks anywhere gets the plain average.
+ * B-1256: weighting by task count IS the share of the project's countable tasks
+ * that are done — done ÷ non-cancelled tasks, pooled across the non-cancelled
+ * phases. A phase with no tasks weighs zero tasks, so it cannot move the figure
+ * (it used to weigh 1: invisible beside a 500-task phase, yet six of them
+ * dragged a 7-task project from 43% to 23%). Pooling also drops the per-phase
+ * rounding that printed nassaj-dev at 78% for 917/1184 = 77%. Blocked and
+ * waiting tasks are not done: they stay in the denominator (see boardVocabulary).
  *
- * Dropping taskless phases entirely (the shape this file shipped between
- * T-1809 and B-1249) inflated every real board — nassaj-app, six of whose seven
- * phases are not started and carry no task rows, read 43% instead of 23%. A
- * planned-but-untouched phase is part of the plan and counts as zero; only a
- * phase whose progress is genuinely unknown (in flight with no tasks, or an
- * unrecognised status word) leaves both the sum and the weight.
+ * Only a board with no countable tasks at all falls back to the plain mean of
+ * its phases' status-derived progress; a phase whose progress is unknown (in
+ * flight with no tasks, or an unrecognised status word) is left out.
  *
- * Returns null only when nothing is left to average: no phases, all cancelled,
- * or every remaining phase has an unknown progress.
+ * Returns null when nothing is left to average: no phases, all cancelled, or no
+ * tasks and every phase's progress unknown.
  */
 export function overallProgress(state: ProjectBoardState): number | null {
   const phases = (state.phases ?? []).filter(
@@ -122,35 +123,24 @@ export function overallProgress(state: ProjectBoardState): number | null {
     return null;
   }
 
-  // Cancelled tasks are out of the per-phase percentage, so they must be out of
-  // its weight too — otherwise a phase of ten dropped tasks and one real one
-  // would pull eleven times its actual substance.
-  const taskCounts = new Map<string, number>();
-  for (const task of state.tasks ?? []) {
-    if (bucketOf(task) === 'cancelled') {
-      continue;
-    }
-    taskCounts.set(task.phase, (taskCounts.get(task.phase) ?? 0) + 1);
-  }
-
-  let weightSum = 0;
-  let progressSum = 0;
+  let done = 0;
+  let total = 0;
   for (const phase of phases) {
-    const progress = phaseProgress(state, phase);
-    if (progress === null) {
-      continue;
-    }
-    // A taskless phase has no task count to weigh; it enters as one voice.
-    const weight = taskCounts.get(phase.id) ?? 1;
-    weightSum += weight;
-    progressSum += progress * weight;
+    const stats = phaseTaskStats(state, phase);
+    done += stats.done;
+    total += stats.total;
+  }
+  if (total > 0) {
+    return Math.round((done / total) * 100);
   }
 
-  if (weightSum === 0) {
+  const known = phases
+    .map((phase) => normalizePhaseStatus(phase.status).derivedProgress)
+    .filter((progress): progress is number => progress !== null);
+  if (!known.length) {
     return null;
   }
-
-  return Math.round(Math.max(0, Math.min(100, progressSum / weightSum)));
+  return Math.round(known.reduce((sum, progress) => sum + progress, 0) / known.length);
 }
 
 /**

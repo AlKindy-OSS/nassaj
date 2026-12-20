@@ -15,20 +15,13 @@ import { useOptionalAuth } from '../../auth/context/AuthContext';
 import type { OpenTerminals } from '../updateJobClient';
 import { useSourceAttach, type SourceAttachOperation, type SourceAttachState } from '../useSourceAttach';
 
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from './updateStyles';
+
 const BASE = 'versionUpdate.sourceAttach';
 const STEPS = new Set(['inspect', 'quiescence', 'prove', 'lease', 'recheck', 'apply']);
 const RESTART_CODES = new Set(['restart_row_job_bound', 'server_build_id_unavailable', 'restart_queue_failed']);
-const ERROR_BOX = 'flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 '
-  + 'dark:border-red-900/40 dark:bg-red-900/20 dark:text-red-200';
-const OK_BOX = 'space-y-1 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-xs text-green-800 '
-  + 'dark:border-green-800/50 dark:bg-green-950/30 dark:text-green-200';
-const BUTTON = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium '
-  + 'text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 '
-  + 'focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60';
-
-const SECONDARY = 'inline-flex min-h-11 items-center justify-center rounded-md border border-border bg-card px-4 py-2 text-sm '
-  + 'font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 '
-  + 'focus-visible:ring-ring focus-visible:ring-offset-2';
+const ERROR_BOX = 'flex items-start gap-2 text-[13px] leading-6 text-danger';
+const OK_BOX = 'space-y-1 text-[13px] leading-6 text-foreground';
 
 type Translate = ReturnType<typeof useTranslation>['t'];
 
@@ -42,7 +35,7 @@ function Details({ code }: { code: string | null }) {
   const { t } = useTranslation('common');
   if (!code) return null;
   return (
-    <p className="text-[11px] opacity-80">
+    <p className="text-xs opacity-80">
       {t(`${BASE}.detailsLabel`)} <bdi dir="ltr" className="font-mono [overflow-wrap:anywhere]">{code}</bdi>
     </p>
   );
@@ -82,7 +75,7 @@ function Succeeded({ operation }: { operation: SourceAttachOperation }) {
   return (
     <div role="status" className={OK_BOX}>
       <p className="flex items-start gap-2 font-medium">
-        <CheckCircle2 aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <CheckCircle2 aria-hidden="true" className="mt-1 h-4 w-4 shrink-0 text-success" />
         <span>{t(`${BASE}.succeeded`)}</span>
       </p>
       <p>{next}</p>
@@ -101,7 +94,7 @@ function Problem({ state }: { state: SourceAttachState }) {
   const writers = operation?.code === 'source_attach_writers_active';
   return (
     <div role="alert" className={ERROR_BOX}>
-      <AlertCircle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+      <AlertCircle aria-hidden="true" className="mt-1 h-4 w-4 shrink-0" />
       <div className="min-w-0 space-y-1">
         {writers ? <Terminals terminals={operation?.openTerminals ?? null} /> : <p>{codeMessage(t, code, fallback)}</p>}
         <Details code={code} />
@@ -115,7 +108,7 @@ function Running({ state }: { state: SourceAttachState }) {
   const raw = state.operation?.step;
   const step = t(`${BASE}.steps.${raw && STEPS.has(raw) ? raw : 'unknown'}`);
   return (
-    <div role="status" aria-live="polite" className="space-y-1 text-xs text-muted-foreground">
+    <div role="status" aria-live="polite" className="space-y-1 text-[13px] leading-6 text-muted-foreground">
       <p className="flex items-center gap-2 text-foreground">
         <Loader2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" />
         {state.phase === 'submitting' ? t(`${BASE}.starting`) : t(`${BASE}.running`, { step })}
@@ -150,31 +143,31 @@ export function SourceAttachAction({ offered, restartPending }: SourceAttachActi
     || state.phase === 'ineligible';
 
   return (
-    <section aria-labelledby="source-attach-title" className="space-y-3 rounded-md border border-border bg-muted/40 p-3"
+    <section aria-labelledby="source-attach-title" className="space-y-2 border-t border-border px-6 py-3"
       data-testid="source-attach">
       <h3 id="source-attach-title" className="flex items-center gap-2 text-sm font-medium text-foreground">
         <GitBranch aria-hidden="true" className="h-4 w-4 shrink-0" />
         {t(`${BASE}.title`)}
       </h3>
       {state.phase === 'restartPending' ? (
-        <p role="status" className="text-xs text-foreground">{t(`${BASE}.restartPending`)}</p>
+        <p role="status" className="text-[13px] leading-6 text-foreground">{t(`${BASE}.restartPending`)}</p>
       ) : (
         <>
-          {!terminal && <p className="text-xs text-muted-foreground">{t(`${BASE}.intro`)}</p>}
-          {state.phase === 'loading' && <p role="status" className="text-xs text-muted-foreground">{t(`${BASE}.checking`)}</p>}
+          {!terminal && <p className="text-[13px] leading-6 text-muted-foreground">{t(`${BASE}.intro`)}</p>}
+          {state.phase === 'loading' && <p role="status" className="text-[13px] leading-6 text-muted-foreground">{t(`${BASE}.checking`)}</p>}
           {busy && <Running state={state} />}
           <div ref={resultRef} tabIndex={-1} className="focus:outline-none">
             {state.phase === 'succeeded' && state.operation && <Succeeded operation={state.operation} />}
             {canRetry && <Problem state={state} />}
           </div>
           {(state.phase === 'ready' || busy) && (
-            <button type="button" className={BUTTON} onClick={() => void start()} disabled={busy} aria-busy={busy}>
+            <button type="button" data-keep-fill className={PRIMARY_BUTTON} onClick={() => void start()} disabled={busy} aria-busy={busy}>
               {busy && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin motion-reduce:animate-none" />}
               {t(`${BASE}.button`)}
             </button>
           )}
           {canRetry && (
-            <button type="button" className={SECONDARY} onClick={() => void reload()}>{t(`${BASE}.retry`)}</button>
+            <button type="button" className={SECONDARY_BUTTON} onClick={() => void reload()}>{t(`${BASE}.retry`)}</button>
           )}
         </>
       )}

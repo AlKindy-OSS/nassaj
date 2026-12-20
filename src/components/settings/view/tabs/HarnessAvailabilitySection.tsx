@@ -6,10 +6,10 @@
  * conversations chosen among the enabled ones. Turning a harness off asks first
  * (fixed warning plus the features that depend on it); turning one on saves at
  * once. The server is the authority: its 400 reasons and 409 state are shown.
- * "Update all" in the section above still lists every harness (owner decision).
+ * "Update all" in this section still lists every harness (owner decision).
  */
-import { useState } from 'react';
-import { AlertTriangle, Power } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -32,7 +32,6 @@ import {
 } from '../../hooks/useHarnessAvailability';
 import SettingsGroup from '../SettingsGroup';
 import SettingsRow from '../SettingsRow';
-import SettingsSection from '../SettingsSection';
 import SettingsToggle from '../SettingsToggle';
 import StatusBadge from '../StatusBadge';
 
@@ -53,41 +52,55 @@ function offRefusal(id: BodyAxisId, snapshot: HarnessAvailabilitySnapshot): Harn
   return check.ok ? null : check.reason;
 }
 
+type UpdateControls = {
+  name: string;
+  version: ReactNode;
+  details: ReactNode;
+  action: ReactNode;
+  panel: ReactNode;
+};
+
+type SectionProps = { updatesFor?: (id: BodyAxisId, enabled: boolean) => UpdateControls | undefined };
+
 type RowProps = {
+  updates?: UpdateControls;
   id: BodyAxisId;
   snapshot: HarnessAvailabilitySnapshot;
   busy: boolean;
   onToggle: (id: BodyAxisId, next: boolean) => void;
 };
 
-function HarnessRow({ id, snapshot, busy, onToggle }: RowProps) {
+function HarnessRow({ id, snapshot, busy, onToggle, updates }: RowProps) {
   const { t } = useTranslation('settings');
   const name = getProviderDisplayName(id);
   const on = snapshot.enabled.includes(id);
   const refusal = offRefusal(id, snapshot);
   return (
-    <li>
-      <SettingsRow
-        label={(
-          <span className="flex flex-wrap items-center gap-2">
-            <bdi dir="ltr">{name}</bdi>
+    <li className="min-w-0 space-y-2 py-3 last:pb-0">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+        <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <h4 className="text-base font-semibold text-foreground"><bdi dir="ltr">{updates?.name ?? name}</bdi></h4>
             {snapshot.default === id && <StatusBadge tone="success">{t('harnessAvailability.isDefault')}</StatusBadge>}
-          </span>
-        )}
-        description={(
-          <>
-            <span>{t(on ? 'harnessAvailability.state.on' : 'harnessAvailability.state.off')}</span>
-            {refusal && <span className="block">{t(`harnessAvailability.reasons.${refusal}`)}</span>}
-          </>
-        )}
-      >
-        <SettingsToggle
-          checked={on}
-          onChange={(next) => onToggle(id, next)}
-          ariaLabel={t('harnessAvailability.toggleLabel', { name })}
-          disabled={busy || Boolean(refusal)}
-        />
-      </SettingsRow>
+            {updates?.version}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
+            {updates?.details}
+            {!updates && <span>{t(on ? 'harnessAvailability.state.on' : 'harnessAvailability.state.off')}</span>}
+            {refusal && <span>{t(`harnessAvailability.reasons.${refusal}`)}</span>}
+          </div>
+        </div>
+        {updates?.action}
+        <div className="col-start-2 row-start-1 flex sm:col-start-3">
+          <SettingsToggle
+            checked={on}
+            onChange={(next) => onToggle(id, next)}
+            ariaLabel={t('harnessAvailability.toggleLabel', { name })}
+            disabled={busy || Boolean(refusal)}
+          />
+        </div>
+      </div>
+      {updates?.panel}
     </li>
   );
 }
@@ -120,7 +133,7 @@ function DefaultPicker({ snapshot, busy, onChange }: DefaultPickerProps) {
 /** The switches in the one harness order (`shared/harnessOrder.ts`); the contract list keeps axis order. */
 const HARNESS_ROWS = sortByHarnessOrder(OWNER_TOGGLEABLE_HARNESS_IDS);
 
-function Body() {
+function Body({ updatesFor }: SectionProps) {
   const { t } = useTranslation('settings');
   const { snapshot, saving, save } = useHarnessAvailability();
   const [pendingOff, setPendingOff] = useState<BodyAxisId | null>(null);
@@ -154,9 +167,9 @@ function Body() {
           }}
         />
       </SettingsGroup>
-      <SettingsGroup as="ul">
+      <SettingsGroup as="ul" className="space-y-2">
         {HARNESS_ROWS.map((id) => (
-          <HarnessRow key={id} id={id} snapshot={snapshot} busy={saving} onToggle={onToggle} />
+          <HarnessRow updates={updatesFor?.(id, snapshot.enabled.includes(id))} key={id} id={id} snapshot={snapshot} busy={saving} onToggle={onToggle} />
         ))}
       </SettingsGroup>
       {failure && (
@@ -182,18 +195,8 @@ function Body() {
 }
 
 /** Owner-only section; renders nothing for anyone else. */
-export default function HarnessAvailabilitySection() {
+export default function HarnessAvailabilitySection(props: SectionProps) {
   const { user } = useAuth();
-  const { t } = useTranslation('settings');
   if (user?.role !== 'owner') return null;
-  return (
-    <SettingsSection
-      boxed
-      icon={Power}
-      title={t('harnessAvailability.title')}
-      description={t('harnessAvailability.description')}
-    >
-      <Body />
-    </SettingsSection>
-  );
+  return <Body {...props} />;
 }

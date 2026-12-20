@@ -393,7 +393,7 @@ async function spawnOpenCode(command, options = {}, ws) {
     // stopped the child; later output is dropped.
     let terminalStopped = false;
     // ADR-268 S3: the vendor's retry loop, capped per turn by the installed generation.
-    const retryGate = openCode.events.createRetryGate();
+    const retryGate = openCode?.events.createRetryGate();
     // B-1298(b): the most recent specific provider error code (auth / context
     // overflow) seen on this run. Carried onto the terminal rejection so the WS
     // layer can surface it instead of only the generic dispatch fallback. It is a

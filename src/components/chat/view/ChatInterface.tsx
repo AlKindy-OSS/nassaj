@@ -30,6 +30,7 @@ import { resolveRunStartedAt } from '../hooks/runStartedAt';
 import { useChatRealtimeHandlers, type StreamBuffer } from '../hooks/useChatRealtimeHandlers';
 import { useChatComposerState } from '../hooks/useChatComposerState';
 import { useQuickReplyInsert } from '../hooks/useQuickReplyInsert';
+import { useQuoteInsert } from '../hooks/useQuoteInsert';
 import { useAutoSteerPrefix } from '../hooks/useAutoSteerPrefix';
 import { buildQuickReplyGate } from '../utils/quickReplyEligibility';
 import { classifyPendingQuestions } from '../utils/pendingQuestionState';
@@ -1036,6 +1037,8 @@ function ChatInterface({
 
   // T-2027 (ADR-209): زرّ ردّ سريع يملأ صندوق الكتابة ويُركّز عليه — لا إرسال.
   const handleQuickReply = useQuickReplyInsert(setInput, textareaRef, currentSessionId ?? selectedSession?.id ?? null);
+  // T-2201: «اقتباس» نصٍّ محدَّد من رسالة إلى صندوق الكتابة أو إلى محادثة جديدة — لا إرسال.
+  const quoteActions = useQuoteInsert({ setInput, textareaRef, onNewSession });
   const quickReplyGate = useMemo(() => buildQuickReplyGate({
     isRunActiveForViewer,
     isLoading,
@@ -1662,6 +1665,8 @@ function ChatInterface({
           onScrollToBottom={handleScrollToBottomWithResync}
           quickReplyGate={quickReplyGate}
           onQuickReply={handleQuickReply}
+          onQuoteInReply={quoteActions.quoteInReply}
+          onQuoteInNewSession={quoteActions.quoteInNewSession}
         />
 
         {isKnownStarter && latestSteerEventForStarter && latestSteerEventForStarter.deliveryStatus !== 'rejected' && (

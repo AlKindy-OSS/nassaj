@@ -21,13 +21,14 @@ import {
   promptTitleText,
 } from '../../shared/session-title-source.js';
 
+import { isDetachedAgentRun } from './adapter/bridge-run.js';
 import {
   openCodeDataHomeForSessionFile,
   resolveOpenCodeDataHomeOwner,
   resolveOpenCodeDataHomes,
 } from './opencode-home.js';
 import { collectOpenCodeSessionSecrets } from './opencode-redaction-secrets.js';
-import { type OpenCodeStoreHandle, type OpenCodeStoreOpening, openOpenCodeStore } from './opencode-store.js';
+import { type OpenCodeStoreHandle, type OpenCodeStoreOpening, openCodeRelationColumns, openOpenCodeStore } from './opencode-store.js';
 import { unwrapOpenCodeRunArgument } from './opencode-sessions.provider.js';
 
 type OpenCodeSessionRow = {
@@ -38,6 +39,8 @@ type OpenCodeSessionRow = {
   time_created: number | null;
   time_updated: number | null;
   worktree: string | null;
+  agent: string | null;
+  permission: string | null;
 };
 
 type SynchronizeRowsResult = {
@@ -126,6 +129,7 @@ export class OpenCodeSessionSynchronizer implements IProviderSessionSynchronizer
       const sinceMillis = since?.getTime() ?? null;
       const limitClause = limit ? 'LIMIT ?' : '';
       const params = limit ? [sinceMillis, sinceMillis, limit] : [sinceMillis, sinceMillis];
+      const columns = openCodeRelationColumns(store, relations.sessions);
       const rows = db.prepare(`
         SELECT
           s.id AS id,
@@ -134,7 +138,9 @@ export class OpenCodeSessionSynchronizer implements IProviderSessionSynchronizer
           s.title AS title,
           s.time_created AS time_created,
           s.time_updated AS time_updated,
-          p.worktree AS worktree
+          p.worktree AS worktree,
+          ${columns.includes('agent') ? 's.agent' : 'NULL'} AS agent,
+          ${columns.includes('permission') ? 's.permission' : 'NULL'} AS permission
         FROM ${relations.sessions} AS s
         LEFT JOIN project p ON p.id = s.project_id
         WHERE s.time_archived IS NULL
@@ -166,6 +172,8 @@ export class OpenCodeSessionSynchronizer implements IProviderSessionSynchronizer
       let processed = 0;
       let firstSessionId: string | null = null;
       for (const row of parentRows) {
+        // A Nassaj-spawned conversation stays visible even with a custom agent or bridge title.
+        if (isDetachedAgentRun(row, store.generation) && !participantsDb.hasAnySpawn(row.id)) continue;
         const indexedSessionId = this.upsertSession(store, row, ownerUserId);
         if (!indexedSessionId) {
           continue;

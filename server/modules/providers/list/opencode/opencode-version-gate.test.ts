@@ -1,9 +1,4 @@
-/**
- * B-2078 — an installed OpenCode 2 is refused before any OpenCode/GLM spawn with a
- * typed error, instead of failing 30 s later on the parity hello. OpenCode 1 passes,
- * and a version that cannot be resolved or read passes too (unchanged behaviour: the
- * parity hello stays the fail-closed gate for that case).
- */
+/** ADR-268: a turn needs a known, supported OpenCode generation before spawn. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -54,19 +49,19 @@ test('only a whole gen-1 or gen-2 version line parses; stray numbers are unreada
   ]) assert.equal(openCodeMajorOf(raw), null, raw);
 });
 
-test('a binary that prints a usage text with digits is admitted, not refused', async () => {
+test('a binary that prints a usage text with digits is refused', async () => {
   const usage = deps('Usage: opencode [command]\n  --port <n>  2.0.0 compatible, timeout 30.5s');
-  assert.equal(await openCodeMajorRefusal(usage.value, new Map()), null);
+  assert.ok(await openCodeMajorRefusal(usage.value, new Map()));
 });
 
-test('an installed OpenCode 2 is refused with the typed code and Arabic text', async () => {
-  const { value, calls } = deps('2.6.4\n');
+test('a future OpenCode major is refused with the typed code and Arabic text', async () => {
+  const { value, calls } = deps('3.0.0\n');
   const refusal = await openCodeMajorRefusal(value, new Map());
   assert.ok(refusal instanceof Error);
   assert.equal(refusal.code, OPENCODE_MAJOR_UNSUPPORTED_CODE);
-  assert.equal(refusal.installedVersion, '2.6.4');
-  assert.match(refusal.message, /OpenCode 2/u);
-  assert.match(refusal.message, /نسّاج/u);
+  assert.equal(refusal.installedVersion, '3.0.0');
+  assert.match(refusal.message, /OpenCode/u);
+  assert.match(refusal.message, /غير مدعوم/u);
   assert.deepEqual(calls, ['/home/op/.opencode/bin/opencode --version']);
 });
 
@@ -75,26 +70,27 @@ test('OpenCode 1.x is admitted', async () => {
   assert.equal(await openCodeMajorRefusal(deps('1.19.6').value, new Map()), null);
 });
 
-test('an unreadable or unresolvable version is admitted as today', async () => {
-  assert.equal(await openCodeMajorRefusal(deps(null).value, new Map()), null);
-  assert.equal(await openCodeMajorRefusal(deps('garbage').value, new Map()), null);
+test('an unreadable or unresolvable version refuses launch', async () => {
+  assert.ok(await openCodeMajorRefusal(deps(null).value, new Map()));
+  assert.ok(await openCodeMajorRefusal(deps('garbage').value, new Map()));
   const unresolved = deps('2.0.0', { resolveBinary: () => { throw new Error('not installed'); } });
-  assert.equal(await openCodeMajorRefusal(unresolved.value, new Map()), null);
+  assert.ok(await openCodeMajorRefusal(unresolved.value, new Map()));
   assert.deepEqual(unresolved.calls, []);
   const failing = deps('2.0.0', { runVersion: async () => { throw new Error('spawn EACCES'); } });
-  assert.equal(await openCodeMajorRefusal(failing.value, new Map()), null);
+  assert.ok(await openCodeMajorRefusal(failing.value, new Map()));
 });
 
 test('the version is read once per binary identity and re-read after it changes', async () => {
   const cache = new Map();
   let key = 'k1';
   const { value, calls } = deps('1.18.32', { fileKey: () => key });
-  await openCodeMajorRefusal(value, cache);
-  await openCodeMajorRefusal(value, cache);
+  assert.equal((await resolveOpenCodeAdapter(value, cache)).adapter?.generation, 1);
+  assert.equal((await resolveOpenCodeAdapter(value, cache)).adapter?.generation, 1);
   assert.equal(calls.length, 1);
   key = 'k2';
-  await openCodeMajorRefusal(value, cache);
-  assert.equal(calls.length, 2);
+  const updated = deps('opencode v2.6.4', { fileKey: () => key });
+  assert.equal((await resolveOpenCodeAdapter(updated.value, cache)).adapter?.generation, 2);
+  assert.equal(updated.calls.length, 1);
 });
 
 test('an unreadable version is not cached, so the next spawn reads again', async () => {

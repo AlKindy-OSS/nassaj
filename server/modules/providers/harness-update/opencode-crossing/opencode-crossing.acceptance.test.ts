@@ -103,7 +103,6 @@ function gen2AssetDeps(): Pick<CrossingDeps, 'asset' | 'installAsset'> {
 
 function readyDeps(over: Partial<CrossingDeps> = {}): Partial<CrossingDeps> {
   return {
-    releaseSupportsGen2: () => true,
     bridgeReady: () => true,
     platformRefusal: () => null,
     dataHomeOverridden: () => false,
@@ -280,6 +279,8 @@ test('rollback after a member migrated: binary only is refused; data needs its o
   assert.match(data.textEn, /separate permission/u);
   assert.match(data.textEn, /cannot be opened/u);
   assert.match(data.textAr, /إذن مستقل/u);
+  assert.match(data.textEn, /API keys stay as they are now/u, 'B-2083: keys are not restored');
+  assert.doesNotMatch(data.textAr, /ومفاتيحها/u);
   const job = await startManualRollback({ harness: 'opencode', jobId, scope: 'binary+data', acks: acksOf(required), userId: 1 });
   await _awaitHarnessJob(job.jobId);
   assert.equal(getHarnessUpdateJob(job.jobId)!.status, 'rolled_back');
@@ -447,4 +448,22 @@ test('B-2083: only an XDG_DATA_HOME outside HOME/.local/share counts as an overr
   assert.equal(serverDataHomeOverridden({ XDG_DATA_HOME: '' }, home), false);
   assert.equal(serverDataHomeOverridden({ XDG_DATA_HOME: '/srv/h/.local/share/' }, home), false);
   assert.equal(serverDataHomeOverridden({ XDG_DATA_HOME: '/srv/data' }, home), true);
+});
+
+test('rollback refuses both scopes when the server data home moved after crossing', async () => {
+  installGen1();
+  const jobId = await cross();
+  const previous = process.env.XDG_DATA_HOME;
+  try {
+    process.env.XDG_DATA_HOME = path.join(w.root, 'other-data');
+    for (const scope of ['binary', 'binary+data'] as const) {
+      await assert.rejects(startManualRollback({ harness: 'opencode', jobId, scope, acks: undefined, userId: 1 }),
+        (e: unknown) => e instanceof AppError && e.code === 'CROSSING_UNAVAILABLE'
+          && (e.details as { reason: string }).reason === 'data_home_override');
+    }
+    assert.equal(liveVersion(binary()), '2.6.4');
+  } finally {
+    if (previous === undefined) delete process.env.XDG_DATA_HOME;
+    else process.env.XDG_DATA_HOME = previous;
+  }
 });

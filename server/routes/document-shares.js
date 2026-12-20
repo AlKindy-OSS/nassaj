@@ -238,10 +238,12 @@ const READ_PATH = /^\/document-shares(?:\/|$)/;
  */
 export function createDocumentSharesMount(router, { authenticateToken, deviceIdentity = (_req, _res, next) => next() }) {
   return (req, res, next) => {
-    if (MANAGEMENT_PATH.test(req.path)) return authenticateToken(req, res, () => router(req, res, next));
+    // An error from authentication (a body that fails to parse) goes to the app's error handler.
+    const toRouter = (error) => (error ? next(error) : router(req, res, next));
+    if (MANAGEMENT_PATH.test(req.path)) return authenticateToken(req, res, toRouter);
     if (!READ_PATH.test(req.path)) return next();
     if (req.get('X-Share-Token')) return router(req, res, next);
-    return deviceIdentity(req, res, () => router(req, res, next));
+    return deviceIdentity(req, res, toRouter);
   };
 }
 

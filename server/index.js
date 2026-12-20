@@ -79,10 +79,7 @@ import { prepareClientPublicationAssets } from '../scripts/lib/client-publicatio
 import { verifyAssetClosure } from '../scripts/lib/client-publication-artifacts.mjs';
 import { settleReleaseUpdateWaiter } from '../scripts/lib/client-publication-control.mjs';
 
-import {
-    installGlobalBodyParsers,
-    isPayloadTooLargeError,
-} from './middleware/global-body-limits.js';
+import { bodyParserErrorResponse } from './middleware/global-body-limits.js';
 import { findAppRoot, getModuleDir } from './utils/runtime-paths.js';
 import { acquireCodexLaunchIdentity, prewarmCodexLaunchIdentity } from './shared/codex-executable.js';
 import { prewarmCodexRuntimeCompat } from './shared/codex-runtime-compat.js';
@@ -1326,7 +1323,10 @@ app.use(cors({
   },
   exposedHeaders: ['X-Refreshed-Token'],
 }));
-installGlobalBodyParsers(app);
+// T-2200: no app-wide body parser. authenticateToken (and the other credential
+// checks) parse the bounded JSON/urlencoded body after the credential verified;
+// the few routes that need a body before any credential carry parsePublicBody
+// explicitly (pinned by routes/body-after-auth.acceptance.test.ts).
 
 // ---------------------------------------------------------------------------
 // Baseline security response headers.
@@ -4329,12 +4329,8 @@ app.get('*', (req, res) => {
 
 // global error middleware must be last
 app.use((err, req, res, next) => {
-  if (isPayloadTooLargeError(err)) {
-    return res.status(413).json({
-      success: false,
-      error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large' },
-    });
-  }
+  const bodyParserAnswer = bodyParserErrorResponse(err);
+  if (bodyParserAnswer) return res.status(bodyParserAnswer.status).json(bodyParserAnswer.body);
   // ADR-242 C-1: a repository whose admitted schema group failed at boot refuses with 503.
   if (isSchemaGroupUnavailableError(err)) {
     return res.status(503).json({

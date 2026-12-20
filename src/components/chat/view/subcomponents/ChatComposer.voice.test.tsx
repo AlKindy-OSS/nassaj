@@ -182,9 +182,9 @@ const props = (overrides: Record<string, unknown> = {}) =>
 
 const micButton = () => screen.getByRole('button', { name: 'input.voice.start' });
 const activeMicButton = () => screen.getByRole('button', { name: 'input.voice.stop' });
-// The attachment status line is a second polite region; this suite reads the voice one.
+// The attachment status and the context alert (T-2203) are other polite regions; read the voice one.
 const liveRegion = () =>
-  document.querySelector('[aria-live="polite"]:not([data-testid="attachment-send-status"])') as HTMLElement;
+  document.querySelector('[aria-live="polite"]:not([data-testid="attachment-send-status"]):not([data-testid="context-alert-live"])') as HTMLElement;
 
 function grantConsent() {
   window.localStorage.setItem(voiceConsentStorageKey(SCOPE), 'granted');

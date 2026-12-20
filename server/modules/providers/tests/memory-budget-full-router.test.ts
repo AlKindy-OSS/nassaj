@@ -104,7 +104,7 @@ before(async () => {
   const { default: router } = await import('../provider.routes.js');
   const { AppError } = await import('@/shared/utils.js');
   // eslint-disable-next-line boundaries/no-unknown -- full-router integration uses the real body-limit classifier.
-  const { isPayloadTooLargeError } = await import('../../../middleware/global-body-limits.js');
+  const { bodyParserErrorResponse } = await import('../../../middleware/global-body-limits.js');
   const source = await fs.readFile(path.join(project, 'server/index.js'), 'utf8');
   const parsed = ts.createSourceFile('index.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   let handler: ts.ArrowFunction | undefined;
@@ -113,12 +113,12 @@ before(async () => {
     const call = statement.expression;
     if (call.expression.getText(parsed) !== 'app.use') continue;
     const candidate = call.arguments[0];
-    if (candidate && ts.isArrowFunction(candidate) && candidate.parameters.length === 4 && candidate.body.getText(parsed).includes('isPayloadTooLargeError')) handler = candidate;
+    if (candidate && ts.isArrowFunction(candidate) && candidate.parameters.length === 4 && candidate.body.getText(parsed).includes('bodyParserErrorResponse')) handler = candidate;
   }
   assert.ok(handler, 'actual final error middleware must be found without executing server/index');
   // ADR-242 C-1 (04b7ef87b): the middleware also maps a degraded schema group to 503.
-  const errorMiddleware = new Function('AppError', 'isPayloadTooLargeError', 'isSchemaGroupUnavailableError',
-    `"use strict";return (${handler!.getText(parsed)});`)(AppError, isPayloadTooLargeError, db.isSchemaGroupUnavailableError);
+  const errorMiddleware = new Function('AppError', 'bodyParserErrorResponse', 'isSchemaGroupUnavailableError',
+    `"use strict";return (${handler!.getText(parsed)});`)(AppError, bodyParserErrorResponse, db.isSchemaGroupUnavailableError);
   const app = express();
   app.use('/api', auth.validateApiKey);
   app.use('/api/providers', auth.authenticateToken, router);

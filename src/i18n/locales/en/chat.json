@@ -96,6 +96,11 @@
     "label": "Suggested replies",
     "staticLabel": "Options offered in this reply"
   },
+  "quote": {
+    "reply": "Quote",
+    "newSession": "Quote in new session",
+    "toolbarLabel": "Quote the selected text"
+  },
   "messageFork": {
     "action": "Continue in new chat",
     "pending": "Forking…",
@@ -505,7 +510,13 @@
       "accurateConsent": "In accurate mode your voice is recorded, uploaded to the Nassaj server, and passed to the external transcription provider using the operator key. The recording is never written to disk or to logs. Continue?",
       "modeAccurateUnknown": "Could not reach the server — reload the page"
     },
-    "sendBusy": "Sending is unavailable while a reply is streaming"
+    "sendBusy": "Sending is unavailable while a reply is streaming",
+    "sendOptions": {
+      "open": "Send options",
+      "title": "Send options",
+      "permissionMode": "Permission mode · tap to switch",
+      "composerMode": "Conversation mode · tap to switch"
+    }
   },
   "scheduled": {
     "permissionMode": {
@@ -996,7 +1007,7 @@
     "PERMISSION_EFFECTIVE_POLICY_REQUIRED": "Not started: a Claude settings file exists but cannot be read, so its permission rules cannot be applied",
     "opencode_parity_rules_invalid": "Blocked: the permission rules could not be applied, so every tool was refused",
     "opencode_parity_unavailable": "Not started: nassaj's OpenCode permission plugin is not intact",
-    "opencode_major_unsupported": "Not sent: the installed OpenCode is OpenCode 2, which this version of nassaj does not support yet. Reinstall OpenCode 1 to continue",
+    "opencode_major_unsupported": "Message not sent because the OpenCode version is unknown or unsupported. Check that OpenCode 1 or OpenCode 2 is installed",
     "opencode_parity_not_loaded": "Not sent: OpenCode did not load nassaj's permission plugin, so nothing was sent to the model",
     "opencode_parity_selftest_failed": "Not started: the installed OpenCode does not apply nassaj's permission rules",
     "opencode_parity_selftest_unavailable": "Not started: the OpenCode permission check could not run; it will be retried shortly",

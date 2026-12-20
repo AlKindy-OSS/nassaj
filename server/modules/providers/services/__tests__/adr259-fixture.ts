@@ -116,6 +116,17 @@ export function openCodeHas(id: string): boolean {
   }
 }
 
+/** The version probe must never open the database or run a delete hook. */
+export const openCodeDeletePrelude = `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args.length === 1 && args[0] === '--version') {
+  console.log('1.17.0');
+  process.exit(0);
+}
+if (args.length !== 4 || args.slice(0, 3).join(' ') !== 'session delete --pure'
+    || !/^ses_[A-Za-z0-9]+$/.test(args[3])) process.exit(64);
+`;
+
 /**
  * A fake OpenCode CLI that really removes the session from opencode.db
  * (`session delete --pure <id>`). It is a Node script on better-sqlite3, not a sqlite3
@@ -124,7 +135,7 @@ export function openCodeHas(id: string): boolean {
 export function installFakeOpenCode(work: string): string {
   const file = path.join(work, 'fake-opencode');
   const driver = createRequire(import.meta.url).resolve('better-sqlite3');
-  fs.writeFileSync(file, `#!${process.execPath}\nconst Database = require(${JSON.stringify(driver)});\n`
+  fs.writeFileSync(file, openCodeDeletePrelude + `const Database = require(${JSON.stringify(driver)});\n`
     + `const db = new Database(${JSON.stringify(openCodeDbPath())}, { fileMustExist: true });\n`
     + "try { db.prepare('DELETE FROM session WHERE id = ?').run(process.argv[5]); } finally { db.close(); }\n",
   { mode: 0o755 });

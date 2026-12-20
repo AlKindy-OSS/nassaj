@@ -70,7 +70,7 @@ before(async () => {
     deviceCookiesEnabled: multiAccountSwitchingEnabled,
   });
   const app = express();
-  app.use(express.json());
+  // T-2200: production composition, no app-wide body parser.
   app.use('/api', createDocumentSharesMount(documentRouter, {
     authenticateToken: middleware.authenticateToken,
     deviceIdentity: middleware.authenticateDeviceCookieIfPresent,

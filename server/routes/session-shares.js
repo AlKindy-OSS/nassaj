@@ -268,17 +268,34 @@ export function createSessionShareManagementRouter(deps) {
       securityHeaders(res);
       try {
         if (!managementLimit(ipRateKey(clientIp(req)))) throw new SessionShareError('RATE_LIMITED', 429);
-        await handler(req, res, authenticate(req));
+        const user = authenticate(req);
+        await readManagementBody(req, res);
+        await handler(req, res, user);
       } catch (error) { respondError(res, error); }
     },
   };
   const router = express.Router();
-  router.use(express.json({ limit: '8kb', strict: true }));
   registerPreview(router, ctx);
   registerCreate(router, ctx);
   registerLists(router, ctx);
   registerRevoke(router, ctx);
   return router;
+}
+
+const managementBodyParser = express.json({ limit: '8kb', strict: true });
+
+/**
+ * T-2200: the 8 KB management body is read only after authenticate(req)
+ * passed, so an unauthenticated caller is refused before any parsing.
+ */
+function readManagementBody(req, res) {
+  return new Promise((resolve, reject) => {
+    managementBodyParser(req, res, (error) => {
+      if (!error) return resolve();
+      const tooLarge = error.type === 'entity.too.large';
+      return reject(new SessionShareError(tooLarge ? 'PAYLOAD_TOO_LARGE' : 'INVALID_INPUT', tooLarge ? 413 : 400));
+    });
+  });
 }
 
 const MANAGEMENT_PATH = /^\/(?:sessions\/[^/]+\/shares(?:\/(?:preview|eligibility|status))?|session-shares\/(?:mine|[^/]+\/revoke))$/;
@@ -299,7 +316,7 @@ export function isSessionShareManagementPath(path) {
  */
 export function createSessionShareManagementMount(dispatch, deviceIdentity = (_req, _res, next) => next()) {
   return (req, res, next) => (isSessionShareManagementPath(req.path)
-    ? deviceIdentity(req, res, () => dispatch(req, res, next))
+    ? deviceIdentity(req, res, (error) => (error ? next(error) : dispatch(req, res, next)))
     : next());
 }
 

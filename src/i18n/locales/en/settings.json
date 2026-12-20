@@ -1144,6 +1144,15 @@
       "unsupported": "Push notifications are not supported in this browser.",
       "denied": "Push notifications are blocked. Please allow them in your browser settings."
     },
+    "deviceLevel": {
+      "title": "This device receives",
+      "description": "Applies to this browser only. Important = failed runs, approvals and warnings.",
+      "levels": {
+        "all": "All",
+        "important": "Important only",
+        "none": "Nothing"
+      }
+    },
     "sound": {
       "title": "Sound",
       "description": "When a run finishes",

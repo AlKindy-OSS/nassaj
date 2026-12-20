@@ -164,8 +164,9 @@ mock.module(url('./modules/providers/harness-update/spawn-admission.js'), {
 });
 // B-2080: the OpenCode version gate's probe; a gen-1 answer keeps the real run-command
 // (and its command-board/database imports) out of this unit's module graph.
+let installedVersion: string | null = '1.19.6';
 mock.module(url('./modules/providers/harness-update/run-command.js'), {
-  namedExports: { defaultRunVersion: async () => '1.19.6' },
+  namedExports: { defaultRunVersion: async () => installedVersion },
 });
 mock.module(url('./modules/providers/list/opencode/opencode-home.js'), {
   namedExports: {
@@ -209,6 +210,10 @@ mock.module(url('./modules/providers/list/opencode/opencode-run-permissions.js')
   namedExports: { ...realPermissions, resolveOpenCodePermissionParity: fakeOpenCodePermissionParity },
 });
 mock.module(url('./modules/providers/list/opencode/opencode-parity-runtime.js'), { namedExports: fakeOpenCodeParityRuntime });
+// Gen-1 launches never use the gen-2 engine or its database dependencies.
+mock.module(url('./modules/providers/list/opencode/adapter/gen2/index.js'), {
+  namedExports: { OPENCODE_GEN2_ADAPTER: { generation: 2 } },
+});
 const { spawnOpenCode } = await import('./opencode-cli.js');
 
 after(() => {
@@ -217,6 +222,7 @@ after(() => {
 });
 
 beforeEach(() => {
+  installedVersion = '1.19.6';
   spawned = []; child = null; resolvedModel = MODEL; localWindow = null;
   localTierError = null; localOutputReserve = 4096; sessionDbPath = '/nonexistent/opencode.db';
 });
@@ -232,6 +238,19 @@ async function launch(prompt: string, options: Record<string, unknown> = {}) {
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   return { frames, run };
+}
+
+for (const version of [null, 'opencode v3.0.0']) {
+  test(`ADR-268: send refuses ${version ?? 'unknown version'} with a typed error before spawn`, { timeout: 3000 }, async () => {
+    installedVersion = version;
+    const { frames, run } = await launch('hello');
+    assert.equal(spawned.length, 0);
+    const error = await run as Error & { code: string };
+    assert.equal(error.code, 'opencode_major_unsupported');
+    assert.match(error.message, /OpenCode/u);
+    assert.deepEqual(frames.filter(frame => frame.kind === 'error').map(frame => frame.code),
+      ['opencode_major_unsupported']);
+  });
 }
 
 /** opencode 1.19.5 `run [message..]` declaration, under its `populate--` parser config. */

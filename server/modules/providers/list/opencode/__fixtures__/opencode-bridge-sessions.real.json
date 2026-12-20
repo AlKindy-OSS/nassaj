@@ -1,0 +1,47 @@
+{
+  "_source": "Synthetic rows matching OpenCode 1.19.5 agent and permission fields for role, UI and no-role bridge runs. Only the no-role bridge uses the reserved title.",
+  "bridge": [
+    {
+      "id": "fixture_bridge_1",
+      "parent_id": null,
+      "title": "New session",
+      "version": "1.19.5",
+      "agent": "ui-designer",
+      "permission": "[{\"permission\":\"question\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"plan_enter\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"plan_exit\",\"pattern\":\"*\",\"action\":\"deny\"}]",
+      "time_created": 1700000000000,
+      "time_updated": 1700000000500
+    },
+    {
+      "id": "fixture_bridge_2",
+      "parent_id": null,
+      "title": "New session",
+      "version": "1.19.5",
+      "agent": "backend-dev",
+      "permission": "[{\"permission\":\"question\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"plan_enter\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"plan_exit\",\"pattern\":\"*\",\"action\":\"deny\"}]",
+      "time_created": 1700000001000,
+      "time_updated": 1700000001500
+    }
+  ],
+  "ui": [
+    {
+      "id": "fixture_ui_3",
+      "parent_id": null,
+      "title": "New session",
+      "version": "1.19.5",
+      "agent": "build",
+      "permission": "[{\"permission\":\"question\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"plan_enter\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"plan_exit\",\"pattern\":\"*\",\"action\":\"deny\"}]",
+      "time_created": 1700000002000,
+      "time_updated": 1700000002500
+    }
+  ],
+  "noRoleBridge": {
+    "id": "fixture_bridge_norole",
+    "parent_id": null,
+    "title": "nassaj-free-model-bridge",
+    "version": "1.19.5",
+    "agent": "build",
+    "permission": "[{\"permission\":\"question\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"plan_enter\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"plan_exit\",\"pattern\":\"*\",\"action\":\"deny\"}]",
+    "time_created": 1700000003000,
+    "time_updated": 1700000003500
+  }
+}

@@ -23,11 +23,27 @@ import { snapshotError } from '../snapshot/errors.js';
 import type { HarnessSnapshotManifest, StoreCoverageEntry } from '../snapshot/manifest.js';
 import { enumerateStoreCoverage, OPENCODE_STORE } from '../snapshot/store-backup.js';
 
+import { serverDataHomeOverridden } from './crossing-deps.js';
+
+/** OpenCode database paths in the snapshot and live now (every coverage home), judged once. */
+function storeGroups(m: HarnessSnapshotManifest, home: string): { snapshot: string[]; live: string[] } {
+  const pathOf = (s: { dir: string; base: string }): string => path.join(s.dir, s.base);
+  const snapshot = (m.stores?.sets.filter((s) => s.storeId === OPENCODE_STORE.id) ?? []).map(pathOf);
+  const live = enumerateStoreCoverage([OPENCODE_STORE], home).sets.map(pathOf);
+  return { snapshot, live };
+}
+
 /** Every OpenCode database path to judge: the snapshot's sets plus every live store now. */
 function storePaths(m: HarnessSnapshotManifest, home: string): string[] {
-  const snapshot = m.stores?.sets.filter((s) => s.storeId === OPENCODE_STORE.id) ?? [];
-  const live = enumerateStoreCoverage([OPENCODE_STORE], home).sets;
-  return [...new Set([...snapshot, ...live].map((s) => path.join(s.dir, s.base)))];
+  const { snapshot, live } = storeGroups(m, home);
+  return [...new Set([...snapshot, ...live])];
+}
+
+/** Live stores the snapshot lacks (created after the crossing): the restore moves them aside. */
+function newStoreCount(m: HarnessSnapshotManifest, home: string): number {
+  const { snapshot, live } = storeGroups(m, home);
+  const taken = new Set(snapshot);
+  return new Set(live.filter((file) => !taken.has(file))).size;
 }
 
 /** Live OpenCode stores (snapshot coverage and every home now) migrated by OpenCode 2; unreadable counts. */
@@ -35,15 +51,16 @@ export function migratedStoreCount(m: HarnessSnapshotManifest, home: string): nu
   return storePaths(m, home).filter((file) => isOpenCodeStoreMigrated(file, true)).length;
 }
 
-/** Throws CROSSING_ROLLBACK_NEEDS_DATA for a binary-only rollback over a migrated store. */
+/** Refuse uncovered server stores for either scope, and migrated stores for binary-only rollback. */
 export function assertCrossingRollbackScope(m: HarnessSnapshotManifest, scope: 'binary' | 'binary+data', home: string): void {
+  if (serverDataHomeOverridden(process.env, home)) throw snapshotError('CROSSING_UNAVAILABLE', { reason: 'data_home_override' });
   if (scope === 'binary' && migratedStoreCount(m, home) > 0) throw snapshotError('CROSSING_ROLLBACK_NEEDS_DATA');
 }
 
 /** Facts of the member-store restore a `binary+data` crossing rollback performs. */
 export function memberDataRestoreFacts(m: HarnessSnapshotManifest, home: string): MemberDataRestoreFacts {
   const storeCount = m.stores?.sets.filter((s) => s.storeId === OPENCODE_STORE.id).length ?? 0;
-  return { storeCount, migratedStores: migratedStoreCount(m, home), backupAt: m.createdAt };
+  return { storeCount, newStores: newStoreCount(m, home), migratedStores: migratedStoreCount(m, home), backupAt: m.createdAt };
 }
 
 /**

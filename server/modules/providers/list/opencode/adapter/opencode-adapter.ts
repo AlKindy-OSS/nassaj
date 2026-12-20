@@ -4,8 +4,7 @@
  * is the only place that branches on it. Each concern is its own module per generation, and
  * every generation emits the same internal event and row shapes.
  *
- * Supported set: {1} (S1). An unreadable or unparsable version keeps the B-2078 admission
- * (gen 1; the parity hello stays the fail-closed gate). Any higher major is refused.
+ * Only a known generation can select a launch plan.
  */
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import type { EventEmitter } from 'node:events';
@@ -21,9 +20,10 @@ import type {
 import type { createOpenCodeStderrReader, resolveOpenCodePermissionParity } from '../opencode-run-permissions.js';
 
 import { OPENCODE_GEN1_ADAPTER } from './gen1/index.js';
+import { OPENCODE_GEN2_ADAPTER } from './gen2/index.js';
 
-/** The highest OpenCode major this release launches (the V1 parity plugin). */
-export const OPENCODE_SUPPORTED_MAJOR = 1;
+/** The highest OpenCode major this release launches. */
+export const OPENCODE_SUPPORTED_MAJOR = 2;
 
 /** The `run` argv inputs a launch needs. */
 export type OpenCodeRunArgsInput = {
@@ -158,11 +158,9 @@ export interface OpenCodeAdapter {
   readonly sessionDelete: OpenCodeSessionDelete;
 }
 
-/**
- * The adapter for an installed major, or null when that major is refused. A null major
- * (unreadable version) is admitted on gen 1 while the supported set is {1} (B-2078).
- */
+/** Select the installed generation, refusing unknown or unsupported versions. */
 export function openCodeAdapterFor(major: number | null): OpenCodeAdapter | null {
-  if (major === null || major <= OPENCODE_SUPPORTED_MAJOR) return OPENCODE_GEN1_ADAPTER;
+  if (major === 1) return OPENCODE_GEN1_ADAPTER;
+  if (major === OPENCODE_SUPPORTED_MAJOR) return OPENCODE_GEN2_ADAPTER;
   return null;
 }

@@ -59,10 +59,12 @@ test('command runner bounds captured output and waits for timeout termination', 
   assert.equal(timed.timedOut, true);
   assert.equal(timed.code, null);
 
+  // Allow the child to publish its grandchild PID even during concurrent release tests.
   const grouped = await runHarnessUpdateCommand(process.execPath, [
     '-e',
     "const {spawn}=require('node:child_process'); const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'}); console.log(c.pid); setInterval(()=>{},1000)",
-  ], { env: process.env, timeoutMs: 50 });
+  ], { env: process.env, timeoutMs: 1_000 });
+  assert.equal(grouped.timedOut, true);
   assert.equal(grouped.quiesced, true);
   const grandchildPid = Number.parseInt(grouped.stdout.trim(), 10);
   assert.ok(Number.isSafeInteger(grandchildPid));

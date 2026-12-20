@@ -246,31 +246,8 @@ describe('progress arithmetic reads the same vocabulary', () => {
     expect(overallProgress(allCancelled)).toBe(100);
   });
 
-  // B-1249: dropping taskless phases out of the average inflated every real
-  // board. A phase that is planned but not started is part of the plan and
-  // counts as zero; it is not "nothing to say".
-  it('CRUX: a not-started taskless phase weighs into the average, it is not dropped', () => {
-    const mixed = {
-      $version: 1,
-      project: 'Mixed',
-      phases: [
-        { id: 'P1', title: 'Has tasks', status: 'current', progress: 0 },
-        { id: 'P2', title: 'No tasks yet', status: 'pending', progress: 0 },
-      ],
-      tasks: [
-        { id: 'T-1', title: 'a', phase: 'P1', status: 'done' },
-        { id: 'T-2', title: 'b', phase: 'P1', status: 'done' },
-      ],
-      issues: [],
-      decisions: [],
-    } as unknown as ProjectBoardState;
-
-    // P1 = 100% weighing its 2 tasks, P2 = 0% weighing 1 (taskless phases enter
-    // as one voice, per the spec's "weighted by task count if tasks exist"):
-    // (100×2 + 0×1) / 3 = 66.7 → 67. NOT the 100 this file used to assert.
-    expect(overallProgress(mixed)).toBe(67);
-  });
-
+  // B-1256 replaced B-1249's weighting (a taskless phase weighed 1): the
+  // overall figure is now done ÷ countable tasks — see boardStats.test.ts.
   it('two taskless phases, one done one not started, average to a plain 50', () => {
     // No tasks anywhere on the board → the spec's "otherwise a simple average".
     const plain = {
@@ -286,45 +263,6 @@ describe('progress arithmetic reads the same vocabulary', () => {
     } as unknown as ProjectBoardState;
 
     expect(overallProgress(plain)).toBe(50);
-  });
-
-  it('CRUX: the nassaj-app shape — 1 populated phase + 6 taskless pending reads 23%, not 43%', () => {
-    // nassaj-app's live board (read 2026-09-19): 7 phases, one `current` with
-    // all 7 task rows (3 done → 43%), six `pending` with none. Dropping the six
-    // printed 43% for a project that is 23% along.
-    const nassajApp = {
-      $version: 1,
-      project: 'nassaj-app',
-      phases: [
-        { id: 'P0', title: 'Now', status: 'current', progress: 0 },
-        ...Array.from({ length: 6 }, (_, i) => ({
-          id: `P${i + 1}`,
-          title: 'Later',
-          status: 'pending',
-          progress: 0,
-        })),
-      ],
-      tasks: [
-        ...Array.from({ length: 3 }, (_, i) => ({
-          id: `d-${i}`,
-          title: 't',
-          phase: 'P0',
-          status: 'done',
-        })),
-        ...Array.from({ length: 4 }, (_, i) => ({
-          id: `o-${i}`,
-          title: 't',
-          phase: 'P0',
-          status: 'open',
-        })),
-      ],
-      issues: [],
-      decisions: [],
-    } as unknown as ProjectBoardState;
-
-    expect(phaseProgress(nassajApp, nassajApp.phases![0])).toBe(43);
-    // (43×7 + 0×6) / 13 = 23.2 → 23.
-    expect(overallProgress(nassajApp)).toBe(23);
   });
 
   it('a taskless phase marked done reads 100, not «—»', () => {

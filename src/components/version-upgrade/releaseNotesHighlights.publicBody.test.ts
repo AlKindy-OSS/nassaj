@@ -1,6 +1,6 @@
 /**
  * Contract: the public GitHub release body the orchestrator generates from the
- * "What's new" entry must turn into the same items in the update consent panel.
+ * "What's new" entry must turn into the same items in the update dialog.
  */
 import { describe, it, expect } from 'vitest';
 import { formatPublicReleaseBody } from '../../../scripts/lib/public-release-body.mjs';
@@ -11,7 +11,7 @@ const ENTRY = WHATS_NEW['2.3.3.18'];
 const BODY = formatPublicReleaseBody('2.3.3.18', ENTRY);
 const texts = (body: string) => extractReleaseHighlights(body, 6).map((item) => item.text);
 
-describe('public release body → consent panel highlights', () => {
+describe('public release body → update dialog highlights', () => {
   it('keeps the "Nassaj X" title line', () => {
     expect(BODY.startsWith('Nassaj 2.3.3.18\n\n')).toBe(true);
   });

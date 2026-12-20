@@ -248,7 +248,9 @@ export { providerRunFailuresDb } from '@/modules/database/repositories/provider-
 export type { ProviderRunFailureRow } from '@/modules/database/repositories/provider-run-failures.db.js';
 export { sessionAgentsDb } from '@/modules/database/repositories/session-agents.db.js';
 export type { AgentKind, SessionAgentRow } from '@/modules/database/repositories/session-agents.db.js';
-export { pushSubscriptionsDb } from '@/modules/database/repositories/push-subscriptions.js';
+export { isPushEventLevel, PUSH_EVENT_LEVELS, pushSubscriptionsDb } from '@/modules/database/repositories/push-subscriptions.js';
+export type { PushEventLevel } from '@/modules/database/repositories/push-subscriptions.js';
+export { pushOutboxDb } from '@/modules/database/repositories/push-outbox.db.js';
 export { scheduledMessagesDb } from '@/modules/database/repositories/scheduled-messages.db.js';
 export type { ScheduledMessage, ScheduledMessageOptions, ScheduledMessageStatus } from '@/modules/database/repositories/scheduled-messages.db.js';
 export { scanStateDb } from '@/modules/database/repositories/scan-state.db.js';

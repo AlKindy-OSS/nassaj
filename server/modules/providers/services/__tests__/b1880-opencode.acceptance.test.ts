@@ -36,6 +36,7 @@ import { OpenCodeSessionSynchronizer } from '@/modules/providers/list/opencode/o
 
 import providerRouter from '../../provider.routes.js';
 
+import { openCodeDeletePrelude } from './adr259-fixture.js';
 import { bootDatabase, callJson, insertRow, startApp, type TestUser } from './b1880-fixture.js';
 
 const REAL_BINARY = process.env.NASSAJ_TEST_REAL_OPENCODE_BINARY?.trim() || '';
@@ -98,8 +99,11 @@ function openCodeIds(): string[] {
 /** A fake CLI: `mode` = fail | notfound. Never touches the DB. */
 function fakeBinary(mode: 'fail' | 'notfound'): string {
   const file = path.join(work, `fake-opencode-${mode}`);
-  const body = mode === 'fail' ? 'echo "boom" >&2; exit 3' : 'echo "Error: Session not found: $4" >&2; exit 1';
-  fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const body = mode === 'fail' ? "console.error('boom'); process.exit(3);"
+    : "console.error('Error: Session not found: ' + args[3]); process.exit(1);";
+  fs.writeFileSync(file, openCodeDeletePrelude
+    + "require('node:fs').writeFileSync(__filename + '.called', args[3]);\n"
+    + body, { mode: 0o755 });
   return file;
 }
 
@@ -132,6 +136,7 @@ test('AT11a: a CLI failure is 409 OPENCODE_DELETE_RETRY and nothing changes', as
   await seedOpenCodeSession('ses_fixturefailcase', 'Fail case');
   process.env.OPENCODE_PATH = fakeBinary('fail');
   const response = await call('/api/providers/sessions/ses_fixturefailcase?force=true', { confirm: 'Fail case' });
+  assert.equal(fs.readFileSync(process.env.OPENCODE_PATH + '.called', 'utf8'), 'ses_fixturefailcase');
   assert.equal(response.status, 409, JSON.stringify(response.json));
   assert.equal(response.json.error.code, 'OPENCODE_DELETE_RETRY');
   assert.notEqual(sessionsDb.getSessionById('ses_fixturefailcase'), null);
@@ -142,6 +147,7 @@ test('AT11b: "not found" while the session is still in opencode.db is not succes
   await seedOpenCodeSession('ses_fixtureliarcase', 'Liar case');
   process.env.OPENCODE_PATH = fakeBinary('notfound');
   const response = await call('/api/providers/sessions/ses_fixtureliarcase?force=true', { confirm: 'Liar case' });
+  assert.equal(fs.readFileSync(process.env.OPENCODE_PATH + '.called', 'utf8'), 'ses_fixtureliarcase');
   assert.equal(response.status, 409);
   assert.equal(response.json.error.code, 'OPENCODE_DELETE_RETRY');
   assert.notEqual(sessionsDb.getSessionById('ses_fixtureliarcase'), null);
@@ -228,7 +234,9 @@ function sideEffectBinary(name: string, sessionId: string, sql: string): string 
   const run = (database: string, statement: string, ...params: string[]) => `const db = new Database(`
     + `${JSON.stringify(database)}, { fileMustExist: true }); try { db.prepare(${JSON.stringify(statement)})`
     + `.run(...${JSON.stringify(params)}); } finally { db.close(); }`;
-  fs.writeFileSync(file, `#!${process.execPath}\nconst Database = require(${JSON.stringify(driver)});\n`
+  fs.writeFileSync(file, openCodeDeletePrelude
+    + `if (args[3] !== ${JSON.stringify(sessionId)}) process.exit(64);\n`
+    + `const Database = require(${JSON.stringify(driver)});\n`
     + `{ ${run(openCodeDb(), 'DELETE FROM session WHERE id LIKE ?', `${sessionId}%`)} }\n`
     + `try { ${run(dbPath, sql)} } catch { /* replayed by a later test */ }\n`, { mode: 0o755 });
   return file;

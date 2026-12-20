@@ -17,7 +17,7 @@ const tMock = (key: string, options?: Record<string, unknown>) => {
   return template.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(options?.[name] ?? `{{${name}}}`));
 };
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: tMock }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: tMock, i18n: { language: 'en' } }) }));
 
 const authenticatedFetch = vi.fn();
 vi.mock('../../../utils/api', () => ({
@@ -49,7 +49,7 @@ describe('UpdateTerminalLog (T-1768)', () => {
 
   it('stays collapsed and silent until the owner opens it', () => {
     render(<UpdateTerminalLog statusUrl={STATUS_URL} live />);
-    expect(screen.getByRole('button', { name: /show terminal output/i }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByRole('button', { name: 'Terminal output' }).getAttribute('aria-expanded')).toBe('false');
     expect(authenticatedFetch).not.toHaveBeenCalled();
     expect(screen.queryByRole('log')).toBeNull();
   });
@@ -59,7 +59,7 @@ describe('UpdateTerminalLog (T-1768)', () => {
       .mockResolvedValueOnce(response(200, { offset: 30, text: '$ npm ci\nadded 12 packages\n' }))
       .mockResolvedValue(response(200, { offset: 30, text: '' }));
     render(<UpdateTerminalLog statusUrl={STATUS_URL} live={false} />);
-    fireEvent.click(screen.getByRole('button', { name: /show terminal output/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal output' }));
 
     await waitFor(() => expect(screen.getByText('$ npm ci')).toBeTruthy());
     expect(screen.getByText('added 12 packages')).toBeTruthy();
@@ -74,7 +74,7 @@ describe('UpdateTerminalLog (T-1768)', () => {
     authenticatedFetch.mockResolvedValueOnce(response(200, { offset: 6, text: 'hello\n' }))
       .mockResolvedValue(response(200, { offset: 6, text: '' }));
     render(<UpdateTerminalLog statusUrl={STATUS_URL} live={false} />);
-    fireEvent.click(screen.getByRole('button', { name: /show terminal output/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal output' }));
     await waitFor(() => expect(screen.getByText('hello')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: /copy log/i }));
     expect(copyTextToClipboard).toHaveBeenCalledWith('hello\n');
@@ -116,10 +116,12 @@ describe('VersionUpgradeModal automatic activation (T-1751)', () => {
       state: 'restart_queued', strategy: 'git-checkout-v2', autoActivate: true,
       autoActivation: { state: 'waiting_sessions', liveSessions: 2, code: 'live_sessions', deadlineAt: null },
     });
-    // ADR-252 S6: the wait reads as scheduled, with the live session count.
-    await waitFor(() => expect(screen.getByText('Scheduled')).toBeTruthy());
-    expect(screen.getByText(/^2 live session/)).toBeTruthy();
-    expect(screen.getByText('Activating when the node is idle')).toBeTruthy();
+    // ADR-252 S6: the wait reads as scheduled, and is the current step with the live session count.
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Update scheduled' })).toBeTruthy());
+    const step = screen.getByText('Waiting for 2 open sessions').closest('li') as HTMLElement;
+    expect(step.getAttribute('aria-current')).toBe('step');
+    expect(step.textContent).toMatch(/No session will be stopped/);
+    expect(screen.queryByText(/command board/)).toBeNull();
     expect(screen.queryByText(/Confirm activation in this dialog/)).toBeNull();
   });
 
@@ -146,10 +148,10 @@ describe('VersionUpgradeModal automatic activation (T-1751)', () => {
       latestVersion="1.47.0.17" installMode="git" />);
     const start = await screen.findByRole('button', { name: /update now/i });
     await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(start);
-    expect(await screen.findByText(/safe restart runs automatically/i)).toBeTruthy();
+    // The terms the click agrees to are on screen before it, and nothing was sent yet.
+    expect(screen.getByText(/restart runs by itself once no session is open/i)).toBeTruthy();
     expect(authenticatedFetch.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: /Agree to update to version/i }));
+    fireEvent.click(start);
     await waitFor(() => expect(authenticatedFetch.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(true));
     const [, post] = authenticatedFetch.mock.calls.find(([, options]) => options?.method === 'POST')!;
     expect(JSON.parse(String(post.body))).toEqual({ expectedVersion: '1.47.0.17', activateWhenIdle: true, deferUntilIdle: true, consent: { version: '1.47.0.17' } });

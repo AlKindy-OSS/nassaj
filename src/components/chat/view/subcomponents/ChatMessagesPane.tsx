@@ -34,6 +34,7 @@ import { getHiddenErrorIndexes } from './hideErrors';
 import ProviderSelectionEmptyState from './ProviderSelectionEmptyState';
 import DateSeparator from './DateSeparator';
 import SessionIdleWarning from './SessionIdleWarning';
+import QuoteSelectionToolbar from './QuoteSelectionToolbar';
 
 const EMPTY_INTERNAL_MESSAGES: InternalMessage[] = [];
 
@@ -162,6 +163,10 @@ interface ChatMessagesPaneProps {
   /** T-2027: composer-side gate + fill callback for quick replies (ADR-209). */
   quickReplyGate?: Omit<QuickReplyGate, 'isStreaming' | 'isLoadingHistory'>;
   onQuickReply?: (option: string) => void;
+  /** T-2201: quotes text selected in a message into the composer; absent hides the toolbar. */
+  onQuoteInReply?: (selectedText: string) => void;
+  /** T-2201: opens a new session with the quote in its composer; absent hides that action. */
+  onQuoteInNewSession?: (selectedText: string) => void;
 }
 
 export default function ChatMessagesPane({
@@ -248,6 +253,8 @@ export default function ChatMessagesPane({
   onScrollToBottom,
   quickReplyGate,
   onQuickReply,
+  onQuoteInReply,
+  onQuoteInNewSession,
 }: ChatMessagesPaneProps) {
   const { t } = useTranslation('chat');
   // B-1969 follow-up: no reveal chip; under "Hide errors" only actionable errors show.
@@ -612,6 +619,14 @@ export default function ChatMessagesPane({
           </>
         )}
       </div>
+
+      {onQuoteInReply && (
+        <QuoteSelectionToolbar
+          containerRef={scrollContainerRef}
+          onQuoteInReply={onQuoteInReply}
+          onQuoteInNewSession={onQuoteInNewSession}
+        />
+      )}
 
       {/* B-1044: زرّ scroll-to-bottom sticky داخل منطقة التمرير نفسها (لا فوق
             المُؤلِّف/شريط الحالة كالسابق بإزاحة سالبة هشّة). يبقى مثبَّتاً عند

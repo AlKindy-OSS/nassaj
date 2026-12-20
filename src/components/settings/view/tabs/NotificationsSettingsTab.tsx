@@ -3,6 +3,7 @@ import { Bell, BellOff, BellRing, Loader2, Megaphone, Play, Radio } from 'lucide
 import { useTranslation } from 'react-i18next';
 
 import type { PushError } from '../../../../hooks/useWebPush';
+import { PUSH_DEVICE_LEVELS, usePushDeviceLevel } from '../../../../hooks/usePushDeviceLevel';
 import { onApplyServerPreference } from '../../../../preferences/preferencesSync';
 import { Button } from '../../../../shared/view/ui';
 import {
@@ -13,6 +14,7 @@ import {
   setNotificationQuestionSoundEnabled,
 } from '../../../../utils/notificationSound';
 import type { NotificationPreferencesState } from '../../types/types';
+import SegmentedControl from '../SegmentedControl';
 import SettingsCard from '../SettingsCard';
 import SettingsGroup from '../SettingsGroup';
 import SettingsRow from '../SettingsRow';
@@ -55,6 +57,7 @@ export default function NotificationsSettingsTab({
 }: NotificationsSettingsTabProps) {
   const { t } = useTranslation('settings');
   const questionSound = useQuestionSoundPreference();
+  const deviceLevel = usePushDeviceLevel(isPushSubscribed);
 
   const pushSupported = pushPermission !== 'unsupported';
   const pushDenied = pushPermission === 'denied';
@@ -140,6 +143,28 @@ export default function NotificationsSettingsTab({
               </div>
             )}
           </SettingsRow>
+
+          {/* T-2202: ما يصل هذا الجهاز وحده — يظهر بعد الاشتراك ومعرفة قيمته،
+              فلا يعرض الصفّ قيمةً مُخمَّنة. */}
+          {isPushSubscribed && deviceLevel.level && (
+            <SettingsRow
+              label={t('notifications.deviceLevel.title')}
+              description={t('notifications.deviceLevel.description')}
+            >
+              <SegmentedControl
+                options={PUSH_DEVICE_LEVELS.map((level) => ({
+                  value: level,
+                  label: t(`notifications.deviceLevel.levels.${level}`),
+                  blockedReason: deviceLevel.isSaving && level !== deviceLevel.level
+                    ? t('notifications.webPush.loading')
+                    : null,
+                }))}
+                value={deviceLevel.level}
+                onChange={(level) => { void deviceLevel.setLevel(level); }}
+                label={t('notifications.deviceLevel.title')}
+              />
+            </SettingsRow>
+          )}
 
           <SettingsRow
             label={t('notifications.sound.title')}

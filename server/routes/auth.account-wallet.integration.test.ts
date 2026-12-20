@@ -41,7 +41,7 @@ before(async () => {
   authenticateWebSocketForTest = authenticateWebSocket;
   generateTokenForTest = generateToken;
   const app = express();
-  app.use(express.json());
+  // T-2200: production composition, no app-wide body parser.
   app.use('/api/auth', router);
   app.get('/api/auth-test/events', authenticateToken, (request, response) => {
     response.set('Content-Type', 'text/event-stream');

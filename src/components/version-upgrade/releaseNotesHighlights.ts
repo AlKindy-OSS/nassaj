@@ -121,7 +121,7 @@ function languageSection(body: string, heading: string): string | null {
 
 /**
  * يختار من جسم إصدار ثنائي اللغة قسم لغة القارئ (العربية لـ ar*، والإنجليزية لغيرها)
- * حتى تعرض نافذة الموافقة بنود «ما الجديد» نفسها بلغة الواجهة. الجسم الذي لا يحمل
+ * حتى تعرض نافذة التحديث بنود «ما الجديد» نفسها بلغة الواجهة. الجسم الذي لا يحمل
  * القسمين معاً يُعاد كما هو.
  */
 export function selectReleaseNotesLanguage(body: string, language: string): string {

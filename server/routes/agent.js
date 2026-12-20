@@ -24,6 +24,7 @@ import {
   isAuthenticatedLaunchActorCurrent,
 } from '../modules/execution-permissions/actor.js';
 import { queryClaudeSDK, abortClaudeSDKSession, isClaudeSDKSessionActive } from '../claude-sdk.js';
+import { parseAuthenticatedBody } from '../middleware/global-body-limits.js';
 import { createRateLimiter } from '../middleware/rate-limit.js';
 import { spawnCursor } from '../cursor-cli.js';
 import { queryCodex } from '../openai-codex.js';
@@ -1327,7 +1328,7 @@ function sendAvailabilityRefusal(res, refusal) {
   });
 }
 
-router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey, async (req, res) => {
+router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey, parseAuthenticatedBody, async (req, res) => {
   const { githubUrl, projectPath, message, model, effort, githubToken, branchName, sessionId } = req.body;
 
   // Parse stream and cleanup as booleans (handle string "true"/"false" from curl)

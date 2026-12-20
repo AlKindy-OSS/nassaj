@@ -1,120 +1,49 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AlertCircle, CheckCircle2, Clock, Loader2 } from "lucide-react";
 
 import { authenticatedFetch } from "../../../utils/api";
 import { ReleaseInfo } from "../../../types/sharedTypes";
-import { copyTextToClipboard } from "../../../utils/clipboard";
+import { SOURCE_REPO_URL } from "../../../constants/sourceRepo";
 import type { InstallMode } from "../../../hooks/useVersionCheck";
 import {
-    activationClockOrigin,
     blockedReasonI18nArgs,
     clearStoredUpdateAttempt,
     createIdempotencyKey,
-    GIT_CHECKOUT_V2_PHASES,
-    inferStrategy,
     isScheduledUpdate,
     isTerminalUpdateState,
     nextPollDelay,
     normalizeUpdateJob,
     parseBlockedStorage,
-    phaseListForStrategy,
     mergeAbandonFields,
     readStoredUpdateAttempt,
-    RELEASE_LAYOUT_V2_PHASES,
     safeStatusPath,
     storeUpdateAttempt,
-    updateJobPercent,
     updateJobRefusalCode,
     type BlockedStorageFigures,
     type StoredUpdateAttempt,
-    type ManifestDrift,
-    type OpenTerminals,
     type UpdateJobSnapshot,
-    type UpdateJobState,
 } from "../updateJobClient";
+import { failedBeforeActivation, resolveUpdateSteps, updateHeadingKey } from "../updateSteps";
 import { useUpdatePreflight } from "../useUpdatePreflight";
-import { UpdatePreflightNotice } from "./UpdatePreflightNotice";
-import { UpdateTerminalLog } from "./UpdateTerminalLog";
-import { UpdateConsentPanel } from "./UpdateConsentPanel";
-import { DeferralWaitingPanel } from "./DeferralWaitingPanel";
-import { ScheduledWaitPanel } from "./ScheduledWaitPanel";
-import { ScheduledUpdateNotice, type ScheduledHolder } from "./ScheduledUpdateNotice";
-import { ActivationElapsed } from "./ActivationElapsed";
-import { UpdateTotalElapsed } from "./UpdateTotalElapsed";
-import { formatElapsed, stageDuration } from "../updateTimings";
-import { useTickingNow } from "../useTickingNow";
-import { CloseTerminalsAction } from "./CloseTerminalsAction";
-import { SourceAttachAction } from "./SourceAttachAction";
-import { AbandonUpdateAction } from "./AbandonUpdateAction";
-import { PrestageNoticeLine } from "./PrestageNoticeLine";
-import { StaleTargetNotice } from "./StaleTargetNotice";
 import { replaceRefusal, replaceRequestBody, staleUpdateTarget, type ReplaceBlock } from "../updateJobReplace";
 import type { PrestageStatus } from "../prestageStatus";
 
+import { UpdatePreflightNotice } from "./UpdatePreflightNotice";
+import { SourceAttachAction } from "./SourceAttachAction";
+import { PrestageNoticeLine } from "./PrestageNoticeLine";
+import { ReleaseNotesSummary } from "./ReleaseNotesSummary";
+import { StaleTargetNotice } from "./StaleTargetNotice";
+import { UpdateFooter } from "./UpdateFooter";
+import { UpdateJobFooter } from "./UpdateJobFooter";
+import { UpdateHeader } from "./UpdateHeader";
+import { UpdateJobView } from "./UpdateJobView";
+import { UpdateNotice } from "./UpdateNotice";
+import { DETAIL_TEXT, PRIMARY_BUTTON, QUIET_BUTTON } from "./updateStyles";
+
+/** README section that documents install and the release-only update path (B-1996). */
+const INSTALL_GUIDE_URL = `${SOURCE_REPO_URL}#install-and-update`;
+
 type Translate = ReturnType<typeof useTranslation>['t'];
-
-/**
- * B-1448: the terminal wait, with the count, whose terminals they are and, for
- * detached Shell tabs, when they close by themselves.
- */
-function terminalWaitMessage(terminals: OpenTerminals | null, t: Translate): string {
-    const count = terminals?.count ?? 0;
-    const users = terminals?.usernames.length ? terminals.usernames.join(', ') : null;
-    const main = users
-        ? t('versionUpdate.autoActivate.waitingTerminalsUsers', { count, users })
-        : t('versionUpdate.autoActivate.waitingTerminals', { count });
-    if (!terminals?.detached || terminals.detachedClosesAt === null) return main;
-    const time = new Date(terminals.detachedClosesAt).toLocaleTimeString();
-    return `${main} ${t('versionUpdate.autoActivate.detachedTerminals', { count: terminals.detached, time })}`;
-}
-
-/** What the restart_queued box says when the owner consented at start (T-1751). */
-function autoActivationMessage(job: UpdateJobSnapshot, t: Translate): string {
-    const status = job.autoActivation;
-    if (status?.state === 'waiting_terminals') return terminalWaitMessage(status.openTerminals, t);
-    if (status?.state === 'waiting_sessions' && status.code === 'update_lock_contended') {
-        return t('versionUpdate.autoActivate.waitingLock');
-    }
-    if (status?.state === 'waiting_sessions') {
-        return t('versionUpdate.autoActivate.waiting', { count: status.liveSessions ?? 0 });
-    }
-    if (status?.state === 'restarting') return t('versionUpdate.autoActivate.restarting');
-    if (status?.state === 'expired') return t('versionUpdate.autoActivate.expired');
-    if (status?.state === 'refused' && status.terminal) {
-        const cause = status.reason ? `${status.code ?? 'unknown'}: ${status.reason}` : (status.code ?? 'unknown');
-        return t('versionUpdate.autoActivate.refusedTerminal', { code: cause });
-    }
-    if (status?.state === 'refused') return t('versionUpdate.autoActivate.refused', { code: status.code ?? 'unknown' });
-    return t('versionUpdate.autoActivate.pending');
-}
-
-/**
- * An automatic-activation state that says more than the stage description does.
- * `waiting_row` and `waiting_scheduled` (no due-soon panel) both render the
- * generic pending text, which the stage description already carries.
- */
-function hasSpecificWait(status: UpdateJobSnapshot['autoActivation']): boolean {
-    return status != null && status.state !== 'waiting_row' && status.state !== 'waiting_scheduled';
-}
-
-/**
- * Whether the queued restart still runs by itself. An expired consent or a
- * terminal refusal needs the owner again, so the step must not say "automatic".
- */
-function activatesAutomatically(job: UpdateJobSnapshot): boolean {
-    const status = job.autoActivation;
-    return Boolean(job.autoActivate) && status?.state !== 'expired'
-        && !(status?.state === 'refused' && status.terminal);
-}
-
-/** ADR-252 S6: what a scheduled restart_queued job waits for, for the notice wording. */
-function scheduledHolder(job: UpdateJobSnapshot): ScheduledHolder {
-    const state = job.autoActivation?.state;
-    if (state === 'waiting_terminals') return 'terminals';
-    if (state === 'waiting_scheduled') return 'scheduledMessages';
-    return 'sessions';
-}
 
 interface VersionUpgradeModalProps {
     isOpen: boolean;
@@ -175,389 +104,6 @@ function blockedReasonText(
     return t(key, { ...params, defaultValue });
 }
 
-/** Terminal state translation key — kept for terminal states per spec. */
-const terminalStatusKey = (state: UpdateJobState): string | null => {
-    if (state === 'activated') return 'versionUpdate.jobStatus.verified';
-    if (state === 'rollback_pending' || state === 'rolled_back') return 'versionUpdate.jobStatus.rollback';
-    if (state === 'manual_recovery_required') return 'versionUpdate.jobStatus.manual';
-    if (state === 'failed') return 'versionUpdate.jobStatus.failed';
-    if (state === 'superseded') return 'versionUpdate.jobStatus.superseded';
-    // T-1730: cancelled is terminal but not a failure — neutral message, no red panel.
-    if (state === 'cancelled') return 'versionUpdate.deferral.cancelledMessage';
-    return null;
-};
-
-const FAILURE_STATES = new Set<UpdateJobState>([
-    'failed', 'rolled_back', 'rollback_pending', 'manual_recovery_required', 'superseded',
-    // Note: 'cancelled' is intentionally NOT here — it is terminal but not a failure.
-]);
-
-/** Resolve which strategy's phase list to show, falling back to git-checkout-v2. */
-function resolvePhases(job: UpdateJobSnapshot): ReadonlyArray<UpdateJobState> {
-    const strategy = inferStrategy(job.state, job.strategy);
-    return phaseListForStrategy(strategy);
-}
-
-/**
- * Resolve which phase index is "failed". Uses `failedPhase` from server if present,
- * otherwise the job state when it is itself a listed phase; -1 when unknown.
- */
-function resolveFailedPhaseIndex(
-    job: UpdateJobSnapshot,
-    phases: ReadonlyArray<UpdateJobState>,
-): number {
-    if (!FAILURE_STATES.has(job.state)) return -1;
-    const fp = job.failedPhase;
-    if (fp) {
-        const idx = phases.indexOf(fp as UpdateJobState);
-        if (idx !== -1) return idx;
-    }
-    // Fall back to the last known active state visible in the phase list.
-    const stateIdx = phases.indexOf(job.state);
-    if (stateIdx !== -1) return stateIdx;
-    // B-1381: an unknown failing phase marks no phase. Guessing one (formerly the
-    // phase before "Done", i.e. "Verifying runtime") mislabels staging failures.
-    return -1;
-}
-
-// ─── Phase Stepper ────────────────────────────────────────────────────────────
-
-interface PhaseStepperProps {
-    job: UpdateJobSnapshot;
-    /** Extracted from job.statusUrl, for the scheduled-wait "update now" call. */
-    jobId: string | null;
-    /** Called after the owner skips this job's scheduled-message hold (T-1912). */
-    onScheduledOverridden: () => void;
-    /** ADR-252 S6: T0 of the running activation; null while none runs. */
-    activationOriginMs: number | null;
-    /** Server-minus-browser clock offset (ms) for the live timers. */
-    clockOffsetMs: number;
-    /** ADR-253: the stale-target notice carries the owner's choice; hide the plain reconfirm prompt. */
-    suppressOwnerPrompt?: boolean;
-}
-
-function PhaseStepper({ job, jobId, onScheduledOverridden, activationOriginMs, clockOffsetMs, suppressOwnerPrompt = false }: PhaseStepperProps) {
-    const { t } = useTranslation('common');
-    const phases = resolvePhases(job);
-    const strategy = inferStrategy(job.state, job.strategy);
-    const isFailed = FAILURE_STATES.has(job.state);
-    const isSuccess = job.state === 'activated';
-
-    const currentIdx = isFailed || isSuccess
-        ? phases.length  // all phases "passed" visually on success; failed handled separately
-        : phases.indexOf(job.state);
-    const failedIdx = resolveFailedPhaseIndex(job, phases);
-
-    // For activated: show all completed. For active states: up to currentIdx - 1 are completed.
-    const completedCount = isSuccess ? phases.length : (currentIdx === -1 ? 0 : currentIdx);
-
-    const percent = updateJobPercent(job.state, strategy ?? undefined);
-    const phaseNumber = currentIdx === -1 ? (isSuccess ? phases.length : phases.length) : currentIdx + 1;
-    const displayPhaseNumber = isSuccess ? phases.length : (isFailed ? Math.max(0, failedIdx + 1) : phaseNumber);
-    const total = phases.length;
-    // ADR-252 S6: a scheduled wait is not a slow update — no bar, no percentage.
-    const scheduled = isScheduledUpdate(job);
-    // Stage timers tick only while the job runs; finished timers come from server times alone.
-    const terminal = isTerminalUpdateState(job.state);
-    const now = useTickingNow(!terminal, clockOffsetMs);
-
-    return (
-        <div className="space-y-3">
-            {scheduled && (
-                <ScheduledUpdateNotice
-                    holder={scheduledHolder(job)}
-                    sessionCount={job.autoActivation?.state === 'waiting_sessions' ? job.autoActivation.liveSessions : null}
-                />
-            )}
-
-            {/* Progress summary line */}
-            {percent !== null && !scheduled && (
-                <div className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span>
-                        {t('versionUpdate.stepperProgress', {
-                            current: displayPhaseNumber,
-                            total,
-                            percent,
-                        })}
-                    </span>
-                    <span dir="ltr" className="tabular-nums font-medium">
-                        {percent}%
-                    </span>
-                </div>
-            )}
-
-            {activationOriginMs !== null && <ActivationElapsed originMs={activationOriginMs} offsetMs={clockOffsetMs} />}
-
-            {/* Thin progress bar */}
-            {!isSuccess && !isFailed && !scheduled && (
-                <div
-                    role="progressbar"
-                    aria-label={percent !== null
-                        ? t('versionUpdate.ariaLabels.updateProgress', { percent })
-                        : t('versionUpdate.ariaLabels.updateInProgress')}
-                    {...(percent !== null
-                        ? { 'aria-valuenow': percent, 'aria-valuemin': 0, 'aria-valuemax': 100 }
-                        : { 'aria-busy': 'true' })}
-                    className="relative h-1 w-full overflow-hidden rounded-full bg-blue-100 motion-reduce:hidden dark:bg-blue-900/40"
-                >
-                    {percent !== null && job.state !== 'restart_queued' ? (
-                        /* Determinate fill — logical start so it fills correctly in RTL */
-                        <div
-                            aria-hidden="true"
-                            className="absolute top-0 bottom-0 h-full rounded-full bg-blue-500 transition-[width] duration-500 ease-out dark:bg-blue-400"
-                            style={{ insetInlineStart: 0, width: `${percent}%` }}
-                        />
-                    ) : (
-                        /* Indeterminate / paused bar for restart_queued.
-                           design-ok: `left-0` is physical on purpose — the
-                           `indeterminate-bar` keyframes translate on the
-                           physical X axis, and RTL is handled by reversing the
-                           animation direction, not by moving the anchor. */
-                        <div
-                            aria-hidden="true"
-                            className="absolute left-0 top-0 bottom-0 h-full w-1/3 rounded-full bg-amber-400 animate-indeterminate-bar rtl:[animation-direction:reverse] motion-reduce:hidden dark:bg-amber-500"
-                        />
-                    )}
-                </div>
-            )}
-
-            {/* Phase list */}
-            <ol
-                aria-label={t('versionUpdate.stepperAriaLabel')}
-                className="space-y-1"
-            >
-                {phases.map((phase, idx) => {
-                    const isCompleted = isSuccess || (isFailed ? idx < failedIdx : idx < completedCount);
-                    const isCurrent = !isFailed && !isSuccess && idx === currentIdx;
-                    const isFailedPhase = isFailed && idx === failedIdx;
-                    const isFuture = !isCompleted && !isCurrent && !isFailedPhase;
-                    const isRestartQueued = isCurrent && phase === 'restart_queued';
-                    const phaseKey = phase === 'restart_queued' && activatesAutomatically(job) ? 'restart_queued_auto' : phase;
-                    const duration = isFuture ? null : stageDuration(job, phase, now, terminal);
-
-                    return (
-                        <li
-                            key={phase}
-                            aria-current={isCurrent ? 'step' : undefined}
-                            className={`flex items-start gap-2 rounded-md px-2 py-1.5 text-sm transition-colors ${
-                                isCurrent
-                                    ? 'bg-blue-50 dark:bg-blue-950/30'
-                                    : isFailedPhase
-                                    ? 'bg-red-50 dark:bg-red-950/20'
-                                    : ''
-                            }`}
-                        >
-                            {/* Phase icon */}
-                            <span className="mt-0.5 shrink-0">
-                                {isCompleted && (
-                                    <CheckCircle2
-                                        aria-hidden="true"
-                                        className="h-4 w-4 text-green-600 dark:text-green-400"
-                                    />
-                                )}
-                                {isRestartQueued && (
-                                    <Clock
-                                        aria-hidden="true"
-                                        className="h-4 w-4 text-amber-500 dark:text-amber-400"
-                                    />
-                                )}
-                                {isCurrent && !isRestartQueued && (
-                                    <Loader2
-                                        aria-hidden="true"
-                                        className="h-4 w-4 animate-spin text-blue-600 motion-reduce:animate-none dark:text-blue-400"
-                                    />
-                                )}
-                                {isFailedPhase && (
-                                    <AlertCircle
-                                        aria-hidden="true"
-                                        className="h-4 w-4 text-red-600 dark:text-red-400"
-                                    />
-                                )}
-                                {isFuture && (
-                                    <span
-                                        aria-hidden="true"
-                                        className="flex h-4 w-4 items-center justify-center"
-                                    >
-                                        <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/30" />
-                                    </span>
-                                )}
-                            </span>
-
-                            {/* Phase name + description */}
-                            <div className="min-w-0 flex-1">
-                                <span
-                                    className={`font-medium leading-tight ${
-                                        isFuture
-                                            ? 'text-muted-foreground/50'
-                                            : isFailedPhase
-                                            ? 'text-red-700 dark:text-red-300'
-                                            : isCurrent
-                                            ? 'text-foreground'
-                                            : 'text-muted-foreground'
-                                    }`}
-                                >
-                                    {t(`versionUpdate.phases.${phaseKey}.name`)}
-                                </span>
-                                {/* ADR-207: the click adopted a background-prepared build. */}
-                                {phase === 'staging' && job.prestaged && (
-                                    <span className="ms-2 inline-flex items-center rounded-full bg-green-100 px-1.5 py-0.5 text-[11px] font-medium leading-none text-green-800 dark:bg-green-900/30 dark:text-green-200">
-                                        {t('versionUpdate.prestage.jobPrestaged')}
-                                    </span>
-                                )}
-                                {phase === 'staging' && !job.prestaged && job.prestageRejectedReason && (
-                                    <span className="ms-2 text-[11px] text-muted-foreground">
-                                        {t('versionUpdate.prestage.jobRebuilt')}
-                                    </span>
-                                )}
-                                {isCurrent && (
-                                    <p className="mt-0.5 text-xs leading-snug text-muted-foreground">
-                                        {t(`versionUpdate.phases.${phaseKey}.description`)}
-                                    </p>
-                                )}
-                                {isFailedPhase && (
-                                    <p className="mt-0.5 text-xs leading-snug text-red-600/80 dark:text-red-400/80">
-                                        {t(`versionUpdate.phases.${phaseKey}.description`)}
-                                    </p>
-                                )}
-                            </div>
-
-                            {/* Stage duration from server times; the running stage ticks (role=timer: never re-announced). */}
-                            {duration && (
-                                <span
-                                    data-step-duration
-                                    role={duration.live ? 'timer' : undefined}
-                                    aria-label={t('versionUpdate.stepDuration', { time: formatElapsed(duration.ms) })}
-                                    className={`shrink-0 pt-px text-xs tabular-nums leading-tight ${
-                                        duration.live ? 'font-medium text-foreground' : 'text-muted-foreground'
-                                    }`}
-                                >
-                                    {formatElapsed(duration.ms)}
-                                </span>
-                            )}
-                        </li>
-                    );
-                })}
-            </ol>
-
-            {/* Owner action text for restart_queued */}
-            {job.state === 'restart_queued' && job.autoActivation?.state === 'waiting_scheduled'
-                && job.autoActivation.scheduledDueSoon ? (
-                <ScheduledWaitPanel
-                    dueSoon={job.autoActivation.scheduledDueSoon}
-                    jobId={jobId}
-                    overridden={job.autoActivation.scheduledOverride}
-                    onOverridden={onScheduledOverridden}
-                />
-            ) : job.state === 'restart_queued' && (job.autoActivate
-                && job.autoActivation?.state !== 'expired' && job.autoActivation?.state !== 'refused' ? (
-                <>
-                    {/* B-1448: the terminal wait and its owner-only "close N terminals and
-                        update" decide together which reading is current. */}
-                    {job.autoActivation?.state === 'waiting_terminals' ? (
-                        <CloseTerminalsAction
-                            jobId={jobId}
-                            openTerminals={job.autoActivation.openTerminals}
-                            waitMessage={autoActivationMessage(job, t)}
-                        />
-                    ) : hasSpecificWait(job.autoActivation) && !scheduled && (
-                        /* The plain "will activate automatically" case is already the
-                           stage description above; only a specific wait adds news. */
-                        <div
-                            role="status"
-                            className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900 dark:border-blue-800/50 dark:bg-blue-950/30 dark:text-blue-200"
-                        >
-                            {autoActivationMessage(job, t)}
-                        </div>
-                    )}
-                </>
-            ) : !suppressOwnerPrompt && (
-                <div
-                    role="status"
-                    className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700/50 dark:bg-amber-950/30 dark:text-amber-200"
-                >
-                    {job.autoActivate ? autoActivationMessage(job, t) : t('versionUpdate.ownerActionRequired')}
-                </div>
-            ))}
-        </div>
-    );
-}
-
-// ─── Error Panel ──────────────────────────────────────────────────────────────
-
-interface ErrorPanelProps {
-    job: UpdateJobSnapshot;
-}
-
-function ErrorPanel({ job }: ErrorPanelProps) {
-    const { t } = useTranslation('common');
-    const code = job.errorCode || 'unknown';
-    const titleKey = `versionUpdate.errorCodes.${code}.title`;
-    const hintKey = `versionUpdate.errorCodes.${code}.hint`;
-
-    // Fall back to generic "unknown" if the code key doesn't exist.
-    const title = t(titleKey, { defaultValue: t('versionUpdate.errorCodes.unknown.title') });
-    // B-1448: an unmapped code is still named, never hidden behind "unexpected".
-    // {code} goes to BOTH lookups: with no errorCode the key IS unknown.hint (M1).
-    const hint = t(hintKey, { code, defaultValue: t('versionUpdate.errorCodes.unknown.hint', { code }) });
-
-    return (
-        <div
-            role="alert"
-            className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs dark:border-red-900/40 dark:bg-red-900/20"
-        >
-            <p className="font-semibold text-red-800 dark:text-red-200">{title}</p>
-            <p className="mt-1 text-red-700 dark:text-red-300">{hint}</p>
-            {job.message && (
-                <p className="mt-1 text-red-600/70 dark:text-red-400/70">
-                    <bdi>{job.message}</bdi>
-                </p>
-            )}
-            {job.manifestDrift && <ManifestDriftList drift={job.manifestDrift} />}
-        </div>
-    );
-}
-
-/**
- * The drifted file names, inside the panel that already reports the failure.
- *
- * They arrive as a structured field and not inside `message` on purpose: the
- * server sanitizes that message and folds every `a/b/c` to `c`, which turned
- * `uqud-x/lifetrip/logo.svg` into a filename the operator could not find
- * (T-1804). Paths are dist-relative and rendered as plain text — `<bdi>` keeps
- * a Latin path readable inside the Arabic panel.
- */
-function ManifestDriftList({ drift }: { drift: ManifestDrift }) {
-    const { t } = useTranslation('common');
-    const groups = (['unexpected', 'missing', 'changed'] as const)
-        .map((key) => ({ key, group: drift[key] }))
-        .filter(({ group }) => group.total > 0);
-    if (groups.length === 0) return null;
-    return (
-        <div className="mt-2 space-y-1 text-red-700 dark:text-red-300">
-            {groups.map(({ key, group }) => (
-                <div key={key}>
-                    <p className="font-medium">{t(`versionUpdate.manifestDrift.${key}`, { count: group.total })}</p>
-                    <ul className="mt-0.5 list-disc ps-4 marker:text-red-400">
-                        {group.sample.map((file) => (
-                            <li key={file} className="break-all font-mono text-[11px]"><bdi>{file}</bdi></li>
-                        ))}
-                    </ul>
-                    {group.total > group.sample.length && (
-                        <p className="ps-4 text-red-600/70 dark:text-red-400/70">
-                            {t('versionUpdate.manifestDrift.more', { count: group.total - group.sample.length })}
-                        </p>
-                    )}
-                </div>
-            ))}
-            <p className="text-red-600/80 dark:text-red-400/80">
-                {t(drift.recoveryCommandAvailable
-                    ? 'versionUpdate.manifestDrift.recoveryAvailable'
-                    : 'versionUpdate.manifestDrift.recoveryUnavailable')}
-            </p>
-        </div>
-    );
-}
-
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 async function responseJson(response: Response): Promise<Record<string, unknown>> {
@@ -578,19 +124,16 @@ export function VersionUpgradeModal({
     prestage = null,
 }: VersionUpgradeModalProps) {
     const { t } = useTranslation('common');
-    const upgradeCommand = installMode === 'npm' ? t('versionUpdate.npmUpgradeCommand') : null;
+    // B-1996: updates ship only as releases; a copy without the release runtime cannot update here.
+    const noUpdatePath = installMode === 'npm';
     const [job, setJob] = useState<UpdateJobSnapshot | null>(null);
-    // ADR-252 S6: where the activation clock starts (T0), kept across the restart.
-    const [activationOriginMs, setActivationOriginMs] = useState<number | null>(null);
     // Server-minus-browser clock offset from the last poll that carried one: every
     // live timer counts on the server clock, the same clock as its timestamps.
     const clockOffsetRef = useRef(0);
     const [clockOffsetMs, setClockOffsetMs] = useState(0);
     useEffect(() => {
         if (typeof job?.clockOffsetMs === 'number') clockOffsetRef.current = job.clockOffsetMs;
-        const offset = clockOffsetRef.current;
-        setClockOffsetMs(offset);
-        setActivationOriginMs(previous => activationClockOrigin(previous, job, Date.now() + offset));
+        setClockOffsetMs(clockOffsetRef.current);
     }, [job]);
     // Always-current mirror of `job` for async callbacks (preflight, polling)
     // that must see a job discovered mid-await, not the one from their own
@@ -600,11 +143,14 @@ export function VersionUpgradeModal({
     const [updateError, setUpdateError] = useState('');
     const [reused, setReused] = useState(false);
     const [capability, setCapability] = useState<UpdateCapability>({ loading: true, ready: false });
-    /**
-     * Phase 1 (T-1730): When true the consent panel is rendered in place of the
-     * "Update Now" button. Set to false on cancel or after the POST is submitted.
-     */
+    /** Local-main mode only: the second click of its two-step activation is armed. */
     const [showConsent, setShowConsent] = useState(false);
+    // The version the node ran when the update began: the header's "from", kept
+    // while the running version flips to the target after activation.
+    const [fromVersion, setFromVersion] = useState(currentVersion);
+    useEffect(() => {
+        if (!job?.targetVersion || currentVersion !== job.targetVersion) setFromVersion(currentVersion);
+    }, [currentVersion, job?.targetVersion]);
     const [hostMode, setHostMode] = useState<'release' | 'local-main'>('release');
     // ADR-253: replacing a stale pending job with the latest release. Each entry
     // names the job (statusUrl) it belongs to, so it never leaks to another job.
@@ -935,50 +481,16 @@ export function VersionUpgradeModal({
         }
     }, [adoptAcceptedJob, capability.blockedStorage, t]);
 
-    // ── Phase 1 (T-1730): "Update Now" → shows consent panel ─────────────────
-
-    const handleUpdateNow = useCallback(async () => {
-        // A job may have been discovered (resumed from storage, or found active
-        // on another session) while this click was in flight; never open the
-        // consent card over a job that is already running (owner defect 2026-09).
-        if (jobRef.current && !isTerminalUpdateState(jobRef.current.state)) { setShowConsent(false); return; }
-        if (!latestVersion) {
-            setUpdateError(t('versionUpdate.errors.releaseUnavailable'));
-            return;
-        }
-        if (!capability.ready) {
-            setUpdateError(blockedReasonText(
-                t, capability.reason, capability.blockedStorage, t('versionUpdate.errors.capabilityBlocked'),
-            ));
-            return;
-        }
-        // Pre-flight before showing the consent panel: sessions or dirty tree
-        // must be surfaced NOW, not after the owner reads the consent text.
-        setUpdateError('');
-        const verdict = await runPreflight();
-        if (verdict.status !== 'clear') return;
-        // Re-check: the preflight await may have let a discovered job land.
-        if (jobRef.current && !isTerminalUpdateState(jobRef.current.state)) { setShowConsent(false); return; }
-
-        setShowConsent(true);
-    }, [capability, latestVersion, runPreflight, t]);
-
-    /** Start a distinct attempt after a terminal failure instead of reconfirming the dead job. */
-    const handleRetryUpdate = useCallback(async () => {
-        setJob(null);
-        setReused(false);
-        setShowConsent(false);
-        await handleUpdateNow();
-    }, [handleUpdateNow]);
+    // ── Start: the click on "Update now" is the consent (T-1730, T-2216) ─────
 
     /**
-     * Called when the owner confirms in the consent panel.
-     * `activateWhenIdle: true` is ONLY emitted from here (T-1730 Phase 1).
-     * `consent.version` matches what was displayed in the consent panel.
+     * Send the consented update request. The dialog states the terms beside
+     * the button (restart by itself once the node is idle, no session stopped),
+     * so the click is the consent: this is the ONLY place that emits
+     * `activateWhenIdle`, and `consent.version` is the version shown.
      */
-    const handleConsentConfirm = useCallback(async () => {
+    const startConsentedUpdate = useCallback(async () => {
         if (!latestVersion) return;
-        setShowConsent(false);
         stopPolling();
         setReused(false);
         setJob({ state: 'accepted', targetVersion: latestVersion });
@@ -993,38 +505,72 @@ export function VersionUpgradeModal({
                 expectedVersion: latestVersion,
                 activateWhenIdle: true,
                 deferUntilIdle: true,
-                // T-1730 Phase 1: consent must include the exact version shown in the panel.
                 consent: { version: latestVersion },
             },
             attempt,
         );
     }, [latestVersion, stopPolling, submitJobPost]);
 
+    const handleUpdateNow = useCallback(async () => {
+        // A job may have been discovered (resumed from storage, or found active
+        // on another session) while this click was in flight; never start a
+        // second update over a job that is already running (owner defect 2026-09).
+        if (jobRef.current && !isTerminalUpdateState(jobRef.current.state)) return;
+        if (!latestVersion) {
+            setUpdateError(t('versionUpdate.errors.releaseUnavailable'));
+            return;
+        }
+        if (!capability.ready) {
+            setUpdateError(blockedReasonText(
+                t, capability.reason, capability.blockedStorage, t('versionUpdate.errors.capabilityBlocked'),
+            ));
+            return;
+        }
+        // Pre-flight before the request: sessions or a dirty tree must be
+        // surfaced NOW, not after a job was created.
+        setUpdateError('');
+        const verdict = await runPreflight();
+        if (verdict.status !== 'clear') return;
+        // Re-check: the preflight await may have let a discovered job land.
+        if (jobRef.current && !isTerminalUpdateState(jobRef.current.state)) return;
+        await startConsentedUpdate();
+    }, [capability, latestVersion, runPreflight, startConsentedUpdate, t]);
+
+    /**
+     * Leave a terminal failure for the start frame, with a fresh diagnosis on
+     * screen. The next click on "Update now" starts a distinct attempt (B-1218)
+     * and is its consent; the dead job is never reconfirmed.
+     */
+    const handleRetryUpdate = useCallback(() => {
+        setJob(null);
+        setReused(false);
+        setUpdateError('');
+        void runPreflight();
+    }, [runPreflight]);
+
     // ── Phase 2 (T-1730 §3.3): "Prepare update" → deferUntilIdle ────────────
 
-    /** Preparation during active sessions uses the same explicit activation consent. */
+    /** Preparation during active sessions carries the same activation consent. */
     const handlePrepareUpdate = useCallback(async () => {
         if (!latestVersion || !capability.ready) return;
         setUpdateError('');
-        setShowConsent(true);
-    }, [capability.ready, latestVersion]);
+        await startConsentedUpdate();
+    }, [capability.ready, latestVersion, startConsentedUpdate]);
 
     /** Renew only the sealed target shown by the job, without creating another update. */
     const confirmPreparedRelease = useCallback(async () => {
-        if (!job?.activationTargetDigest || !job.statusUrl || job.state !== 'restart_queued') { setShowConsent(false); return; }
-        if (!showConsent) { setShowConsent(true); return; }
+        if (!job?.activationTargetDigest || !job.statusUrl || job.state !== 'restart_queued') return;
         try {
             const response = await authenticatedFetch(`${job.statusUrl}/confirm`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ expectedVersion: job.targetVersion, targetDigest: job.activationTargetDigest }),
             });
             if (!response.ok) { setUpdateError(t('versionUpdate.local.failed')); return; }
-            setShowConsent(false);
             setUpdateError('');
             // ADR-253: the owner chose to continue this version; stop offering the newer one.
             setStaleDismissed(job.statusUrl);
         } catch { setUpdateError(t('versionUpdate.errors.connection')); }
-    }, [job, showConsent, t]);
+    }, [job, t]);
 
     /**
      * ADR-253: replace the stale pending job with `latest` in one request. The
@@ -1072,35 +618,25 @@ export function VersionUpgradeModal({
 
     // ── Reset consent when the modal is closed ────────────────────────────────
 
-    // Keep showConsent in sync: close the panel if the modal is hidden.
-    // (The preflight reset in the existing useEffect already handles modal-close side effects.)
+    // Disarm local-main's two-step activation when the modal is hidden.
     useEffect(() => {
         if (!isOpen) setShowConsent(false);
     }, [isOpen]);
 
     const jobActive = Boolean(job && !isTerminalUpdateState(job.state));
-    // T-1730: special active state — polling continues, but PhaseStepper is replaced
-    // by DeferralWaitingPanel. 'cancelled' is terminal so jobActive would be false.
+    // The prepared update needs the owner again: no consent yet, or it expired or was refused.
     const awaitingReleaseConfirmation = job?.state === 'restart_queued' && Boolean(job.activationTargetDigest)
         && (!job.autoActivate || ['expired', 'refused'].includes(job.autoActivation?.state ?? ''));
     // ADR-253: a running job for an older version while a newer release is out.
     const staleTarget = job && job.statusUrl !== staleDismissed
         ? staleUpdateTarget(job, [latestVersion, newerLatest && newerLatest.statusUrl === job.statusUrl ? newerLatest.version : null], replaceBlock)
         : null;
-    const showStaleNotice = staleTarget !== null && !showConsent;
-    /** "Continue <old>": renew consent through the existing panel, or just keep the running job. */
+    const showStaleNotice = staleTarget !== null;
+    /** "Continue <old>": the click renews consent for that version, or just keeps the running job. */
     const continueStaleJob = () => {
         if (awaitingReleaseConfirmation) void confirmPreparedRelease();
         else setStaleDismissed(job?.statusUrl ?? null);
     };
-
-    // Effect-level safety net (qa-critic round 1, T1): the render guard alone
-    // only hides the card for the render it fires on. Explicitly clear
-    // `showConsent` whenever a job is running and this is not the legitimate
-    // re-confirm case, so a later render never finds it still true.
-    useEffect(() => {
-        if (jobActive && !awaitingReleaseConfirmation) setShowConsent(false);
-    }, [awaitingReleaseConfirmation, jobActive]);
 
     if (!isOpen) return null;
 
@@ -1147,88 +683,92 @@ export function VersionUpgradeModal({
         );
     }
 
-    const isFailed = Boolean(job && FAILURE_STATES.has(job.state));
-    const termKey = job ? terminalStatusKey(job.state) : null;
-
-    const isDeferralWaiting = job?.state === 'awaiting_sessions';
-    const progressHeadingKey = isScheduledUpdate(job) ? 'versionUpdate.updateStatus' : 'versionUpdate.updateProgress';
-
-    // Extract job ID from statusUrl for the cancel endpoint.
-    const jobIdFromUrl = (url: string | undefined): string | null => {
-        if (!url) return null;
-        const parts = url.split('/');
-        return parts[parts.length - 1]?.split('?')[0] || null;
-    };
-
     // `idle` stays startable: the click itself runs the pre-flight first.
     const preflightChecking = preflight.status === 'checking';
     const startDisabled = capability.loading || !capability.ready
         || (preflight.status !== 'idle' && preflight.status !== 'clear');
-    const startLabel = (label: string) => preflightChecking ? t('versionUpdate.preflight.checkingButton') : label;
-
-    // Phase 2: show "Prepare Update" button when preflight is blocked by active_sessions.
+    // Phase 2: offer "Prepare update" when only active sessions block the start.
     const isBlockedBySessions = preflight.status === 'blocked'
         && preflight.blocker.code === 'active_sessions';
+
+    const steps = job ? resolveUpdateSteps(job) : null;
+    const stillOn = Boolean(job && steps && failedBeforeActivation(job, steps));
+    const jobId = jobIdFromUrl(job?.statusUrl);
+    const title = job
+        ? t(updateHeadingKey(job, isScheduledUpdate(job), awaitingReleaseConfirmation))
+        : t('versionUpdate.title');
+    const capabilityBlocked = installMode === 'git' && !capability.loading && !capability.ready;
+    const showPreflight = installMode === 'git' && capability.ready && !jobActive;
+    const preflightNotice = <UpdatePreflightNotice state={preflight} onRecheck={() => void runPreflight()} />;
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center">
             <button className="fixed inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} aria-label={t('versionUpdate.ariaLabels.closeModal')} />
-            <div role="dialog" aria-modal="true" aria-labelledby="version-update-title" className="relative mx-4 max-h-[90vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-lg border border-border bg-card p-6 shadow-xl">
+            <div role="dialog" aria-modal="true" aria-labelledby="version-update-title" className="relative mx-4 max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-border bg-card text-start shadow-xl">
+                <UpdateHeader
+                    titleId="version-update-title"
+                    title={title}
+                    fromVersion={fromVersion}
+                    toVersion={job?.targetVersion ?? latestVersion}
+                    stillOn={stillOn}
+                    onClose={onClose}
+                />
 
-                {/* Header */}
-                <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-3">
-                        <div aria-hidden="true" className="flex h-10 w-10 items-center justify-center rounded-lg bg-blue-100 dark:bg-blue-900/30">
-                            <svg className="h-5 w-5 text-blue-600 dark:text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M9 19l3 3m0 0l3-3m-3 3V10" /></svg>
-                        </div>
-                        <div><h2 id="version-update-title" className="text-lg font-semibold text-foreground">{t('versionUpdate.title')}</h2><p className="text-sm text-muted-foreground">{releaseInfo?.title || t('versionUpdate.newVersionReady')}</p></div>
-                    </div>
-                    <button onClick={onClose} aria-label={t('versionUpdate.ariaLabels.closeModal')} className="rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground"><svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg></button>
-                </div>
-
-                {/* Prepared-but-not-activated banner */}
-                {updatePrepared && (
-                    <div
-                        role="status"
-                        className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200"
-                    >
-                        {t('versionUpdate.preparedAwaitingActivation')}
+                {(updatePrepared || capabilityBlocked || (sourceVersion && sourceVersion !== currentVersion)) && (
+                    <div className="space-y-1 px-6 pb-3">
+                        {/* B-1055: a build is staged on this node and only its activation is owed. */}
+                        {updatePrepared && (
+                            <UpdateNotice tone="warning" role="status">{t('versionUpdate.preparedAwaitingActivation')}</UpdateNotice>
+                        )}
+                        {sourceVersion && sourceVersion !== currentVersion && (
+                            <p className={DETAIL_TEXT}>
+                                {t('versionUpdate.sourceVersionLabel')} <bdi dir="ltr" className="tabular-nums">{sourceVersion}</bdi>
+                            </p>
+                        )}
+                        {capabilityBlocked && (
+                            <UpdateNotice tone="warning">
+                                {blockedReasonText(t, capability.reason, capability.blockedStorage, t('versionUpdate.errors.capabilityBlocked'))}
+                            </UpdateNotice>
+                        )}
                     </div>
                 )}
 
-                {/* Version rows */}
-                <div className="space-y-3">
-                    <div className="flex items-center justify-between rounded-lg bg-muted p-3"><span className="text-sm font-medium text-foreground">{t('versionUpdate.currentVersion')}</span><span dir="ltr" className="font-mono text-sm text-foreground tabular-nums">{currentVersion}</span></div>
-                    {sourceVersion && sourceVersion !== currentVersion && (
-                        <div className="flex items-center justify-between rounded-lg border border-dashed border-border px-3 py-2">
-                            <span className="text-xs text-muted-foreground">{t('versionUpdate.sourceVersionLabel')}</span>
-                            <span dir="ltr" className="font-mono text-xs text-muted-foreground tabular-nums">{sourceVersion}</span>
+                {showStaleNotice && (
+                    <StaleTargetNotice
+                        stale={staleTarget}
+                        busy={replaceBusy}
+                        message={replaceNote && replaceNote.statusUrl === job?.statusUrl ? replaceNote.message : null}
+                        onReplace={() => void replaceStaleJob(staleTarget.latestVersion)}
+                        onContinue={continueStaleJob}
+                    />
+                )}
+
+                <div aria-live="polite" aria-atomic="true">
+                    {job && steps ? (
+                        <UpdateJobView
+                            job={job}
+                            steps={steps}
+                            jobId={jobId}
+                            clockOffsetMs={clockOffsetMs}
+                            stillOn={stillOn}
+                            suppressOwnerPrompt={showStaleNotice && awaitingReleaseConfirmation}
+                            onScheduledOverridden={() => {
+                                setJob(prev => prev && prev.autoActivation
+                                    ? { ...prev, autoActivation: { ...prev.autoActivation, scheduledOverride: true } }
+                                    : prev);
+                            }}
+                        />
+                    ) : <ReleaseNotesSummary releaseInfo={releaseInfo} />}
+                    {job && reused && !showStaleNotice && (jobActive || steps?.isFailed) && (
+                        <p className={`px-6 pb-3 ${DETAIL_TEXT}`}>{t('versionUpdate.reusedAttempt')}</p>
+                    )}
+                    {updateError && (
+                        <div className="px-6 pb-3">
+                            <UpdateNotice tone="danger" role="alert">{updateError}</UpdateNotice>
                         </div>
                     )}
-                    <div className="flex items-center justify-between rounded-lg border border-blue-200 bg-blue-50 p-3 dark:border-blue-700 dark:bg-blue-900/20"><span className="text-sm font-medium text-blue-700 dark:text-blue-300">{t('versionUpdate.latestVersion')}</span>{latestVersion
-                        ? <span dir="ltr" className="font-mono text-sm text-blue-900 tabular-nums dark:text-blue-100">{latestVersion}</span>
-                        : <span className="text-sm text-blue-900 dark:text-blue-100">{t('versionUpdate.latestVersionUnavailable')}</span>}</div>
-                    {installMode === 'git' && !job && <PrestageNoticeLine prestage={prestage} latestVersion={latestVersion} />}
+                    {job && showPreflight && <div className="px-6 pb-3">{preflightNotice}</div>}
                 </div>
-
-                {/* Changelog — hidden when consent panel is open to avoid visual noise */}
-                {!showConsent && releaseInfo?.body && (
-                    <div className="space-y-3">
-                        <div className="flex items-center justify-between">
-                            <h3 className="text-sm font-medium text-foreground">{t('versionUpdate.whatsNew')}</h3>
-                        </div>
-                        <div className="max-h-64 overflow-y-auto rounded-lg border border-border bg-muted p-4">
-                            <div className="prose prose-sm max-w-none whitespace-pre-wrap text-sm text-foreground dark:prose-invert">{cleanChangelog(releaseInfo.body)}</div>
-                        </div>
-                    </div>
-                )}
-
-                {/* Capability blocker — shown only when the updater cannot run */}
-                {installMode === 'git' && !capability.loading && !capability.ready && (
-                    <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
-                        {blockedReasonText(t, capability.reason, capability.blockedStorage, t('versionUpdate.errors.capabilityBlocked'))}
-                    </div>
-                )}
 
                 {/* ADR-216 §3.4: owner-only repair of a detached release checkout */}
                 {installMode === 'git' && !capability.loading && !job && (
@@ -1238,212 +778,81 @@ export function VersionUpgradeModal({
                     />
                 )}
 
-                {/* Pre-flight notice — hide when consent or deferral panel is active */}
-                {installMode === 'git' && capability.ready && !jobActive && !showConsent && (
-                    <UpdatePreflightNotice state={preflight} onRecheck={() => void runPreflight()} />
-                )}
-
-                {/* ── Phase 1 (T-1730): Consent panel ─────────────────────────────── */}
-                {/* Hidden while a job is running, except the legitimate re-confirm case
-                    (auto-activation expired/refused) where the owner must act (a). */}
-                {showConsent && (job?.targetVersion || latestVersion) && (!jobActive || awaitingReleaseConfirmation) && (
-                    <UpdateConsentPanel
-                        targetVersion={job?.state === 'restart_queued' ? job.targetVersion! : latestVersion!}
-                        releaseInfo={releaseInfo}
-                        onConfirm={() => void (job ? confirmPreparedRelease() : handleConsentConfirm())}
-                        onCancel={() => setShowConsent(false)}
-                    />
-                )}
-
-                {/* ── Update progress — phase stepper + deferral + terminal summary ─ */}
-                {(job || updateError) && (
-                    <div className="space-y-2" aria-live="polite" aria-atomic="true">
-                        <h3 className="text-sm font-medium text-foreground">{t(progressHeadingKey)}</h3>
-                        {job?.targetVersion && (
-                            <p className="text-xs text-muted-foreground">
-                                {t('versionUpdate.consent.targetVersionLabel')} <span dir="ltr" className="font-mono">{job.targetVersion}</span>
-                            </p>
-                        )}
-                        {job && jobActive && <UpdateTotalElapsed job={job} offsetMs={clockOffsetMs} className="text-muted-foreground" />}
-
-                        {showStaleNotice && (
-                            <StaleTargetNotice
-                                stale={staleTarget}
-                                busy={replaceBusy}
-                                message={replaceNote && replaceNote.statusUrl === job?.statusUrl ? replaceNote.message : null}
-                                onReplace={() => void replaceStaleJob(staleTarget.latestVersion)}
-                                onContinue={continueStaleJob}
-                            />
-                        )}
-
-                        {/* Phase 2 (T-1730): Deferral waiting panel */}
-                        {isDeferralWaiting && job?.deferral && (
-                            <DeferralWaitingPanel
-                                deferral={job.deferral}
-                                jobId={jobIdFromUrl(job.statusUrl)}
-                                onCancelled={() => {
-                                    stopPolling();
-                                    setJob(prev => prev ? { ...prev, state: 'cancelled' } : null);
-                                    clearStoredUpdateAttempt();
-                                }}
-                            />
-                        )}
-
-                        {/* Phase stepper — skip for awaiting_sessions (handled above) */}
-                        {job && (jobActive || isFailed) && !isDeferralWaiting && (
-                            <div className="rounded-md border border-border bg-card p-3">
-                                <PhaseStepper
-                                    job={job}
-                                    jobId={jobIdFromUrl(job.statusUrl)}
-                                    activationOriginMs={activationOriginMs}
-                                    clockOffsetMs={clockOffsetMs}
-                                    suppressOwnerPrompt={showStaleNotice && awaitingReleaseConfirmation}
-                                    onScheduledOverridden={() => {
-                                        setJob(prev => prev && prev.autoActivation
-                                            ? { ...prev, autoActivation: { ...prev.autoActivation, scheduledOverride: true } }
-                                            : prev);
-                                    }}
-                                />
-                                {/* Subtle status line attached to the card, not a loose footnote */}
-                                {reused && !showStaleNotice && (
-                                    <p className="mt-3 border-t border-border pt-2 text-xs text-muted-foreground">
-                                        {t('versionUpdate.reusedAttempt')}
-                                    </p>
-                                )}
-                            </div>
-                        )}
-
-                        {/* Error details for failed states */}
-                        {job && isFailed && <ErrorPanel job={job} />}
-
-                        {/* One secondary-actions row: terminal output (T-1768) + owner-only cancel */}
-                        {job?.statusUrl && (
-                            <UpdateTerminalLog
-                                statusUrl={job.statusUrl}
-                                live={jobActive}
-                                actions={(
-                                    <AbandonUpdateAction
-                                        job={job}
-                                        jobId={jobIdFromUrl(job.statusUrl)}
-                                        onAbandoned={(payload) => {
-                                            const snapshot = normalizeUpdateJob(payload, job.statusUrl);
-                                            if (isTerminalUpdateState(snapshot.state)) {
-                                                stopPolling();
-                                                clearStoredUpdateAttempt();
-                                            }
-                                            setJob(snapshot);
-                                            setUpdateError('');
-                                        }}
-                                    />
-                                )}
-                            />
-                        )}
-
-                        {/* Terminal summary */}
-                        {job && termKey && (
-                            <div data-update-summary className={`overflow-hidden rounded-md border ${
-                                job.state === 'activated'
-                                    ? 'border-green-200 bg-green-50 dark:border-green-800/50 dark:bg-green-950/30'
-                                    // T-1730: cancelled is neutral, not red
-                                    : job.state === 'cancelled'
-                                    ? 'border-border bg-muted dark:border-border dark:bg-muted/50'
-                                    : 'border-blue-200 bg-blue-50 dark:border-blue-900/50 dark:bg-blue-950/30'
-                            }`}>
-                                <div className={`flex items-center gap-2 px-3 py-3 text-sm ${
-                                    job.state === 'activated'
-                                        ? 'text-green-800 dark:text-green-200'
-                                        : job.state === 'cancelled'
-                                        ? 'text-muted-foreground'
-                                        : 'text-blue-800 dark:text-blue-200'
-                                }`}>
-                                    {job.state === 'activated' && (
-                                        <CheckCircle2 aria-hidden="true" className="h-4 w-4 shrink-0 text-green-600 dark:text-green-400" />
-                                    )}
-                                    {(job.state === 'rolled_back' || job.state === 'rollback_pending' || job.state === 'manual_recovery_required') && (
-                                        <AlertCircle aria-hidden="true" className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
-                                    )}
-                                    <div className="min-w-0 flex-1 space-y-0.5">
-                                        <p>{t(termKey, { version: job.targetVersion || latestVersion })}</p>
-                                        <UpdateTotalElapsed job={job} offsetMs={clockOffsetMs} className="opacity-80" />
-                                    </div>
-                                </div>
-                            </div>
-                        )}
-
-                        {updateError && <div role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/40 dark:bg-red-900/20 dark:text-red-200">{updateError}</div>}
+                {/* B-1996: no release update path on this copy — point to the install/update guide */}
+                {!job && noUpdatePath && (
+                    <div className="space-y-1 border-t border-border px-6 py-3">
+                        <p className={DETAIL_TEXT}>{t('versionUpdate.noUpdatePath.body')}</p>
+                        <a href={INSTALL_GUIDE_URL} target="_blank" rel="noopener noreferrer" className="text-sm text-primary underline underline-offset-4">
+                            {t('versionUpdate.noUpdatePath.guideLink')}
+                        </a>
                     </div>
                 )}
 
-                {/* Manual upgrade instructions (npm mode) */}
-                {!jobActive && !job && upgradeCommand && <div className="space-y-3"><h3 className="text-sm font-medium text-foreground">{t('versionUpdate.manualUpgrade')}</h3><div className="rounded-lg border bg-muted p-3"><code className="font-mono text-sm text-foreground">{upgradeCommand}</code></div><p className="text-xs text-muted-foreground">{t('versionUpdate.manualUpgradeHint')}</p></div>}
+                {/* The terms the start click agrees to, and whether this node can start now */}
+                {!job && !noUpdatePath && (
+                    <div className="space-y-1 border-t border-border px-6 py-3">
+                        <p className={DETAIL_TEXT}>{t('versionUpdate.consentLine')}</p>
+                        {showPreflight && preflightNotice}
+                    </div>
+                )}
 
-                {/* Footer action buttons — hidden when the consent panel is open */}
-                {!showConsent && (
-                    <div className="flex flex-wrap gap-2 pt-2">
-                        <button onClick={onClose} className="flex-1 rounded-md bg-muted px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent">
-                            {job ? t('versionUpdate.buttons.close') : t('versionUpdate.buttons.later')}
-                        </button>
-
-                        {/* Copy npm command */}
-                        {!jobActive && upgradeCommand && (
-                            <button onClick={() => copyTextToClipboard(upgradeCommand)} className="flex-1 rounded-md bg-muted px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent">
-                                {t('versionUpdate.buttons.copyCommand')}
-                            </button>
-                        )}
-
-                        {awaitingReleaseConfirmation && !showStaleNotice && <button data-keep-fill onClick={() => void confirmPreparedRelease()} className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground">{t('versionUpdate.local.activate')}</button>}
-
-                        {/* Reload after successful activation */}
-                        {!jobActive && job?.state === 'activated' && (
-                            <button data-keep-fill onClick={() => window.location.reload()} className="flex-1 rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">
-                                {t('versionUpdate.buttons.reload')}
-                            </button>
-                        )}
-
-                        {/* Retry after non-activated terminal state (but not cancelled — start fresh) */}
-                        {job && !jobActive && job.state !== 'activated' && job.state !== 'manual_recovery_required' && job.state !== 'cancelled' && (
-                            <button data-keep-fill
-                                onClick={() => void handleRetryUpdate()}
-                                disabled={startDisabled}
-                                aria-busy={preflightChecking || undefined}
-                                className="flex flex-1 items-center justify-center rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-blue-400"
-                            >
-                                {startLabel(t('versionUpdate.buttons.retry'))}
-                            </button>
-                        )}
-
-                        {/* Phase 2 (T-1730): "Prepare update" when sessions block — primary action */}
-                        {!job && !upgradeCommand && isBlockedBySessions && capability.ready && (
-                            <button data-keep-fill
-                                onClick={() => void handlePrepareUpdate()}
-                                className="flex flex-1 items-center justify-center rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-                            >
+                {job && steps ? (
+                    <UpdateJobFooter
+                        job={job}
+                        steps={steps}
+                        jobId={jobId}
+                        active={jobActive}
+                        offerActivation={awaitingReleaseConfirmation && !showStaleNotice}
+                        onClose={onClose}
+                        onActivate={() => void confirmPreparedRelease()}
+                        onRetry={handleRetryUpdate}
+                        onCancelled={() => {
+                            stopPolling();
+                            setJob(prev => prev ? { ...prev, state: 'cancelled' } : null);
+                            clearStoredUpdateAttempt();
+                        }}
+                        onAbandoned={(payload) => {
+                            const snapshot = normalizeUpdateJob(payload, job.statusUrl);
+                            if (isTerminalUpdateState(snapshot.state)) {
+                                stopPolling();
+                                clearStoredUpdateAttempt();
+                            }
+                            setJob(snapshot);
+                            setUpdateError('');
+                        }}
+                    />
+                ) : (
+                    <UpdateFooter start={installMode === 'git' && <PrestageNoticeLine prestage={prestage} latestVersion={latestVersion} />}>
+                        <button type="button" onClick={onClose} className={QUIET_BUTTON}>{t('versionUpdate.buttons.later')}</button>
+                        {/* Phase 2 (T-1730): "Prepare update" when sessions block — the click is the consent */}
+                        {!noUpdatePath && isBlockedBySessions && capability.ready && (
+                            <button data-keep-fill type="button" onClick={() => void handlePrepareUpdate()} className={PRIMARY_BUTTON}>
                                 {t('versionUpdate.buttons.prepareUpdate')}
                             </button>
                         )}
-
-                        {/* Phase 1 (T-1730): "Update Now" → opens consent panel */}
-                        {!job && !upgradeCommand && !isBlockedBySessions && (
-                            <button data-keep-fill
+                        {/* "Update now" — the click is the consent to the terms line above */}
+                        {!noUpdatePath && !isBlockedBySessions && (
+                            <button
+                                data-keep-fill
+                                type="button"
                                 onClick={() => void handleUpdateNow()}
                                 disabled={startDisabled}
                                 aria-busy={preflightChecking || undefined}
-                                className="flex flex-1 items-center justify-center rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-blue-400"
+                                className={PRIMARY_BUTTON}
                             >
-                                {startLabel(t('versionUpdate.buttons.updateNow'))}
+                                {preflightChecking ? t('versionUpdate.preflight.checkingButton') : t('versionUpdate.buttons.updateNow')}
                             </button>
                         )}
-                    </div>
+                    </UpdateFooter>
                 )}
             </div>
         </div>
     );
 }
 
-const cleanChangelog = (body: string) => body
-    .replace(/\b[0-9a-f]{40}\b/gi, '')
-    .replace(/(?:^|\s|-)([0-9a-f]{7,10})\b/gi, '')
-    .replace(/\*\*Full Changelog\*\*:.*$/gim, '')
-    .replace(/https?:\/\/github\.com\/[^/]+\/[^/]+\/compare\/[^\s)]+/gi, '')
-    .replace(/\n\s*\n\s*\n/g, '\n\n')
-    .trim();
+/** The job id is the last segment of its status path; the cancel endpoints need it. */
+function jobIdFromUrl(url: string | undefined): string | null {
+    if (!url) return null;
+    const parts = url.split('/');
+    return parts[parts.length - 1]?.split('?')[0] || null;
+}

@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { after, describe, it } from 'node:test';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -166,6 +166,8 @@ describe('Claude session paths honor CLAUDE_CONFIG_DIR (B-738)', () => {
     fs.mkdirSync(actualRoot, { recursive: true });
     fs.symlinkSync(actualRoot, symlinkRoot);
 
+    const events = new EventEmitter();
+    const synchronized = once(events, 'synchronized', { signal: AbortSignal.timeout(3_000) });
     let watchedRoot: string | undefined;
     let watcher: FakeWatcher | undefined;
     let synchronizationRequests = 0;
@@ -177,12 +179,12 @@ describe('Claude session paths honor CLAUDE_CONFIG_DIR (B-738)', () => {
         watcher = new FakeWatcher();
         return watcher as unknown as FSWatcher;
       }) as never,
-      requestSynchronization: () => { synchronizationRequests += 1; },
+      requestSynchronization: () => { synchronizationRequests += 1; events.emit('synchronized'); },
       scheduleUsageIngestion: async () => undefined,
       startUsageBackfill: async () => undefined,
       resumeUsageBackfill: async () => undefined,
     });
-    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    await synchronized;
 
     assert.equal(watchedRoot, fs.realpathSync(actualRoot));
     assert.equal(synchronizationRequests, 1);

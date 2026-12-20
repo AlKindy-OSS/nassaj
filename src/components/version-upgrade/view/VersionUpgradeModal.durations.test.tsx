@@ -5,7 +5,7 @@
  * no timestamp for shows nothing.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 import arCommon from '../../../i18n/locales/ar/common.json';
 import { UPDATE_ATTEMPT_STORAGE_KEY } from '../updateJobClient';
@@ -58,6 +58,13 @@ function renderModal() {
   />);
 }
 
+/** Open the folded "N steps completed" row, when the job has one. */
+async function openCompleted() {
+  const folded = await screen.findByRole('button', { name: /خطوات مكتملة/ });
+  if (folded.getAttribute('aria-expanded') === 'false') fireEvent.click(folded);
+  return folded.closest('li') as HTMLElement;
+}
+const completedTotal = (row: HTMLElement) => row.querySelector('[data-steps-total]')?.textContent ?? null;
 const stepOf = async (name: string) => (await screen.findByText(name)).closest('li') as HTMLElement;
 const durationIn = (li: HTMLElement) => li.querySelector('[data-step-duration]')?.textContent ?? null;
 
@@ -96,6 +103,9 @@ describe('stage timers while the update runs', () => {
     });
     renderModal();
 
+    const folded = await openCompleted();
+    // The folded row carries the finished steps' time together.
+    expect(completedTotal(folded)).toBe('0:30');
     expect(durationIn(await stepOf(phases.accepted.name))).toBe('0:10');
     expect(durationIn(await stepOf(phases.resolving.name))).toBe('0:05');
     expect(durationIn(await stepOf(phases.resolved.name))).toBe('0:15');
@@ -103,32 +113,33 @@ describe('stage timers while the update runs', () => {
     expect(durationIn(current)).toMatch(/^1:0\d$/);
     expect(current.querySelector('[data-step-duration]')?.getAttribute('role')).toBe('timer');
     expect(durationIn(await stepOf(phases.candidate_sealed.name))).toBeNull();
-
-    const total = await screen.findByText(/^المدة الكلية للتحديث/);
-    expect(total.textContent).toMatch(/1:3\d/);
+    // T-2216: no separate total line; each time is shown once, on its own step.
+    expect(document.body.textContent).not.toContain('المدة الكلية');
   });
 
-  it('an old job without a stage timeline shows no stage timers, only the total', async () => {
+  it('an old job without a stage timeline shows no stage timers and no folded total', async () => {
     const now = Date.now();
     resumeJob({ state: 'staging', createdAtMs: now - 30_000 });
     renderModal();
     const current = await stepOf(phases.staging.name);
     expect(durationIn(current)).toBeNull();
+    const folded = await openCompleted();
+    expect(completedTotal(folded)).toBeNull();
     expect(durationIn(await stepOf(phases.accepted.name))).toBeNull();
-    expect((await screen.findByText(/^المدة الكلية للتحديث/)).textContent).toMatch(/0:3\d/);
   });
 
   it('no server timestamps at all: no timers and no total', async () => {
     resumeJob({ state: 'staging' });
     renderModal();
     await stepOf(phases.staging.name);
+    const folded = await openCompleted();
     expect(document.querySelector('[data-step-duration]')).toBeNull();
-    expect(screen.queryByText(/^المدة الكلية للتحديث/)).toBeNull();
+    expect(completedTotal(folded)).toBeNull();
   });
 });
 
 describe('total after completion', () => {
-  it('the success panel names the total, counted to the server completion time', async () => {
+  it('the done frame names the finished steps\' time, counted to the server completion time', async () => {
     const created = Date.now() - 40 * 3600 * 1000;
     const completed = created + (31 * 3600 + 60) * 1000;
     resumeJob({
@@ -140,14 +151,15 @@ describe('total after completion', () => {
       ],
     });
     renderModal();
-    const verified = await screen.findByText(new RegExp(`^الإصدار ${LATEST.replace(/\./g, '\\.')} نشط`));
-    const panel = verified.closest('[data-update-summary]') as HTMLElement;
-    expect(panel).not.toBeNull();
-    expect(panel.textContent).toContain('استغرق التحديث 31:01:00');
+    await screen.findByRole('heading', { name: arCommon.versionUpdate.heading.done });
+    const folded = await openCompleted();
+    // A finished update never counts on to "now": the figure stays at the server's completion time.
+    expect(completedTotal(folded)).toBe('31:01:00');
+    expect(durationIn(await stepOf(phases.restart_queued.name))).toBe('31:00:00');
   });
 });
 
-describe('server clock, repeated stages and the waiting split', () => {
+describe('server clock, repeated stages and the wait', () => {
   it('live timers tick on the server clock, not the browser clock', async () => {
     // The browser clock runs 10 minutes ahead of the server.
     const serverNow = Date.now() - 600_000;
@@ -159,8 +171,8 @@ describe('server clock, repeated stages and the waiting split', () => {
       ],
     });
     renderModal();
+    await screen.findByRole('button', { name: /خطوات مكتملة/ });
     expect(durationIn(await stepOf(phases.staging.name))).toMatch(/^0:0[4-7]$/);
-    expect((await screen.findByText(/^المدة الكلية للتحديث/)).textContent).toMatch(/0:(19|2[0-2])/);
   });
 
   it('a stage entered twice shows the sum of its spans', async () => {
@@ -175,47 +187,25 @@ describe('server clock, repeated stages and the waiting split', () => {
       ],
     });
     renderModal();
+    await openCompleted();
     expect(durationIn(await stepOf(phases.accepted.name))).toBe('0:30');
   });
 
-  it('with a waiting stage, splits waiting time from the actual update, during and after', async () => {
+  it('the wait for an idle node shows its own time on its own row, with no split line', async () => {
     const now = Date.now();
     resumeJob({
       state: 'restart_queued', autoActivate: true, serverNowMs: now, createdAtMs: now - 3_700_000,
+      autoActivation: { state: 'waiting_sessions', liveSessions: 1, code: null, deadlineAt: null },
       stageTimeline: [
         { state: 'accepted', enteredAtMs: now - 3_700_000 },
         { state: 'restart_queued', enteredAtMs: now - 3_600_000 },
       ],
     });
     renderModal();
-    const split = await screen.findByText(/^انتظار خلوّ العقدة/);
-    expect(split.textContent).toMatch(/^انتظار خلوّ العقدة (59:59|1:00:0\d) · التحديث الفعلي 1:40$/);
-    cleanup();
-
-    const created = now - 10_000_000;
-    resumeJob({
-      state: 'activated', serverNowMs: now, createdAtMs: created, completedAtMs: created + 3_725_000,
-      stageTimeline: [
-        { state: 'accepted', enteredAtMs: created },
-        { state: 'restart_queued', enteredAtMs: created + 100_000 },
-        { state: 'activating', enteredAtMs: created + 3_700_000 },
-        { state: 'activated', enteredAtMs: created + 3_725_000 },
-      ],
-    });
-    renderModal();
-    const done = await screen.findByText(/^انتظار خلوّ العقدة/);
-    expect(done.closest('[data-update-summary]')).not.toBeNull();
-    expect(done.textContent).toBe('انتظار خلوّ العقدة 1:00:00 · التحديث الفعلي 2:05');
-  });
-
-  it('no waiting stage: no split line', async () => {
-    const now = Date.now();
-    resumeJob({
-      state: 'staging', serverNowMs: now, createdAtMs: now - 20_000,
-      stageTimeline: [{ state: 'accepted', enteredAtMs: now - 20_000 }, { state: 'staging', enteredAtMs: now - 5_000 }],
-    });
-    renderModal();
-    await screen.findByText(/^المدة الكلية للتحديث/);
-    expect(screen.queryByText(/^انتظار خلوّ العقدة/)).toBeNull();
+    await screen.findByRole('heading', { name: arCommon.versionUpdate.heading.scheduled });
+    const waiting = document.querySelector('[data-step-tone="wait"]') as HTMLElement;
+    expect(durationIn(waiting)).toMatch(/^(59:59|1:00:0\d)$/);
+    expect(document.body.textContent).not.toContain('انتظار خلوّ العقدة');
+    expect(document.body.textContent).not.toContain('التحديث الفعلي');
   });
 });

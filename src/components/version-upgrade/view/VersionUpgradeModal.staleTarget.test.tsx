@@ -131,7 +131,7 @@ describe('stale pending update, newer release out (ADR-253)', () => {
     });
     expect((init.headers as Record<string, string>)['Idempotency-Key']).toMatch(/^[0-9a-f-]{36}$/);
     await waitFor(() => expect(screen.queryByText(fill(st.title, { pending: '2.3.3.15', latest: '2.3.3.17' }))).toBeNull());
-    expect(screen.getByText(arCommon.versionUpdate.scheduled.body.awaiting)).not.toBeNull();
+    expect(screen.getByText(arCommon.versionUpdate.wait.sessionsBodyPrepare)).not.toBeNull();
     expect(JSON.parse(localStorage.getItem(UPDATE_ATTEMPT_STORAGE_KEY) || '{}')).toMatchObject({
       jobId: NEW_ID, statusUrl: NEW_URL, targetVersion: '2.3.3.17',
     });
@@ -145,11 +145,15 @@ describe('stale pending update, newer release out (ADR-253)', () => {
     expect(screen.queryByRole('button', { name: fill(st.replace, { version: '2.3.3.17' }) })).toBeNull();
   });
 
-  it('"continue 2.3.3.15" opens the existing reconfirm panel for 15', async () => {
+  it('"continue 2.3.3.15" renews consent for 15 only, without creating another update', async () => {
     renderModal();
     fireEvent.click(await screen.findByRole('button', { name: fill(st.continue, { version: '2.3.3.15' }) }));
-    expect(await screen.findByRole('button', { name: fill(arCommon.versionUpdate.consent.confirmAriaLabel, { version: '2.3.3.15' }) })).not.toBeNull();
+    const confirmCall = () => authenticatedFetch.mock.calls.find(([url, init]) => url === `${OLD_URL}/confirm` && init?.method === 'POST');
+    await waitFor(() => expect(confirmCall()).toBeDefined());
+    expect(JSON.parse(String((confirmCall()![1] as RequestInit).body))).toEqual({ expectedVersion: '2.3.3.15', targetDigest: DIGEST });
     expect(authenticatedFetch.mock.calls.some(([url, init]) => url === '/api/system/update/jobs' && init?.method === 'POST')).toBe(false);
+    // The owner chose 15: the newer release is no longer offered over it.
+    await waitFor(() => expect(screen.queryByRole('button', { name: fill(st.replace, { version: '2.3.3.17' }) })).toBeNull());
   });
 
   it('falls back to continue-only when the POST says the job is not replaceable', async () => {

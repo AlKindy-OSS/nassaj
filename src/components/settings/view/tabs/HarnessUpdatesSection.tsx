@@ -1,10 +1,10 @@
+import type { TFunction } from 'i18next';
 import { AlertTriangle, Info, PackageCheck } from 'lucide-react';
 import { useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { batchSkipReason, type HarnessBatchRow, type HarnessUpdateBatch } from '../../../../../shared/harness-update-batch';
 import type { HarnessVersionStatus } from '../../../../../shared/harness-update.contract';
-import { sortByHarnessOrder } from '../../../../../shared/harnessOrder';
 import { Badge, Button } from '../../../../shared/view/ui';
 import { useAuth } from '../../../auth';
 import { getIdentityBarrierSnapshot, subscribeIdentityBarrier } from '../../../auth/accountIdentityBarrier';
@@ -12,6 +12,7 @@ import { useHarnessBatch } from '../../hooks/useHarnessBatch';
 import type { AgentProvider } from '../../types/types';
 import SettingsSection from '../SettingsSection';
 
+import HarnessAvailabilitySection from './HarnessAvailabilitySection';
 import HarnessVersionSection from './agents-settings/sections/HarnessVersionSection';
 
 const names: Record<string, string> = {
@@ -69,7 +70,7 @@ function VersionPair({ version }: { version: HarnessVersionStatus }) {
 }
 
 /** Static caveats (update source, last check, notices) folded behind one tap. */
-function RowDetails({ version }: { version: HarnessVersionStatus }) {
+function RowDetails({ version, enabled }: { version: HarnessVersionStatus; enabled: boolean }) {
   const { t, i18n } = useTranslation('settings');
   const time = new Date(version.checkedAt);
   const checked = Number.isFinite(time.valueOf())
@@ -84,6 +85,7 @@ function RowDetails({ version }: { version: HarnessVersionStatus }) {
         {notices && <AlertTriangle className="h-3.5 w-3.5 text-warning" aria-label={t('harnessBatch.hasNotices')} role="img" />}
       </summary>
       <div className="mt-1 space-y-0.5 border-s-2 border-border ps-3 leading-relaxed">
+        <p>{t(enabled ? 'harnessAvailability.state.on' : 'harnessAvailability.state.off')}</p>
         <p>{t(version.provider === 'dsh' ? 'harnessBatch.lock' : 'harnessBatch.vendor')} · {t('harnessBatch.checked')} <bdi>{checked}</bdi></p>
         {version.notices?.dataNotBackedUp && <p className="text-warning">{t('harnessVersion.notices.dataNotBackedUp')}</p>}
         {version.notices?.selfUpdating && <p className="text-warning">{t('harnessVersion.notices.selfUpdating')}</p>}
@@ -93,6 +95,7 @@ function RowDetails({ version }: { version: HarnessVersionStatus }) {
 }
 
 type RowProps = {
+  enabled: boolean;
   version: HarnessVersionStatus;
   row?: HarnessBatchRow;
   disabled: boolean;
@@ -114,39 +117,37 @@ function BatchRowLine({ row }: { row: HarnessBatchRow }) {
   );
 }
 
-function HarnessRow({ version, row, disabled, expanded, toggle }: RowProps) {
-  const { t } = useTranslation('settings');
+function rowControls({ version, enabled, row, disabled, expanded, toggle }: RowProps, t: TFunction<'settings'>) {
   const provider = version.provider;
   const status = batchSkipReason(version) ?? (provider !== 'dsh' && version.latestVersion ? 'available' : 'native');
   const label = row?.status === 'confirmation_required' ? 'review' : 'options';
-  return (
-    <li className="min-w-0 space-y-2 py-3 last:pb-0">
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-        <div className="min-w-0 flex-1 basis-64 space-y-1 [overflow-wrap:anywhere]">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h4 className="text-base font-semibold text-foreground"><bdi dir="ltr">{names[provider]}</bdi></h4>
-            <Badge variant="secondary" className="font-medium">{t('harnessBatch.state.' + status)}</Badge>
-            <VersionPair version={version} />
-          </div>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            {row && <BatchRowLine row={row} />}
-            <RowDetails version={version} />
-          </div>
-        </div>
-        {(version.installedVersion || version.reason === 'recovery_failed') && (
-          <Button type="button" variant="outline" size="lg" disabled={!expanded && disabled}
-            aria-expanded={expanded} aria-controls={expanded ? 'agent-update-' + provider : undefined}
-            onClick={toggle}>
-            {t('harnessBatch.' + (expanded ? 'close' : label))}
-            <span className="sr-only"> {names[provider]}</span>
-          </Button>
-        )}
-      </div>
-      {expanded && <div id={'agent-update-' + provider}>
-        <HarnessVersionSection agent={provider as AgentProvider} viewerRole="owner" />
-      </div>}
-    </li>
-  );
+  return {
+    name: names[provider],
+    version: (
+      <>
+        <Badge variant="secondary" className="font-medium">{t('harnessBatch.state.' + status)}</Badge>
+        <VersionPair version={version} />
+      </>
+    ),
+    details: (
+      <>
+        {row && <BatchRowLine row={row} />}
+        <RowDetails version={version} enabled={enabled} />
+      </>
+    ),
+    action: (version.installedVersion || version.reason === 'recovery_failed') && (
+      <Button type="button" variant="outline" size="lg" disabled={!expanded && disabled}
+        className="col-span-2 sm:col-span-1 sm:col-start-2 sm:row-start-1"
+        aria-expanded={expanded} aria-controls={expanded ? 'agent-update-' + provider : undefined}
+        onClick={toggle}>
+        {t('harnessBatch.' + (expanded ? 'close' : label))}
+        <span className="sr-only"> {names[provider]}</span>
+      </Button>
+    ),
+    panel: expanded && <div id={'agent-update-' + provider}>
+      <HarnessVersionSection agent={provider as AgentProvider} viewerRole="owner" />
+    </div>,
+  };
 }
 
 function Updates({ owner }: { owner: string }) {
@@ -167,6 +168,7 @@ function Updates({ owner }: { owner: string }) {
           <div className="mt-1 space-y-0.5 border-s-2 border-border ps-3 leading-relaxed">
             <p>{t('harnessBatch.notes.reviewEach')}</p>
             <p>{t('harnessBatch.notes.rollback')}</p>
+            <p>{t('harnessAvailability.description')}</p>
           </div>
         </details>
         <div className="flex flex-wrap gap-2">
@@ -185,15 +187,20 @@ function Updates({ owner }: { owner: string }) {
           <p>{t('harnessBatch.error.' + problem)}</p>
           {problem === 'lost' && <Button variant="outline" type="button" onClick={info.dismissLost}>{t('harnessBatch.dismiss')}</Button>}
         </div>}
-        <ul className="space-y-2">
-          {sortByHarnessOrder(versions, version => version.provider).map(version => <HarnessRow key={version.provider} version={version}
-            row={!problem ? batch?.rows.find(row => row.provider === version.provider) : undefined}
-            expanded={open === version.provider} disabled={Boolean(loading || problem || running || busy || (open && open !== version.provider))}
-            toggle={() => {
+        <HarnessAvailabilitySection updatesFor={(id, enabled) => {
+          const version = versions.find(entry => entry.provider === id);
+          if (!version) return undefined;
+          return rowControls({
+            version, enabled,
+            row: !problem ? batch?.rows.find(row => row.provider === id) : undefined,
+            expanded: open === id,
+            disabled: Boolean(loading || problem || running || busy || (open && open !== id)),
+            toggle: () => {
               if (open) void info.refresh();
-              setOpen(open ? null : version.provider);
-            }} />)}
-        </ul>
+              setOpen(open ? null : id);
+            },
+          }, t);
+        }} />
       </div>
     </SettingsSection>
   );

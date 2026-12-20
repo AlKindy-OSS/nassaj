@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { XIcon } from 'lucide-react';
@@ -10,6 +10,7 @@ import {
 } from '../../hooks/contextUsagePresentation';
 
 import { PromptInputButton } from '../../../../shared/view/ui';
+import type { PromptInputButtonProps } from '../../../../shared/view/ui/PromptInput';
 
 type TokenUsageSummaryProps = {
   usage: Record<string, unknown> | null;
@@ -24,7 +25,15 @@ type TokenUsageSummaryProps = {
    * يجب أن يظهر في كل المحادثات، فتُرسم الحلقة فقط حين يوجد تنبيه.
    */
   onlyWhenAlerting?: boolean;
+  /**
+   * T-2203: `ring` is the 32px gauge in the composer row; `bar` is the same
+   * reading as a thin full-width bar above the composer on phones. One
+   * computation, two shapes — colour, percentage and card are shared.
+   */
+  variant?: GaugeVariant;
 };
+
+type GaugeVariant = 'ring' | 'bar';
 
 // Claude's policy is scoped to the actual carrier, never the model name (single source:
 // claudeAlertThresholds). Below the threshold the token axis raises nothing at all.
@@ -79,25 +88,23 @@ function useSessionAgeMs(sessionStartedAt: string | null | undefined): number | 
 const TRIGGER_CLASS =
   'flex h-8 w-8 shrink-0 items-center justify-center rounded-full p-0 shadow-none transition-opacity hover:bg-transparent hover:opacity-75 hover:shadow-none active:bg-transparent [&_svg]:size-8';
 
-type RotLevel = 'safe' | 'attention' | 'warning' | 'critical';
+type RotLevel = 'neutral' | 'safe' | 'attention' | 'critical';
 
 // نبرات الحالة من الرموز (`--success`/`--warning`/`--danger`) لا من درجات
 // tailwind الخام: هي المعايَرة المعتمدة في المشروع (B-399)، وتتبع الثيم وأطقم
 // العلامة، وتُغني عن `dark:` variant فيسقط معها فخّ ابتلاع الصنف غير المشروط.
-// المستويات أربعة واللون ثلاث درجات: التصعيد من «تحذير» إلى «حرج» يحمله النصّ
-// في النافذة والنسبة الملوّنة داخل الحلقة، لا لونٌ رابع لا رمز له.
 const LEVEL_RING_CLASS: Record<RotLevel, string> = {
+  neutral: 'text-muted-foreground',
   safe: 'text-success',
   attention: 'text-warning',
-  warning: 'text-danger',
   critical: 'text-danger',
 };
 
 // نبرة النصّ لكل مستوى (عنوان النافذة وسطرها الأول).
 const LEVEL_ACCENT_CLASS: Record<RotLevel, string> = {
+  neutral: 'text-muted-foreground',
   safe: 'text-success',
   attention: 'text-warning',
-  warning: 'text-danger',
   critical: 'text-danger',
 };
 
@@ -196,6 +203,38 @@ function UsageRing({
     </svg>
   );
 }
+
+// Thin bar: same tone classes as the ring; the fill grows from inline-start
+// (a reading gauge, so it follows the text direction, unlike the clock-like ring).
+function UsageBar({ ratio, level, text }: { ratio: number; level: RotLevel; text: string }) {
+  return (
+    <span className={`flex w-full items-center gap-2 ${LEVEL_RING_CLASS[level]}`}>
+      <span className="relative h-1 flex-1 overflow-hidden rounded-full">
+        <span aria-hidden="true" className="absolute inset-0 bg-current opacity-15" />
+        <span
+          aria-hidden="true"
+          className="relative block h-full rounded-full bg-current transition-[width] duration-500 ease-out motion-reduce:transition-none"
+          style={{ width: `${clamp01(ratio) * 100}%` }}
+        />
+      </span>
+      <span className="shrink-0 text-[11px] font-medium tabular-nums leading-none text-muted-foreground">{text}</span>
+    </span>
+  );
+}
+
+// 24px tall tap target (WCAG 2.5.8) around a 4px bar.
+const BAR_TRIGGER_CLASS =
+  'flex h-6 w-full items-center rounded-md px-1 transition-opacity hover:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+
+type GaugeTriggerProps = Omit<PromptInputButtonProps, 'className'> & { variant: GaugeVariant };
+
+/** The ring rides the composer button (shared tooltip); the bar is a plain full-width button. */
+const GaugeTrigger = forwardRef<HTMLButtonElement, GaugeTriggerProps>(({ variant, tooltip, ...rest }, ref) =>
+  variant === 'bar'
+    ? <button ref={ref} type="button" className={BAR_TRIGGER_CLASS} {...rest} />
+    : <PromptInputButton ref={ref} className={TRIGGER_CLASS} tooltip={tooltip} {...rest} />,
+);
+GaugeTrigger.displayName = 'GaugeTrigger';
 
 // ---------------------------------------------------------------------------
 // Popover — rendered into document.body via portal so it is never clipped
@@ -399,7 +438,7 @@ const AlertLiveRegion = ({ text }: { text: string }) => (
 // Main component
 // ---------------------------------------------------------------------------
 /** Shows measured occupancy separately from provider compaction recommendations. */
-export default function TokenUsageSummary({ usage, provider = '', modelId = null, sessionStartedAt = null, sessionId = null, onlyWhenAlerting = false }: TokenUsageSummaryProps) {
+export default function TokenUsageSummary({ usage, provider = '', modelId = null, sessionStartedAt = null, sessionId = null, onlyWhenAlerting = false, variant = 'ring' }: TokenUsageSummaryProps) {
   const { t, i18n } = useTranslation('chat');
   const locale = i18n.language;
   const dir: 'rtl' | 'ltr' = locale === 'ar' ? 'rtl' : 'ltr';
@@ -444,11 +483,6 @@ export default function TokenUsageSummary({ usage, provider = '', modelId = null
             : alert === 'pressure' ? 'Proposed compaction threshold reached.' : 'This session is over an hour old — consider saving a continuation summary.',
     }),
   );
-  const alertLevel: RotLevel | null = alerts.includes('close')
-    ? 'critical'
-    : alerts.length > 0
-      ? 'warning'
-      : null;
   const ringClass = alerts.length > 0 ? 'animate-pulse' : '';
   const announcement = useAlertAnnouncement(
     alertKey,
@@ -469,9 +503,9 @@ export default function TokenUsageSummary({ usage, provider = '', modelId = null
     const unavailableLabel = t('contextRot.unavailable', {
       defaultValue: 'Context usage unavailable',
     });
-    const emptyLevel: RotLevel = alertLevel ?? (isUnavailable ? 'attention' : 'safe');
     const emptyLabel = reading.awaitingMeasurement ? t('contextRot.awaitingMeasurement')
       : isUnavailable ? unavailableLabel : t('contextRot.empty');
+    const emptyLevel: RotLevel = reading.awaitingMeasurement ? 'neutral' : isUnavailable ? 'attention' : 'safe';
 
     const emptyLines = [
       ...alertLines,
@@ -482,9 +516,9 @@ export default function TokenUsageSummary({ usage, provider = '', modelId = null
 
     return (
       <>
-        <PromptInputButton
+        <GaugeTrigger
           ref={triggerRef}
-          className={TRIGGER_CLASS}
+          variant={variant}
           tooltip={{
             content: usedTokens !== null ? `${formatTokenCount(usedTokens)}/—` : emptyLabel,
           }}
@@ -494,9 +528,11 @@ export default function TokenUsageSummary({ usage, provider = '', modelId = null
           onClick={handleToggle}
         >
           <span className={`contents ${ringClass}`}>
-            <UsageRing ratio={0} level={emptyLevel} centerText={reading.awaitingMeasurement ? '…' : isUnavailable ? '?' : '—'} />
+            {variant === 'bar'
+              ? <UsageBar ratio={0} level={emptyLevel} text={reading.awaitingMeasurement ? "…" : isUnavailable ? '?' : '—'} />
+              : <UsageRing ratio={0} level={emptyLevel} centerText={reading.awaitingMeasurement ? "…" : isUnavailable ? '?' : '—'} />}
           </span>
-        </PromptInputButton>
+        </GaugeTrigger>
         <AlertLiveRegion text={announcement} />
 
         {open && (
@@ -518,16 +554,16 @@ export default function TokenUsageSummary({ usage, provider = '', modelId = null
 
   // Displayed percentage / bar / number = raw occupancy of the real window.
   const rawRatio = clamp01(usedTokens / totalTokens);
-  // Color represents the measured threshold crossing, never an inferred quality loss.
-  const level: RotLevel = alertLevel ?? 'safe';
-  const percentValue = rawRatio * 100;
+  // Occupancy color follows the visible number. Time and provider advice only trigger alerts.
+  const percentValue = Math.round(rawRatio * 100);
+  const level: RotLevel = percentValue >= 90 ? 'critical' : percentValue >= 75 ? 'attention' : 'safe';
   const percentLabel = new Intl.NumberFormat(locale, {
     style: 'percent',
     maximumFractionDigits: 0,
   }).format(rawRatio);
   const percentDigits = new Intl.NumberFormat(locale, {
     maximumFractionDigits: 0,
-  }).format(Math.round(percentValue));
+  }).format(percentValue);
 
   // B-1803: during a turn the ring keeps the previous native reading as a labelled estimate.
   const staleLabel = reading.stale ? t('contextRot.staleEstimate') : null;
@@ -546,9 +582,9 @@ export default function TokenUsageSummary({ usage, provider = '', modelId = null
       {/* B-282 note retired with the pill: the ring is a fixed 32px square, so
           nothing inside it can be squeezed out by a narrow composer column —
           there is no bar to clip and no trailing number to truncate. */}
-      <PromptInputButton
+      <GaugeTrigger
         ref={triggerRef}
-        className={TRIGGER_CLASS}
+        variant={variant}
         // التلميح من مكوّن التلميح المشترك نفسه الذي تستعمله بقية أزرار الصفّ:
         // نفس السطح المقلوب ونفس التأخير، ويعطي التحويم على الفأرة والضغطة
         // المطوّلة على اللمس مجّاناً — بدل تلميح خاصّ يشبه المشروع ولا يطابقه.
@@ -562,7 +598,7 @@ export default function TokenUsageSummary({ usage, provider = '', modelId = null
       >
         <span
           role="progressbar"
-          aria-valuenow={Math.round(percentValue)}
+          aria-valuenow={percentValue}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-label={t('contextRot.barAria')}
@@ -571,9 +607,11 @@ export default function TokenUsageSummary({ usage, provider = '', modelId = null
           {/* الرقم داخل الحلقة بلا علامة «٪»: القوس نفسه يقول إن الوحدة نسبة،
           والعلامة تسرق عرضاً من رقم يجب أن يبقى مقروءاً في 32px. النسبة
               كاملةً تبقى في الاسم المتاح لقارئ الشاشة وفي النافذة. */}
-          <UsageRing ratio={rawRatio} level={level} centerText={percentDigits} />
+          {variant === 'bar'
+            ? <UsageBar ratio={rawRatio} level={level} text={percentLabel} />
+            : <UsageRing ratio={rawRatio} level={level} centerText={percentDigits} />}
         </span>
-      </PromptInputButton>
+      </GaugeTrigger>
       <AlertLiveRegion text={announcement} />
 
       {open && (

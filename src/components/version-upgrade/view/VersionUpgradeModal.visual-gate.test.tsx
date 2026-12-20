@@ -11,7 +11,7 @@
  * they do not replace a screenshot-based visual check.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 import enCommon from '../../../i18n/locales/en/common.json';
 
@@ -28,7 +28,7 @@ const tMock = (key: string, options?: Record<string, unknown>) => {
   return template.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(options?.[name] ?? `{{${name}}}`));
 };
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: tMock }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: tMock, i18n: { language: 'en' } }) }));
 
 const authenticatedFetch = vi.fn();
 vi.mock('../../../utils/api', () => ({
@@ -80,7 +80,11 @@ describe('Visual gate — 3 required modal states', () => {
     }));
     renderModal();
 
-    // All 9 phase names are present in the stepper
+    // The current step and the ones still to run are on screen; the finished
+    // ones sit behind the folded row, which opens to all of them.
+    const folded = await screen.findByRole('button', { name: /3 steps completed/ });
+    expect(screen.queryByText('Queued')).toBeNull();
+    fireEvent.click(folded);
     const expectedNames = [
       'Queued', 'Finding release', 'Release locked', 'Building candidate',
       'Sealed, ready', 'Awaiting your safe restart', 'Activating', 'Verifying runtime', 'Done',
@@ -112,7 +116,10 @@ describe('Visual gate — 3 required modal states', () => {
     // Stepper is an ordered list with correct aria-label
     const ol = document.querySelector('ol[aria-label="Update phases"]');
     expect(ol).not.toBeNull();
-    expect(ol!.querySelectorAll('li').length).toBe(9);
+    // One folded row, the current step, and the five steps still to run.
+    expect(ol!.querySelectorAll(':scope > li').length).toBe(7);
+    // The folded row lists its three finished steps.
+    expect(ol!.querySelectorAll(':scope > li:first-child ol > li').length).toBe(3);
 
     // staging phase has aria-current="step"
     const currentStep = document.querySelector('li[aria-current="step"]');
@@ -134,9 +141,6 @@ describe('Visual gate — 3 required modal states', () => {
 
     // Phase name highlighted
     await screen.findByText('Awaiting your safe restart');
-
-    // Phase description visible
-    expect(screen.getByText(/will not advance until you confirm its safe activation/)).not.toBeNull();
 
     // Progress bar is present at 56% (determinate)
     const progressbar = screen.getByRole('progressbar');
@@ -184,8 +188,9 @@ describe('Visual gate — 3 required modal states', () => {
     }));
     renderModal();
 
-    // Terminal summary still shows jobStatus.failed text
-    await screen.findByText(/The update stopped before a verified activation/);
+    // Failed before activation: the header says which version still runs.
+    await screen.findByRole('heading', { name: 'Update failed' });
+    expect(document.querySelector('[data-version-line]')?.textContent).toBe('Still on1.44.0.1');
 
     // Error panel is present with correct content
     const errorPanel = screen.getByRole('alert');
@@ -194,10 +199,12 @@ describe('Visual gate — 3 required modal states', () => {
     expect(errorPanel.textContent).toContain('Commit or stash all local changes');
     expect(errorPanel.textContent).toContain('Uncommitted change detected at src/app.ts');
 
-    // Phase stepper still shows all 9 phases
+    // The timeline: the folded finished steps, then the failed one; the rest are counted, not listed.
     const ol = document.querySelector('ol[aria-label="Update phases"]');
     expect(ol).not.toBeNull();
-    expect(ol!.querySelectorAll('li').length).toBe(9);
+    expect(ol!.querySelectorAll(':scope > li').length).toBe(2);
+    expect(screen.getByRole('button', { name: /3 steps completed/ })).not.toBeNull();
+    expect(screen.getByText('5 steps did not run.')).not.toBeNull();
 
     // No progress bar (failed state has no bar)
     expect(screen.queryByRole('progressbar')).toBeNull();
@@ -207,9 +214,10 @@ describe('Visual gate — 3 required modal states', () => {
 
     // "staging" phase should be highlighted as the failed phase
     // (it appears in the stepper and has the error description)
-    const allLis = Array.from(ol!.querySelectorAll('li'));
+    const allLis = Array.from(ol!.querySelectorAll(':scope > li'));
     const stagingLi = allLis.find(li => li.textContent?.includes('Building candidate'));
-    expect(stagingLi).not.toBeNull();
+    expect(stagingLi?.getAttribute('data-step-tone')).toBe('failed');
+    expect(stagingLi?.textContent).toContain('Failed');
 
     // No aria-current="step" on any item (failed state)
     expect(document.querySelector('li[aria-current="step"]')).toBeNull();

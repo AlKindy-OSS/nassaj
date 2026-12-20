@@ -30,7 +30,12 @@ vi.mock('./TmpfsCapSection', () => ({ default: () => null }));
 vi.mock('./StoragePolicySection', () => ({ default: () => null }));
 vi.mock('./ModelRedactionSection', () => ({ default: () => null }));
 vi.mock('./PermissionFencesSection', () => ({ default: () => null }));
-vi.mock('./HarnessAvailabilitySection', () => ({ default: () => null }));
+vi.mock('../../hooks/useHarnessAvailability', () => ({
+  useHarnessAvailability: () => ({
+    snapshot: { enabled: ['codex', 'claude'], default: 'codex', revision: 1 },
+    saving: false, save: vi.fn(),
+  }),
+}));
 // B-2038: the Codex transport section fetches its own setting; it is tested on its own.
 vi.mock('./CodexTransportSection', () => ({ default: () => null }));
 
@@ -76,6 +81,15 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('System owner updates', () => {
+  it('puts the switch beside update options and keeps it for uninstalled agents', async () => {
+    render(<SystemSettingsTab />);
+    const options = await screen.findByRole('button', { name: /خيارات التحديث.*Codex/ });
+    const toggle = screen.getByRole('switch', { name: /Codex/ });
+    expect(options.closest('li')).toBe(toggle.closest('li'));
+    expect((toggle as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole('heading', { name: 'DeepSeek Harness' }).closest('li')?.querySelector('[role="switch"]')).toBeTruthy();
+    expect(screen.getAllByRole('switch')).toHaveLength(5);
+  });
   it.each(['2.0.0', '3.0.0'])('uses the DSH lock as a reference when installed at %s', async installedVersion => {
     const dsh = version('dsh', { installedVersion, upToDate: true, reason: null });
     fetchMock.mockImplementation(async (url: string) => reply(url.endsWith('/current') ? null

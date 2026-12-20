@@ -336,32 +336,10 @@
   },
   "versionUpdate": {
     "title": "Update Available",
-    "newVersionReady": "A new version is ready",
     "currentVersion": "Current Version",
-    "latestVersion": "Latest Version",
-    "whatsNew": "What's New:",
-    "viewFullRelease": "View full release",
-    "updateProgress": "Update Progress:",
-    "updateStatus": "Update status:",
-    "activationElapsed": "Activating for {{time}}",
+    "whatsNew": "What's new",
+    "viewFullRelease": "View full release notes",
     "stepDuration": "Duration {{time}}",
-    "totalElapsed": {
-      "running": "Total update time: {{time}}",
-      "done": "The update took {{time}}",
-      "split": "Waiting for the node to be idle {{wait}} · actual update {{work}}"
-    },
-    "scheduled": {
-      "title": "Scheduled",
-      "body": {
-        "sessions": "The update is ready and will apply by itself when the open sessions finish.",
-        "terminals": "The update is ready and will apply by itself when the open terminals are closed.",
-        "scheduledMessages": "The update is ready and will apply by itself after the scheduled messages due soon are sent.",
-        "awaiting": "The update will prepare and apply by itself when the open sessions finish."
-      }
-    },
-    "manualUpgrade": "Manual upgrade:",
-    "npmUpgradeCommand": "npm install -g @cloudcli-ai/cloudcli@latest",
-    "manualUpgradeHint": "Or click \"Update Now\" to run the update automatically.",
     "updateCompleted": "Update completed successfully!",
     "restartServer": "Please restart the server to apply changes.",
     "updateFailed": "Update failed",
@@ -397,7 +375,7 @@
     },
     "reason": "Reason: {{reason}}",
     "prestage": {
-      "ready": "Prepared in advance — the update will be faster",
+      "ready": "Prepared in advance, the update will be faster",
       "building": "Preparing in the background…",
       "quarantine": "Will be prepared after {{time}}",
       "lowMemory": "Not prepared: not enough memory",
@@ -413,7 +391,6 @@
       "sourceUnreachable": "Not prepared: the release source is unreachable",
       "unavailable": "Background preparation is not available on this server",
       "notYet": "Not prepared yet",
-      "jobPrestaged": "Prepared in advance",
       "jobRebuilt": "Prepared again"
     },
     "jobStatus": {
@@ -421,7 +398,6 @@
       "staged": "Version {{version}} is staged. It has not been activated yet.",
       "restartQueued": "Version {{version}} is staged and safe activation is queued. It is not active yet.",
       "activating": "Activating version {{version}} and verifying the running service…",
-      "verified": "Version {{version}} is active and the running service has been verified.",
       "rollback": "Activation did not verify; the system is rolling back or has restored the previous release.",
       "manual": "Automatic recovery could not finish. Operator intervention is required; do not retry or restart blindly.",
       "failed": "The update stopped before a verified activation. The current installed version has not been reported as changed.",
@@ -523,14 +499,10 @@
     "ownerActionRequired": "The update is ready. Confirm activation in this dialog.",
     "autoActivate": {
       "consentNote": "Pressing Update now also approves the safe restart: it runs by itself once no session is live, and it never stops a session.",
-      "pending": "Activating automatically with a safe restart as soon as the node is idle. No session will be stopped.",
-      "waiting": "Waiting for {{count}} live session(s) to finish, then the safe restart runs by itself. No session will be stopped.",
       "restarting": "Safe restart in progress. This window reconnects when the new version is up.",
       "expired": "Consent expired. Confirm activation again in this dialog.",
       "refused": "The safe restart was refused ({{code}}) and will be retried. You can also press safe restart in the command board.",
       "refusedTerminal": "The safe restart failed its safety check ({{code}}) and will not be retried automatically. Fix the cause, then confirm activation again in this dialog.",
-      "waitingTerminals": "Waiting for {{count}} open terminal(s) to close, then the safe restart runs by itself. No terminal will be closed automatically.",
-      "waitingTerminalsUsers": "Waiting for {{count}} open terminal(s) held by {{users}} to close, then the safe restart runs by itself. No terminal will be closed automatically.",
       "detachedTerminals": "{{count}} of them are closed Shell tabs that end by themselves at {{time}}.",
       "waitingLock": "Waiting for another operation to release the update lock; retrying automatically."
     },
@@ -580,12 +552,11 @@
       "doneRemaining_other": "Closed {{closedLabel}}, but {{count}} are still open. The update keeps waiting for them."
     },
     "terminal": {
-      "show": "Show terminal output",
-      "hide": "Hide terminal output",
       "copy": "Copy log",
       "label": "Update terminal output",
       "empty": "Waiting for output…",
-      "truncatedView": "Showing the last {{count}} lines. Copy the log for all of it."
+      "truncatedView": "Showing the last {{count}} lines. Copy the log for all of it.",
+      "toggle": "Terminal output"
     },
     "completionNotice": {
       "message": "The update to version {{version}} completed successfully.",
@@ -793,30 +764,9 @@
       "retry": "Start a New Attempt",
       "reload": "Reload",
       "prepareUpdate": "Prepare update when sessions end",
-      "cancelDeferred": "Cancel deferred update"
-    },
-    "consent": {
-      "title": "Confirm starting the update",
-      "targetVersionLabel": "Target version:",
-      "noReleaseNotes": "No release notes are available for this update.",
-      "termsAriaLabel": "Update consent terms",
-      "term": {
-        "safeRestart": "A safe restart runs automatically once the node has no live sessions.",
-        "noSessionsKilled": "No session or running work will be stopped.",
-        "timeout24h": "Maximum restart window: 24 hours from now."
-      },
-      "confirmButton": "I agree — start the update",
-      "confirmAriaLabel": "Agree to update to version {{version}} and start",
-      "highlights": {
-        "sectionTitle": "Release highlights:",
-        "viewFullLabel": "View full release notes"
-      }
+      "cancelDeferred": "Cancel update"
     },
     "deferral": {
-      "panelAriaLabel": "Deferred update waiting panel",
-      "sessionCount": "{{count}} live session(s)",
-      "sessionCount_one": "1 live session",
-      "sessionCount_other": "{{count}} live sessions",
       "gateReason": "Gate reason: {{reason}}",
       "gateReasonLabels": {
         "live_sessions": "Live sessions are active",
@@ -828,7 +778,6 @@
         "unknown": "Unknown reason"
       },
       "deadline": "Max deadline: {{time}}",
-      "noSessionsKilled": "No session will be stopped — the update begins once the node is idle.",
       "rearmCount": "Worker rearmed {{count}} time(s)",
       "cancelledMessage": "The deferred update was cancelled. No new version was installed.",
       "awaitingConfirmation": "Awaiting your confirmation — press the safe restart button in the command board."
@@ -858,7 +807,6 @@
       "settings": "Settings",
       "updateAvailable": "Update available",
       "closeSidebar": "Close sidebar",
-      "updateInProgress": "Update in progress",
       "updateProgress": "Update progress: {{percent}}%"
     },
     "preparedAwaitingActivation": "The release is prepared on this node but not activated yet. One safe-restart confirmation remains before it becomes active.",
@@ -920,9 +868,9 @@
       "cancel": "Keep the update",
       "done": "The update was cancelled. You can now start a new update.",
       "blocked": {
-        "in_flight_restart": "This update cannot be cancelled right now because a restart is in progress. Wait for it to finish.",
-        "gate_closed": "This update cannot be cancelled right now because the update gate is closed.",
-        "head_moved_unverified": "This update cannot be cancelled right now because the code state changed and the server could not verify it."
+        "in_flight_restart": "Cannot cancel now, the restart is in progress.",
+        "gate_closed": "Cannot cancel now, the update gate is closed.",
+        "head_moved_unverified": "Cannot cancel now, the code state changed and the server has not verified it."
       },
       "errors": {
         "jobNotFound": "This update no longer exists. Close this window and open it again.",
@@ -1008,7 +956,48 @@
       },
       "detailsLabel": "Details:"
     },
-    "latestVersionUnavailable": "Unavailable"
+    "heading": {
+      "running": "Updating",
+      "scheduled": "Update scheduled",
+      "ready": "Update ready to activate",
+      "done": "Update complete",
+      "failed": "Update failed",
+      "cancelled": "Update cancelled",
+      "superseded": "This attempt was replaced"
+    },
+    "versionLine": {
+      "to": "to",
+      "stillOn": "Still on"
+    },
+    "consentLine": "The restart runs by itself once no session is open on the node. No session will be stopped.",
+    "reloadHint": "Reload the page to work on the new version.",
+    "stepFailed": "Failed",
+    "completedSteps": "{{count}} steps completed",
+    "completedSteps_one": "1 step completed",
+    "completedSteps_other": "{{count}} steps completed",
+    "stepsNotRun": "{{count}} steps did not run.",
+    "stepsNotRun_one": "1 step did not run.",
+    "stepsNotRun_other": "{{count}} steps did not run.",
+    "wait": {
+      "sessionsTitle": "Waiting for {{count}} open sessions",
+      "sessionsTitle_one": "Waiting for 1 open session",
+      "sessionsTitle_other": "Waiting for {{count}} open sessions",
+      "sessionsUnknownTitle": "Waiting for the open sessions to finish",
+      "sessionsBody": "Activation starts by itself when they finish. No session will be stopped.",
+      "sessionsBodyPrepare": "The update prepares and activates by itself when they finish. No session will be stopped.",
+      "terminalsTitle": "Waiting for {{count}} open terminals",
+      "terminalsTitle_one": "Waiting for 1 open terminal",
+      "terminalsTitle_other": "Waiting for {{count}} open terminals",
+      "terminalsBody": "Activation starts by itself when they close. No terminal will be closed automatically.",
+      "terminalsUsers": "Held by: {{users}}",
+      "scheduledTitle": "Waiting for scheduled messages due soon",
+      "scheduledBody": "Activation starts by itself after they are sent.",
+      "lockTitle": "Waiting for the update lock"
+    },
+    "noUpdatePath": {
+      "body": "This copy cannot update from here. Updates ship only as releases: reinstall it the official way so the Update button can deliver them.",
+      "guideLink": "How to install and update"
+    }
   },
   "sessionProcessState": {
     "running": "Running",

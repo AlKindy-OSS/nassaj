@@ -66,7 +66,7 @@ const { default: router } = await import('./webauthn.js');
 
 test('successful WebAuthn verification records verifier-time recent authentication', async () => {
   const app = express();
-  app.use(express.json());
+  // T-2200: production composition, no app-wide body parser.
   app.use('/webauthn', router);
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
@@ -87,7 +87,7 @@ test('successful WebAuthn verification records verifier-time recent authenticati
 
 async function verifyPasskey() {
   const app = express();
-  app.use(express.json());
+  // T-2200: production composition, no app-wide body parser.
   app.use('/webauthn', router);
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));

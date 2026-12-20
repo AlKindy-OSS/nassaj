@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 // and the token_epoch ALTER.
 // ADR-213 (T-2037): the shell_oneshot_runs table + index (durable one-shot runId ledger).
 // B-213: the run_liveness table (durable run liveness ledger), right after the one-shot ledger.
+// T-2202: the push_subscriptions probe, the event_level ALTER, push_outbox (table + two indexes).
 // ADR-H20 (S6): sso_device_sessions, sso_device_session_idp_sids and oidc_logout_jtis (table + index each).
 // ADR-219 S1 (T-2072): peer_messages (table + four indexes), peer_session_cost_totals, peer_agent_origin_hops, session_permission_modes.
 // ADR-219 P2 (T-2208): the session_permission_modes probe and the peer_parked_at ALTER (park after Stop).
@@ -386,6 +387,36 @@ const reviewedEffects = [
     "phase": "security_startup_authorized",
     "method": "exec",
     "sql": "CREATE INDEX IF NOT EXISTS idx_shell_oneshot_runs_ended_at ON shell_oneshot_runs(ended_at)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "all",
+    "sql": "PRAGMA table_info(push_subscriptions)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "ALTER TABLE push_subscriptions ADD COLUMN event_level TEXT NOT NULL DEFAULT 'all' CHECK (event_level IN ('all', 'important', 'none'))",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE TABLE IF NOT EXISTS push_outbox (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  endpoint TEXT NOT NULL REFERENCES push_subscriptions(endpoint) ON DELETE CASCADE,\n  payload_json TEXT NOT NULL,\n  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),\n  next_attempt_at INTEGER NOT NULL,\n  expires_at INTEGER NOT NULL,\n  created_at INTEGER NOT NULL\n)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE INDEX IF NOT EXISTS idx_push_outbox_next_attempt_at ON push_outbox(next_attempt_at)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE INDEX IF NOT EXISTS idx_push_outbox_endpoint ON push_outbox(endpoint)",
     "shadow": null
   },
   {

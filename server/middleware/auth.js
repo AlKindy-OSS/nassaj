@@ -27,6 +27,8 @@ import {
 import { configureLoginThrottle } from '../services/login-throttle.service.js';
 import { touchSsoDeviceSession } from '../services/sso-device-session.service.js';
 
+import { parseAuthenticatedBody, parseBodyAfterCredential } from './global-body-limits.js';
+
 const { userDb, appConfigDb, auditLogDb } = databaseModule;
 const deviceAccountSessionsDb = databaseModule.deviceAccountSessionsDb;
 const DEVICE_COOKIE = databaseModule.DEVICE_COOKIE ?? '__Host-nassaj_device';
@@ -431,8 +433,8 @@ const validateApiKey = (req, res, next) => {
 /** 401 code for an SSO device session that was idle for 24 h (ADR-H20 N8). */
 const SSO_SESSION_EXPIRED_CODE = 'sso_session_expired';
 
-// JWT authentication middleware
-const authenticateToken = async (req, res, next) => {
+// JWT / device-session verification; authenticateToken below adds the body.
+const verifyTokenOrDeviceSession = async (req, res, next) => {
   // Platform mode: use single database user
   if (IS_PLATFORM) {
     try {
@@ -696,6 +698,13 @@ const authenticateToken = async (req, res, next) => {
 };
 
 /**
+ * JWT authentication middleware. The request body is parsed only after the
+ * credential verified (T-2200), so an unauthenticated request is refused
+ * before the server reads its JSON/urlencoded body.
+ */
+const authenticateToken = parseBodyAfterCredential(verifyTokenOrDeviceSession);
+
+/**
  * Device-cookie bridge for routes that verify Bearer themselves (session and
  * document shares; ADR-163 amendment 1, inventory M4). With switching on, a
  * device cookie and no Authorization header, the single authenticateToken
@@ -788,7 +797,7 @@ const authenticatePasswordChange = async (req, res, next) => {
   req.passwordChangeSession = true;
   if (!enforceCookieMutationGuard(req, res, JWT_SECRET)) return;
   installIdentityFence(req, res);
-  return next();
+  return parseAuthenticatedBody(req, res, next);
 };
 
 // Role hierarchy (owner ⊇ admin ⊇ user). Higher rank = more privilege. This is

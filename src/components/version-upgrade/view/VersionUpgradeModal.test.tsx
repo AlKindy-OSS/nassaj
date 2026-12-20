@@ -157,7 +157,6 @@ describe('VersionUpgradeModal async updater', () => {
     renderModal();
     await screen.findByText(/Readiness check passed/);
     fireEvent.click(screen.getByRole('button', { name: 'Update Now' }));
-    fireEvent.click(await screen.findByRole('button', { name: /Agree to update/ }));
     await waitFor(() => expect(authenticatedFetch.mock.calls.some(([url]) => url === '/api/system/update/jobs/newer')).toBe(true));
     finish(response(200, { job: { jobId: 'older', state: 'accepted', targetVersion: '2.2.0.0',
       statusUrl: '/api/system/update/jobs/older' } }));
@@ -168,29 +167,28 @@ describe('VersionUpgradeModal async updater', () => {
     expect(postCalls()).toHaveLength(1);
   });
 
-  it('hides the consent card once a discovered job turns active mid-flow (owner defect 2026-09)', async () => {
+  it('never starts an update over a job discovered while the dialog was open (owner defect 2026-09)', async () => {
     let finishDiscovery!: (value: Response) => void;
     authenticatedFetch.mockImplementation(async (url: string) => {
       if (url === '/api/system/update/jobs/active') return new Promise<Response>(resolve => { finishDiscovery = resolve; });
       if (url === PREFLIGHT_URL) return CLEAR_PREFLIGHT();
-      return response(200, { state: 'restart_queued_auto', targetVersion: '2.2.0.1', autoActivate: true });
+      return response(200, { state: 'restart_queued', targetVersion: '2.2.0.1', autoActivate: true });
     });
     renderModal();
     await screen.findByText(/Readiness check passed/);
-    fireEvent.click(screen.getByRole('button', { name: 'Update Now' }));
-    await screen.findByRole('button', { name: /Agree to update/ });
 
     // The discovery fetch (in flight since mount) resolves late with a job
     // that is already mid-restart — a job the owner never started from this
-    // click. The consent card must not linger over the running progress.
+    // dialog. The start frame must give way to the running update.
     finishDiscovery(response(200, { job: { jobId: 'auto-1', state: 'restart_queued', autoActivate: true,
       targetVersion: '2.2.0.1', statusUrl: '/api/system/update/jobs/auto-1' } }));
 
-    await screen.findByText('Update Progress:');
-    expect(screen.queryByRole('button', { name: /Agree to update/ })).toBeNull();
+    await screen.findByRole('heading', { name: enCommon.versionUpdate.heading.running });
+    expect(screen.queryByRole('button', { name: 'Update Now' })).toBeNull();
+    expect(postCalls()).toHaveLength(0);
   });
 
-  it('never reopens the consent card once the active job it hid behind finishes (M-b(1))', async () => {
+  it('never offers the start again once the discovered job finishes (M-b(1))', async () => {
     let statusCalls = 0;
     let finishDiscovery!: (value: Response) => void;
     authenticatedFetch.mockImplementation(async (url: string) => {
@@ -203,23 +201,21 @@ describe('VersionUpgradeModal async updater', () => {
           ? response(200, { state: 'restart_queued', autoActivate: true, targetVersion: '2.2.0.1' })
           : response(200, { state: 'activated', targetVersion: '2.2.0.1' });
       }
-      return response(200, { state: 'restart_queued_auto', targetVersion: '2.2.0.1', autoActivate: true });
+      return response(200, { state: 'restart_queued', targetVersion: '2.2.0.1', autoActivate: true });
     });
     renderModal();
     await screen.findByText(/Readiness check passed/);
-    fireEvent.click(screen.getByRole('button', { name: 'Update Now' }));
-    await screen.findByRole('button', { name: /Agree to update/ });
 
     finishDiscovery(response(200, { job: { jobId: 'auto-1', state: 'restart_queued', autoActivate: true,
       targetVersion: '2.2.0.1', statusUrl: '/api/system/update/jobs/auto-1' } }));
 
-    await screen.findByText('Update Progress:');
-    expect(screen.queryByRole('button', { name: /Agree to update/ })).toBeNull();
-
-    // The job settles into 'activated' (jobActive turns false again); the
-    // consent card this active job hid earlier must stay hidden, not reappear.
+    await screen.findByRole('heading', { name: enCommon.versionUpdate.heading.running });
+    // The job settles into 'activated' (jobActive turns false again): the done
+    // frame, never the start button, and still no request from this dialog.
     await waitFor(() => expect(statusCalls).toBeGreaterThanOrEqual(2), { timeout: 3000 });
-    await waitFor(() => expect(screen.queryByRole('button', { name: /Agree to update/ })).toBeNull());
+    await screen.findByRole('heading', { name: enCommon.versionUpdate.heading.done });
+    expect(screen.queryByRole('button', { name: 'Update Now' })).toBeNull();
+    expect(postCalls()).toHaveLength(0);
   }, 10_000);
 
   it('does not begin polling when a POST completes after unmount', async () => {
@@ -233,7 +229,6 @@ describe('VersionUpgradeModal async updater', () => {
     const view = renderModal();
     await screen.findByText(/Readiness check passed/);
     fireEvent.click(screen.getByRole('button', { name: 'Update Now' }));
-    fireEvent.click(await screen.findByRole('button', { name: /Agree to update/ }));
     await waitFor(() => expect(postCalls()).toHaveLength(1));
     view.unmount();
     finish(response(202, { jobId: 'late-post', state: 'accepted', statusUrl: '/api/system/update/jobs/late-post' }));
@@ -247,7 +242,6 @@ describe('VersionUpgradeModal async updater', () => {
     renderModal();
     await screen.findByText(/Readiness check passed/);
     fireEvent.click(screen.getByRole('button', { name: 'Update Now' }));
-    fireEvent.click(await screen.findByRole('button', { name: /Agree to update/ }));
     await waitFor(() => expect(postCalls()).toHaveLength(1));
     await waitFor(() => expect(localStorage.getItem(UPDATE_ATTEMPT_STORAGE_KEY)).toBeNull());
   });
@@ -257,7 +251,6 @@ describe('VersionUpgradeModal async updater', () => {
     renderModal();
     await screen.findByText(/Readiness check passed/);
     fireEvent.click(screen.getByRole('button', { name: 'Update Now' }));
-    fireEvent.click(await screen.findByRole('button', { name: /Agree to update/ }));
     await waitFor(() => expect(postCalls()).toHaveLength(1));
     await waitFor(() => expect(localStorage.getItem(UPDATE_ATTEMPT_STORAGE_KEY)).toBeNull());
   });
@@ -267,7 +260,6 @@ describe('VersionUpgradeModal async updater', () => {
     renderModal();
     await screen.findByText(/Readiness check passed/);
     fireEvent.click(screen.getByRole('button', { name: 'Update Now' }));
-    fireEvent.click(await screen.findByRole('button', { name: /Agree to update/ }));
     expect(await screen.findByText(/cannot run updates from this copy of the server/)).not.toBeNull();
     expect(screen.queryByText(/update_writers_disabled/)).toBeNull();
   });
@@ -280,8 +272,7 @@ describe('VersionUpgradeModal async updater', () => {
       renderModal();
       await screen.findByText(/Readiness check passed/);
       fireEvent.click(screen.getByRole('button', { name: 'Update Now' }));
-      fireEvent.click(await screen.findByRole('button', { name: /Agree to update/ }));
-      expect(await screen.findByText(/could not verify its repository when it started/), String(reason)).not.toBeNull();
+        expect(await screen.findByText(/could not verify its repository when it started/), String(reason)).not.toBeNull();
       expect(screen.queryByText(/main installation/)).toBeNull();
       cleanup();
     }
@@ -300,7 +291,6 @@ describe('VersionUpgradeModal async updater', () => {
     await screen.findByText(/Readiness check passed/);
     await waitFor(() => expect((screen.getByRole('button', { name: 'Update Now' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: 'Update Now' }));
-    fireEvent.click(await screen.findByRole('button', { name: /Agree to update/ }));
 
     await waitFor(() => expect(postCalls()).toHaveLength(1));
     const [url, options] = postCalls()[0];
@@ -321,7 +311,6 @@ describe('VersionUpgradeModal async updater', () => {
     renderModal();
     await screen.findByText(/Readiness check passed/);
     fireEvent.click(screen.getByRole('button', { name: 'Update Now' }));
-    fireEvent.click(await screen.findByRole('button', { name: /Agree to update/ }));
     await waitFor(() => expect(postCalls()).toHaveLength(1));
     const urls = authenticatedFetch.mock.calls.map(([calledUrl]) => calledUrl);
     const postIndex = urls.indexOf('/api/system/update/jobs');
@@ -527,11 +516,12 @@ describe('VersionUpgradeModal async updater', () => {
       status: () => response(200, { state: 'awaiting_sessions', targetVersion: '1.45.0.0' }),
     });
     renderModal();
-    fireEvent.click(await screen.findByRole('button', { name: 'Prepare update when sessions end' }));
     expect(postCalls()).toHaveLength(0);
-    fireEvent.click(await screen.findByRole('button', { name: /Agree to update/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Prepare update when sessions end' }));
     await waitFor(() => expect(postCalls()).toHaveLength(1));
-    expect(JSON.parse(postCalls()[0][1].body)).toMatchObject({ deferUntilIdle: true, activateWhenIdle: true });
+    expect(JSON.parse(postCalls()[0][1].body)).toEqual({
+      expectedVersion: '1.45.0.0', deferUntilIdle: true, activateWhenIdle: true, consent: { version: '1.45.0.0' },
+    });
   });
 
   it('renews consent only for the stored sealed target, without creating a new update', async () => {
@@ -545,9 +535,8 @@ describe('VersionUpgradeModal async updater', () => {
         activationTargetDigest: 'a'.repeat(64), autoActivate: false }),
     });
     renderModal();
-    fireEvent.click(await screen.findByRole('button', { name: enCommon.versionUpdate.local.activate }));
     expect(postCalls()).toHaveLength(0);
-    fireEvent.click(await screen.findByRole('button', { name: /Agree to update/ }));
+    fireEvent.click(await screen.findByRole('button', { name: enCommon.versionUpdate.local.activate }));
     await waitFor(() => expect(postCalls()).toHaveLength(1));
     expect(postCalls()[0][0]).toBe('/api/system/update/jobs/sealed/confirm');
     expect(JSON.parse(postCalls()[0][1].body)).toEqual({ expectedVersion: '1.44.0.9', targetDigest: 'a'.repeat(64) });
@@ -605,7 +594,7 @@ describe('VersionUpgradeModal async updater', () => {
     }));
     authenticatedFetch.mockResolvedValue(response(200, { state: 'activated', targetVersion: '1.45.0.0' }));
     renderModal();
-    await screen.findByText(/active and the running service has been verified/);
+    await screen.findByRole('heading', { name: enCommon.versionUpdate.heading.done });
     expect(screen.queryByRole('progressbar')).toBeNull();
     expect(document.querySelector('svg.animate-spin')).toBeNull();
   });
@@ -645,12 +634,17 @@ describe('VersionUpgradeModal async updater', () => {
     renderModal();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Start a New Attempt' }));
-    fireEvent.click(await screen.findByRole('button', { name: /Agree to update/ }));
+    // Back on the start frame: nothing is sent until the consenting click.
+    const start = await screen.findByRole('button', { name: 'Update Now' });
+    expect(postCalls()).toHaveLength(0);
+    await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(start);
 
     await waitFor(() => expect(postCalls()).toHaveLength(1));
     expect(postCalls()[0][0]).toBe('/api/system/update/jobs');
     expect(JSON.parse(postCalls()[0][1].body)).toMatchObject({
       expectedVersion: '1.45.0.0',
+      activateWhenIdle: true,
       consent: { version: '1.45.0.0' },
     });
     expect(JSON.parse(localStorage.getItem(UPDATE_ATTEMPT_STORAGE_KEY) || '{}').jobId).toBe('retry-job');
@@ -700,8 +694,9 @@ describe('VersionUpgradeModal async updater', () => {
     expect(screen.getByText(/Commit or stash all local changes/)).not.toBeNull();
     // Server message shown
     expect(screen.getByText('Local changes detected in src/')).not.toBeNull();
-    // Failed state summary
-    expect(screen.getByText(/The update stopped before a verified activation/)).not.toBeNull();
+    // Failed before activation: the header says which version still runs.
+    expect(document.querySelector('[data-version-line]')?.textContent).toBe(`${enCommon.versionUpdate.versionLine.stillOn}1.44.0.1`);
+    expect(screen.getByText('Building candidate').closest('li')?.getAttribute('data-step-tone')).toBe('failed');
   });
 
   it('marks the reported failing phase and never guesses one (B-1381)', async () => {
@@ -713,15 +708,15 @@ describe('VersionUpgradeModal async updater', () => {
       createdAt: Date.now(),
     }));
     storeAttempt();
-    const staging = /Fetching the release, checking tree/;
-    const runtime = /Booting the new process and verifying its build identity/;
+    const failedStep = () => document.querySelector('[data-step-tone="failed"] strong')?.textContent;
     authenticatedFetch.mockResolvedValue(response(200, {
       state: 'failed', targetVersion: '2.3.0.10', strategy: 'git-checkout-v2',
       errorCode: 'candidate_build_failed', failedPhase: 'staging',
     }));
     renderModal();
-    expect(await screen.findByText(staging)).not.toBeNull();
-    expect(screen.queryByText(runtime)).toBeNull();
+    await screen.findByText('Build failed');
+    expect(failedStep()).toBe('Building candidate');
+    expect(screen.queryByText('Verifying runtime')).toBeNull();
     cleanup();
 
     storeAttempt();
@@ -731,8 +726,10 @@ describe('VersionUpgradeModal async updater', () => {
     }));
     renderModal();
     await screen.findByText('Build failed');
-    expect(screen.queryByText(runtime)).toBeNull();
-    expect(screen.queryByText(staging)).toBeNull();
+    // No step is named: the reason itself titles the failed row.
+    expect(failedStep()).toBe('Build failed');
+    expect(screen.queryByText('Verifying runtime')).toBeNull();
+    expect(screen.queryByText('Building candidate')).toBeNull();
   });
 
   it('shows error panel with nested old-shape error code', async () => {
@@ -768,6 +765,7 @@ describe('VersionUpgradeModal async updater', () => {
     }));
     renderModal();
     await screen.findByText('Building candidate');
+    fireEvent.click(screen.getByRole('button', { name: /3 steps completed/ }));
     const expectedPhaseNames = [
       'Queued', 'Finding release', 'Release locked', 'Building candidate',
       'Sealed, ready', 'Awaiting your safe restart', 'Activating',
@@ -897,7 +895,9 @@ describe('VersionUpgradeModal terminal wait (B-1448)', () => {
     routeFetch({ status: () => queued({ state: 'waiting_terminals', code: 'open_terminals', liveSessions: 0,
       openTerminals: { count: 2, attached: 2, detached: 0, usernames: ['owner', 'sara'], detachedClosesAt: null } }) });
     renderModal();
-    expect(await screen.findByText(/Waiting for 2 open terminal\(s\) held by owner, sara to close/)).not.toBeNull();
+    const step = (await screen.findByText('Waiting for 2 open terminals')).closest('li') as HTMLElement;
+    expect(step.getAttribute('aria-current')).toBe('step');
+    expect(step.textContent).toContain('Held by: owner, sara');
   });
 
   it('says when detached Shell tabs close by themselves, in Arabic too', async () => {
@@ -905,7 +905,8 @@ describe('VersionUpgradeModal terminal wait (B-1448)', () => {
     routeFetch({ status: () => queued({ state: 'waiting_terminals', code: 'open_terminals', liveSessions: 0,
       openTerminals: { count: 1, attached: 0, detached: 1, usernames: [], detachedClosesAt: Date.UTC(2026, 8, 30, 12, 0, 0) } }) });
     renderModal();
-    expect(await screen.findByText(/بانتظار إغلاق 1 طرفية مفتوحة.*منها 1 تبويب Shell/)).not.toBeNull();
+    const step = (await screen.findByText('بانتظار إغلاق 1 طرفية مفتوحة')).closest('li') as HTMLElement;
+    expect(step.textContent).toMatch(/منها 1 تبويب Shell مغلق ينتهي وحده عند/);
   });
 
   it('explains a lock-contention deferral instead of "0 live sessions"', async () => {
@@ -1007,7 +1008,7 @@ describe('VersionUpgradeModal close terminals and update (B-1448 slice 2)', () =
       authRole = role;
       routeClose(() => response(500, {}));
       renderModal();
-      await screen.findByText(/Waiting for 2 open terminal\(s\) held by owner, sara/);
+      await screen.findByText('Waiting for 2 open terminals');
       expect(screen.queryByRole('button', { name: BUTTON })).toBeNull();
       cleanup();
     }
@@ -1240,7 +1241,7 @@ describe('i18n coverage — all mapped error codes have ar+en keys', () => {
   ];
 
   // B-1448: the terminal and lock waits exist in both languages with the same placeholders.
-  for (const key of ['waitingTerminals', 'waitingTerminalsUsers', 'detachedTerminals', 'waitingLock']) {
+  for (const key of ['detachedTerminals', 'waitingLock']) {
     it(`has ar+en autoActivate.${key} with matching placeholders`, () => {
       const en = lookup(enCommon, `versionUpdate.autoActivate.${key}`);
       const ar = lookup(arCommon, `versionUpdate.autoActivate.${key}`);
@@ -1501,9 +1502,10 @@ describe('VersionUpgradeModal tidy bottom area (T-2022)', () => {
     serve({ state: 'restart_queued', autoActivate: true,
       autoActivation: { state: 'waiting_sessions', liveSessions: 2, code: null, deadlineAt: null } });
     renderModal();
-    const notice = await screen.findByRole('status');
-    expect(notice.textContent).toContain(arCommon.versionUpdate.scheduled.title);
-    expect(notice.textContent).toContain('2 جلسة حيّة');
+    await screen.findByRole('heading', { name: arCommon.versionUpdate.heading.scheduled });
+    const waits = document.querySelectorAll('[data-step-tone="wait"]');
+    expect(waits).toHaveLength(1);
+    expect(waits[0].textContent).toContain('بانتظار 2 جلسات مفتوحة');
   });
 
   it('waiting_scheduled without a due-soon panel adds no duplicate banner', async () => {
@@ -1511,19 +1513,23 @@ describe('VersionUpgradeModal tidy bottom area (T-2022)', () => {
       autoActivation: { state: 'waiting_scheduled', liveSessions: null, code: null, deadlineAt: null,
         scheduledDueSoon: null, scheduledOverride: false } });
     renderModal();
-    await screen.findByText('يُفعَّل عند خلوّ العقدة');
-    // ADR-252 S6: the one scheduled notice, and no second banner beside it.
-    expect(screen.getAllByRole('status')).toHaveLength(1);
-    expect(screen.getByRole('status').textContent).toContain(arCommon.versionUpdate.scheduled.body.scheduledMessages);
+    await screen.findByRole('heading', { name: arCommon.versionUpdate.heading.scheduled });
+    // ADR-252 S6: the wait is the one current step, with no banner beside it.
+    const waits = document.querySelectorAll('[data-step-tone="wait"]');
+    expect(waits).toHaveLength(1);
+    expect(waits[0].textContent).toContain(arCommon.versionUpdate.wait.scheduledTitle);
+    expect(screen.queryByRole('status')).toBeNull();
     expect(document.body.textContent).not.toContain('سيُفعَّل الإصدار تلقائياً');
   });
 
-  it('cancel action sits in the same row as the terminal-output toggle', async () => {
+  it('cancel action sits in the footer beside Close, the terminal-output toggle above it', async () => {
     serve({ state: 'restart_queued', autoActivate: true, abandonable: true, abandonBlockedReason: null });
     renderModal();
     const cancel = await screen.findByRole('button', { name: 'إلغاء التحديث' });
-    const toggle = screen.getByRole('button', { name: /إظهار مخرجات الطرفية/ });
-    expect(cancel.parentElement).toBe(toggle.parentElement);
+    const footer = cancel.closest('footer') as HTMLElement;
+    expect(within(footer).getByRole('button', { name: 'إغلاق' })).not.toBeNull();
+    const toggle = screen.getByRole('button', { name: 'مخرجات الطرفية' });
+    expect(footer.contains(toggle)).toBe(false);
   });
 
   it('success state: reload button, no cancel action, no resumed note, no strategy line', async () => {
@@ -1534,7 +1540,10 @@ describe('VersionUpgradeModal tidy bottom area (T-2022)', () => {
     renderModal();
     await screen.findByRole('button', { name: 'إعادة تحميل' });
     expect(screen.queryByRole('button', { name: 'إلغاء التحديث' })).toBeNull();
-    expect(screen.getByRole('button', { name: /إظهار مخرجات الطرفية/ })).not.toBeNull();
+    // The done frame stays quiet: the console sits behind the opened step list.
+    expect(screen.queryByRole('button', { name: 'مخرجات الطرفية' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /9 خطوات مكتملة/ }));
+    expect(screen.getByRole('button', { name: 'مخرجات الطرفية' })).not.toBeNull();
     expect(document.body.textContent).not.toContain('استراتيجية التحديث');
     expect(document.body.textContent).not.toContain('عالق');
   });
@@ -1603,7 +1612,8 @@ describe('VersionUpgradeModal never shows contradictory lines (B-1448)', () => {
     serve({ current: waitingTerminals(1, SNAP_A) },
       () => response(200, { jobId: 'term-1', status: 'closed', closed: 1, remaining: 0, activation: 'triggered' }));
     renderModal();
-    await screen.findByText(/بانتظار إغلاق 1 طرفية مفتوحة لدى Nawras/);
+    const waiting = (await screen.findByText('بانتظار إغلاق 1 طرفية مفتوحة')).closest('li') as HTMLElement;
+    expect(waiting.textContent).toContain('أصحابها: Nawras');
     await closeOne(/أغلق 1 طرفية وحدّث/);
     expect(await screen.findByText(/أُغلقت 1 طرفية/)).not.toBeNull();
     // Let a few polls land with the same (now stale) set.
@@ -1654,11 +1664,20 @@ describe('VersionUpgradeModal never shows contradictory lines (B-1448)', () => {
     expect(screen.queryByText(/but 1 are still open/)).toBeNull();
   });
 
-  it('the automatic step names every hold a banner under it can report (sessions, terminals, scheduled messages)', async () => {
+  it('a specific hold is the one current step: no generic "activates when idle" line beside it', async () => {
     serve({ current: waitingTerminals(1, SNAP_A) });
     renderModal();
-    await screen.findByText(/Waiting for 1 open terminal/);
-    const step = screen.getByText('Activating when the node is idle').closest('li') as HTMLElement;
+    const step = (await screen.findByText(/Waiting for 1 open terminal/)).closest('li') as HTMLElement;
+    expect(step.getAttribute('aria-current')).toBe('step');
+    expect(document.querySelectorAll('[aria-current="step"]')).toHaveLength(1);
+    expect(screen.queryByText('Activating when the node is idle')).toBeNull();
+    expect(screen.queryByText(/runs automatically once no session is live/)).toBeNull();
+  });
+
+  it('the plain automatic step still names every hold it can meet (sessions, terminals, scheduled messages)', async () => {
+    serve({ current: queuedJob(null) });
+    renderModal();
+    const step = (await screen.findByText('Activating when the node is idle')).closest('li') as HTMLElement;
     expect(step.textContent).toMatch(/session/);
     expect(step.textContent).toMatch(/terminal/);
     expect(step.textContent).toMatch(/scheduled message/);

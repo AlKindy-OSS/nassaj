@@ -2,21 +2,22 @@
  * Owner-only "cancel update". The server's `abandonable` flag means "safe to
  * cancel now" (no live worker, gate open, runtime still the old one) — it is NOT
  * a stalled-job signal, and the snapshot carries none — so the wording is neutral
- * and the button is secondary. Rendered as flex items of the caller's action row:
- * the button sits at the row's end, messages wrap onto their own full-width line.
- * The click opens the shared confirm dialog (plain words, no restart); confirming
+ * and the button is a quiet one at the start of the dialog's footer, with its
+ * messages under it. The click opens the shared confirm dialog (plain words, no restart); confirming
  * POSTs `/abandon`, then the parent refreshes the job and a self-clearing status
  * line confirms the result. When the job is not abandonable the server's reason
- * is shown as a muted hint instead.
+ * is shown as a short note instead ("Cannot cancel now, …").
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertCircle, CheckCircle2, XCircle } from 'lucide-react';
 
 import { authenticatedFetch } from '../../../utils/api';
 import { useOptionalAuth } from '../../auth/context/AuthContext';
 import SettingsConfirmDialog from '../../settings/view/SettingsConfirmDialog';
 import { abandonUpdateJob, type AbandonBlockedReason, type UpdateJobSnapshot } from '../updateJobClient';
+
+import { UpdateNotice } from './UpdateNotice';
+import { QUIET_BUTTON } from './updateStyles';
 
 interface AbandonUpdateActionProps {
   job: UpdateJobSnapshot;
@@ -32,9 +33,6 @@ const SUCCESS_AUTO_CLEAR_MS = 6 * 1000;
 const HINT_REASONS: ReadonlyArray<AbandonBlockedReason> = [
   'in_flight_restart', 'gate_closed', 'head_moved_unverified',
 ];
-const NOTICE = 'flex basis-full items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 '
-  + 'dark:border-red-900/40 dark:bg-red-900/20 dark:text-red-200';
-
 /** i18n key (under `versionUpdate.abandon.errors`) for a refusal. */
 export function abandonErrorKey(code: string, status: number, reason: AbandonBlockedReason | null): string {
   if (code === 'update_not_abandonable') return reason ? `notAbandonable.${reason}` : 'notAbandonable.unknown';
@@ -86,41 +84,30 @@ export function AbandonUpdateAction({ job, jobId, onAbandoned }: AbandonUpdateAc
 
   if (role !== 'owner' || !jobId) return null;
 
-  const status = done && (
-    <p role="status" className="flex basis-full items-center gap-2 text-xs font-medium text-foreground">
-      <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-      <span>{t(`${BASE}.done`)}</span>
-    </p>
-  );
-  const error = errorKey && (
-    <div role="alert" className={NOTICE}>
-      <AlertCircle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-      <span>{t(`${BASE}.errors.${errorKey}`)}</span>
-    </div>
-  );
+  const status = done && <UpdateNotice tone="success" role="status">{t(`${BASE}.done`)}</UpdateNotice>;
+  const error = errorKey && <UpdateNotice tone="danger" role="alert">{t(`${BASE}.errors.${errorKey}`)}</UpdateNotice>;
 
   if (!job.abandonable) {
     const reason = job.abandonBlockedReason;
     const hint = reason && HINT_REASONS.includes(reason) ? reason : null;
     if (!hint && !status && !error) return null;
     return (
-      <>
+      <div className="space-y-1">
         {status}
         {error}
-        {hint && <p className="basis-full text-xs text-muted-foreground">{t(`${BASE}.blocked.${hint}`)}</p>}
-      </>
+        {hint && <UpdateNotice>{t(`${BASE}.blocked.${hint}`)}</UpdateNotice>}
+      </div>
     );
   }
 
   return (
-    <>
+    <div className="space-y-1">
       <button
         type="button"
         onClick={() => { setErrorKey(null); setConfirming(true); }}
-        className="ms-auto inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        className={`${QUIET_BUTTON} -ms-2`}
       >
-        <XCircle aria-hidden="true" className="h-3.5 w-3.5" />
-        <span>{t(`${BASE}.button`)}</span>
+        {t(`${BASE}.button`)}
       </button>
       {confirming && (
         <SettingsConfirmDialog
@@ -137,6 +124,6 @@ export function AbandonUpdateAction({ job, jobId, onAbandoned }: AbandonUpdateAc
       )}
       {status}
       {error}
-    </>
+    </div>
   );
 }
