@@ -20,6 +20,7 @@ import { listTurnCheckpoints, readTurnCheckpointDiff } from '@/modules/turn-chec
 import { sendAdmissionFailureResponse } from '@/modules/execution-permissions/admission-failure.js';
 
 import { projectsDb } from '../modules/database/index.js';
+import { projectReleaseReadiness } from '../services/project-release-readiness.js';
 import { queryClaudeSDK } from '../claude-sdk.js';
 import { spawnCursor } from '../cursor-cli.js';
 import { buildGitAuthorEnv, getUserGithubToken } from '../utils/gitIdentity.js';
@@ -2284,6 +2285,10 @@ router.get('/remote-status', async (req, res) => {
 
     const branch = await getCurrentBranchName(projectPath);
     const hasCommits = await repositoryHasCommits(projectPath);
+    res.set('Cache-Control', 'private, no-store');
+    const readiness = () => isRepositoryRoot && branch === 'main' && coerceUserId(req.user?.id)
+      ? projectReleaseReadiness({ role: req.user?.role, projectPath, run: spawnAsync })
+      : {};
 
     const { stdout: remoteOutput } = await spawnAsync('git', ['remote'], { cwd: projectPath });
     const remotes = remoteOutput.trim().split('\n').filter(r => r.trim());
@@ -2318,6 +2323,7 @@ router.get('/remote-status', async (req, res) => {
     } catch (error) {
       return res.json({
         hasRemote,
+        ...await readiness(),
         hasUpstream: false,
         isRepositoryRoot,
         branch,
@@ -2335,6 +2341,7 @@ router.get('/remote-status', async (req, res) => {
     const [behind, ahead] = countOutput.trim().split('\t').map(Number);
 
     res.json({
+      ...await readiness(),
       hasRemote: true,
       hasUpstream: true,
       isRepositoryRoot,

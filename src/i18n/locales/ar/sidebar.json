@@ -16,6 +16,7 @@
     "conversationsCount_few": "{{count}} محادثات",
     "conversationsCount_many": "{{count}} محادثة",
     "conversationsCount_other": "{{count}} محادثة",
+    "releaseReady": "الإصدار ⁦{{version}}⁩ جاهز للإطلاق",
     "pushReminder_zero": "لا التزامات جاهزة للدفع",
     "pushReminder_one": "التزام واحد جاهز للدفع",
     "pushReminder_two": "التزامان جاهزان للدفع",

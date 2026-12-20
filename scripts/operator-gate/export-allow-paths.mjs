@@ -73,6 +73,7 @@ const DENY_EXACT = new Set([
     'scripts/release-green-worker.test.mjs',
     'scripts/release-green-record.test.mjs',
     'scripts/lib/release-green-worker.mjs',
+    'scripts/lib/project-readiness.mjs',
     'scripts/lib/release-green-record.mjs',
     'scripts/lib/release-green-record.fixture.mjs',
     // T-2213: auto-start imports the excluded worker; the release target imports the record.

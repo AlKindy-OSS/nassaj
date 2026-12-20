@@ -6,6 +6,7 @@ import {
   Archive,
   Bookmark,
   Check,
+  CircleCheck,
   ChevronDown,
   ChevronRight,
   Edit3,
@@ -141,6 +142,21 @@ type SidebarProjectItemProps = ProjectToolbarProps & {
   t: TFunction;
 };
 
+/** Exposes the eligible version even when the row only has room for the icon. */
+function ReleaseIndicator({ version, label }: { version: string; label: string }) {
+  return (
+    <Tooltip content={label} position="bottom" tapToToggle keyboard
+      wrapperClassName="pointer-events-auto flex-shrink-0 rounded focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+      <span role="img" aria-label={label}
+        className="flex min-h-6 min-w-6 items-center justify-center gap-1 text-[11px] tabular-nums text-[color:var(--project-foreground,hsl(var(--foreground)))]"
+        onClick={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
+        <CircleCheck aria-hidden="true" className="size-3 text-success" />
+        <bdi dir="ltr" className="[@container(max-width:14rem)]:hidden">{version}</bdi>
+      </span>
+    </Tooltip>
+  );
+}
+
 export default function SidebarProjectItem({
   project,
   activeProjectTool,
@@ -192,7 +208,10 @@ export default function SidebarProjectItem({
   const isEditing = editingProject === project.projectId;
   const isBulkProjectSelection = bulkSelectionKind === 'projects';
   const isBulkSelected = bulkSelectedIds.has(project.projectId);
-  const { visibilityRef: pushReminderVisibilityRef, ahead: commitsAhead } = useProjectPushReminder(project.projectId);
+  const auth = useOptionalAuth();
+  const currentUserId = typeof auth?.user?.id === 'number' ? auth.user.id : null;
+  const { visibilityRef: pushReminderVisibilityRef, ahead: commitsAhead, releaseReadyVersion } =
+    useProjectPushReminder(project.projectId, auth?.user?.role === 'owner' ? currentUserId : null);
 
   // Project rosters are secondary data. Only rows that enter the viewport (or
   // receive explicit hover/focus/details intent) may fetch, preventing a large
@@ -219,9 +238,7 @@ export default function SidebarProjectItem({
 
   /* الصور نفسها محكومة بعدد حسابات النظام، تماماً كصفوف الجلسات: على تنصيب
      بحساب واحد لا أحد يُنسب إليه شيء، فيبقى العدّ النصّي وتختفي الصور. */
-  const auth = useOptionalAuth();
   const showParticipantAvatars = Boolean(auth?.isMultiUser);
-  const currentUserId = typeof auth?.user?.id === 'number' ? auth.user.id : null;
   const canOpenProjectMembers = project.canAccess === true;
   // Busy dot: ids of the project's loaded sessions. ProjectBusyDot (B-1431)
   // unions these with whatever the presence/outcome/workflow stores already
@@ -722,7 +739,7 @@ export default function SidebarProjectItem({
                   </div>
                 ) : (
                   <div className="min-w-0">
-                    <div className="flex min-w-0 items-center gap-0.5 overflow-hidden">
+                    <div className="flex min-w-0 items-center gap-0.5 overflow-hidden [container-type:inline-size]">
                       {/* يسبق الزر الاسم في اتجاه RTL، فيظهر مباشرةً على يمين
                           العنوان. يبقى في هذا السطر كي لا يهبط إلى المسار. */}
                       <Tooltip
@@ -780,6 +797,10 @@ export default function SidebarProjectItem({
                         {totalSessionCount}
                         <span className="sr-only"> {sessionCountLabel}</span>
                       </span>
+                      {releaseReadyVersion && (
+                        <ReleaseIndicator version={releaseReadyVersion}
+                          label={t('projects.releaseReady', { version: releaseReadyVersion })} />
+                      )}
                       {commitsAhead !== null && (() => {
                         const pushReminderLabel = t('projects.pushReminder', {
                           count: commitsAhead,

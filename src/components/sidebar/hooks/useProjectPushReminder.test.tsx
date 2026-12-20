@@ -22,12 +22,12 @@ vi.mock('../../../utils/api', () => ({
 
 import { useProjectPushReminder } from './useProjectPushReminder';
 
-type PushReminderState = { visibilityRef: React.MutableRefObject<HTMLDivElement | null>; ahead: number | null };
+type PushReminderState = ReturnType<typeof useProjectPushReminder>;
 
 /** Mounts the hook behind a real DOM node so the IntersectionObserver gate
  * has something to attach to, exactly like SidebarProjectItem does. */
-function Harness({ projectId, onState }: { projectId: string; onState: (s: PushReminderState) => void }) {
-  const state = useProjectPushReminder(projectId);
+function Harness({ projectId, ownerId = 1, onState }: { projectId: string; ownerId?: number | null; onState: (s: PushReminderState) => void }) {
+  const state = useProjectPushReminder(projectId, ownerId);
   onState(state);
   return <div ref={state.visibilityRef} />;
 }
@@ -78,6 +78,46 @@ describe('useProjectPushReminder', () => {
     // focus/visibilitychange dispatches too, inflating call counts.
     cleanup();
     vi.useRealTimers();
+  });
+
+  it('drops a prior project or account’s readiness before new data arrives', async () => {
+    authenticatedFetch.mockResolvedValue({
+      ok: true, json: async () => ({ isRepositoryRoot: true, releaseReadyVersion: '2.4.0.3' }),
+    });
+    const versions: Array<string | null> = [];
+    const onState = (state: PushReminderState) => { versions.push(state.releaseReadyVersion); };
+    const row = render(<Harness projectId="proj-1" onState={onState} />);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(versions[versions.length - 1]).toBe('2.4.0.3');
+    row.rerender(<Harness projectId="proj-2" onState={onState} />);
+    expect(versions[versions.length - 1]).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(versions[versions.length - 1]).toBe('2.4.0.3');
+    row.rerender(<Harness projectId="proj-2" ownerId={null} onState={onState} />);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(versions[versions.length - 1]).toBeNull();
+  });
+
+  it('expires the release indicator even if the refresh hangs', async () => {
+    authenticatedFetch.mockResolvedValueOnce({
+      ok: true, json: async () => ({ isRepositoryRoot: true, releaseReadyVersion: '2.4.0.3' }),
+    }).mockImplementation(() => new Promise(() => {}));
+    const versions: Array<string | null> = [];
+    await act(async () => {
+      render(<Harness projectId="proj-1" onState={s => versions.push(s.releaseReadyVersion)} />);
+    });
+    expect(versions[versions.length - 1]).toBe('2.4.0.3');
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(versions[versions.length - 1]).toBeNull();
+  });
+
+  it.each(['', '2.3.4', '1.2.3.4x', 123, null])('ignores invalid version %s', async releaseReadyVersion => {
+    authenticatedFetch.mockResolvedValue({ ok: true, json: async () => ({ isRepositoryRoot: true, releaseReadyVersion }) });
+    const versions: Array<string | null> = [];
+    await act(async () => {
+      render(<Harness projectId="proj-1" onState={s => versions.push(s.releaseReadyVersion)} />);
+    });
+    expect(versions[versions.length - 1]).toBeNull();
   });
 
   it('re-fetches on a timer instead of freezing after the first result', async () => {

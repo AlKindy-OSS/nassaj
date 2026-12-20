@@ -5,6 +5,7 @@ import { authenticatedFetch } from '../../../utils/api';
 type RemoteStatus = {
   hasUpstream?: unknown;
   ahead?: unknown;
+  releaseReadyVersion?: unknown;
   isRepositoryRoot?: unknown;
 };
 
@@ -36,15 +37,16 @@ const REFRESH_INTERVAL_MS = 60_000;
  * lands mid-poll from doubling the call or letting a slower, older response
  * overwrite a newer one.
  */
-export function useProjectPushReminder(projectId: string): {
+export function useProjectPushReminder(projectId: string, ownerId: number | null = null): {
   visibilityRef: React.MutableRefObject<HTMLDivElement | null>;
   ahead: number | null;
+  releaseReadyVersion: string | null;
 } {
   const visibilityRef = useRef<HTMLDivElement | null>(null);
   const [watching, setWatching] = useState(false);
   const isRowVisibleRef = useRef(false);
   const [ahead, setAhead] = useState<number | null>(null);
-  const inFlightRef = useRef(false);
+  const [release, setRelease] = useState<{ projectId: string; ownerId: number; version: string } | null>(null);
   const requestSeqRef = useRef(0);
 
   useEffect(() => {
@@ -63,21 +65,25 @@ export function useProjectPushReminder(projectId: string): {
   useEffect(() => {
     if (!watching) return;
     const controller = new AbortController();
+    let inFlight = false;
+    let expiry: number | undefined;
+    setRelease(null);
 
     const fetchOnce = async () => {
       // One request at a time: a `focus` and `visibilitychange` firing in
       // the same tick (or a late poll tick overlapping a fetch already in
       // flight) must not spawn a second `git` process pass.
-      if (inFlightRef.current) return;
-      inFlightRef.current = true;
+      if (inFlight) return;
+      inFlight = true;
       const requestSeq = ++requestSeqRef.current;
+      const started = performance.now();
       try {
         const response = await authenticatedFetch(
           `/api/git/remote-status?project=${encodeURIComponent(projectId)}`,
           { signal: controller.signal },
         );
         if (controller.signal.aborted || requestSeq !== requestSeqRef.current) return;
-        if (!response.ok) return;
+        if (!response.ok) { setRelease(null); return; }
         const status = (await response.json()) as RemoteStatus;
         const aheadCount = status.ahead;
         const isAhead = status.isRepositoryRoot === true
@@ -89,11 +95,21 @@ export function useProjectPushReminder(projectId: string): {
         // request already applied.
         if (!controller.signal.aborted && requestSeq === requestSeqRef.current) {
           setAhead(isAhead ? aheadCount : null);
+          window.clearTimeout(expiry);
+          const remaining = REFRESH_INTERVAL_MS - (performance.now() - started);
+          const version = status.releaseReadyVersion;
+          if (ownerId !== null && status.isRepositoryRoot === true && remaining > 0
+            && typeof version === 'string' && /^\d{1,8}(?:\.\d{1,8}){3}$/.test(version)) {
+            setRelease({ projectId, ownerId, version });
+            expiry = window.setTimeout(() => setRelease(null), remaining);
+          } else {
+            setRelease(null);
+          }
         }
       } catch {
-        // The reminder is advisory; failures remain silent and hidden.
+        if (!controller.signal.aborted) setRelease(null);
       } finally {
-        inFlightRef.current = false;
+        inFlight = false;
       }
     };
 
@@ -108,11 +124,13 @@ export function useProjectPushReminder(projectId: string): {
 
     return () => {
       controller.abort();
+      window.clearTimeout(expiry);
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', pollIfVisible);
       window.removeEventListener('focus', pollIfVisible);
     };
-  }, [projectId, watching]);
+  }, [projectId, ownerId, watching]);
 
-  return { visibilityRef, ahead };
+  const releaseReadyVersion = release?.projectId === projectId && release.ownerId === ownerId ? release.version : null;
+  return { visibilityRef, ahead, releaseReadyVersion };
 }

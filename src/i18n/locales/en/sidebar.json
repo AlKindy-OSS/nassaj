@@ -12,6 +12,7 @@
     "all": "All",
     "conversationsCount_one": "{{count}} conversation",
     "conversationsCount_other": "{{count}} conversations",
+    "releaseReady": "Version {{version}} is ready for release",
     "pushReminder_one": "1 commit ready to push",
     "pushReminder_other": "{{count}} commits ready to push",
     "untitledSession": "Untitled Session",

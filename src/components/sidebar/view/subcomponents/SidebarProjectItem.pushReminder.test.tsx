@@ -9,12 +9,13 @@ vi.mock('react-i18next', () => ({
     key === 'projects.pushReminder' ? `${options?.count} commits ready to push` : key
   ), i18n: { language: 'en', dir: () => 'ltr' } }),
 }));
-vi.mock('../../../../contexts/AuthContext', () => ({ useOptionalAuth: () => ({ isMultiUser: false }) }));
+vi.mock('../../../../contexts/AuthContext', () => ({ useOptionalAuth: () => ({ isMultiUser: false, user: { id: 1, role: 'owner' } }) }));
 vi.mock('../../../participants', () => ({ ProjectParticipantsSummary: () => null }));
 vi.mock('../../../../utils/api', () => ({ authenticatedFetch }));
 
 const SidebarProjectItem = (await import('./SidebarProjectItem')).default;
-const t = ((key: string, options?: { count?: number; defaultValue?: string }) =>
+const t = ((key: string, options?: { count?: number; defaultValue?: string; version?: string }) =>
+  key === 'projects.releaseReady' ? `Version ${options?.version} is ready for release` :
   key === 'projects.pushReminder' ? `${options?.count} commits ready to push` : (options?.defaultValue ?? key)) as unknown as TFunction;
 
 let observers: Array<() => void> = [];
@@ -123,5 +124,30 @@ describe('SidebarProjectItem — تذكير الدفْع', () => {
     observers.forEach((notify) => notify());
     await waitFor(() => expect(authenticatedFetch).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('img', { name: /commits ready to push/ })).toBeNull();
+  });
+});
+
+describe('Release readiness in the project list', () => {
+  it('shows the eligible version beside the session count and explains it on focus', async () => {
+    globalThis.IntersectionObserver = ProjectRowObserver as unknown as typeof IntersectionObserver;
+    const status = { isRepositoryRoot: true, releaseReadyVersion: '2.4.0.3' };
+    authenticatedFetch.mockResolvedValue({ ok: true, json: async () => status });
+    render(projectItem());
+    expect(screen.queryByText('2.4.0.3')).toBeNull();
+    observers.forEach((notify) => notify());
+    const label = 'Version 2.4.0.3 is ready for release';
+    const badge = await screen.findByRole('img', { name: label });
+    expect(screen.getByText('2.4.0.3').dir).toBe('ltr');
+    expect(badge.parentElement?.previousElementSibling?.textContent).toContain('176');
+    fireEvent.touchStart(badge, { touches: [{ clientX: 5, clientY: 5 }] });
+    fireEvent.touchEnd(badge, { changedTouches: [{ clientX: 5, clientY: 5 }] });
+    expect((await screen.findByRole('tooltip')).textContent).toBe(label);
+    fireEvent.keyDown(badge.parentElement!, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
+    fireEvent.focus(badge.parentElement!);
+    expect((await screen.findByRole('tooltip')).textContent).toBe(label);
+    authenticatedFetch.mockResolvedValue({ ok: false });
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.queryByRole('img', { name: label })).toBeNull());
   });
 });
