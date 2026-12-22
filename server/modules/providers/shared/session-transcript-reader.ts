@@ -1,4 +1,4 @@
-import type { BigIntStats } from 'node:fs';
+import fs, { type BigIntStats } from 'node:fs';
 import { lstat, realpath, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
@@ -8,7 +8,7 @@ import { sessionsDb } from '@/modules/database/index.js';
 import { isStrictlyUnder, realRoots, recordedTreeRoots } from './contained-file.js';
 import { headerVerdicts } from './header-verdict-cache.js';
 import {
-  listPinnedDirectory, openFileNoFollow, openPinned, PinnedOpenError, type PinnedHandle, type PinnedRefusal,
+  listPinnedDirectory, openFileNoFollow, openPinned, openPinnedSync, PinnedOpenError, type PinnedHandle, type PinnedRefusal,
 } from './pinned-fd.js';
 import {
   transcriptSpecOf, type FileBinder, type HeaderScan, type HeaderVerdict, type TranscriptSpec,
@@ -450,4 +450,53 @@ export async function historyTranscript(
 /** Closes a reader-owned transcript; a supplied one stays with its owner. */
 export async function releaseHistoryTranscript(source: HistoryTranscript | null): Promise<void> {
   if (source?.owned) await source.transcript.fd.close().catch(() => undefined);
+}
+
+type SharedCodexLink = {
+  ownerRoot: string; home: string; jsonlPath: string; sessionId: string; cwd: string; projectPath: string;
+};
+
+function requireSharedTranscript(condition: unknown): asserts condition {
+  if (!condition) throw new Error('CODEX_SHARED_RESUME_UNSAFE');
+}
+
+function checkSharedHeader(fd: number, input: SharedCodexLink) {
+  const buf = Buffer.alloc(1024 * 1024);
+  const bytes = fs.readSync(fd, buf, 0, buf.length, 0);
+  const end = buf.subarray(0, bytes).indexOf(10);
+  requireSharedTranscript(end > 0);
+  const meta = JSON.parse(buf.toString('utf8', 0, end));
+  requireSharedTranscript(meta.type === 'session_meta' && meta.payload?.id === input.sessionId
+    && (meta.payload.cwd === input.cwd || meta.payload.cwd === input.projectPath));
+}
+
+/** ADR-272: expose one authorized, pinned transcript in the caller's disposable private turn home. */
+export function linkSharedCodexTranscript(input: SharedCodexLink) {
+  const { ownerRoot, home, jsonlPath, sessionId } = input;
+  const rel = path.relative(ownerRoot, jsonlPath);
+  requireSharedTranscript(/^sessions\/\d{4}\/\d{2}\/\d{2}\/rollout-[\dT:-]+-[a-f0-9-]+\.jsonl$/.test(rel)
+    && rel.endsWith('-' + sessionId + '.jsonl'));
+  const dir = fs.lstatSync(home);
+  requireSharedTranscript(fs.realpathSync(home) === home && dir.isDirectory()
+    && dir.uid === process.getuid?.() && (dir.mode & 0o777) === 0o700);
+  const link = path.join(home, rel);
+  const { fd, realpath: target, stat } = openPinnedSync(jsonlPath);
+  try {
+    requireSharedTranscript(Number(stat.uid) === process.getuid?.());
+    checkSharedHeader(fd, input);
+    fs.mkdirSync(path.dirname(link), { recursive: true, mode: 0o700 });
+    requireSharedTranscript(fs.realpathSync(path.dirname(link)) === path.dirname(link));
+    const verify = () => {
+      const current = fs.lstatSync(target, { bigint: true });
+      requireSharedTranscript(current.dev === stat.dev && current.ino === stat.ino && current.nlink === 1n
+        && current.uid === stat.uid && current.isFile()
+        && fs.realpathSync(target) === target);
+    };
+    verify();
+    fs.symlinkSync(target, link);
+    verify();
+    return { verifyFile: verify, link };
+  } finally {
+    fs.closeSync(fd);
+  }
 }

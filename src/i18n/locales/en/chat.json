@@ -1,4 +1,10 @@
 {
+  "remoteImage": {
+    "disabled": "External images are disabled",
+    "allow": "Always allow this site",
+    "loading": "Loading image…",
+    "failed": "Could not load the external image. The site may have received the request."
+  },
   "codexImageInput": {
     "unsupported": "Codex could not accept this attachment. Use valid PNG, JPEG, GIF or WebP images, and reduce the number of images if needed. Your text and images remain in the draft.",
     "tooLarge": "The message and its images exceed the Codex size limit. Resize or reduce the images, or shorten the text, then try again. Your draft has been kept."

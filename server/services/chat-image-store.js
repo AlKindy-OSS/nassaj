@@ -19,6 +19,7 @@
  * only ever travels inside the session transcript, which is already restricted to
  * the people who can read that session.
  */
+import { splitImageDataUrl } from '../../shared/image-data-url.js';
 import { promises as fs } from 'fs';
 import path from 'path';
 import os from 'os';
@@ -126,14 +127,12 @@ export function getChatImageRoot() {
  * @returns {{ok: true, bytes: Buffer, extension: string} | {ok: false, reason: string}}
  */
 function decodeImagePayload(image, maxBytesPerImage) {
-  const matches = typeof image?.data === 'string'
-    ? image.data.match(/^data:([^;]+);base64,(.+)$/)
-    : null;
-  if (!matches) {
+  const parsed = splitImageDataUrl(image?.data);
+  if (!parsed) {
     return { ok: false, reason: 'not a base64 data URL' };
   }
 
-  const [, mimeType, base64Data] = matches;
+  const { mimeType, base64Data } = parsed;
   const rawExtension = (mimeType.split('/')[1] || 'png').toLowerCase();
   // An unknown subtype is stored as .png rather than trusting the client to
   // name the file: the serve route only hands back known extensions.

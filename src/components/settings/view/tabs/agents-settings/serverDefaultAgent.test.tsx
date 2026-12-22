@@ -125,13 +125,14 @@ describe('Agents tab follows the server default agent', () => {
     expect(selector().dataset.agent).toBe('opencode');
   });
 
-  it('the delegation mode is not at the top of the page', () => {
+  it('the global delegation mode appears once before the agent selector', () => {
     render(<AgentsSettingsTab {...baseProps} />);
-    expect(screen.queryByRole('radio', { name: 'chat:coordinationLevel.levels.direct.full' })).toBeNull();
+    const direct = screen.getByRole('radio', { name: 'chat:coordinationLevel.levels.direct.full' });
+    expect(direct.compareDocumentPosition(selector()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
 
-describe('DelegationModeSection — inside «التعليمات»', () => {
+describe('DelegationModeSection — shared by all agents', () => {
   it('saves the picked delegation mode as the new default', () => {
     render(<DelegationModeSection />);
     const direct = screen.getByRole('radio', { name: 'chat:coordinationLevel.levels.direct.full' });

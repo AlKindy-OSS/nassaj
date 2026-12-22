@@ -175,7 +175,7 @@
    "plan": "live",
    "subagents": "live"
   },
-  "sharedWriting": "creator_only"
+  "sharedWriting": "supported"
  },
  "antigravity": {
   "capabilities": {

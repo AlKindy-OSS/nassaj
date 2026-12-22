@@ -77,11 +77,12 @@ describe('B-255 unified tab registry', () => {
     expect(SETTINGS_MAIN_TABS.find((t) => t.id === 'sso')?.roles).toEqual(['owner']);
   });
 
-  it('T-1866: system tab is restricted to owner role, same as command-board', () => {
+  it('system tab admits only owner and platform admin', () => {
     const entry = SETTINGS_MAIN_TABS.find((t) => t.id === 'system');
     expect(entry?.roles).toEqual(SYSTEM_TAB_ROLES);
     expect(entry?.roles).toContain('owner');
-    expect(entry?.roles).not.toContain('admin');
+    expect(entry?.roles).toContain('admin');
+    expect(entry?.roles).toHaveLength(2);
   });
 
   it('profile has no role restriction (reachable by all)', () => {

@@ -8,7 +8,9 @@ describe('getSharedWritingSupport', () => {
     expect(getSharedWritingSupport('claude')).toBe('supported');
   });
 
-  it.each(['codex', 'antigravity', 'opencode', 'dsh'])('%s is continued by its creator only', (provider) => {
+  it('codex supports shared writing', () => { expect(getSharedWritingSupport('codex')).toBe('supported'); });
+
+  it.each(['antigravity', 'opencode', 'dsh'])('%s is continued by its creator only', (provider) => {
     expect(getSharedWritingSupport(provider)).toBe('creator_only');
   });
 

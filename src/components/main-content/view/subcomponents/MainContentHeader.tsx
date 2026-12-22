@@ -1,4 +1,5 @@
 import type { MainContentHeaderProps } from '../../types/types';
+import { MaintenanceButton } from '../../../mention-notifications/Maintenance';
 import NotificationBell from '../../../mention-notifications/NotificationBell';
 
 import MobileMenuButton from './MobileMenuButton';
@@ -34,7 +35,7 @@ export default function MainContentHeader({
 
         <div className="flex shrink-0 items-center gap-1.5" data-header-trailing-controls>
           {/* ADR-238 §7: below md the sidebar is a drawer, so the bell lives here. */}
-          <div className="contents md:hidden"><NotificationBell variant="header" /></div>
+          <div className="contents md:hidden"><MaintenanceButton variant="header" /><NotificationBell variant="header" /></div>
           <ModelRedactionWarningBadge
             provider={selectedSession?.__provider}
             sessionId={selectedSession?.id}

@@ -55,6 +55,7 @@ mock.module('@/modules/database/index.js', {
     projectMembersDb: { getRole: (_projectId: string, userId: number) => (members.has(userId) ? 'member' : null) },
     // ADR-104 participant arm (enforcement off): a removed member who wrote stays a participant.
     participantsDb: {
+      resolveStrictSpawnOwnerUserId: () => spawnRows.has(CREATOR) ? CREATOR : null,
       isParticipant: (_sessionId: string, userId: number) => participants.has(userId),
       getOwnersBySessionIds: () => owners.map((owner) => ({ sessionId: SESSION_ID, avatarUrl: null, ...owner })),
       hasSpawnConsent: (_sessionId: string, userId: number) => spawnRows.has(userId),
@@ -235,3 +236,40 @@ test('qa r2 #2: kill switch 0 does not let a non-creator take a spawn row either
   assert.equal(seen.options?.sharedResume, false);
   assert.equal(recordedAsParticipant(seen), true);
 }));
+
+test('Codex: only an authorized writer can resume the original, and revocation invalidates the launch',
+  withLegacyConversation(async recorded => {
+    sessionRow!.provider = 'codex';
+    spawnRows.add(CREATOR);
+    const calls: Frame[] = [];
+    const frames: Frame[] = [];
+    const send = async () => dispatchProviderCommand('codex-command', {
+      command: 'continue', options: { cwd: projectPath, sessionId: SESSION_ID, resume: true,
+        clientMsgId: 'codex-' + frames.length, authorizeCodexSharedResume: 'forged', sharedResume: true },
+    }, { send: (frame: Frame) => frames.push(frame) } as unknown as WebSocketWriter, {
+      getSessionProvider: () => 'codex',
+      queryCodex: async (_: string, options: Frame) => { calls.push(options); },
+    }, MEMBER);
+    await send();
+    assert.equal(calls.length, 1, JSON.stringify(frames));
+    assert.equal(calls[0].sharedResume, true);
+    const check = calls[0].authorizeCodexSharedResume as () => Frame;
+    assert.deepEqual(check(), { ownerId: CREATOR, userId: MEMBER, sessionId: SESSION_ID,
+      projectPath, jsonlPath: recorded });
+    sessionRow!.jsonl_path = recorded + '-changed';
+    assert.throws(check);
+    sessionRow!.jsonl_path = recorded;
+    spawnRows.clear();
+    assert.throws(check);
+    await send();
+    spawnRows.add(CREATOR);
+    process.env.NASSAJ_SHARED_SESSION_WRITING = '0';
+    assert.throws(check);
+    await send();
+    delete process.env.NASSAJ_SHARED_SESSION_WRITING;
+    members.delete(MEMBER);
+    assert.throws(check);
+    await send();
+    assert.equal(calls.length, 1);
+    assert.equal(frames.filter(f => f.code === 'shared_writing_unsupported' && f.canFork === true).length, 3);
+  }));

@@ -55,6 +55,8 @@ export interface HarnessCapabilities {
   /** ADR-199: when the adapter emits the neutral `plan` and `subagent` signals. */
   progress: { plan: ProgressSignalTiming; subagents: ProgressSignalTiming };
   sharedWriting: SharedWritingSupport;
+  /** ADR-272: non-creators must present a verified writer grant for this transcript. */
+  sharedResumeGrant?: 'codex_transcript';
 }
 
 /** B-1707 (owner ruling 2026-10-28): Claude Code's own mode set. */
@@ -89,6 +91,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<BodyAxisId, Readonly<HarnessC
     sharedWriting: 'creator_only',
   }),
   codex: cell({
+    sharedResumeGrant: 'codex_transcript',
     // B-2038: App Server `turn/steer` (the default transport); an SDK-transport run is unarmed.
     steer: { midTurn: 'native', requires: 'codex_transport_app_server' },
     // B-2019: images become `local_image`; other files are not sent.
@@ -96,7 +99,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<BodyAxisId, Readonly<HarnessC
     permissionModes: ['default', 'acceptEdits', 'bypassPermissions'],
     // todo_list is live; subagents are live but anonymous (ADR-199 P4a).
     progress: { plan: 'live', subagents: 'live' },
-    sharedWriting: 'creator_only',
+    sharedWriting: 'supported',
   }),
   antigravity: cell({
     steer: { midTurn: 'none' },

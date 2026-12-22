@@ -1,3 +1,4 @@
+import type { AgentProvider } from '../types/types';
 import { createContext, useContext } from 'react';
 
 /**
@@ -9,6 +10,7 @@ import { createContext, useContext } from 'react';
  * the links simply do not render.
  */
 export type SettingsNavigation = {
+  openHarnessUpdates?: (agent: AgentProvider) => void;
   openAgentAccount: (agent: 'claude' | 'codex') => void;
   openVendors: (companyId: string) => void;
 };

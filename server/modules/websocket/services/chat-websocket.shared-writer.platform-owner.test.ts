@@ -54,6 +54,7 @@ mock.module('@/modules/database/index.js', {
     },
     projectMembersDb: { getRole: () => null },
     participantsDb: {
+      resolveStrictSpawnOwnerUserId: () => CREATOR,
       isParticipant: () => false,
       getOwnersBySessionIds: () => [{ sessionId: SESSION_ID, avatarUrl: null, userId: CREATOR, username: 'creator' }],
       hasSpawnConsent: () => false,
@@ -164,4 +165,27 @@ test('B-1902: disabled owner, admin and a plain non-member are not shared writer
       const seen = await resume(userId);
       assert.notEqual(seen.options?.sharedResume, true, `user ${userId} is never a shared resume`);
     }
+  }));
+
+test('ADR-272: the platform owner continues Codex under own identity; admin role and supervision confer no grant',
+  withCreatorConversation(async recorded => {
+    sessionRow!.provider = 'codex';
+    const calls: Frame[] = [];
+    const send = async (id: number, supervised: boolean) => {
+      const frames: Frame[] = [];
+      await dispatchProviderCommand('codex-command', {
+        command: 'continue', options: { cwd: projectPath, sessionId: SESSION_ID, resume: true, clientMsgId: 'resume-' + id },
+      }, { send: (frame: Frame) => frames.push(frame) } as unknown as WebSocketWriter, {
+        getSessionProvider: () => 'codex',
+        cliTurnSupervisor: { supports: () => supervised, enabledCell: () => supervised },
+        queryCodex: async (_: string, options: Frame) => { calls.push(options); },
+      }, id);
+      return frames.find(frame => frame.code === 'shared_writing_unsupported');
+    };
+    for (const id of [ADMIN, PLAIN, DISABLED_OWNER]) assert.equal((await send(id, false))?.canFork, true);
+    assert.equal((await send(OWNER, true))?.canFork, true);
+    assert.equal(await send(OWNER, false), undefined);
+    assert.equal(calls.length, 1);
+    const check = calls[0].authorizeCodexSharedResume as () => Frame;
+    assert.deepEqual(check(), { ownerId: CREATOR, userId: OWNER, sessionId: SESSION_ID, projectPath, jsonlPath: recorded });
   }));

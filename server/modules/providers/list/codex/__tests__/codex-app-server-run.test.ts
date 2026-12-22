@@ -158,3 +158,42 @@ describe('B-2038 App Server transport (fake App Server)', () => {
   });
 });
 
+
+describe('ADR-272 shared Codex resume', () => {
+  it('sends the original path and id, rechecks authority before turn/start and never runs the SDK', async () => {
+    const checks: string[] = [];
+    const { thread, sdkThread } = makeThread({ FAKE_CODEX_SCRIPT: fake.writeScript(APP_SERVER_TURN_STEPS) }, {
+      resumeThreadId: 'shared',
+      sharedBridge: {
+        path: '/source',
+        verify() { checks.push('verify'); },
+        resumed(id: string, file: string) { checks.push(id + ':' + file); },
+      },
+    });
+    const events = await collect(thread);
+    assert.equal(events[0].thread_id, 'shared');
+    assert.deepEqual(checks, ['verify', 'shared:/source', 'verify']);
+    assert.equal(sdkThread.runs.length, 0);
+  });
+
+  it('never sends or forks if the writer loses access before turn/start', async () => {
+    let resumed = false;
+    const before = fake.trace().length;
+    const { thread, sdkThread } = makeThread({ FAKE_CODEX_SCRIPT: fake.writeScript(APP_SERVER_TURN_STEPS) }, {
+      resumeThreadId: 'shared',
+      sharedBridge: { path: '/source', resumed() { resumed = true; }, verify() { if (resumed) throw new Error('demoted'); } },
+    });
+    await assert.rejects(collect(thread), { code: 'shared_write_transcript_unavailable' });
+    assert.equal(sdkThread.runs.length, 0);
+    assert.ok(!fake.trace().slice(before).some(row => row.method === 'turn/start'));
+  });
+
+  it('refuses an unexpected rollout instead of silently using the SDK', async () => {
+    const { thread, sdkThread } = makeThread({ FAKE_CODEX_SCRIPT: fake.writeScript(APP_SERVER_TURN_STEPS) }, {
+      resumeThreadId: 'shared',
+      sharedBridge: { path: '/source', resumed() { throw new Error('mismatch'); }, verify() {} },
+    });
+    await assert.rejects(collect(thread));
+    assert.equal(sdkThread.runs.length, 0);
+  });
+});

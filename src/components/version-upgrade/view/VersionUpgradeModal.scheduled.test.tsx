@@ -147,7 +147,7 @@ describe('VersionUpgradeModal scheduled state and T0 clock (ADR-252 S6)', () => 
     });
     renderModal();
     expect(await screen.findByText(/^1:15$/)).not.toBeNull();
-    expect(screen.queryByText(/11:15/)).toBeNull();
+    expect(screen.getByRole('timer', { name: 'Total' }).textContent).toBe('11:15');
     // The step's time is shown once, on its own row (T-2216).
     expect(screen.getAllByText(/^1:15$/)).toHaveLength(1);
     expect(screen.queryByRole('heading', { name: enCommon.versionUpdate.heading.scheduled })).toBeNull();

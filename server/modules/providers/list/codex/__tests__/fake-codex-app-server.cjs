@@ -218,7 +218,8 @@ function answer(id, method, params) {
       state.threadId = crypto.randomUUID(); return threadResult(state.threadId);
     case 'thread/resume':
       if (process.env.FAKE_HOLD_THREAD_START === '1') { trace('thread-start-held'); return null; }
-      state.threadId = params.threadId; return threadResult(state.threadId);
+      state.threadId = params.threadId;
+      return { ...threadResult(state.threadId), thread: { ...threadResult(state.threadId).thread, path: params.path } };
     case 'turn/start':
       state.turnId = crypto.randomUUID();
       setImmediate(() => runTurn().catch(error => { trace('fake-error', { message: String(error) }); process.exit(70); }));

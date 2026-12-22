@@ -59,6 +59,7 @@ const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 /** Sends the F7 notice to every active owner of this node. */
 function notifyOwners(notice: OwnerNotice): void {
+  auditLogDb.record('retention_review_due');
   for (const userId of userDb.listActiveOwnerIds()) notifyRetentionReview({ userId, ...notice });
 }
 

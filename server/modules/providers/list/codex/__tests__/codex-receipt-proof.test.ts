@@ -32,6 +32,20 @@ const ROLLOUTS = codexSessionsSandbox('receipt-proof-');
 const rolloutFile = (sessionId: string) => codexRolloutPath(ROLLOUTS, sessionId);
 const realMeta = (sessionId: string) => JSON.parse(codexSessionMetaLine(sessionId)) as unknown;
 
+test('Codex accepts a large image-only first turn and can hash its receipt without matching the full URL', async t => {
+  const sharp = (await import('sharp')).default;
+  const bytes = await sharp({ create: { width: 800, height: 800, channels: 3, background: '#abc' } })
+    .png({ compressionLevel: 0 }).toBuffer();
+  const data = `data:image/png;base64,${bytes.toString('base64')}`;
+  const original = String.prototype.match;
+  t.mock.method(String.prototype, 'match', function (this: string, pattern: RegExp) {
+    if (this === data) throw new RangeError('Maximum call stack size exceeded');
+    return original.call(this, pattern);
+  });
+  assert.deepEqual(validateCodexImageInput('', [data]), { ok: true, dataUrls: [data] });
+  assert.ok(codexReceiptPayloadHash('', [data]));
+});
+
 test('shared Codex image boundary is canonical, ordered and exact at four MiB', () => {
   const prefix = 'data:image/png;base64,';
   const exact = prefix + 'A'.repeat(CODEX_IMAGE_INPUT_MAX_BYTES - prefix.length - 2);

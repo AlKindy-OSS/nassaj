@@ -103,10 +103,10 @@ describe('settings URL destination', () => {
     expect(canOpenSettingsTab('command-board', 'admin')).toBe(false);
   });
 
-  it('T-1866: ?settings=system is a recognized deep link, owner-only like command-board', () => {
+  it('T-1866: ?settings=system is a recognized deep link, accessible to maintenance administrators', () => {
     expect(readSettingsDestination('?settings=system')).toEqual({ tab: 'system' });
     expect(canOpenSettingsTab('system', 'owner')).toBe(true);
-    expect(canOpenSettingsTab('system', 'admin')).toBe(false);
+    expect(canOpenSettingsTab('system', 'admin')).toBe(true);
     expect(canOpenSettingsTab('system', 'user')).toBe(false);
   });
 

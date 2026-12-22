@@ -56,7 +56,9 @@ import {
   isImageFencePre,
   rehypeImageGallery,
 } from '../../utils/rehypeImageGallery';
+import { remoteImageUrl } from '../../utils/remoteImageUrl';
 
+import { RemoteChatImage } from './RemoteChatImage';
 import ChatMessageImage, { ImageNotice } from './ChatMessageImage';
 import AssistantImageGallery from './AssistantImageGallery';
 import { GalleryIndexContext, useGalleryTile } from './assistantImageGalleryContext';
@@ -254,6 +256,12 @@ function resolveInsertError(
 const AssistantImageBlock = ({ raw }: { raw: string }) => {
   const { sessionId } = useChatActions();
   const { source, caption } = parseFenceBody(raw);
+  const remote = remoteImageUrl(source);
+  if (remote) {
+    return <RemoteChatImage url={remote} display={src => (
+      <AssistantImageDisplay src={src} alt={caption || 'image'} caption={caption} />
+    )} />;
+  }
   const resolved = resolveAssistantImage(source, sessionId);
   if (!resolved.ok) return <ImageNotice message={resolved.message} />;
 
@@ -262,34 +270,31 @@ const AssistantImageBlock = ({ raw }: { raw: string }) => {
   return <AssistantImageDisplay src={resolved.src} alt={alt} caption={caption} />;
 };
 
-/**
- * B-1667: صورة Markdown العادية `![alt](src)` في رسائل المساعد وبطاقات الأدوات.
- * بلا هذا العارض كانت react-markdown تُصيِّر `<img src>` عارياً، فيطلب متصفح كل
- * مشاهد الرابط البعيد ويكشف عنوانه وما يُحشى في الرابط من بيانات. القرار نفسه
- * لسياج `image`: البعيد وغير المسموح خطأ مرئي، والمحلي يمرّ بالجلب المصادَق.
- */
+/** Both tool cards and messages use the same permission gate. */
 const MarkdownImage = ({ src, alt }: { src?: unknown; alt?: string }) => {
   const { sessionId } = useChatActions();
-  const resolved = resolveAssistantImage(typeof src === 'string' ? src : '', sessionId);
-  if (!resolved.ok) return <ImageNotice message={resolved.message} />;
-  return (
+  const source = typeof src === 'string' ? src : '';
+  const display = (url: string) => (
     <ChatMessageImage
-      src={resolved.src}
+      src={url}
       alt={alt}
       showLoadError
       loadErrorMessageFor={resolveAssistantImageError}
       objectFit="contain"
     />
   );
+  const remote = remoteImageUrl(source);
+  if (remote) return <RemoteChatImage url={remote} display={display} />;
+  const resolved = resolveAssistantImage(source, sessionId);
+  return resolved.ok ? display(resolved.src) : <ImageNotice message={resolved.message} />;
 };
 
-/** يمنع أي مصدر صورة غير محلي قبل أن يصل إلى أي عارض (دفاع في العمق، B-1667). */
 const BLOCKED_IMAGE_SRC = 'about:blank#remote-image-blocked';
 
 function markdownUrlTransform(url: string, key: string, node: { tagName?: string }): string {
   if (node.tagName !== 'img' || key !== 'src') return defaultUrlTransform(url);
   const kind = classifyImageSrc(url);
-  if (kind === 'remote') return BLOCKED_IMAGE_SRC;
+  if (kind === 'remote') return remoteImageUrl(url)?.href ?? BLOCKED_IMAGE_SRC;
   // data: لا يلمس الشبكة؛ المحوِّل الافتراضي كان يُفرغه فيضيع المرفق.
   return kind === 'data' ? url : defaultUrlTransform(url);
 }

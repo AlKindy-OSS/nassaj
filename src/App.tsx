@@ -15,6 +15,7 @@ import { BrandingProvider } from './contexts/BrandingContext';
 import AppContent from './components/app/AppContent';
 import WikiPanel from './components/wiki/view/WikiPanel';
 import { QuickSettingsPanel } from './components/quick-settings-panel';
+import { MaintenanceProvider } from './components/mention-notifications/Maintenance';
 import { NotificationsProvider } from './components/mention-notifications/NotificationsProvider';
 import i18n from './i18n/config.js';
 
@@ -27,6 +28,7 @@ export function AuthenticatedApp() {
     <WebSocketProvider>
       <ProtectedRoute>
         {/* ADR-238 §5: mounted once; the three bells are views of it. */}
+        <MaintenanceProvider>
         <NotificationsProvider>
         <Routes>
           {/* B-1469 round 4: "/", "/session/:sessionId" and "/scheduled" used to be
@@ -80,6 +82,7 @@ export function AuthenticatedApp() {
           <Route path="/*" element={<AppContent />} />
         </Routes>
         </NotificationsProvider>
+        </MaintenanceProvider>
         {/* The side notch: once for every signed-in page (chat, settings,
             project lists, empty states, the wiki), not only inside chat. */}
         <QuickSettingsPanel />

@@ -75,6 +75,7 @@ test('scheduled backups: restorable WAL copy, private files, seven kept, broken 
     // Before the interval nothing new is taken; after it, one more copy.
     clock += 23 * HOUR;
     assert.equal((await scheduler.checkNow()).status, 'skipped');
+    assert.deepEqual(audits, [{ action: 'db_backup_succeeded', metadata: {} }]);
     assert.equal(backupsIn(directory).length, 1);
     clock += 1 * HOUR;
     assert.equal((await scheduler.checkNow()).status, 'ok');
@@ -101,8 +102,10 @@ test('scheduled backups: restorable WAL copy, private files, seven kept, broken 
     assert.equal(failed.status, 'failed');
     assert.deepEqual(backupsIn(directory), names, 'nothing pruned and the broken copy is gone');
     assert.deepEqual(dbBackupHealth(scheduler), { status: 'failed' });
-    assert.equal(audits.length, 1);
-    assert.equal(audits[0].action, 'db_backup_failed');
+    assert.deepEqual(audits, [
+      ...Array.from({ length: 10 }, () => ({ action: 'db_backup_succeeded', metadata: {} })),
+      { action: 'db_backup_failed', metadata: { status: 'failed', code: failed.code ?? null } },
+    ]);
     assert.deepEqual(fs.readdirSync(directory).filter(name => name.includes('.tmp')), [], 'no temp file left');
 
     // Restore the newest copy with its authority file to a fresh path and boot it.

@@ -93,8 +93,11 @@ test('low disk reads insufficient_disk on /health', async () => {
 test('owner status after a success: count, size, last success, no error', async () => {
   await withDatabase(async (databasePath) => {
     const clock = Date.parse('2026-12-19T00:00:00.000Z');
-    const scheduler = createDbBackupScheduler({ databasePath, env: {}, now: () => clock, logger: quiet });
+    const audits: string[] = [];
+    const scheduler = createDbBackupScheduler({ databasePath, env: {}, now: () => clock, logger: quiet,
+      audit: action => { audits.push(action); } });
     assert.equal((await scheduler.checkNow()).status, 'ok');
+    assert.deepEqual(audits, ['db_backup_succeeded']);
     const owner = scheduler.ownerStatus();
     assert.equal(owner.status, 'ok');
     assert.equal(owner.count, 1);

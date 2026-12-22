@@ -247,3 +247,45 @@ describe('I-9: a server drain while an App Server turn runs', () => {
   });
 });
 
+
+it('ADR-272 queryCodex resumes a project member’s thread as the writer and removes the disposable index', async () => {
+  const owner = database.userDb.createUser('shared_author', 'hash', 'user')!;
+  const project = database.projectsDb.createProjectPath(cwd, 'Shared', owner.id).project!;
+  database.projectMembersDb.addAndRotateProjectAccess(project.project_id, starter.id, 'member', owner.id);
+  const sessionId = '55555555-1111-4111-8111-111111111111';
+  const jsonlPath = path.join(home, '.nassaj-users', String(owner.id), '.codex', 'sessions/2026/12/21',
+    'rollout-2026-12-21T12-00-00-' + sessionId + '.jsonl');
+  fs.mkdirSync(path.dirname(jsonlPath), {recursive:true});
+  fs.writeFileSync(jsonlPath, JSON.stringify({ type:'session_meta', payload:{id:sessionId,cwd} }) + '\n');
+  database.sessionsDb.createSession(sessionId, 'codex', cwd, undefined, undefined, undefined, jsonlPath);
+  database.participantsDb.recordSpawn(sessionId, owner.id, {provider:'codex',projectPath:cwd});
+  const frames: Frame[] = [];
+  const ws = { userId: starter.id, isRunOutputRevoked: () => false, sendViewerFrames: () => {},
+    send: (m: unknown) => frames.push(typeof m === 'string' ? JSON.parse(m) : structuredClone(m)) };
+  const before = fake.trace().length;
+  const runs = sdkRuns;
+  process.env.FAKE_CODEX_SCRIPT = fake.writeScript(ANSWER);
+  const options = { cwd, projectPath:cwd, sessionId, sharedResume:true, permissionMode:'default',
+    authorizeCodexSharedResume: () => ({ownerId:owner.id,userId:starter.id,sessionId,projectPath:cwd,jsonlPath}) };
+  const writerRow = () => database.getConnection().prepare(
+    'SELECT attribution FROM session_participants WHERE session_id = ? AND user_id = ?',
+  ).get(sessionId, starter.id);
+  process.env.FAKE_RC_STATUS = 'enabled';
+  try { await queryCodex('blocked', options, ws); } finally { delete process.env.FAKE_RC_STATUS; }
+  assert.equal(writerRow(), undefined);
+  assert.ok(frames.some(row => row.code === 'shared_writing_unsupported'));
+  const first = queryCodex('continue', options, ws);
+  await queryCodex('overlap', options, ws);
+  await first;
+  assert.ok(frames.some(row => row.code === 'session_busy'));
+  const trace = fake.trace().slice(before);
+  assert.equal(trace.find(row => row.method === 'thread/resume')?.params.path, jsonlPath, JSON.stringify(frames.map(row => row.code)));
+  assert.equal(trace.find(row => row.method === 'turn/start')?.params.threadId, sessionId);
+  assert.deepEqual(writerRow(), {attribution:'shared_write'});
+  const temporary = trace.filter(row => row.event === 'started').at(-1)!.env.codexHome;
+  assert.ok(temporary.includes('.codex-shared-turns'));
+  assert.equal(fs.existsSync(temporary), false);
+  assert.equal(sdkRuns, runs);
+  assert.equal(database.participantsDb.resolveStrictSpawnOwnerUserId(sessionId), owner.id);
+  assert.equal(database.participantsDb.hasSpawnConsent(sessionId, starter.id), false);
+});

@@ -26,8 +26,14 @@ export function batchParallelism(
   return 1;
 }
 
+/** Re-read the active actor's role before each admission, including after a demotion. */
+export function canManageHarnessBatch(userId: number): boolean {
+  const role = userDb.getUserById(userId)?.role;
+  return role === 'owner' || role === 'admin';
+}
+
 export const harnessBatches = new HarnessBatches({
-  owner: userId => userDb.getUserById(userId)?.role === 'owner',
+  owner: canManageHarnessBatch,
   inspect: id => {
     invalidateInstalledVersion(id);
     return getHarnessVersionStatus(id, { getJob: getHarnessUpdateJob });

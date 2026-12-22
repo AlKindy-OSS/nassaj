@@ -1,7 +1,8 @@
+import { hasBase64Alphabet, splitImageDataUrl } from './image-data-url.js';
 export const CODEX_IMAGE_INPUT_MAX_COUNT = 15;
 export const CODEX_IMAGE_INPUT_MAX_BYTES = 4 * 1024 * 1024;
 
-const DATA_URL = /^data:image\/(?:png|jpe?g|gif|webp);base64,([a-zA-Z0-9+/]+={0,2})$/u;
+const IMAGE_MIME = /^image\/(?:png|jpe?g|gif|webp)$/u;
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
 export type CodexImageInputRejection = 'invalid' | 'unsupported' | 'too_large';
@@ -18,9 +19,11 @@ export function validateCodexImageInput(
   const accepted: string[] = [];
   for (const candidate of dataUrls) {
     if (typeof candidate !== 'string') return { ok: false, reason: 'invalid' };
-    const match = candidate.match(DATA_URL);
-    if (!match) return { ok: false, reason: candidate.startsWith('data:image/') ? 'unsupported' : 'invalid' };
-    const body = match[1];
+    const parsed = splitImageDataUrl(candidate);
+    if (!parsed || !IMAGE_MIME.test(parsed.mimeType) || !hasBase64Alphabet(parsed.base64Data)) {
+      return { ok: false, reason: candidate.startsWith('data:image/') ? 'unsupported' : 'invalid' };
+    }
+    const body = parsed.base64Data;
     if (body.length % 4 !== 0) return { ok: false, reason: 'invalid' };
     const padding = body.endsWith('==') ? 2 : body.endsWith('=') ? 1 : 0;
     const lastData = body[body.length - padding - 1];

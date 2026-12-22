@@ -15,6 +15,11 @@ import { getConnection } from '@/modules/database/connection.js';
 export type AuditAction =
   // ADR-266 (B-855): a scheduled database backup failed (status and code only).
   | 'db_backup_failed'
+  | 'db_backup_succeeded'
+  | `harness_${'live' | 'local'}_${'start' | 'resume' | 'tools' | 'permissions'}_${'failed' | 'restored'}`
+  | `resource_${'cpu' | 'memory' | 'storage'}_${'high' | 'restored'}`
+  | 'harness_runtime_failed'
+  | 'harness_runtime_resumed'
   // ADR-219 S1 (T-2072): cross-session relay decisions (no message text).
   | 'peer_relay_intake_failed'
   | 'peer_relay_unregistered_agent_send'
@@ -421,6 +426,14 @@ export type AuditAction =
   // T-1871: installed harness version changed without a Nassaj update job
   // (vendor auto-updater or manual shell update). Metadata { provider, from, to }.
   | 'harness_version_drift'
+  | 'harness_hold_clear'
+  | 'harness_contract_checked'
+  | 'harness_contract_changed'
+  | 'harness_contract_unavailable'
+  | 'harness_monitor_unavailable'
+  | 'harness_monitor_restored'
+  | 'harness_monitor_available'
+  | 'retention_review_due'
   // T-1871 stage 3 snapshot/rollback. Metadata: provider, jobId, versions,
   // counts and bytes only — never a path or a member id.
   | 'harness_update_noop'

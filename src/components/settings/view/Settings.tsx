@@ -223,7 +223,9 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents', deepL
     refresh: refreshPush,
   } = useWebPush(isOpen && activeTab === 'notifications', user?.id);
 
+  const [updateTarget, setUpdateTarget] = useState<AgentProvider>();
   const handleMainTabChange = (tab: SettingsMainTab) => {
+    setUpdateTarget(undefined);
     setActiveTab(tab);
     if (tab !== 'agents') setLocalModelsActiveInAgents(false);
     writeSettingsDestination(tab === 'agents'
@@ -247,6 +249,10 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents', deepL
   };
 
   const navigation: SettingsNavigation = {
+    openHarnessUpdates: (agent) => {
+      handleMainTabChange('system');
+      setUpdateTarget(agent);
+    },
     openAgentAccount: (agent) => {
       handleAgentDestinationChange(agent, 'account');
       handleMainTabChange('agents');
@@ -388,8 +394,8 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents', deepL
                   (الأدوار والتنفيذ الخام والأوامر) — سقف tmpfs وسياسة التخزين
                   وحجوب الصلاحيات انتقلت هنا («النظام»)،
                   بنفس قيد الدور. */}
-              {activeTab === 'system' && user?.role === 'owner' && (
-                <SystemSettingsTab
+              {activeTab === 'system' && canManageUsers && (
+                <SystemSettingsTab updateTarget={updateTarget}
                   fenceFilter={deepLink?.tab === 'system' ? deepLink.fenceFilter : undefined}
                 />
               )}

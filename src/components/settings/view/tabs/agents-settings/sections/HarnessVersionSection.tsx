@@ -9,6 +9,7 @@ import type { HarnessUncheckedProcess, HarnessUncheckedReason } from '../../../.
 import { mayRetryAfterFreshStatus, type HarnessUncheckedDetails } from '../../../../../../hooks/harnessVersionMapping';
 import { useHarnessVersion } from '../../../../../../hooks/useHarnessVersion';
 import { Button } from '../../../../../../shared/view/ui';
+import { useSettingsNavigation } from '../../../SettingsNavigationContext';
 import SettingsCard from '../../../SettingsCard';
 
 import HarnessIntegrationUpdateLine from './HarnessIntegrationUpdateLine';
@@ -100,7 +101,11 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
 }) {
   const { t } = useTranslation('settings');
   const auth = useOptionalAuth();
-  const isOwner = viewerRole ? viewerRole === 'owner' : auth?.user?.role === 'owner';
+  const role = viewerRole ?? auth?.user?.role;
+  const canMaintain = role === 'owner' || role === 'admin';
+  const navigation = useSettingsNavigation();
+  const openCenter = canMaintain && !viewerRole ? navigation?.openHarnessUpdates : undefined;
+  const isOwner = canMaintain && !openCenter;
   const {
     state, checkNow, startUpdate,
     confirmation, confirmPending, refreshConfirmation, cancelConfirmation,
@@ -223,6 +228,7 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
 
         <div className="flex flex-wrap gap-2">
           {(state.status === 'unknown' || state.status === 'unverified' || needsFreshCheck) && <Button type="button" size="sm" variant="outline" onClick={checkNow}><RefreshCw className="me-2 h-4 w-4" aria-hidden />{t('harnessVersion.recheck', { defaultValue: 'إعادة التحقق' })}</Button>}
+          {openCenter && <Button type="button" onClick={() => openCenter(agent)}>{t('maintenance.openUpdates')}</Button>}
           {canStart && <Button type="button" size="sm" onClick={() => void startUpdate()} disabled={submitting}>{t(mayRetryAfterFreshStatus(state) ? 'harnessVersion.retry' : 'harnessVersion.update', { defaultValue: mayRetryAfterFreshStatus(state) ? 'إعادة المحاولة' : 'تحديث' })}</Button>}
           {isOwner && !carrierOnly && state.restoreCompatible && (
             <Button type="button" size="sm" variant="outline" onClick={() => void startRestoreCompatible()} disabled={submitting}>
@@ -294,7 +300,7 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
         {state.log && state.log.length > 0 && <details className="rounded-md border border-border"><summary className="flex min-h-11 cursor-pointer items-center gap-2 px-3 py-2 text-[13px] font-medium text-foreground"><ChevronDown className="h-4 w-4" aria-hidden />{t('harnessVersion.logs', { defaultValue: 'سجلّ التحديث' })}</summary><pre dir="ltr" aria-live="off" className="max-h-48 overflow-auto border-t border-border bg-muted p-3 text-start font-mono text-[13px] text-foreground">{state.log.slice(-200).join('\n')}</pre></details>}
         <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement !== previousAnnouncement.current ? announcement : ''}</span>
         {carrierOnly && <p className="text-[13px] leading-relaxed text-foreground">{t('harnessVersion.glmManagedNote', { defaultValue: 'يعمل GLM عبر OpenCode ويُحدَّث معه.' })}</p>}
-        {!isOwner && <p className="text-[13px] text-foreground">{t('harnessVersion.ownerOnly', { defaultValue: 'التحديث متاح للمالك وحده.' })}</p>}
+        {!canMaintain && <p className="text-[13px] text-foreground">{t('harnessVersion.ownerOnly', { defaultValue: 'التحديث متاح للمالك ومدير النظام.' })}</p>}
         {isOwner && state.manualOnly && <p className="text-[13px] text-muted-foreground">{t('harnessVersion.manualOnlyNote', { defaultValue: 'لا يشملها التحديث التلقائي؛ تُحدَّث يدوياً.' })}</p>}
       </div>
       {confirmation && (

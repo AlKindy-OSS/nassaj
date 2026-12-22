@@ -494,6 +494,7 @@
         "description": "New release is active and verified."
       }
     },
+    "elapsedTotal": "Total",
     "stepperProgress": "Step {{current}} of {{total}}",
     "stepperAriaLabel": "Update phases",
     "ownerActionRequired": "The update is ready. Confirm activation in this dialog.",

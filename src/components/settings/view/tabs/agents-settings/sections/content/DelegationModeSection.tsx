@@ -6,17 +6,7 @@ import { useUiPreferences } from '../../../../../../../hooks/useUiPreferences';
 import SegmentedControl from '../../../../SegmentedControl';
 import SettingsSection from '../../../../SettingsSection';
 
-/**
- * وضع التفويض الافتراضي داخل تبويب «التعليمات» (طلب المالك 2026-10-16).
- *
- * الوضع يحكم كيف يعمل المنسّق — أي ما يُملى عليه — فمكانه بجوار مصادر
- * التعليمات لا أعلى الصفحة. و«التعليمات» فئةٌ لكل وكيل بلا استثناء
- * (‏`visibleCategoriesFor`)، بخلاف «الأذونات» الغائبة عن بعضهم، فيبقى الإعداد
- * في متناول المالك أيّاً كان الوكيل المفتوح.
- *
- * الإعداد **عامّ لا لكل وكيل**: يُخزَّن في `defaultCoordinationLevel` كما كان،
- * والوصف يقول ذلك صراحةً كي لا يُقرأ تفضيلاً للوكيل المفتوح وحده.
- */
+/** One default for every agent, above the agent selector. */
 export default function DelegationModeSection() {
   const { t } = useTranslation(['settings', 'chat']);
   const { preferences, setPreference } = useUiPreferences();

@@ -494,6 +494,7 @@
         "description": "الإصدار الجديد نشط ومتحقَّق منه."
       }
     },
+    "elapsedTotal": "الإجمالي",
     "stepperProgress": "الخطوة {{current}} من {{total}}",
     "stepperAriaLabel": "مراحل التحديث",
     "ownerActionRequired": "التحديث جاهز. أكّد تفعيله من هذه النافذة.",

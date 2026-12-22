@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import type { Project } from '../../../../types/app';
 import { useAuth } from '../../../auth/context/AuthContext';
 import { useRawExecQueue } from '../../../../hooks/useRawExecConfig';
+import { MaintenanceButton } from '../../../mention-notifications/Maintenance';
 import NotificationBell from '../../../mention-notifications/NotificationBell';
 
 import { SystemStatsCollapsed } from './SystemStats';
@@ -100,7 +101,7 @@ export default function SidebarCollapsed({
       </button>
 
       {/* ADR-238 §7: mention bell right after the expand button. */}
-      <NotificationBell variant="rail" />
+      <MaintenanceButton variant="rail" /><NotificationBell variant="rail" />
 
       {/* Terminals quick access (T-940) */}
       <button

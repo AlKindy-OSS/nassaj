@@ -55,7 +55,7 @@ export const SSO_TAB_ROLES: ReadonlyArray<string> = ['owner'];
 export const COMMAND_BOARD_TAB_ROLES: ReadonlyArray<string> = ['owner'];
 
 /** T-1866: the «النظام» tab (Updates/Storage/Permissions) — owner-only, same as Command Board. */
-export const SYSTEM_TAB_ROLES: ReadonlyArray<string> = ['owner'];
+export const SYSTEM_TAB_ROLES: ReadonlyArray<string> = ['owner', 'admin'];
 
 /**
  * Single source of truth for all settings tab metadata (B-255).

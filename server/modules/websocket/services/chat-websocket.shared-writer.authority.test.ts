@@ -31,7 +31,7 @@ const PARTICIPANT_ONLY = 3;
 const INACTIVE_MEMBER = 4;
 const SESSION_ID = 'shared-writer-authority-1';
 
-type SessionRow = { session_id: string; project_path: string; provider: string; created_by: number };
+type SessionRow = { jsonl_path?: string; session_id: string; project_path: string; provider: string; created_by: number };
 let sessionRow: SessionRow | null = null;
 const registeredPaths = new Set<string>();
 const members = new Set<number>([MEMBER, INACTIVE_MEMBER]);
@@ -50,7 +50,11 @@ mock.module('@/modules/database/index.js', {
       getRole: (_projectId: string, userId: number) => (members.has(userId) ? 'member' : null),
     },
     // ADR-104 participant arm: grants write with enforcement off, but is not membership.
-    participantsDb: { isParticipant: (_sessionId: string, userId: number) => userId === PARTICIPANT_ONLY },
+    participantsDb: {
+      resolveStrictSpawnOwnerUserId: () => CREATOR,
+      getOwnersBySessionIds: () => [{ sessionId: SESSION_ID, userId: CREATOR, username: 'creator' }],
+      isParticipant: (_sessionId: string, userId: number) => userId === PARTICIPANT_ONLY,
+    },
     sessionsDb: { getSessionById: (id: string) => (sessionRow?.session_id === id ? sessionRow : null) },
     sessionWorkspaceModesDb: {
       readLegacyEligibility: () => null,
@@ -89,6 +93,7 @@ async function send(principalId: number, data: Frame, seen: { options?: Frame },
     getSessionProvider: () => (sessionRow ? provider : null),
     getActiveClaudeSDKSessions: () => [],
     queryClaudeSDK: recordingRuntime(seen),
+    queryCodex: recordingRuntime(seen),
   } as never;
   await dispatchProviderCommand('claude-command', data, writer, dependencies, principalId);
   return sent.find((frame) => frame.kind === 'complete' && frame.success === false);
@@ -178,12 +183,34 @@ test('flag NASSAJ_SHARED_SESSION_WRITING=0 restores the strict resolver', async 
   });
 });
 
-test('a non-Claude conversation keeps the strict resolver for a shared writer', async () => {
+test('Codex without a known transcript cannot be resumed by a shared writer', async () => {
   await withCreatorConversation(async (repo) => {
     sessionRow = { ...(sessionRow as SessionRow), provider: 'codex' };
     const seen: { options?: Frame } = {};
     const refusal = await send(MEMBER, resumeData(repo, 'member-codex'), seen, 'codex');
-    assert.ok(refusal, 'a codex resume by a non-creator is refused before any launch');
+    assert.ok(refusal, 'unbound transcript is refused before any launch');
     assert.equal(seen.options, undefined);
+  });
+});
+
+test('Codex writer reuses the original overlay with a server-minted grant only', async () => {
+  await withCreatorConversation(async (repo, overlayCwd) => {
+    const jsonlPath = path.join(repo, 'fixture.jsonl');
+    sessionRow = { ...(sessionRow as SessionRow), provider: 'codex', jsonl_path: jsonlPath };
+    const seen: { options?: Frame } = {};
+    const forged = { sharedResume: false, authorizeCodexSharedResume: 'forged' };
+    assert.equal(await send(MEMBER, resumeData(repo, 'member-codex', forged), seen, 'codex'), undefined);
+    assert.equal(seen.options?.cwd, overlayCwd);
+    assert.equal(seen.options?.sharedResume, true);
+    const check = seen.options?.authorizeCodexSharedResume as () => Frame;
+    assert.deepEqual(check(), { sessionId: SESSION_ID, ownerId: CREATOR, userId: MEMBER, projectPath: repo, jsonlPath });
+    for (const principal of [PARTICIPANT_ONLY, INACTIVE_MEMBER]) {
+      const refusal = await send(principal, resumeData(repo, 'refuse-' + principal, forged), {}, 'codex');
+      assert.equal(refusal?.code, 'shared_writing_unsupported');
+    }
+    const own: { options?: Frame } = {};
+    assert.equal(await send(CREATOR, resumeData(repo, 'creator-codex', forged), own, 'codex'), undefined);
+    assert.equal(own.options?.authorizeCodexSharedResume, undefined);
+    assert.equal(own.options?.sharedResume, false);
   });
 });

@@ -21,12 +21,14 @@ import ModelRedactionSection from './ModelRedactionSection';
 type SystemSettingsTabProps = {
   /** B-1076 — معرّف جلسةٍ يفلتر قائمة حجوب الصلاحيات حين يصل من بطاقة صادر. */
   fenceFilter?: string;
+  updateTarget?: string;
 };
 
-export default function SystemSettingsTab({ fenceFilter }: SystemSettingsTabProps) {
+export default function SystemSettingsTab({ fenceFilter, updateTarget }: SystemSettingsTabProps) {
   const { t } = useTranslation('settings');
   const { user } = useAuth();
 
+  if (user?.role === 'admin') return <HarnessUpdatesSection initialAgent={updateTarget} />;
   if (user?.role !== 'owner') return null;
 
   return (
@@ -41,7 +43,7 @@ export default function SystemSettingsTab({ fenceFilter }: SystemSettingsTabProp
     >
       <div className="space-y-8">
         <PrestageSettingsSection viewerRole={user?.role} />
-        <HarnessUpdatesSection />
+        <HarnessUpdatesSection initialAgent={updateTarget} />
         {/* B-2038: the Codex transport switch sits next to the harness switch. */}
         <CodexTransportSection />
         <PeerRelayBudgetSection viewerRole={user?.role} />

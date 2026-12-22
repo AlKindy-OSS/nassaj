@@ -113,8 +113,7 @@ describe('stage timers while the update runs', () => {
     expect(durationIn(current)).toMatch(/^1:0\d$/);
     expect(current.querySelector('[data-step-duration]')?.getAttribute('role')).toBe('timer');
     expect(durationIn(await stepOf(phases.candidate_sealed.name))).toBeNull();
-    // T-2216: no separate total line; each time is shown once, on its own step.
-    expect(document.body.textContent).not.toContain('المدة الكلية');
+    expect(screen.getByRole('timer', { name: 'الإجمالي' }).textContent).toMatch(/^1:3[0-9]$/);
   });
 
   it('an old job without a stage timeline shows no stage timers and no folded total', async () => {
@@ -134,6 +133,7 @@ describe('stage timers while the update runs', () => {
     await stepOf(phases.staging.name);
     const folded = await openCompleted();
     expect(document.querySelector('[data-step-duration]')).toBeNull();
+    expect(screen.queryByRole('timer', { name: 'الإجمالي' })).toBeNull();
     expect(completedTotal(folded)).toBeNull();
   });
 });
@@ -173,6 +173,7 @@ describe('server clock, repeated stages and the wait', () => {
     renderModal();
     await screen.findByRole('button', { name: /خطوات مكتملة/ });
     expect(durationIn(await stepOf(phases.staging.name))).toMatch(/^0:0[4-7]$/);
+    expect(screen.getByRole('timer', { name: 'الإجمالي' }).textContent).toMatch(/^0:(19|2[0-2])$/);
   });
 
   it('a stage entered twice shows the sum of its spans', async () => {

@@ -38,7 +38,7 @@ export type DbBackupSchedulerOptions = {
   env?: NodeJS.ProcessEnv;
   now?: () => number;
   isMaintenanceActive?: () => boolean;
-  audit?: (action: 'db_backup_failed', metadata: Record<string, unknown>) => void;
+  audit?: (action: 'db_backup_failed' | 'db_backup_succeeded', metadata: Record<string, unknown>) => void;
   runTask?: (task: BackupWorkerTask) => Promise<unknown>;
   statfs?: RunScheduledBackupOptions['statfs'];
   logger?: Logger;
@@ -79,6 +79,8 @@ const listBackups = (state: SchedulerState) => {
 const recordAttempt = (state: SchedulerState, outcome: BackupOutcome, atMs: number): void => {
   state.lastAttempt = { atMs, status: outcome.status, code: outcome.code ?? null };
   if (outcome.status === 'ok') {
+    try { state.options.audit?.('db_backup_succeeded', {}); }
+    catch { /* persistence must not affect backup completion */ }
     state.logger.log('[db-backup] backup written', { file: outcome.file, bytes: outcome.bytes });
     return;
   }

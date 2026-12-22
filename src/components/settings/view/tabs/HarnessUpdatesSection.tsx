@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next';
 import { AlertTriangle, Info, PackageCheck } from 'lucide-react';
-import { useState, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { batchSkipReason, type HarnessBatchRow, type HarnessUpdateBatch } from '../../../../../shared/harness-update-batch';
@@ -95,6 +95,7 @@ function RowDetails({ version, enabled }: { version: HarnessVersionStatus; enabl
 }
 
 type RowProps = {
+  viewerRole: string;
   enabled: boolean;
   version: HarnessVersionStatus;
   row?: HarnessBatchRow;
@@ -117,7 +118,7 @@ function BatchRowLine({ row }: { row: HarnessBatchRow }) {
   );
 }
 
-function rowControls({ version, enabled, row, disabled, expanded, toggle }: RowProps, t: TFunction<'settings'>) {
+function rowControls({ viewerRole, version, enabled, row, disabled, expanded, toggle }: RowProps, t: TFunction<'settings'>) {
   const provider = version.provider;
   const status = batchSkipReason(version) ?? (provider !== 'dsh' && version.latestVersion ? 'available' : 'native');
   const label = row?.status === 'confirmation_required' ? 'review' : 'options';
@@ -144,17 +145,24 @@ function rowControls({ version, enabled, row, disabled, expanded, toggle }: RowP
         <span className="sr-only"> {names[provider]}</span>
       </Button>
     ),
-    panel: expanded && <div id={'agent-update-' + provider}>
-      <HarnessVersionSection agent={provider as AgentProvider} viewerRole="owner" />
+    panel: expanded && <div tabIndex={-1} id={'agent-update-' + provider}>
+      <HarnessVersionSection agent={provider as AgentProvider} viewerRole={viewerRole} />
     </div>,
   };
 }
 
-function Updates({ owner }: { owner: string }) {
+function Updates({ owner, viewerRole, initialAgent }: { owner: string; viewerRole: string; initialAgent?: string }) {
   const { t } = useTranslation('settings');
   const info = useHarnessBatch(owner);
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(initialAgent ?? null);
   const { loading, batch, versions, problem, running, busy } = info;
+  useEffect(() => {
+    if (!open || loading) return;
+    const target = document.getElementById('agent-update-' + open);
+    if (!target) { setOpen(null); return; }
+    target.scrollIntoView?.({ block: 'nearest' });
+    target.focus({ preventScroll: true });
+  }, [open, loading]);
   const count = versions.filter(status => batchSkipReason(status) === null).length;
   const blocked = Boolean(problem || loading || running || busy || open);
   const retry = batch?.status === 'finished' && batch.rows.some(row => row.status === 'failed' && row.retryable);
@@ -168,7 +176,7 @@ function Updates({ owner }: { owner: string }) {
           <div className="mt-1 space-y-0.5 border-s-2 border-border ps-3 leading-relaxed">
             <p>{t('harnessBatch.notes.reviewEach')}</p>
             <p>{t('harnessBatch.notes.rollback')}</p>
-            <p>{t('harnessAvailability.description')}</p>
+            {viewerRole === 'owner' && <p>{t('harnessAvailability.description')}</p>}
           </div>
         </details>
         <div className="flex flex-wrap gap-2">
@@ -191,7 +199,7 @@ function Updates({ owner }: { owner: string }) {
           const version = versions.find(entry => entry.provider === id);
           if (!version) return undefined;
           return rowControls({
-            version, enabled,
+            version, enabled, viewerRole,
             row: !problem ? batch?.rows.find(row => row.provider === id) : undefined,
             expanded: open === id,
             disabled: Boolean(loading || problem || running || busy || (open && open !== id)),
@@ -207,9 +215,9 @@ function Updates({ owner }: { owner: string }) {
 }
 
 /** Keep progress isolated by owner, including transitions between two accounts. */
-export default function HarnessUpdatesSection() {
+export default function HarnessUpdatesSection({ initialAgent }: { initialAgent?: string }) {
   const { user } = useAuth();
   const identity = useSyncExternalStore(subscribeIdentityBarrier, getIdentityBarrierSnapshot, getIdentityBarrierSnapshot);
-  if (user?.role !== 'owner' || user.id == null || identity.phase !== 'stable') return null;
-  return <Updates owner={String(user.id)} key={user.id + ':' + identity.version} />;
+  if ((user?.role !== 'owner' && user?.role !== 'admin') || user.id == null || identity.phase !== 'stable') return null;
+  return <Updates initialAgent={initialAgent} owner={String(user.id)} viewerRole={user.role} key={user.role + user.id + ':' + identity.version} />;
 }

@@ -1,3 +1,4 @@
+import { splitImageDataUrl } from '../shared/image-data-url.js';
 import { spawn } from 'child_process';
 import fsSync from 'node:fs';
 import { promises as fs } from 'node:fs';
@@ -300,13 +301,11 @@ async function prepareOpenCodeAttachments(images, files, cwd) {
       tempDir = path.join(os.tmpdir(), 'nassaj-opencode-images', Date.now().toString());
       await fs.mkdir(tempDir, { recursive: true });
       for (const [index, image] of imageList.entries()) {
-        const matches = typeof image?.data === 'string'
-          ? image.data.match(/^data:([^;]+);base64,(.+)$/)
-          : null;
-        if (!matches) {
+        const parsed = splitImageDataUrl(image?.data);
+        if (!parsed) {
           continue;
         }
-        const [, mimeType, base64Data] = matches;
+        const { mimeType, base64Data } = parsed;
         const extension = mimeType.split('/')[1] || 'png';
         const filepath = path.join(tempDir, `image_${index}.${extension}`);
         await fs.writeFile(filepath, Buffer.from(base64Data, 'base64'));

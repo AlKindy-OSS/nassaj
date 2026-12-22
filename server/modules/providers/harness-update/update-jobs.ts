@@ -123,9 +123,21 @@ export function getHarnessUpdateJob(jobId: string): HarnessUpdateJob | null {
   return job ? toPublic(job) : null;
 }
 
+let postUpdate: ((provider: string) => Promise<void>) | undefined;
+
+/** Register the diagnostic once at boot, outside isolated update workers. */
+export function onSuccessfulUpdate(check: (provider: string) => Promise<void>): void {
+  postUpdate = check;
+}
+
 /** Applies `patch` to a job. */
 export function setJob(job: InternalJob, patch: Partial<InternalJob>): void {
+  const check = postUpdate;
+  const completed = patch.status === 'succeeded' && job.status !== 'succeeded' && job.kind !== 'install';
   Object.assign(job, patch);
+  if (completed && check) {
+    void job.done.then(() => check(job.provider)).catch(() => console.warn('[maintenance] interface check unavailable'));
+  }
 }
 
 /** Appends one sanitized, length-capped log line. */

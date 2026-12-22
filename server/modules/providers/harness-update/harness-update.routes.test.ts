@@ -25,7 +25,7 @@ import type { Server } from 'node:http';
 
 import express from 'express';
 
-import { appConfigDb, closeConnection, initializeDatabase } from '@/modules/database/index.js';
+import { appConfigDb, closeConnection, initializeDatabase, userDb } from '@/modules/database/index.js';
 import { AppError } from '@/shared/utils.js';
 
 import { installSingleFile, makeWorld } from './__tests__/harness-world.js';
@@ -44,11 +44,11 @@ let server: Server;
 let baseUrl = '';
 let dbDir = '';
 
-async function call(method: string, urlPath: string, user: TestUser | null, body?: unknown) {
+async function call(method: string, urlPath: string, user: TestUser | null, body?: unknown, clientIp = '192.0.2.1') {
   currentUser = user;
   const response = await fetch(`${baseUrl}${urlPath}`, {
     method,
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    headers: { 'cf-connecting-ip': clientIp, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const json = (await response.json().catch(() => ({}))) as Record<string, unknown>;
@@ -124,10 +124,31 @@ test('B-1468: a 423 STORE_ACCESS_UNPROVABLE body names unchecked processes as { 
   }
 });
 
-test('only an owner may mutate; admin/member/anonymous are refused', async () => {
-  for (const user of [{ id: 2, role: 'admin' }, { id: 3, role: 'user' }]) {
-    const res = await call('POST', '/api/providers/cursor/update', user);
-    assert.equal(res.status, 403);
+test('owner and admin have equal maintenance rights, members and anonymous are refused', async () => {
+  // Separate simulated clients keep the true rate limiter independent of the budget tests.
+  const owner = userDb.createUser('maintenance_owner', 'hash', 'owner');
+  const admin = userDb.createUser('maintenance_admin', 'hash', 'admin');
+  const member = userDb.createUser('maintenance_member', 'hash', 'user');
+  const cases = [
+    ['POST', 'not-a-harness/update', 404],
+    ['POST', 'not-a-harness/install', 404],
+    ['POST', 'not-a-harness/cross', 404],
+    ['POST', 'claude/restore-compatible', 404],
+    ['POST', 'codex/rollback', 404],
+    ['POST', 'codex/recovery', 400],
+    ['POST', 'codex/integration-hold/clear', 404],
+    ['GET', 'codex/snapshots', 200],
+    ['GET', 'update-jobs/absent', 404],
+    ['GET', 'update-batches/current', 200],
+    ['POST', 'update-batches', 400],
+  ] as const;
+  for (const [method, endpoint, expected] of cases) {
+    const url = '/api/providers/' + endpoint;
+    const body = method === 'POST' ? {} : undefined;
+    for (const user of [owner, admin, member]) {
+      const result = await call(method, url, user, body, '192.0.2.' + (10 + user.id));
+      assert.equal(result.status, user === member ? 403 : expected, user.role + ' ' + url);
+    }
   }
   const anonymous = await call('POST', '/api/providers/cursor/update', null);
   assert.equal(anonymous.status, 401);

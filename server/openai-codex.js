@@ -13,6 +13,7 @@
  * - getActiveCodexSessions() - List all active sessions
  */
 
+import { splitImageDataUrl } from '../shared/image-data-url.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -150,15 +151,14 @@ async function prepareCodexInput(command, images) {
   try {
     const input = [{ type: 'text', text: command }];
     for (const [index, image] of imageList.entries()) {
-      const match = typeof image?.data === 'string'
-        ? image.data.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([a-zA-Z0-9+/=]+)$/)
-        : null;
-      if (!match) {
+      const parsed = splitImageDataUrl(image?.data);
+      if (!parsed || !/^image\/[a-zA-Z0-9.+-]+$/.test(parsed.mimeType)
+        || /[^a-zA-Z0-9+/=]/.test(parsed.base64Data)) {
         continue;
       }
-      const extension = match[1].split('/')[1].replace(/[^a-zA-Z0-9]/g, '') || 'png';
+      const extension = parsed.mimeType.split('/')[1].replace(/[^a-zA-Z0-9]/g, '') || 'png';
       const imagePath = path.join(tempDir, `image-${index}.${extension}`);
-      await fs.writeFile(imagePath, Buffer.from(match[2], 'base64'), { mode: 0o600 });
+      await fs.writeFile(imagePath, Buffer.from(parsed.base64Data, 'base64'), { mode: 0o600 });
       input.push({ type: 'local_image', path: imagePath });
     }
 
@@ -630,6 +630,7 @@ async function queryCodexOwned(invocation) {
   let codexSteer = null;
   // ADR-227 / T-2107: the local-engine launch, or null for a cloud Codex chat.
   let localRun = null;
+  let sharedBridge = null;
   let transferEffectEntered = false, iteratorDone = false;
   let receiptWindow = null, reservedNewReceiptSession = null, receiptPayloadHash = null;
   // ADR-206 S2: the run tag of a helpers lease this turn still has to finish (B = 1 only).
@@ -716,7 +717,17 @@ async function queryCodexOwned(invocation) {
   } = options;
 
   const requesterUserId = Number.isInteger(ws?.userId) ? ws.userId : null;
-  if (sessionId) {
+  const sharing = options.sharedResume === true;
+  if (sharing) {
+    if (!sessionId || !requesterUserId || typeof options.authorizeCodexSharedResume !== 'function') {
+      throw new HistoryBudgetError('SESSION_NOT_FOUND');
+    }
+    const source = assertHistorySourceAccessible(sessionId, requesterUserId, 'write');
+    const grant = options.authorizeCodexSharedResume();
+    if (source.jsonl_path !== grant.jsonlPath || source.project_path !== grant.projectPath) {
+      throw new HistoryBudgetError('SESSION_NOT_FOUND');
+    }
+  } else if (sessionId) {
     const sourceSession = assertHistorySourceAccessible(sessionId, requesterUserId, 'restamp');
     const sourceHome = sourceSession.jsonl_path
       ? codexHomeForSessionFile(sourceSession.jsonl_path)
@@ -919,7 +930,8 @@ async function queryCodexOwned(invocation) {
     participantRecorded = true;
     participantsDb.recordSpawn(sid, ws.userId, {
       provider: 'codex',
-      projectPath: workingDirectory,
+      projectPath: sharing ? projectPath : workingDirectory,
+      ...(sharing ? { sharedWriter: true } : {}),
     });
   };
 
@@ -974,6 +986,7 @@ async function queryCodexOwned(invocation) {
       // B-1546: api_key link mode with no key → refused before any spawn, so the
       // run never falls back to the (possibly a grantor's) ChatGPT subscription.
       // A local run carries no OpenAI credential at all, so the gate does not apply.
+      if (sharing && localPath) throw new Error('CODEX_SHARED_LOCAL_UNAVAILABLE');
       if (!localPath) await assertLinkModeRunAllowed(ws?.userId ?? null, 'codex');
       // An admitted launch runs only the identity its decision fingerprinted.
       launchIdentity = permissionExecution
@@ -989,6 +1002,21 @@ async function queryCodexOwned(invocation) {
           && !(await providerModelsService.getChangedActiveModel('codex', sessionId)).changed,
       }) : null;
       spawnEnv = localRun ? localRun.env : resolveProviderEnv(assertModelRunActor(ws?.userId), 'codex', process.env);
+      if (sharing) {
+        const { createSharedTurn } = await import('./modules/providers/list/codex/codex-shared-turn.js');
+        const { materializeGovernanceCopy } = await import('./services/isolation/codex-governance-material.js');
+        try {
+          sharedBridge = createSharedTurn(options.authorizeCodexSharedResume, {
+            sessionId, userId: requesterUserId, projectPath, cwd: workingDirectory, writer: spawnEnv.CODEX_HOME,
+          });
+        } catch { throw new Error('CODEX_SHARED_RESUME_UNSAFE'); }
+        const home = sharedBridge.home;
+        if (!governance.exempt && !materializeGovernanceCopy(home)) throw new Error(GOVERNANCE_MISSING_CODE);
+        materializeCoordinatorAgents(home);
+        materializeCodexSkillsForLaunch(home);
+        materializePersonaCopy(home);
+        spawnEnv = { ...spawnEnv, HOME: path.dirname(runCodexHome), CODEX_HOME: home, CODEX_SQLITE_HOME: home };
+      }
       // T-2175: the same servable image dir a Claude spawn gets (B-1930). Env only, like
       // Cursor/agy/OpenCode: developer instructions stay on the runtime-instructions
       // facade (B-1941); the harness rules already name $NASSAJ_IMAGE_DIR.
@@ -1080,6 +1108,7 @@ async function queryCodexOwned(invocation) {
     // only before turn/start is written.
     const turnTransport = await selectCodexTurnTransport(launchIdentity);
     console.log('[Codex] turn transport', turnTransport);
+    if (sharing && turnTransport.transport !== 'app-server') throw new Error('CODEX_SHARED_TRANSPORT_UNAVAILABLE');
     if (turnTransport.transport === 'app-server') {
       thread = createCodexAppServerThread({
         identity: launchIdentity,
@@ -1090,6 +1119,7 @@ async function queryCodexOwned(invocation) {
         codexHome: codexRunEnv.CODEX_HOME || path.join(codexRunEnv.HOME || os.homedir(), '.codex'),
         expectedHookTrust: trustedHooks.map(({ key, hash }) => ({ key, hash })),
         sdkThread: thread,
+        sharedBridge: sharedBridge ? { ...sharedBridge, started: () => recordParticipant(sessionId) } : undefined,
       });
       codexSteer = armCodexSteerRun({
         thread, starterUserId: ws?.userId, permissionMode,
@@ -1117,7 +1147,7 @@ async function queryCodexOwned(invocation) {
     // Existing sessions can be tracked immediately; new sessions are tracked after thread.started.
     if (capturedSessionId) {
       registerSession(capturedSessionId);
-      recordParticipant(capturedSessionId);
+      if (!sharing) recordParticipant(capturedSessionId);
     }
 
     // Coordinator contract (T-886, D3): ALWAYS injected at the ROOT turn input — never
@@ -1520,7 +1550,16 @@ async function queryCodexOwned(invocation) {
     // reply and kill a server the user asked for (C1).
     if (abortController.signal.aborted || session?.status === 'aborted') turnAborted = true;
 
-    if (!wasAborted) {
+    if (!wasAborted && sharing && (error?.code === 'shared_write_transcript_unavailable'
+      || error?.message === 'CODEX_SHARED_TRANSPORT_UNAVAILABLE'
+      || error?.message === 'CODEX_SHARED_LOCAL_UNAVAILABLE'
+      || error?.message === 'CODEX_SHARED_RESUME_UNSAFE')) {
+      sendMessage(ws, createNormalizedMessage({
+        kind: 'complete', provider: 'codex', sessionId, exitCode: 1, success: false, notStarted: true,
+        code: 'shared_writing_unsupported', canFork: true, ...clientMsgIdField,
+        error: 'The original Codex conversation cannot be resumed safely.',
+      }));
+    } else if (!wasAborted) {
       console.error('[Codex] Error:', error);
 
       // B-32: map spawn/runtime errors to structured codes.
@@ -1661,6 +1700,7 @@ async function queryCodexOwned(invocation) {
     streamedTurn = undefined; streamIterator = undefined; thread = undefined; codex = undefined;
     transferHandle?.release(); transferHandle = undefined;
     if (reservedNewReceiptSession) activeCodexTurnLocks.delete(reservedNewReceiptSession);
+    if (sharedBridge) await sharedBridge.finish();
   }
 }
 

@@ -27,6 +27,11 @@ const KNOWN_GAPS: readonly string[] = [
 ];
 
 describe('G1 harness capability matrix', () => {
+  it('requires a Codex transcript grant only for the declared Codex provider', () => {
+    const providers = [...BODY_AXIS_IDS, ...Object.keys(RUN_ID_CAPABILITY_OVERLAYS), 'agy', 'constructor', null];
+    assert.deepEqual(providers.filter(id => declaredCapabilitiesOf(id)?.sharedResumeGrant === 'codex_transcript'), ['codex']);
+  });
+
   it('has exactly one cell per body-axis harness, in axis order', () => {
     assert.deepEqual(Object.keys(HARNESS_CAPABILITIES), [...BODY_AXIS_IDS]);
   });
@@ -79,7 +84,8 @@ describe('G1 harness capability matrix', () => {
 
   it('shared writing keeps the three states the server used before the matrix', () => {
     assert.equal(sharedWritingOf('claude'), 'supported');
-    for (const id of ['codex', 'antigravity', 'opencode', 'dsh']) assert.equal(sharedWritingOf(id), 'creator_only', id);
+    assert.equal(sharedWritingOf('codex'), 'supported');
+    for (const id of ['antigravity', 'opencode', 'dsh']) assert.equal(sharedWritingOf(id), 'creator_only', id);
     for (const id of ['cursor', 'glm', 'deepseek', 'sakana', 'agy']) assert.equal(sharedWritingOf(id), 'unknown', id);
   });
 

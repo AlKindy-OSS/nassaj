@@ -153,7 +153,8 @@ function formatDisplayDate(isoString: string, locale: string): string {
 
 export default function AccountContent({ agent, authStatus, onLogin, userLink, onRefreshAuthStatus }: AccountContentProps) {
   const { t, i18n } = useTranslation('settings');
-  const isOwner = useOptionalAuth()?.user?.role === 'owner';
+  const role = useOptionalAuth()?.user?.role;
+  const canInstall = role === 'owner' || role === 'admin';
   const installable = isInstallableHarness(agent) ? agent : null;
   const install = useHarnessInstall(installable, onRefreshAuthStatus);
   const isAntigravity = agent === 'antigravity';
@@ -584,7 +585,7 @@ export default function AccountContent({ agent, authStatus, onLogin, userLink, o
               {installInfo.command}
             </code>
             <CopyButton text={installInfo.command} />
-            {isOwner && installable && (
+            {canInstall && installable && (
               <HarnessInstallButton provider={installable} state={install.state} onStart={() => void install.start()} />
             )}
           </div>
@@ -593,7 +594,7 @@ export default function AccountContent({ agent, authStatus, onLogin, userLink, o
               {isolateLtrRuns(t(`harnessInstall.info.${installable}.note`, { defaultValue: installInfo.note }))}
             </p>
           )}
-          {isOwner && installable && (
+          {canInstall && installable && (
             <HarnessInstallProgress
               provider={installable}
               state={install.state}

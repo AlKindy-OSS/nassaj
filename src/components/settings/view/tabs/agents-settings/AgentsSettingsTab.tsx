@@ -10,6 +10,7 @@ import LocalModelsSettingsTab from '../local-models/LocalModelsSettingsTab';
 import type { AgentContext, AgentsSettingsTabProps } from './types';
 import AgentCategoryContentSection from './sections/AgentCategoryContentSection';
 import AgentCategoryTabsSection from './sections/AgentCategoryTabsSection';
+import DelegationModeSection from './sections/content/DelegationModeSection';
 import AgentSelectorSection from './sections/AgentSelectorSection';
 import { visibleCategoriesFor } from './agentCategories';
 import { normalizeHarnessProvider } from '../../../../../hooks/harnessVersionMapping';
@@ -239,6 +240,7 @@ export default function AgentsSettingsTab({
           title={t('mainTabs.agents')}
           description={t('agents.pageDescription')}
         >
+          <div className="pb-5"><DelegationModeSection /></div>
           <AgentSelectorSection
             agents={visibleAgents}
             selectedAgent={selectedAgent}

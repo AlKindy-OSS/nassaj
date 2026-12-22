@@ -1,9 +1,9 @@
 /**
- * B-1667: plain Markdown images `![alt](src)` must not let a remote URL reach
+ * B-1667: plain Markdown images `![alt](src)` by default must not let a remote URL reach
  * any viewer's browser, in assistant messages and in Markdown tool cards.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import { ChatActionsContext, type ChatActionsContextValue } from '../../context/ChatActionsContext';
 import { MarkdownContent } from '../../tools/components/ContentRenderers/MarkdownContent';
@@ -24,6 +24,10 @@ vi.mock('../../../../hooks/useRawExecConfig', () => ({
   invalidateRawExecConfig: () => {},
   refreshRawExecConfig: () => {},
 }));
+const prefs = vi.hoisted(() => ({
+  accountKey: '1', mode: 'off', origins: [] as string[], allow: vi.fn(),
+}));
+vi.mock('../../../../hooks/useRemoteImages', () => ({ useRemoteImages: () => prefs }));
 const mockFetch = vi.hoisted(() => vi.fn());
 vi.mock('../../../../utils/api', () => ({ authenticatedFetch: (...args: unknown[]) => mockFetch(...args) }));
 
@@ -39,7 +43,15 @@ function renderMd(md: string, Component: typeof Markdown | typeof MarkdownConten
 
 const imgSources = () => Array.from(document.querySelectorAll('img')).map((img) => img.getAttribute('src') ?? '');
 
-afterEach(() => { cleanup(); mockFetch.mockReset(); });
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  mockFetch.mockReset();
+  prefs.mode = 'off';
+  prefs.allow.mockReset();
+  prefs.origins = [];
+});
 
 describe('Markdown img renderer (B-1667)', () => {
   it.each([
@@ -86,5 +98,77 @@ describe('Markdown img renderer (B-1667)', () => {
   it('a remote LINK (not an image) still renders as a link', () => {
     renderMd('[docs](https://example.com/docs)');
     expect(screen.getByRole('link', { name: 'docs' }).getAttribute('href')).toBe('https://example.com/docs');
+  });
+});
+
+describe('viewer-controlled remote images (T-2253)', () => {
+  const origin = 'https://images.odoo.com';
+  const src = origin + '/secret.png';
+  const fence = ['```image', src, '```'].join('\n');
+
+  it.each([fence, '![CRM](' + src + ')'])('asks by exact site without sending data before permission: %s', async md => {
+    const fetcher = vi.fn(async () => new Response(new Uint8Array([1]), { headers: { 'Content-Type': 'image/png' } }));
+    vi.stubGlobal('fetch', fetcher);
+    const revoke = vi.fn();
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = () => 'blob:test';
+      static revokeObjectURL = revoke;
+    });
+    prefs.mode = 'ask';
+    prefs.origins = ['https://odoo.com'];
+    const view = renderMd(md);
+    expect(screen.getByText(/images\.odoo\.com/, { selector: 'bdi:not(.sr-only)' })).toBeDefined();
+    expect(document.body.textContent).not.toContain('secret');
+    expect(fetcher).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /السماح دائمًا لهذا الموقع/ }));
+    expect(prefs.allow).toHaveBeenCalledWith(origin);
+    view.unmount();
+    prefs.origins = [origin];
+    const allowed = renderMd(md);
+    await waitFor(() => expect(imgSources()).toEqual(['blob:test']));
+    expect(fetcher).toHaveBeenCalledWith(src, expect.objectContaining({
+      credentials: 'omit', redirect: 'error', mode: 'cors', referrerPolicy: 'no-referrer',
+    }));
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(document.querySelector('img')?.alt).not.toContain('secret');
+    allowed.unmount();
+    expect(revoke).toHaveBeenCalledWith('blob:test');
+  });
+
+  it('cancels pending work on revocation and rejects SVG even when always enabled', async () => {
+    const pending = vi.fn().mockReturnValue(new Promise(() => {}));
+    prefs.mode = 'ask';
+    prefs.origins = [origin];
+    vi.stubGlobal('fetch', pending);
+    const view = renderMd(fence);
+    const signal = pending.mock.calls[0][1].signal;
+    prefs.origins = [];
+    view.rerender(<ChatActionsContext.Provider value={CTX}><Markdown>{fence + '\n'}</Markdown></ChatActionsContext.Provider>);
+    expect(signal.aborted).toBe(true);
+    expect(screen.getByRole('button', { name: /السماح/ })).toBeDefined();
+    view.unmount();
+    prefs.mode = 'always';
+    pending.mockResolvedValue(new Response('<svg/>', { headers: { 'Content-Type': 'image/svg+xml' } }));
+    renderMd(fence);
+    expect(await screen.findByRole('img', { name: /تعذّر/ })).toBeDefined();
+    expect(imgSources()).toEqual([]);
+  });
+
+  it('does not request an internal URL even in always mode', () => {
+    prefs.mode = 'always';
+    vi.stubGlobal('fetch', vi.fn());
+    renderMd('![private](https://127.0.0.1/secret)');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(imgSources()).toEqual([]);
+  });
+
+  it('handles CORS failure without falling back to an external img', async () => {
+    prefs.mode = 'always';
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('CORS')));
+    renderMd(fence);
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole('img', { name: /تعذّر/ })).toBeDefined();
+    expect(imgSources()).toEqual([]);
   });
 });

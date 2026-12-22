@@ -16,6 +16,7 @@ import FeedbackBanner from './FeedbackBanner';
 import type { Feedback } from './FeedbackBanner';
 import OutboxCleanupSection from './OutboxCleanupSection';
 import PasskeysSection from './PasskeysSection';
+import RemoteImagesSection from './RemoteImagesSection';
 import SsoSelfLinkSection from './SsoSelfLinkSection';
 import SteerConsentSection from './SteerConsentSection';
 
@@ -254,6 +255,7 @@ export default function ProfileSettingsTab() {
             </div>
           </form>
         </SettingsSection>
+        <OutboxCleanupSection />
       </div>
 
       {/* Security: password + passkeys. */}
@@ -378,6 +380,7 @@ export default function ProfileSettingsTab() {
 
         {/* Self-link to SSO (T-1939 slice 5). Renders nothing with SSO off. */}
         <SsoSelfLinkSection />
+        <RemoteImagesSection />
       </div>
 
       {/* Collaboration: mid-turn steering consent (T-1903, ADR-190). */}
@@ -393,12 +396,6 @@ export default function ProfileSettingsTab() {
         {activeTab === 'collaboration' && <MySharesPanel />}
       </div>
 
-      {/* Stuck local outbox cleanup (T-1382/B-1370) — this device/browser's
-          data, not tied to any inner tab above, so it stays reachable
-          whichever one is open. */}
-      <div className="space-y-8 pt-3">
-        <OutboxCleanupSection />
-      </div>
     </SettingsSection>
   );
 }

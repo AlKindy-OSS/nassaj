@@ -1,4 +1,5 @@
 /* eslint-disable boundaries/dependencies -- realtime composition uses dependency-light leaf seams and partial module mocks. */
+import { splitImageDataUrl } from '../../../../shared/image-data-url.js';
 import fs from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -29,6 +30,7 @@ import {
 // member a mock omits (it is only dereferenced on the gate's own code path),
 // whereas a static named import would fail ESM linking against such a mock.
 import * as databaseModule from '@/modules/database/index.js';
+import { createTurnMonitor } from '@/modules/websocket/services/maintenance-runtime.js';
 // ADR-239: imported from its file (not the barrel) so stubs of the database barrel keep the real acceptor.
 import {
   createStartedTurnAcceptor, mentionOriginForPrincipal,
@@ -122,7 +124,7 @@ import { reportWriterLeaseRefusal, withLocalUpdateWriterLease } from '../../../s
 // truth for globally disabled providers (T-864). Relative on purpose: the `@/`
 // alias maps to server/* only.
 import { isProviderGloballyDisabled } from '../../../../shared/disabledProviders.js';
-import { sharedWritingOf } from '../../../../shared/harness-capabilities.contract.js';
+import { declaredCapabilitiesOf, sharedWritingOf } from '../../../../shared/harness-capabilities.contract.js';
 import {
   PROVIDER_REMOVED_CODE,
   PROVIDER_REMOVED_MESSAGE,
@@ -154,7 +156,7 @@ type ChatIncomingMessage = AnyRecord & {
 };
 
 const DEFAULT_PROVIDER: LLMProvider = 'claude';
-const CHAT_IMAGE_DATA_URL = /^data:image\/(png|jpe?g|gif|webp|svg\+xml);base64,([a-zA-Z0-9+/]+={0,2})$/u;
+const CHAT_IMAGE_MIME = /^image\/(?:png|jpe?g|gif|webp|svg\+xml)$/u;
 
 type AttachmentIdentity =
   | { kind: 'none' }
@@ -175,12 +177,12 @@ export function readAttachmentIdentity(images: unknown): AttachmentIdentity {
     if (typeof data !== 'string' || data.length > Math.ceil(maxBytes / 3) * 4 + 64) {
       return { kind: 'invalid' };
     }
-    const match = data.match(CHAT_IMAGE_DATA_URL);
-    if (!match) return { kind: 'invalid' };
-    const bytes = Buffer.from(match[2], 'base64');
+    const parsed = splitImageDataUrl(data);
+    if (!parsed || !CHAT_IMAGE_MIME.test(parsed.mimeType)) return { kind: 'invalid' };
+    const bytes = Buffer.from(parsed.base64Data, 'base64');
     total += bytes.length;
     if (bytes.length === 0 || bytes.length > maxBytes || total > imageMaxTotalBytes
-      || bytes.toString('base64') !== match[2]) return { kind: 'invalid' };
+      || bytes.toString('base64') !== parsed.base64Data) return { kind: 'invalid' };
     digests.push(createHash('sha256').update(bytes).digest('hex'));
     dataUrls.push(data);
   }
@@ -1137,6 +1139,49 @@ function resumeIdentityFor(
   return { sharedResume, sharedParticipant: creator !== 'self' };
 }
 
+function requiresCodexGrant(provider: unknown): boolean {
+  return declaredCapabilitiesOf(provider)?.sharedResumeGrant === 'codex_transcript';
+}
+
+/** ADR-272: only a registered project writer may use another member's original Codex transcript. */
+function codexSharedGrant(sessionId: string | null, userId: number | null) {
+  if (!sessionId || userId === null || !isSharedSessionWritingEnabled()) return null;
+  try {
+    const ownerId = databaseModule.participantsDb.resolveStrictSpawnOwnerUserId(sessionId);
+    if (!ownerId || ownerId === userId || !isSharedSessionWriter(sessionId, userId)) return null;
+    const row = databaseModule.sessionsDb.getSessionById(sessionId);
+    if (!row || !requiresCodexGrant(row.provider) || row.session_id !== sessionId || !row.jsonl_path || !row.project_path) return null;
+    const project = databaseModule.projectsDb.getProjectPath(row.project_path);
+    if (!project || !databaseModule.projectsDb.isProjectWritableByUser(project.project_id, userId)) return null;
+    return Object.freeze({ sessionId, userId, ownerId, projectPath: row.project_path, jsonlPath: row.jsonl_path });
+  } catch {
+    return null;
+  }
+}
+
+/** Capture only trusted facts. Re-resolve the creator's binding and the writer's authority at hand-off. */
+function codexSharedAuthority(
+  grant: NonNullable<ReturnType<typeof codexSharedGrant>>,
+  workspace: ReturnType<typeof resolveSessionWorkspaceForLaunch> | null,
+) {
+  return () => {
+    const { sessionId, userId, ownerId, projectPath, jsonlPath } = grant;
+    const fresh = codexSharedGrant(sessionId, userId);
+    if (!workspace || fresh?.ownerId !== ownerId || fresh.projectPath !== projectPath || fresh.jsonlPath !== jsonlPath) {
+      throw new Error('Shared conversation authorization changed.');
+    }
+    const ownerBinding = resolveSessionWorkspaceForLaunch({
+      sessionId, projectPath, principalId: ownerId, access: 'owner',
+      legacyEligible: Boolean(databaseModule.sessionWorkspaceModesDb.readLegacyEligibility(sessionId, projectPath, 'codex')),
+    });
+    if (workspace.logicalProjectPath !== projectPath || ownerBinding.cwd !== workspace.cwd
+      || ownerBinding.isolation !== workspace.isolation || ownerBinding.generation !== workspace.generation) {
+      throw new Error('Shared conversation workspace changed.');
+    }
+    return grant;
+  };
+}
+
 /** Providers whose conversation a member can fork into one of his own (forkSessionAtMessage). */
 const FORKABLE_PROVIDERS: ReadonlySet<string> = new Set(['claude', 'codex']);
 
@@ -1151,12 +1196,14 @@ export function sharedWritingUnsupportedRefusal(input: {
   resumeSessionId: string | null;
   userId: number | null;
   supervisedClaude: boolean;
+  codexAuthorized?: boolean;
 }): Parameters<typeof createNormalizedMessage>[0] | null {
   const { provider, resumeSessionId, userId } = input;
   // ADR-173 v1: the matrix (shared/harness-capabilities.contract.ts) names the harnesses whose
   // conversation only its creator may continue; the composer reads the same cell.
   const unsupported = sharedWritingOf(provider) === 'creator_only'
-    || (provider === 'claude' && input.supervisedClaude);
+    || (provider === 'claude' && input.supervisedClaude)
+    || (requiresCodexGrant(provider) && !input.codexAuthorized);
   if (!unsupported || !resumeSessionId || userId === null) return null;
   let creator: { userId: number; username: string } | undefined;
   try {
@@ -1574,6 +1621,7 @@ function readCoordinationLevel(data: ChatIncomingMessage): CoordinationLevel {
 }
 
 function withCoordinationMetadata(
+  monitor: ReturnType<typeof createTurnMonitor>,
   writer: WebSocketWriter,
   data: ChatIncomingMessage,
   principalId: string | number | null,
@@ -1606,6 +1654,7 @@ function withCoordinationMetadata(
       && (!event.actualSessionId || event.actualSessionId === (boundSessionId ?? knownSessionId))
       && (!event.newSessionId || !event.sessionId || event.newSessionId === event.sessionId);
     const isTerminalEvent = event.kind === 'complete' || event.kind === 'error';
+    if (matchesTurn) monitor.observe(event, clientMsgId);
     const provesNotStarted = event.notStarted === true || event.code === 'session_busy';
     const enriched = {
       ...event,
@@ -2458,7 +2507,11 @@ async function dispatchFencedProviderCommand(
 
   const isRevivedAgentRun = glmCarrierRun || hostedSupervisionSupported;
 
+  const needsCodexGrant = requiresCodexGrant(targetProvider);
+  const codexGrant = needsCodexGrant && !cliSupervisionSupported && !hostedSupervisionSupported && !agentRequested
+    ? codexSharedGrant(resumeSessionId, toNumericUserId(principalId)) : null;
   const sharedRefusal = sharedWritingUnsupportedRefusal({
+    codexAuthorized: Boolean(codexGrant),
     provider: targetProvider, resumeSessionId, userId: toNumericUserId(principalId),
     supervisedClaude: hostedSupervisionSupported,
   });
@@ -2652,7 +2705,9 @@ async function dispatchFencedProviderCommand(
     }
   }
 
+  const monitor = createTurnMonitor(targetProvider, resumeSessionId);
   writer = withCoordinationMetadata(
+    monitor,
     writer,
     data,
     principalId,
@@ -2680,7 +2735,7 @@ async function dispatchFencedProviderCommand(
     )
     : null;
   let sessionWorkspace: ReturnType<typeof resolveSessionWorkspaceForLaunch> | null = null;
-  const workspaceAccess = sessionWorkspaceAccessFor(targetProvider, resumeSessionId, ingressUserId);
+  const workspaceAccess = codexGrant ? 'session_writer' : sessionWorkspaceAccessFor(targetProvider, resumeSessionId, ingressUserId);
   if (resumeSessionId && !logicalProjectPath) {
     writer.send(createNormalizedMessage({
       kind: 'complete', provider: targetProvider, exitCode: 1, success: false,
@@ -2831,7 +2886,10 @@ async function dispatchFencedProviderCommand(
     authenticatedPrincipal,
     vendorReceiptInvocation,
     // ADR-173 (qa condition 1, R3): always server-written, after the client's options.
-    ...resumeIdentityFor(sessionWorkspace, workspaceAccess, resumeSessionId, ingressUserId),
+    ...(needsCodexGrant
+      ? { sharedResume: Boolean(codexGrant), sharedParticipant: Boolean(codexGrant) }
+      : resumeIdentityFor(sessionWorkspace, workspaceAccess, resumeSessionId, ingressUserId)),
+    authorizeCodexSharedResume: codexGrant ? codexSharedAuthority(codexGrant, sessionWorkspace) : undefined,
   });
 
   const permissionOptionsFor = (
@@ -2884,6 +2942,7 @@ async function dispatchFencedProviderCommand(
       const failure = reportAdmissionFailure({
         entrypoint: 'ws.chat', sessionId: resumeSessionId, userId: ingressUserId, provider, purpose,
       }, error);
+      if (failure.code === 'permission_admission_unavailable') monitor.permission(false);
       writer.send(createNormalizedMessage({
         kind: 'complete', provider, exitCode: 1, success: false,
         ...admissionFailurePayload(failure),
@@ -2901,6 +2960,7 @@ async function dispatchFencedProviderCommand(
       }));
       return null;
     }
+    monitor.permission(true);
     // ADR-248 Decision 7: the one automatic relaunch after a grant 401 is a new launch,
     // so it crosses this gateway again under a server launch id; denied → no relaunch.
     const reauthorizeGrantRelaunch = (relaunchSessionId: string) => {

@@ -127,6 +127,6 @@ export function canOpenSettingsTab(tab: SettingsMainTab, role?: string): boolean
   if (tab === 'users') return role === 'owner' || role === 'admin';
   if (tab === 'sso') return role === 'owner';
   if (tab === 'command-board') return role === 'owner';
-  if (tab === 'system') return role === 'owner';
+  if (tab === 'system') return role === 'owner' || role === 'admin';
   return true;
 }

@@ -111,8 +111,16 @@ describe('System owner updates', () => {
     expect(await screen.findByRole('button', { name: arSettings.harnessVersion.recovery.retry })).toBeTruthy();
     expect(calls()).toHaveLength(0);
   });
-  it('does not fetch or render for non-owners', () => {
+  it('allows admin maintenance and keeps owner-only settings hidden', async () => {
     role = 'admin';
+    render(<SystemSettingsTab />);
+    expect(await all()).toBeTruthy();
+    expect(screen.queryByText('نسّاج')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /خيارات التحديث.*Codex/ }));
+    expect(await screen.findByRole('button', { name: 'تحديث' })).toBeTruthy();
+  });
+  it('does not fetch or render for ordinary members', () => {
+    role = 'user';
     const { container } = render(<SystemSettingsTab />);
     expect(container.textContent).toBe('');
     expect(fetchMock).not.toHaveBeenCalled();

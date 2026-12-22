@@ -220,7 +220,7 @@ async function requestRoute(method: string, url: string, role: string, body: unk
   });
 }
 
-test('owner-only current and start endpoints are mounted and reject forged requests', async () => {
+test('maintenance current and start endpoints are mounted and reject forged requests', async () => {
   const { auditLogDb, userDb } = await import('@/modules/database/index.js');
   const record = auditLogDb.record;
   const getUser = userDb.getUserById;
@@ -506,4 +506,73 @@ test('NASSAJ_HARNESS_BATCH_PARALLEL: unset is all rows, valid is capped, invalid
     assert.equal(warnings.length, warned ? 1 : 0, String(raw));
     if (warned) assert.equal(JSON.stringify(warnings).includes(String(raw)), false, 'value never logged');
   }
+});
+
+test('an active admin starts a batch under their own identity and demotion stops all later launches', async () => {
+  const { initializeDatabase, userDb } = await import('@/modules/database/index.js');
+  const { canManageHarnessBatch } = await import('./update-batch-runtime.js');
+  await initializeDatabase();
+  const admin = userDb.createUser('batch_admin', 'hash', 'admin');
+  const actors: number[] = [];
+  const { batches, calls } = fixture({
+    owner: canManageHarnessBatch,
+    launch: async (id, actor) => {
+      actors.push(actor);
+      userDb.setRole(admin.id, 'user');
+      return job(id);
+    },
+  });
+  assert.equal(batches.start(admin.id, request()).status, 'running');
+  await tick();
+  const result = batches.current(admin.id)!;
+  assert.equal(result.status, 'finished');
+  assert.deepEqual(actors, [admin.id]);
+  assert.deepEqual(calls, [BATCH_HARNESS_IDS[0]]);
+  assert.equal(result.rows[0].status, 'updated');
+  assert.equal(result.rows.length, BATCH_HARNESS_IDS.length);
+  assert.ok(result.rows.slice(1).every(row => row.status === 'skipped' && row.reason === 'owner_lost'));
+  assert.throws(() => batches.start(admin.id, request()), { code: 'FORBIDDEN' });
+});
+
+test('update all reports an unverified store at admission and backup without exposing process details', async () => {
+  const code = 'STORE_ACCESS_UNPROVABLE';
+  const details = { uncheckedProcesses: [{ pid: 123, comm: 'private', reason: 'fd_unreadable' as const }] };
+  const { batches, calls } = fixture({
+    launch: async id => {
+      if (id === 'codex') throw new AppError('private', { code, statusCode: 423, details });
+      return job(id);
+    },
+    settle: async id => id === 'opencode'
+      ? { ...job(id, 'failed'), error: { code, message: 'private', uncheckedProcessCount: 2 } }
+      : job(id),
+  });
+  batches.start(1, request());
+  await tick();
+  const batch = batches.current(1)!;
+  assert.equal(JSON.stringify(batch).includes('private'), false);
+  const failed = batch.rows.filter(row => row.status === 'failed');
+  assert.deepEqual(failed.map(row => row.reason), ['store_processes_unchecked', 'store_processes_unchecked']);
+  batches.start(1, { ...request(), retryOf: batch.batchId });
+  await tick();
+  assert.deepEqual(calls.slice(BATCH_HARNESS_IDS.length), ['codex', 'opencode']);
+});
+
+test('store privacy refusals stay distinct from unknown failures and rollback outcomes', async () => {
+  const error = { code: 'STORE_ACCESS_UNPROVABLE', message: 'private' };
+  const { batches } = fixture({
+    launch: async id => {
+      if (id === 'codex') throw new AppError('private', { code: error.code, statusCode: 423 });
+      if (id === 'claude') throw new AppError('private', { code: 'unknown' });
+      return job(id);
+    },
+    settle: async id => ({
+      ...job(id, id === 'dsh' ? 'rollback_failed' : id === 'antigravity' ? 'rolled_back' : 'failed'), error,
+    }),
+  });
+  batches.start(1, request());
+  await tick();
+  assert.deepEqual(Object.fromEntries(batches.current(1)!.rows.map(r => [r.provider, r.reason])), {
+    codex: 'store_access_unprovable', opencode: 'store_access_unprovable', claude: 'failed',
+    antigravity: 'rolled_back', dsh: 'rollback_failed',
+  });
 });

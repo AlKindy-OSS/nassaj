@@ -270,6 +270,10 @@ import {
 import { createCloseTerminalsHandler } from './routes/update-close-terminals.js';
 import providerRoutes from './modules/providers/provider.routes.js';
 import { CLAUDE_HOME_READY } from './modules/providers/list/claude/claude-projects-roots.js';
+import { startResourceMonitor } from './services/maintenance-resources.js';
+import { runFunctionalChecks } from './services/maintenance-selfcheck.js';
+import { startMaintenanceMonitor } from './modules/providers/harness-update/maintenance-monitor.js';
+import maintenanceNotifications from './routes/maintenance-notifications.js';
 import harnessUpdateRoutes from './modules/providers/harness-update/harness-update.routes.js';
 import sessionSteerRoutes from './modules/session-steer/steer.routes.js';
 import {
@@ -2012,6 +2016,7 @@ setEngineSwitchLivenessProbe(isSessionEngineSwitchBlocked);
 // case-insensitive path matching.
 // B-2038 stage 3: the owner's Codex transport switch (App Server by default).
 app.use('/api/providers/codex/transport', authenticateToken, createCodexTransportRouter());
+app.use('/api/maintenance/notifications', authenticateToken, maintenanceNotifications);
 app.use('/api/providers', authenticateToken, harnessUpdateRoutes);
 // T-1903 (ADR-190): mid-turn steering policy (owner/admin) and personal consent.
 app.use('/api/session-steer', authenticateToken, sessionSteerRoutes);
@@ -4929,6 +4934,8 @@ async function startServer() {
         setInterval(() => { releaseNativeHoldsOnRelayTransition(); }, 60 * 1000).unref();
         privateSecurityReady = true;
         startHarnessSnapshotPruneScheduler();
+        startResourceMonitor();
+        startMaintenanceMonitor(runFunctionalChecks);
         // T-1939 slice 3: close live access of members whose SSO attestation aged out.
         startSsoAttestationSweep();
         // B-1608 T2: sweep aged transcript park files (parked_left) off the startup path.

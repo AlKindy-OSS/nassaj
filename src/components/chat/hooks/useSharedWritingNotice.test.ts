@@ -13,7 +13,7 @@ const owner = { userId: 1, username: 'ibrahim' };
 type HookProps = Parameters<typeof useSharedWritingNotice>[0];
 
 function setup(initial: Partial<HookProps>) {
-  const base: HookProps = { sessionId: 's1', provider: 'codex', owner, currentUserId: 2 };
+  const base: HookProps = { sessionId: 's1', provider: 'opencode', owner, currentUserId: 2 };
   return renderHook((props: HookProps) => useSharedWritingNotice(props), { initialProps: { ...base, ...initial } });
 }
 
@@ -21,12 +21,13 @@ describe('useSharedWritingNotice', () => {
   it('shows the fork banner before sending in another member conversation on a creator-only provider', () => {
     const { result } = setup({});
     expect(result.current.notice).toEqual({
-      kind: 'unsupported', sessionId: 's1', provider: 'codex', creatorName: 'ibrahim', canFork: true,
+      kind: 'unsupported', sessionId: 's1', provider: 'opencode', creatorName: 'ibrahim', canFork: false,
     });
   });
 
   it('shows nothing up front to the creator, on Claude, or without a known owner', () => {
     expect(setup({ currentUserId: 1 }).result.current.notice).toBeNull();
+    expect(setup({ provider: 'codex' }).result.current.notice).toBeNull();
     expect(setup({ provider: 'claude' }).result.current.notice).toBeNull();
     expect(setup({ owner: null }).result.current.notice).toBeNull();
     expect(setup({ provider: 'opencode' }).result.current.notice).toMatchObject({ canFork: false });
@@ -46,7 +47,7 @@ describe('useSharedWritingNotice', () => {
     const { result, rerender } = setup({});
     act(() => result.current.dismiss());
     expect(result.current.notice).toBeNull();
-    rerender({ sessionId: 's2', provider: 'codex', owner, currentUserId: 2 });
+    rerender({ sessionId: 's2', provider: 'opencode', owner, currentUserId: 2 });
     expect(result.current.notice?.sessionId).toBe('s2');
   });
 });

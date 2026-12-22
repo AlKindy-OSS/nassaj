@@ -60,7 +60,12 @@ export function UpdateJobView({ job, steps, jobId, clockOffsetMs, stillOn, suppr
   return (
     <>
       {running && !scheduled && steps.percent !== null && steps.stepNumber !== null && (
-        <UpdateProgressLine current={steps.stepNumber} total={steps.phases.length} percent={steps.percent} />
+        <UpdateProgressLine
+          current={steps.stepNumber}
+          total={steps.phases.length}
+          percent={steps.percent}
+          elapsed={job.createdAtMs == null ? null : formatElapsed(now - job.createdAtMs)}
+        />
       )}
       <UpdateTimeline
         completed={completed}

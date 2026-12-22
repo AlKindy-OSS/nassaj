@@ -67,7 +67,7 @@ type RowProps = {
   id: BodyAxisId;
   snapshot: HarnessAvailabilitySnapshot;
   busy: boolean;
-  onToggle: (id: BodyAxisId, next: boolean) => void;
+  onToggle?: (id: BodyAxisId, next: boolean) => void;
 };
 
 function HarnessRow({ id, snapshot, busy, onToggle, updates }: RowProps) {
@@ -91,14 +91,14 @@ function HarnessRow({ id, snapshot, busy, onToggle, updates }: RowProps) {
           </div>
         </div>
         {updates?.action}
-        <div className="col-start-2 row-start-1 flex sm:col-start-3">
+        {onToggle && <div className="col-start-2 row-start-1 flex sm:col-start-3">
           <SettingsToggle
             checked={on}
             onChange={(next) => onToggle(id, next)}
             ariaLabel={t('harnessAvailability.toggleLabel', { name })}
             disabled={busy || Boolean(refusal)}
           />
-        </div>
+        </div>}
       </div>
       {updates?.panel}
     </li>
@@ -133,7 +133,7 @@ function DefaultPicker({ snapshot, busy, onChange }: DefaultPickerProps) {
 /** The switches in the one harness order (`shared/harnessOrder.ts`); the contract list keeps axis order. */
 const HARNESS_ROWS = sortByHarnessOrder(OWNER_TOGGLEABLE_HARNESS_IDS);
 
-function Body({ updatesFor }: SectionProps) {
+function Body({ updatesFor, allowSwitch }: SectionProps & { allowSwitch: boolean }) {
   const { t } = useTranslation('settings');
   const { snapshot, saving, save } = useHarnessAvailability();
   const [pendingOff, setPendingOff] = useState<BodyAxisId | null>(null);
@@ -157,7 +157,7 @@ function Body({ updatesFor }: SectionProps) {
       {snapshot.error && snapshot.source !== 'live' && (
         <p className={NOTE_CLASS}>{t('harnessAvailability.errors.readFailed')}</p>
       )}
-      <SettingsGroup>
+      {allowSwitch && <SettingsGroup>
         <DefaultPicker
           snapshot={snapshot}
           busy={saving}
@@ -166,10 +166,10 @@ function Body({ updatesFor }: SectionProps) {
             void apply({ disabled: disabledOf(snapshot.enabled), defaultHarness: id });
           }}
         />
-      </SettingsGroup>
+      </SettingsGroup>}
       <SettingsGroup as="ul" className="space-y-2">
         {HARNESS_ROWS.map((id) => (
-          <HarnessRow updates={updatesFor?.(id, snapshot.enabled.includes(id))} key={id} id={id} snapshot={snapshot} busy={saving} onToggle={onToggle} />
+          <HarnessRow updates={updatesFor?.(id, snapshot.enabled.includes(id))} key={id} id={id} snapshot={snapshot} busy={saving} onToggle={allowSwitch ? onToggle : undefined} />
         ))}
       </SettingsGroup>
       {failure && (
@@ -194,9 +194,10 @@ function Body({ updatesFor }: SectionProps) {
   );
 }
 
-/** Owner-only section; renders nothing for anyone else. */
+/** Admins see maintenance actions only. Provider availability is owner-managed. */
 export default function HarnessAvailabilitySection(props: SectionProps) {
   const { user } = useAuth();
+  if (user?.role === 'admin' && props.updatesFor) return <Body {...props} allowSwitch={false} />;
   if (user?.role !== 'owner') return null;
-  return <Body {...props} />;
+  return <Body {...props} allowSwitch />;
 }

@@ -19,6 +19,27 @@ const PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 describe('chat-image-store', () => {
+  it('keeps the first chat image when the runtime cannot match a large payload', async () => {
+    const sharp = (await import('sharp')).default;
+    const png = await sharp({ create: { width: 800, height: 800, channels: 3, background: '#abc' } })
+      .png({ compressionLevel: 0 }).toBuffer();
+    const data = `data:image/png;base64,${png.toString('base64')}`;
+    // Replay the production String.match failure without depending on V8's stack size.
+    const original = String.prototype.match;
+    const fault = mock.method(String.prototype, 'match', function (this: string, pattern: RegExp) {
+      if (this === data) throw new RangeError('Maximum call stack size exceeded');
+      return original.call(this, pattern);
+    });
+    try {
+      const { paths, failures } = await saveChatImages([{ data }]);
+      assert.deepEqual(failures, []);
+      assert.equal(paths.length, 1);
+      assert.ok((await fs.readFile(paths[0])).equals(png));
+    } finally {
+      fault.mock.restore();
+    }
+  });
+
   after(async () => {
     if (ORIGINAL_DB === undefined) delete process.env.DATABASE_PATH;
     else process.env.DATABASE_PATH = ORIGINAL_DB;

@@ -1,21 +1,21 @@
 /**
  * harness-update routes (T-1749 / ADR-159 item 7). Mounted under /api/providers
- * behind authenticateToken. The mutating/owner surfaces are additionally behind
- * requireRole('owner'). Wire shape is `shared/harness-update.contract.ts`.
+ * behind authenticateToken. The mutating/maintenance surfaces are additionally behind
+ * requireRole('owner', 'admin'). Wire shape is `shared/harness-update.contract.ts`.
  *
  *   GET  /:id/version-status      (any authenticated user)
  *   GET  /version-status          (any authenticated user)
- *   POST /update-batches          (owner, rate-limited) {requestId, retryOf?}
- *   GET  /update-batches/current  (owner)
- *   POST /:id/update              (owner, rate-limited) {acks?}
- *   POST /:id/install             (owner, rate-limited) {acks?} — missing-CLI install (T-2062, ADR-215)
- *   POST /:id/restore-compatible  (owner, rate-limited) {acks?}   — opencode only
- *   POST /:id/cross               (owner, rate-limited) {acks?}   — opencode only (ADR-268)
- *   POST /:id/rollback            (owner, rate-limited) {jobId, scope, acks?}
- *   POST /:id/recovery            (owner, rate-limited) {action: retry|acknowledge}
- *   POST /:id/integration-hold/clear (owner, rate-limited) {version?} — dsh only (T-2091)
- *   GET  /:id/snapshots           (owner, rate-limited)
- *   GET  /update-jobs/:jobId      (owner)
+ *   POST /update-batches          (owner/admin, rate-limited) {requestId, retryOf?}
+ *   GET  /update-batches/current  (owner/admin)
+ *   POST /:id/update              (owner/admin, rate-limited) {acks?}
+ *   POST /:id/install             (owner/admin, rate-limited) {acks?} — missing-CLI install (T-2062, ADR-215)
+ *   POST /:id/restore-compatible  (owner/admin, rate-limited) {acks?}   — opencode only
+ *   POST /:id/cross               (owner/admin, rate-limited) {acks?}   — opencode only (ADR-268)
+ *   POST /:id/rollback            (owner/admin, rate-limited) {jobId, scope, acks?}
+ *   POST /:id/recovery            (owner/admin, rate-limited) {action: retry|acknowledge}
+ *   POST /:id/integration-hold/clear (owner/admin, rate-limited) {version?} — dsh only (T-2091)
+ *   GET  /:id/snapshots           (owner/admin, rate-limited)
+ *   GET  /update-jobs/:jobId      (owner/admin)
  */
 
 import os from 'node:os';
@@ -26,6 +26,7 @@ import express, { type Request, type Response } from 'express';
 import { createRateLimiter } from '@/middleware/rate-limit.js';
 // eslint-disable-next-line boundaries/no-unknown -- shared authentication middleware owns the canonical role predicate.
 import { requireRole } from '@/middleware/auth.js';
+import { auditLogDb } from '@/modules/database/index.js';
 import { AppError, asyncHandler } from '@/shared/utils.js';
 
 import type { HarnessVersionStatus } from '../../../../shared/harness-update.contract.js';
@@ -62,8 +63,8 @@ const aggregateStatusLimiter = createRateLimiter({
   code: 'HARNESS_STATUS_RATE_LIMITED',
 });
 
-/** Owner mutations (POST) are rate limited. */
-const ownerActionLimiter = createRateLimiter({
+/** Maintenance mutations (POST) are rate limited. */
+const maintenanceActionLimiter = createRateLimiter({
   windowMs: 60_000,
   max: 10,
   message: 'Too many harness actions, please slow down',
@@ -176,25 +177,25 @@ function batchOwner(req: Request): number {
 }
 
 router.get(
-  '/update-batches/current', requireRole('owner'),
+  '/update-batches/current', requireRole('owner', 'admin'),
   actionHandler(async (req, res) => {
     res.set('Cache-Control', 'no-store').json(harnessBatches.current(batchOwner(req)));
   }),
 );
 
 router.post(
-  '/update-batches', requireRole('owner'), ownerActionLimiter,
+  '/update-batches', requireRole('owner', 'admin'), maintenanceActionLimiter,
   actionHandler(async (req, res) => {
     const batch = harnessBatches.start(batchOwner(req), req.body);
     res.set('Cache-Control', 'no-store').status(202).json(batch);
   }),
 );
 
-// POST update (owner only). 202 | 409 {code,…} | 423 | 507.
+// POST update (owner/admin). 202 | 409 {code,…} | 423 | 507.
 router.post(
   '/:id/update',
-  requireRole('owner'),
-  ownerActionLimiter,
+  requireRole('owner', 'admin'),
+  maintenanceActionLimiter,
   actionHandler(async (req: Request, res: Response) => {
     const id = requireHarnessId(req);
     const job = await harnessBatches.individual(() =>
@@ -203,11 +204,11 @@ router.post(
   }),
 );
 
-// POST install of a missing CLI (owner only; HARNESS_INSTALL_INFO ids). 202 | 403 | 404 | 409 {code,…}.
+// POST install of a missing CLI (owner/admin; HARNESS_INSTALL_INFO ids). 202 | 403 | 404 | 409 {code,…}.
 router.post(
   '/:id/install',
-  requireRole('owner'),
-  ownerActionLimiter,
+  requireRole('owner', 'admin'),
+  maintenanceActionLimiter,
   actionHandler(async (req: Request, res: Response) => {
     const id = requireHarnessId(req);
     const job = await harnessBatches.individual(() =>
@@ -216,11 +217,11 @@ router.post(
   }),
 );
 
-// POST restore-compatible (owner only; opencode only, else 404).
+// POST restore-compatible (owner/admin; opencode only, else 404).
 router.post(
   '/:id/restore-compatible',
-  requireRole('owner'),
-  ownerActionLimiter,
+  requireRole('owner', 'admin'),
+  maintenanceActionLimiter,
   actionHandler(async (req: Request, res: Response) => {
     const id = requireHarnessId(req);
     const job = await harnessBatches.individual(() =>
@@ -229,14 +230,14 @@ router.post(
   }),
 );
 
-// POST the OpenCode 2 crossing (owner only; harnesses whose descriptor offers it, else 404;
+// POST the OpenCode 2 crossing (owner/admin; harnesses whose descriptor offers it, else 404;
 // ADR-268 §6). Individual
 // flow only: `harnessBatches.individual` refuses it while "update all" runs, and the batch never
 // starts it. 202 | 409 CROSSING_UNAVAILABLE {reason} | 409 CONFIRMATION_REQUIRED | 423 | 507.
 router.post(
   '/:id/cross',
-  requireRole('owner'),
-  ownerActionLimiter,
+  requireRole('owner', 'admin'),
+  maintenanceActionLimiter,
   actionHandler(async (req: Request, res: Response) => {
     const id = requireHarnessId(req);
     if (getHarnessDescriptor(id)?.majorCrossing !== 'opencode-2') {
@@ -247,11 +248,11 @@ router.post(
   }),
 );
 
-// POST rollback of one succeeded run (owner only).
+// POST rollback of one succeeded run (owner/admin).
 router.post(
   '/:id/rollback',
-  requireRole('owner'),
-  ownerActionLimiter,
+  requireRole('owner', 'admin'),
+  maintenanceActionLimiter,
   actionHandler(async (req: Request, res: Response) => {
     const id = requireHarnessId(req);
     const body = bodyOf(req);
@@ -262,11 +263,11 @@ router.post(
   }),
 );
 
-// POST recovery out of rollback_failed (owner only; that harness only).
+// POST recovery out of rollback_failed (owner/admin; that harness only).
 router.post(
   '/:id/recovery',
-  requireRole('owner'),
-  ownerActionLimiter,
+  requireRole('owner', 'admin'),
+  maintenanceActionLimiter,
   actionHandler(async (req: Request, res: Response) => {
     const id = requireHarnessId(req);
     const result = await harnessBatches.individual(() =>
@@ -279,35 +280,38 @@ router.post(
   }),
 );
 
-// POST clear of a held dsh update candidate (owner only; dsh only, else 404): the owner's explicit retry.
+// POST clear of a held dsh update candidate (owner/admin; dsh only, else 404): an explicit retry.
 router.post(
   '/:id/integration-hold/clear',
-  requireRole('owner'),
-  ownerActionLimiter,
+  requireRole('owner', 'admin'),
+  maintenanceActionLimiter,
   actionHandler(async (req: Request, res: Response) => {
     const id = requireHarnessId(req);
     if (id !== 'dsh') throw new AppError('No integration hold for this harness.', { code: 'UNKNOWN_HARNESS', statusCode: 404 });
     const version = bodyOf(req).version;
-    res.json(await harnessBatches.individual(() => ({
+    const userId = batchOwner(req);
+    const { cleared } = await harnessBatches.individual(() => ({
       cleared: clearDshUpdateHold(os.homedir(), typeof version === 'string' ? version : undefined),
-    })));
+    }));
+    auditLogDb.record('harness_hold_clear', { userId, metadata: { provider: id, cleared: Boolean(cleared) } });
+    res.json({ cleared });
   }),
 );
 
-// GET snapshots of one harness (owner only; no paths, no member ids).
+// GET snapshots of one harness (owner/admin; no paths, no member ids).
 router.get(
   '/:id/snapshots',
-  requireRole('owner'),
+  requireRole('owner', 'admin'),
   snapshotListLimiter,
   actionHandler(async (req: Request, res: Response) => {
     res.json(listHarnessSnapshots(requireHarnessId(req)));
   }),
 );
 
-// GET job poll (owner only).
+// GET job poll (owner/admin).
 router.get(
   '/update-jobs/:jobId',
-  requireRole('owner'),
+  requireRole('owner', 'admin'),
   asyncHandler(async (req: Request, res: Response) => {
     const jobId = typeof req.params.jobId === 'string' ? req.params.jobId : '';
     const job = getHarnessUpdateJob(jobId);

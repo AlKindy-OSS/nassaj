@@ -1,5 +1,5 @@
 /**
- * T-2062 — the owner-only Install button on the missing-CLI banner.
+ * T-2062 — the maintenance Install button on the missing-CLI banner.
  * RUNNER: vitest (jsdom).
  */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -37,7 +37,8 @@ describe('AccountContent install button', () => {
   beforeEach(() => { role = 'owner'; installState.current = { status: 'idle', percent: 0, log: [] }; start.mockReset(); cancel.mockReset(); });
   afterEach(cleanup);
 
-  it('shows the shared install command and an Install button to the owner', () => {
+  it.each(['owner', 'admin'])('shows the shared install command and an Install button to %s', viewer => {
+    role = viewer;
     mount();
     expect(screen.getByText('curl -fsSL https://chatgpt.com/codex/install.sh | sh')).toBeTruthy();
     const button = screen.getByRole('button', { name: /تثبيت/ });
